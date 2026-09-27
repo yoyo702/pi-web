@@ -47,6 +47,9 @@ async function mockBackgroundWorkspaces(page: Page, options: { open?: string[]; 
     readRequests.push(route.request().postDataJSON());
     return route.fulfill({ json: { changed: 1 } });
   });
+  // Recent conversations in the activity center; never the real catalogs.
+  await page.route("**/api/codex/sessions?*", (route) => route.fulfill({ json: { sessions: [], nextCursor: null } }));
+  await page.route("**/api/claude/sessions?*", (route) => route.fulfill({ json: { sessions: [], nextCursor: null } }));
   await mockStatusStream(page, [
     { type: "running", runningSessionIds: [] },
     { type: "terminals", terminals, limits: { running: 20, records: 100 } },

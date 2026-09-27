@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import type { CSSProperties } from "react";
 import { Bell, Bot, TerminalSquare, X } from "lucide-react";
+import { RecentConversations } from "./RecentConversations";
 import { RecentNotifications } from "./RecentNotifications";
 import { PushNotificationsToggle } from "./PushNotificationsToggle";
 import { getProductStatus, type ProductStatusId } from "@/lib/product-status";
@@ -49,7 +50,8 @@ function WorkspaceSection({ section, current, onSelectWorkspace, onOpen }: { sec
 /**
  * The activity center, opened from the rail bell and the toolbar activity
  * button: the current workspace, the other workspaces with something running,
- * waiting, failed or just finished, the server's recent notifications, and
+ * waiting, failed or just finished, the newest conversations, the server's
+ * recent notifications, and
  * the "Notify this device" switch. A bottom sheet on phones.
  */
 export function ActivityCenter({ workspaces, activeId, activityById, onClose, onSelectWorkspace, onOpen }: {
@@ -85,6 +87,7 @@ export function ActivityCenter({ workspaces, activeId, activityById, onClose, on
           {others.map((section) => <WorkspaceSection key={section.workspace.id} section={section} current={false} onSelectWorkspace={selectWorkspace} onOpen={open} />)}
         </div>}
         {!current && others.length === 0 && <div style={{ padding: 30, textAlign: "center", color: "var(--text-dim)", fontSize: 12 }}>No active, failed, or recently completed tasks</div>}
+        <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentConversations workspaces={workspaces} onOpen={open} /></div>
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentNotifications workspaces={workspaces} onOpen={open} /></div>
       </div>
       <PushNotificationsToggle />
