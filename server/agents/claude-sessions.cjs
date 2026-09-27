@@ -202,6 +202,43 @@ function listSessions({ cwd, query, cursor, limit = 50, archived = false } = {})
   return { sessions: page, nextCursor: offset + size < matching.length ? String(offset + size) : null };
 }
 
+/**
+ * The newest unarchived sessions of every folder, for the activity center's
+ * recent conversations. Only the newest files are read; sessions without a
+ * recorded folder can't be opened and are left out.
+ */
+function listRecentSessions({ limit = 20 } = {}) {
+  const root = path.join(claudeHome(), "projects");
+  const size = Math.min(MAX_LIMIT, Math.max(1, Number(limit) || 20));
+  const files = [];
+  let directories = [];
+  try { directories = fs.readdirSync(root); } catch { return { sessions: [] }; }
+  for (const directory of directories) {
+    let names = [];
+    try { names = fs.readdirSync(path.join(root, directory)); } catch { continue; }
+    for (const name of names) {
+      const id = name.endsWith(".jsonl") ? name.slice(0, -6) : "";
+      if (!SESSION_ID.test(id)) continue;
+      const target = path.join(root, directory, name);
+      try {
+        const stat = fs.statSync(target);
+        if (stat.isFile()) files.push({ target, id, stat });
+      } catch { /* concurrently removed */ }
+    }
+  }
+  files.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+  const overrides = meta.getAll();
+  const sessions = [];
+  for (const { target, id, stat } of files) {
+    if (sessions.length >= size) break;
+    try {
+      const session = sessionAt(target, id, stat, overrides);
+      if (session && session.cwd && !session.archived) sessions.push(session);
+    } catch { /* skip unreadable files */ }
+  }
+  return { sessions };
+}
+
 /** The session in this folder, or a `not_found` error. */
 function requireSession(id, cwd) {
   if (typeof id !== "string" || !SESSION_ID.test(id)) throw error("invalid_session", "Invalid Claude session id");
@@ -448,4 +485,4 @@ function agentTranscript(id, cwd, toolUseId) {
   } finally { fs.closeSync(handle); }
 }
 
-module.exports = { claudeHome, listSessions, requireSession, remove, rename, setArchived, encodeCwd, sessionFile, readHistory, forkPoint, agentTranscript, compactRecord };
+module.exports = { claudeHome, listSessions, listRecentSessions, requireSession, remove, rename, setArchived, encodeCwd, sessionFile, readHistory, forkPoint, agentTranscript, compactRecord };

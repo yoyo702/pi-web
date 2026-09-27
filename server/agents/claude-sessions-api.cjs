@@ -5,6 +5,7 @@ const catalog = require("./claude-sessions.cjs");
 const terminalApi = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
 const claudeChat = require("./claude-chat-runtime.cjs");
+const projectRoot = require("./project-root.cjs");
 const { readBody } = require("../http-body.cjs");
 
 // Session file paths stay on the server. The runtime is the terminal resuming
@@ -49,6 +50,13 @@ async function handle(req, res, url) {
   try {
     if (url.pathname === "/api/claude/sessions") {
       if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+      // `all=true`: the newest sessions of every folder with their project root, for the activity center.
+      if (url.searchParams.get("all") === "true") {
+        const { sessions } = catalog.listRecentSessions({ limit: url.searchParams.get("limit") || 20 });
+        const roots = new Map(await Promise.all([...new Set(sessions.map((session) => session.cwd))]
+          .map(async (cwd) => [cwd, await projectRoot.resolveProjectRoot(cwd)])));
+        return json(res, 200, { sessions: sessions.map((session) => ({ ...withRuntime(session), projectRoot: roots.get(session.cwd) })), nextCursor: null });
+      }
       const { sessions, nextCursor } = catalog.listSessions({
         cwd: requireCwd(url.searchParams.get("cwd")),
         query: url.searchParams.get("q") || "",

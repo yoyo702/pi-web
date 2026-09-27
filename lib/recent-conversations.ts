@@ -1,4 +1,3 @@
-import type { ProjectWorkspace } from "./project-workspaces";
 import type { ActivityTarget } from "./rail-activity";
 import type { SessionInfo } from "./types";
 import type { WorkspaceStatusSnapshot } from "./workspace-status-store";
@@ -40,7 +39,7 @@ export interface RecentConversation {
 }
 
 /** The fields read from `/api/claude/sessions` and `/api/codex/sessions`. */
-export interface ClaudeSessionSummary { id: string; title: string; firstMessage: string | null; cwd: string | null; updatedAt: string; runtime?: { owner: string; state: string } | null }
+export interface ClaudeSessionSummary { id: string; title: string; firstMessage: string | null; cwd: string | null; projectRoot?: string; updatedAt: string; runtime?: { owner: string; state: string } | null }
 export interface CodexSessionSummary { id: string; name: string; cwd: string | null; projectRoot?: string; updatedAt: string; runtime?: { owner?: string; state?: string } | null }
 
 const time = (value: string | undefined | null) => {
@@ -60,12 +59,14 @@ export function piConversation(session: SessionInfo): RecentConversation {
   };
 }
 
-/** `queriedCwd` stands in for sessions without a recorded cwd. */
-export function claudeConversation(session: ClaudeSessionSummary, queriedCwd: string): RecentConversation {
-  const cwd = session.cwd || queriedCwd;
+/** Sessions without a recorded folder can't be opened. */
+export function claudeConversation(session: ClaudeSessionSummary): RecentConversation | null {
+  if (!session.cwd) return null;
+  const cwd = session.cwd;
   const title = firstLine(session.title) || firstLine(session.firstMessage) || "Untitled session";
   return {
     key: `claude:${session.id}`, kind: "claude", id: session.id, title, cwd,
+    ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}),
     updatedAt: time(session.updatedAt),
     ...(session.runtime?.owner === "terminal" && session.runtime.state === "running" ? { terminalRunning: true } : {}),
     target: { kind: "claude", id: session.id, cwd, title },
@@ -112,28 +113,19 @@ async function getJson<T>(fetchImpl: typeof fetch, url: string, signal?: AbortSi
 }
 
 /**
- * The newest conversations of every kind: Pi sessions and Codex threads of all
- * projects, Claude sessions of the open workspaces (Claude's list needs a
- * folder), leaving out removed ones. A source that fails is left out and named
- * in `failed`.
+ * The newest conversations of every kind and project, leaving out removed
+ * ones. A source that fails is left out and named in `failed`.
  */
-export async function loadRecentConversations(workspaces: ProjectWorkspace[], options: { fetchImpl?: typeof fetch; signal?: AbortSignal; limit?: number; hidden?: HiddenConversations } = {}): Promise<{ conversations: RecentConversation[]; failed: ConversationKind[] }> {
+export async function loadRecentConversations(options: { fetchImpl?: typeof fetch; signal?: AbortSignal; limit?: number; hidden?: HiddenConversations } = {}): Promise<{ conversations: RecentConversation[]; failed: ConversationKind[] }> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const limit = options.limit ?? RECENT_CONVERSATION_LIMIT;
   const hidden = options.hidden ?? {};
   // Removed conversations may all come from one source; ask each for enough to still fill the list.
   const fetchLimit = String(Math.min(FETCH_LIMIT_MAX, limit + Object.keys(hidden).length));
-  const claudeFolders = [...new Set(workspaces.flatMap((workspace) => [workspace.projectRoot, workspace.cwd]).filter(Boolean))];
   const sources: Array<[ConversationKind, Promise<RecentConversation[]>]> = [
     ["pi", getJson<{ sessions: SessionInfo[] }>(fetchImpl, "/api/sessions", options.signal).then(({ sessions }) => sessions.map(piConversation))],
     ["codex", getJson<{ sessions: CodexSessionSummary[] }>(fetchImpl, `/api/codex/sessions?${new URLSearchParams({ limit: fetchLimit })}`, options.signal).then(({ sessions }) => sessions.flatMap((session) => codexConversation(session) ?? []))],
-    ["claude", Promise.allSettled(claudeFolders.map((cwd) => getJson<{ sessions: ClaudeSessionSummary[] }>(fetchImpl, `/api/claude/sessions?${new URLSearchParams({ cwd, limit: fetchLimit })}`, options.signal)
-      .then(({ sessions }) => sessions.map((session) => claudeConversation(session, cwd)))))
-      .then((results) => {
-        // One folder failing (e.g. no longer authorized) only drops that folder.
-        if (results.length > 0 && results.every((result) => result.status === "rejected")) throw (results[0] as PromiseRejectedResult).reason;
-        return results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
-      })],
+    ["claude", getJson<{ sessions: ClaudeSessionSummary[] }>(fetchImpl, `/api/claude/sessions?${new URLSearchParams({ all: "true", limit: fetchLimit })}`, options.signal).then(({ sessions }) => sessions.flatMap((session) => claudeConversation(session) ?? []))],
   ];
   const settled = await Promise.allSettled(sources.map(([, promise]) => promise));
   const failed = sources.flatMap(([kind], index) => settled[index].status === "rejected" ? [kind] : []);

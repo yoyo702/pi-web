@@ -16,10 +16,10 @@ async function mockStatusStream(page: Page, frames: Array<Record<string, unknown
 }
 
 // The Codex and Claude lists the activity center's recent conversations read;
-// never the real catalogs. Claude sessions are keyed by the queried folder.
-async function mockConversationCatalogs(page: Page, conversations: { codex?: unknown[]; claude?: Record<string, unknown[]> } = {}) {
+// never the real catalogs. Claude's list is the cross-project `all=true` one.
+async function mockConversationCatalogs(page: Page, conversations: { codex?: unknown[]; claude?: unknown[] } = {}) {
   await page.route("**/api/codex/sessions?*", async (route) => route.fulfill({ json: { sessions: conversations.codex ?? [], nextCursor: null } }));
-  await page.route("**/api/claude/sessions?*", async (route) => route.fulfill({ json: { sessions: conversations.claude?.[new URL(route.request().url()).searchParams.get("cwd") ?? ""] ?? [], nextCursor: null } }));
+  await page.route("**/api/claude/sessions?*", async (route) => route.fulfill({ json: { sessions: new URL(route.request().url()).searchParams.get("all") === "true" ? conversations.claude ?? [] : [], nextCursor: null } }));
 }
 
 test("shares workspace authorization across the proxy, Files, Git, and terminals", async ({ request }, testInfo) => {
@@ -930,7 +930,7 @@ test("lists recent notifications, marks them read on the server, and opens their
 
 // Workspaces act-a (active), act-b and act-c, with the routes a workspace
 // switch needs; `terminals` are listed per cwd and pushed on the status stream.
-async function mockActivityWorkspaces(page: Page, terminals: Array<Record<string, unknown>> = [], notifications: Array<Record<string, unknown>> = [], conversations: { pi?: unknown[]; codex?: unknown[]; claude?: Record<string, unknown[]> } = {}) {
+async function mockActivityWorkspaces(page: Page, terminals: Array<Record<string, unknown>> = [], notifications: Array<Record<string, unknown>> = [], conversations: { pi?: unknown[]; codex?: unknown[]; claude?: unknown[] } = {}) {
   await page.addInitScript((snapshot) => {
     if (!localStorage.getItem("pi-web:project-workspaces:v1")) localStorage.setItem("pi-web:project-workspaces:v1", JSON.stringify(snapshot));
   }, {
@@ -972,7 +972,7 @@ test("lists recent conversations of every kind and opens one", async ({ page }) 
       { id: "recent-pi-old", path: "/tmp/sessions/recent-pi-old.jsonl", cwd: "/tmp/pi-web-act-old", created: minutesAgo(900), modified: minutesAgo(600), messageCount: 1, firstMessage: "Old project idea" },
     ],
     codex: [{ id: "recent-codex", name: "Refactor tabs", cwd: "/tmp/pi-web-act-c", updatedAt: minutesAgo(10) }],
-    claude: { "/tmp/pi-web-act-a": [{ id: "recent-claude", title: "Review docs", firstMessage: null, cwd: "/tmp/pi-web-act-a", gitBranch: null, createdAt: null, updatedAt: minutesAgo(1), size: 1, archived: false, runtime: null }] },
+    claude: [{ id: "recent-claude", title: "Review docs", firstMessage: null, cwd: "/tmp/pi-web-act-a", projectRoot: "/tmp/pi-web-act-a", gitBranch: null, createdAt: null, updatedAt: minutesAgo(1), size: 1, archived: false, runtime: null }],
   });
   await page.goto("/");
   await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
@@ -990,6 +990,27 @@ test("lists recent conversations of every kind and opens one", async ({ page }) 
   await rows.nth(1).click();
   await expect(recent).toBeHidden();
   await expect(page).toHaveURL(/[?&]session=recent-pi-b/);
+});
+
+test("opens a Claude conversation of a closed project from the recent list", async ({ page }, testInfo) => {
+  const id = "77777777-7777-4777-8777-777777777777";
+  await fakeCodexStreams(page);
+  await mockActivityWorkspaces(page, [], [], {
+    claude: [{ id, title: "Fix 288", firstMessage: null, cwd: "/tmp/pi-web-act-closed", projectRoot: "/tmp/pi-web-act-closed", gitBranch: null, createdAt: null, updatedAt: new Date().toISOString(), size: 1, archived: false, runtime: null }],
+  });
+  await page.route("**/api/claude/chat/commands?*", async (route) => route.fulfill({ json: { commands: [] } }));
+  await page.route(`**/api/claude/chat/${id}?*`, async (route) => route.fulfill({ json: { session: { id, title: "Fix 288" }, history: [], cursor: null, events: [], runtime: null, terminal: null, external: [] } }));
+  await page.route(`**/api/claude/chat/${id}/*`, async (route) => route.fulfill({ json: {} }));
+  await page.goto("/");
+  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  const recent = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "Recent conversations" });
+  const row = recent.getByRole("button", { name: /Fix 288 ·/ });
+  await expect(row).toHaveAttribute("title", /This project is closed/);
+  await row.click();
+  await expect(recent).toBeHidden();
+  await expect(page.locator(`.center-workspace [role="tab"][data-tab-id="claude-chat:${id}"]`)).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("pi-web:project-workspaces:v1") || "null")?.workspaces?.map((workspace: { id: string }) => workspace.id))).toContain("/tmp/pi-web-act-closed");
+  if (!testInfo.project.name.startsWith("mobile")) await expect(page.getByRole("navigation", { name: "Project workspaces" }).getByTitle("/tmp/pi-web-act-closed")).toHaveAttribute("aria-current", "page");
 });
 
 test("removes a conversation from the recent list until it has new activity", async ({ page }) => {

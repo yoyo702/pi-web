@@ -14,6 +14,7 @@ const terminalApi = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
 const api = require("./claude-sessions-api.cjs");
 const meta = require("./claude-session-meta.cjs");
+const projectRoot = require("./project-root.cjs");
 
 const IDS = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"];
 
@@ -147,6 +148,20 @@ function stub(t, target, name, value) {
   target[name] = value;
   t.after(() => { target[name] = original; });
 }
+test("lists the newest sessions of every folder", (t) => {
+  const { home, write } = claudeHome(t);
+  const other = path.join(home, "projects", catalog.encodeCwd("/work/other"));
+  fs.mkdirSync(other);
+  write(IDS[0], [user("Old in app")]);
+  write(IDS[1], [user("In other", { cwd: "/work/other" })], { directory: other });
+  write(IDS[2], [{ type: "permission-mode", permissionMode: "default" }]);
+  write(IDS[3], [user("Archived")]);
+  write(IDS[4], [user("No folder", { cwd: undefined })], { directory: other });
+  meta.setArchived(IDS[3], true);
+  assert.deepEqual(catalog.listRecentSessions().sessions.map((session) => [session.title, session.cwd]), [["In other", "/work/other"], ["Old in app", "/work/app"]]);
+  assert.deepEqual(catalog.listRecentSessions({ limit: 1 }).sessions.map((session) => session.title), ["In other"]);
+});
+
 async function request(method, pathname, body) {
   const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
   Object.assign(req, { method, headers: {} });
@@ -171,6 +186,10 @@ test("the API lists without file paths and requires an authorized folder", async
   assert.equal(response.status, 200);
   assert.deepEqual(Object.keys(response.body.sessions[0]).sort(), ["archived", "createdAt", "cwd", "firstMessage", "gitBranch", "id", "runtime", "size", "title", "updatedAt"]);
   assert.equal((await request("GET", "/api/claude/sessions")).status, 400);
+  stub(t, projectRoot, "resolveProjectRoot", async (cwd) => `${cwd}-root`);
+  const all = await request("GET", "/api/claude/sessions?all=true");
+  assert.equal(all.status, 200);
+  assert.deepEqual(all.body.sessions.map((session) => [session.id, session.projectRoot, session.path]), [[IDS[0], "/work/app-root", undefined]]);
   assert.equal((await request("GET", "/api/claude/sessions?cwd=/other")).status, 403);
   assert.equal((await request("POST", "/api/claude/sessions?cwd=/work/app")).status, 405);
   assert.equal(api.isPath(`/api/claude/sessions/${IDS[0]}`), false);
