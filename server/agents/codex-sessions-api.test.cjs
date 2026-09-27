@@ -9,6 +9,7 @@ const catalog = require("./codex-sessions.cjs");
 const terminalApi = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
 const codexAppServer = require("./codex-app-server.cjs");
+const projectRoot = require("./project-root.cjs");
 const api = require("./codex-sessions-api.cjs");
 
 const ID = "11111111-1111-1111-1111-111111111111";
@@ -31,6 +32,7 @@ function setup(t, { chat = null, terminal = null } = {}) {
   stub(t, codexAppServer, "runtimeForSession", () => chat);
   stub(t, codexAppServer, "stopAndWait", async () => { calls.push(["stopChat"]); return true; });
   stub(t, terminalManager, "runtimeForSession", () => terminal);
+  stub(t, projectRoot, "resolveProjectRoot", async (cwd) => `${cwd}-root`);
   return calls;
 }
 
@@ -50,6 +52,7 @@ test("lists one page with its cursor and without file paths", async (t) => {
   assert.equal(response.status, 200);
   assert.equal(response.body.nextCursor, "next");
   assert.equal(response.body.sessions[0].path, undefined);
+  assert.equal(response.body.sessions[0].projectRoot, "/workspace-root");
   assert.deepEqual(calls[0], ["list", { cwd: "/workspace", query: "fix", archived: true, cursor: "abc", limit: "20" }]);
 });
 

@@ -15,6 +15,13 @@ async function mockStatusStream(page: Page, frames: Array<Record<string, unknown
   }));
 }
 
+// The Codex and Claude lists the activity center's recent conversations read;
+// never the real catalogs. Claude sessions are keyed by the queried folder.
+async function mockConversationCatalogs(page: Page, conversations: { codex?: unknown[]; claude?: Record<string, unknown[]> } = {}) {
+  await page.route("**/api/codex/sessions?*", async (route) => route.fulfill({ json: { sessions: conversations.codex ?? [], nextCursor: null } }));
+  await page.route("**/api/claude/sessions?*", async (route) => route.fulfill({ json: { sessions: conversations.claude?.[new URL(route.request().url()).searchParams.get("cwd") ?? ""] ?? [], nextCursor: null } }));
+}
+
 test("shares workspace authorization across the proxy, Files, Git, and terminals", async ({ request }, testInfo) => {
   const workspace = mkdtempSync(join(tmpdir(), `pi-web-e2e-workspace-${testInfo.project.name}-`));
   mkdirSync(workspace, { recursive: true });
@@ -525,6 +532,7 @@ test("switches and remembers the sidebar module", async ({ page }, testInfo) => 
 });
 
 test("switches between persisted project workspaces", async ({ page }, testInfo) => {
+  await mockConversationCatalogs(page);
   test.skip(testInfo.project.name.startsWith("mobile"), "desktop project rail test");
   test.setTimeout(60_000);
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -732,6 +740,7 @@ test("drives project rail activity from pushed terminal status without polling",
 });
 
 test("opens the specific terminal behind a project rail activity item", async ({ page }, testInfo) => {
+  await mockConversationCatalogs(page);
   test.skip(testInfo.project.name.startsWith("mobile"), "desktop project rail test");
   const cwdA = "/tmp/pi-web-rail-open-a";
   const cwdB = "/tmp/pi-web-rail-open-b";
@@ -843,6 +852,7 @@ test("opens the specific terminal behind a project rail activity item", async ({
 });
 
 test("lists recent notifications, marks them read on the server, and opens their target", async ({ page }, testInfo) => {
+  await mockConversationCatalogs(page);
   const mobile = testInfo.project.name.startsWith("mobile");
   const cwdA = "/tmp/pi-web-notify-a";
   const cwdB = "/tmp/pi-web-notify-b";
@@ -920,14 +930,15 @@ test("lists recent notifications, marks them read on the server, and opens their
 
 // Workspaces act-a (active), act-b and act-c, with the routes a workspace
 // switch needs; `terminals` are listed per cwd and pushed on the status stream.
-async function mockActivityWorkspaces(page: Page, terminals: Array<Record<string, unknown>> = [], notifications: Array<Record<string, unknown>> = []) {
+async function mockActivityWorkspaces(page: Page, terminals: Array<Record<string, unknown>> = [], notifications: Array<Record<string, unknown>> = [], conversations: { pi?: unknown[]; codex?: unknown[]; claude?: Record<string, unknown[]> } = {}) {
   await page.addInitScript((snapshot) => {
     if (!localStorage.getItem("pi-web:project-workspaces:v1")) localStorage.setItem("pi-web:project-workspaces:v1", JSON.stringify(snapshot));
   }, {
     activeId: "/tmp/pi-web-act-a",
     workspaces: ["a", "b", "c"].map((name, index) => ({ id: `/tmp/pi-web-act-${name}`, projectRoot: `/tmp/pi-web-act-${name}`, cwd: `/tmp/pi-web-act-${name}`, label: `act-${name}`, sessionId: null, lastActive: 3 - index })),
   });
-  await page.route("**/api/sessions", async (route) => route.fulfill({ json: { sessions: [], runningSessionIds: [] } }));
+  await page.route("**/api/sessions", async (route) => route.fulfill({ json: { sessions: conversations.pi ?? [], runningSessionIds: [] } }));
+  await mockConversationCatalogs(page, conversations);
   await page.route("**/api/cwd/validate", async (route) => {
     const body = route.request().postDataJSON() as { cwd?: string };
     return body.cwd ? route.fulfill({ json: { success: true, cwd: body.cwd } }) : route.fulfill({ status: 400, json: { error: "cwd required" } });
@@ -952,6 +963,88 @@ async function mockActivityWorkspaces(page: Page, terminals: Array<Record<string
     { type: "notifications", notifications, unread: notifications.filter((notification) => !notification.read).length },
   ]);
 }
+
+test("lists recent conversations of every kind and opens one", async ({ page }) => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  await mockActivityWorkspaces(page, [], [], {
+    pi: [
+      { id: "recent-pi-b", path: "/tmp/sessions/recent-pi-b.jsonl", cwd: "/tmp/pi-web-act-b", name: "Ship the rail", created: minutesAgo(90), modified: minutesAgo(3), messageCount: 4, firstMessage: "ship it" },
+      { id: "recent-pi-old", path: "/tmp/sessions/recent-pi-old.jsonl", cwd: "/tmp/pi-web-act-old", created: minutesAgo(900), modified: minutesAgo(600), messageCount: 1, firstMessage: "Old project idea" },
+    ],
+    codex: [{ id: "recent-codex", name: "Refactor tabs", cwd: "/tmp/pi-web-act-c", updatedAt: minutesAgo(10) }],
+    claude: { "/tmp/pi-web-act-a": [{ id: "recent-claude", title: "Review docs", firstMessage: null, cwd: "/tmp/pi-web-act-a", gitBranch: null, createdAt: null, updatedAt: minutesAgo(1), size: 1, archived: false, runtime: null }] },
+  });
+  await page.goto("/");
+  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  const recent = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "Recent conversations" });
+  const rows = recent.getByRole("button").filter({ hasText: "·" });
+  await expect(rows).toHaveCount(4);
+  await expect(rows.nth(0)).toContainText("Review docs");
+  await expect(rows.nth(0)).toContainText("act-a · Claude · 1m ago");
+  await expect(rows.nth(1)).toContainText("act-b · Pi · 3m ago");
+  await expect(rows.nth(2)).toContainText("act-c · Codex · 10m ago");
+  // A project that is not open is listed too and reopened on click.
+  await expect(rows.nth(3)).toContainText("Old project idea");
+  await expect(rows.nth(3)).toHaveAttribute("title", /This project is closed/);
+
+  await rows.nth(1).click();
+  await expect(recent).toBeHidden();
+  await expect(page).toHaveURL(/[?&]session=recent-pi-b/);
+});
+
+test("removes a conversation from the recent list until it has new activity", async ({ page }) => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  await mockActivityWorkspaces(page, [], [], {
+    codex: [
+      { id: "recent-test", name: "Scratch test", cwd: "/tmp/pi-web-act-c", updatedAt: minutesAgo(1) },
+      { id: "recent-keep", name: "Refactor tabs", cwd: "/tmp/pi-web-act-c", updatedAt: minutesAgo(5) },
+    ],
+  });
+  await page.goto("/");
+  const toolbarButton = page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" });
+  const dialog = page.getByRole("dialog", { name: "Workspace activity" });
+  const recent = dialog.getByRole("region", { name: "Recent conversations" });
+  await toolbarButton.click();
+  await recent.getByRole("button", { name: "Remove Scratch test from recent conversations" }).click();
+  // Removing doesn't open anything or close the panel.
+  await expect(recent.getByRole("button", { name: /Scratch test/ })).toHaveCount(0);
+  await expect(recent.getByRole("button", { name: /Refactor tabs ·/ })).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await toolbarButton.click();
+  await expect(recent.getByRole("button", { name: /Refactor tabs ·/ })).toBeVisible();
+  await expect(recent.getByRole("button", { name: /Scratch test/ })).toHaveCount(0);
+  expect(Object.keys(await page.evaluate(() => JSON.parse(localStorage.getItem("pi-web:recent-conversations-hidden") ?? "{}")))).toEqual(["codex:recent-test"]);
+});
+
+test("collapses the recent conversations list and remembers it", async ({ page }) => {
+  await mockActivityWorkspaces(page, [], [], {
+    codex: [{ id: "recent-codex", name: "Refactor tabs", cwd: "/tmp/pi-web-act-c", updatedAt: new Date().toISOString() }],
+  });
+  let catalogReads = 0;
+  page.on("request", (request) => { if (request.url().includes("/api/codex/sessions")) catalogReads += 1; });
+  await page.goto("/");
+  const toolbarButton = page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" });
+  const dialog = page.getByRole("dialog", { name: "Workspace activity" });
+  const toggle = dialog.getByRole("region", { name: "Recent conversations" }).locator("button[aria-expanded]");
+  await toolbarButton.click();
+  await expect(dialog.getByRole("button", { name: /Refactor tabs ·/ })).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(dialog.getByRole("button", { name: /Refactor tabs ·/ })).toBeHidden();
+  await expect(toggle).toContainText("1");
+
+  // Reopened collapsed, without reading the catalogs until expanded.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  const readsBefore = catalogReads;
+  await toolbarButton.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(catalogReads).toBe(readsBefore);
+  await toggle.click();
+  await expect(dialog.getByRole("button", { name: /Refactor tabs ·/ })).toBeVisible();
+  expect(catalogReads).toBe(readsBefore + 1);
+});
 
 test("opens one activity center from the rail bell and the toolbar, current workspace first", async ({ page }, testInfo) => {
   const mobile = testInfo.project.name.startsWith("mobile");

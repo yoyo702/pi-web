@@ -5,6 +5,7 @@ const catalog = require("./codex-sessions.cjs");
 const terminalApi = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
 const codexAppServer = require("./codex-app-server.cjs");
+const projectRoot = require("./project-root.cjs");
 const { readBody } = require("../http-body.cjs");
 
 // Session file paths stay on the server.
@@ -61,7 +62,10 @@ async function handleCodexSessionRequest(req, res, url) {
         cursor: url.searchParams.get("cursor") || undefined,
         limit: url.searchParams.get("limit") || 50,
       });
-      return json(res, 200, { sessions: sessions.map(withRuntime), nextCursor });
+      // The project a worktree thread belongs to, so the activity center opens it there.
+      const roots = new Map(await Promise.all([...new Set(sessions.map((session) => session.cwd).filter(Boolean))]
+        .map(async (sessionCwd) => [sessionCwd, await projectRoot.resolveProjectRoot(sessionCwd)])));
+      return json(res, 200, { sessions: sessions.map((session) => ({ ...withRuntime(session), ...(roots.has(session.cwd) ? { projectRoot: roots.get(session.cwd) } : {}) })), nextCursor });
     }
     const id = parts[3];
     const action = parts[4];

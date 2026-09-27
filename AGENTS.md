@@ -102,6 +102,7 @@ lib/
   workspace-status-store.ts client store applying pushed terminals/codex_runtimes/claude_runtimes/running snapshots
   rail-activity.ts    project rail activity items (running / ended / recently completed) grouped per workspace
   activity-center.ts  activity center sections (current workspace first), summaries, totals, new-notification diffing
+  recent-conversations.ts newest Pi/Claude/Codex conversations for the activity center (merge, live state, loading)
   push-support.ts     whether this browser can use Web Push and why not (insecure origin, iOS Home Screen); VAPID key helpers
   worktree.ts         project/worktree resolution and git worktree operations
   workspace/
@@ -113,6 +114,7 @@ lib/
 components/
   AppShell.tsx        layout + URL state + tab management
   ActivityCenter.tsx  "Workspace activity" panel opened by the rail bell and toolbar button (bottom sheet on phones)
+  RecentConversations.tsx "Recent conversations" list in the activity center (top 20 of all kinds, click to open)
   PushNotificationsToggle.tsx "Notify this device" switch: permission, pushManager.subscribe, /api/push*; per-device event checkboxes while on
   MobileAccessDialog.tsx Settings-embedded LAN/Tailscale URL picker, copy action, and QR code
   SessionSidebar.tsx  session tree + FileExplorer
