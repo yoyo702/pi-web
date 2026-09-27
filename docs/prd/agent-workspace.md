@@ -49,7 +49,7 @@ TianForge pi 不应把 Codex、Claude 和 Terminal 做成与产品割裂的测�
   - 编码规则：cwd 中所有非字母数字字符替换为 `-`。超过 200 个字符时，Claude 会截断并加哈希后缀，所以按前 200 个字符匹配目录。
   - 同名的 `<会话 id>/` 目录存放子代理记录和大的工具结果。
 - 实现：`server/agents/claude-sessions.cjs`（读取）和 `claude-sessions-api.cjs`（接口）。
-  - 列表：`GET /api/claude/sessions?cwd=&q=&cursor=&limit=&archived=`，`archived=true` 时只列已归档会话，默认（`false`）只列活跃会话。
+  - 列表：`GET /api/claude/sessions?cwd=&q=&cursor=&limit=&archived=`，`archived=true` 时只列已归档会话，默认（`false`）只列活跃会话。不带 `cwd` 而带 `all=true` 时返回所有目录中最新的 `limit` 个（默认 20）未归档会话，附带 `projectRoot`，供活动中心的 “Recent conversations” 使用；两者都没有时 400。
   - 重命名：`POST /api/claude/sessions/:id/rename`，请求体为 `{cwd, name}`；`name` 去除首尾空白后需在 1-120 字符之间，否则返回 400 `invalid_name`。
   - 归档 / 恢复：`POST /api/claude/sessions/:id/archive`、`POST /api/claude/sessions/:id/unarchive`，请求体为 `{cwd}`。
   - 删除：`POST /api/claude/sessions/:id/delete`，请求体为 `{cwd}`。
@@ -191,7 +191,7 @@ TianForge pi 不应把 Codex、Claude 和 Terminal 做成与产品割裂的测�
   - 点击项目名切换到该项目，点击条目切换项目并打开对应的会话、终端或聊天；打开任何东西都会关闭面板。Esc、点击面板外或关闭按钮关闭。
   - 手机上（宽度 ≤ 640px）是贴底的全宽面板（最高 82% 屏幕高度），电脑上是居中弹窗。
   - 铃铛角标为未读数；有等待审批的任务时角标为审批颜色，鼠标悬停显示未读数和等待数。工具栏按钮显示所有已打开项目中运行中（含等待）的条目数、审批圆点和未读数。浏览器标签标题：有等待审批的任务时为 “(N waiting) <项目> - TianForge pi”（N 为所有已打开项目的等待数），否则有未读通知时为 “(N) <项目> - TianForge pi”，都没有时为 “<项目> - TianForge pi”。
-  - “Recent conversations” 列表（`components/RecentConversations.tsx`，规则见 `lib/recent-conversations.ts`）：每次打开面板读取一次，Pi、Claude、Codex 会话按最后活动时间混排，取最新 20 条。Pi 会话（`/api/sessions`）和 Codex 会话（`/api/codex/sessions`，列表为每个会话附带所在项目根目录 `projectRoot`，worktree 里的会话归到主项目；没有目录的会话不列出）来自所有项目；Claude 会话列表需要目录，只读已打开项目（项目根目录和当前目录，`/api/claude/sessions?cwd=`）。每行显示标题、项目、类型、状态（运行中 “Working” / 等待审批 “Waiting for approval”，来自状态 SSE；Claude、Codex 会话被终端 resume 时也算运行中）和最后活动时间。点击后切换到所在项目打开该会话或聊天（项目已关闭时重新打开该项目，悬停提示会说明）。某个来源读取失败时其余照常显示，并注明 “Could not load <类型> conversations”；都没有时显示 “No conversations yet”。点击标题可收起或展开列表，收起状态保存在本设备（localStorage `pi-web:recent-conversations-collapsed`）；收起时不读取会话列表，展开时才读取。每行右侧的 × 把该会话从列表中移除（不删除会话本身，也不打开它），保存在本设备（localStorage `pi-web:recent-conversations-hidden`，记录移除时的最后活动时间，最多 200 条，超出时忘掉最早的）；该会话之后有新活动时重新出现。移除后列表用多读取的会话补足 20 条。
+  - “Recent conversations” 列表（`components/RecentConversations.tsx`，规则见 `lib/recent-conversations.ts`）：每次打开面板读取一次，Pi、Claude、Codex 会话按最后活动时间混排，取最新 20 条。三种会话都来自所有项目（包括项目栏里没有打开的）：Pi 会话读 `/api/sessions`，Codex 会话读 `/api/codex/sessions`，Claude 会话读 `/api/claude/sessions?all=true&limit=`（所有目录中最新的未归档会话，只读取最新的几个会话文件）。Codex、Claude 列表为每个会话附带所在项目根目录 `projectRoot`，worktree 里的会话归到主项目；没有目录的会话不列出。每行显示标题、项目、类型、状态（运行中 “Working” / 等待审批 “Waiting for approval”，来自状态 SSE；Claude、Codex 会话被终端 resume 时也算运行中）和最后活动时间。点击后切换到所在项目打开该会话或聊天（项目已关闭时重新打开该项目，悬停提示会说明）。某个来源读取失败时其余照常显示，并注明 “Could not load <类型> conversations”；都没有时显示 “No conversations yet”。点击标题可收起或展开列表，收起状态保存在本设备（localStorage `pi-web:recent-conversations-collapsed`）；收起时不读取会话列表，展开时才读取。每行右侧的 × 把该会话从列表中移除（不删除会话本身，也不打开它），保存在本设备（localStorage `pi-web:recent-conversations-hidden`，记录移除时的最后活动时间，最多 200 条，超出时忘掉最早的）；该会话之后有新活动时重新出现。移除后列表用多读取的会话补足 20 条。
   - “Recent” 列表：未读加粗，显示项目、类型、事件、时间，失败时附原因；点击后标为已读，并切换到所在项目打开对应的聊天、会话或终端（项目已关闭时重新打开该项目（加回项目栏）再打开目标；终端记录只在内存中，服务端重启或 “Clear ended” 之后点击终端通知只切换到所在项目）。没有通知时显示 “No notifications in the last 7 days”。
 - Agents 面板的任务完成提示（右下角 toast，8 秒自动消失）由新到的通知触发：本项目的 “Task: <脚本>” 终端有新的未读通知（完成或失败）时显示，内容附终端最后几行输出；点击 toast 打开终端并把该通知标为已读。为此，项目任务终端（标题以 “Task: ” 开头，与 Agents 面板的任务分组规则相同）正常退出也记为完成（普通 shell 正常退出仍不记录）。用户点 Stop 停止的任务不记录，所以也不再提示。页面打开前已有的通知不提示。
 - 系统推送（Web Push，`server/web-push.cjs`）：每条新通知同时发到开启了 “Notify this device” 且选了该事件的设备，锁屏的手机也能收到。

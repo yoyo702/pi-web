@@ -65,7 +65,7 @@ export function RecentConversations({ workspaces, onOpen }: {
   useEffect(() => {
     if (!loadRequested) return;
     const controller = new AbortController();
-    void loadRecentConversations(workspaces, { signal: controller.signal, hidden, limit: RECENT_CONVERSATION_LIMIT + SPARE_ROWS }).then((result) => {
+    void loadRecentConversations({ signal: controller.signal, hidden, limit: RECENT_CONVERSATION_LIMIT + SPARE_ROWS }).then((result) => {
       if (controller.signal.aborted) return;
       setConversations(result.conversations);
       setFailed(result.failed);
