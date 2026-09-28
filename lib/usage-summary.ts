@@ -34,6 +34,42 @@ export interface UsageReport {
   projects: (UsageTotals & { projectRoot: string; cwd: string })[];
   /** The sessions with the most tokens, at most 10. */
   sessions: UsageSession[];
+  /** Every hour of the window with run time or tokens, oldest first. */
+  hours: UsageHour[];
+}
+
+/** One hour of all sessions: `hour` is its start (ms since epoch), `tokens` all four kinds summed. */
+export interface UsageHour { hour: number; activeMs: number; tokens: number; cost: number }
+
+export interface UsageBar { start: number; end: number; label: string; activeMs: number; tokens: number; cost: number }
+
+/**
+ * The window's hours as bars in this browser's time zone: one per hour for
+ * 24 hours, otherwise one per day from the day the window starts to today.
+ */
+export function usageBars(hours: UsageHour[], since: number, window: UsageWindow, now = Date.now()): UsageBar[] {
+  const HOUR = 3_600_000;
+  const bars: UsageBar[] = [];
+  if (window === 24) {
+    for (let start = Math.floor(since / HOUR) * HOUR; start <= now; start += HOUR) {
+      bars.push({ start, end: start + HOUR, label: new Date(start).toLocaleTimeString(undefined, { hour: "numeric" }), activeMs: 0, tokens: 0, cost: 0 });
+    }
+  } else {
+    const day = new Date(since);
+    day.setHours(0, 0, 0, 0);
+    while (day.getTime() <= now) {
+      const start = day.getTime();
+      const label = day.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      day.setDate(day.getDate() + 1);
+      bars.push({ start, end: day.getTime(), label, activeMs: 0, tokens: 0, cost: 0 });
+    }
+  }
+  for (const hour of hours) {
+    const bar = bars.find((candidate) => candidate.start <= hour.hour && hour.hour < candidate.end);
+    if (!bar) continue;
+    bar.activeMs += hour.activeMs; bar.tokens += hour.tokens; bar.cost += hour.cost;
+  }
+  return bars;
 }
 
 export const usageTokenTotal = (tokens: UsageTokens) => tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;

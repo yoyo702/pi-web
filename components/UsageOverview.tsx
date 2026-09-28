@@ -5,7 +5,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { notificationOpenWorkspace } from "@/lib/activity-notifications";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
-import { USAGE_PROVIDERS, USAGE_WINDOWS, usageLine, usageTokensTitle, type UsageProvider, type UsageReport, type UsageSession, type UsageWindow } from "@/lib/usage-summary";
+import { formatActiveTime, formatTokenCount, formatUsageCost, USAGE_PROVIDERS, USAGE_WINDOWS, usageBars, usageLine, usageTokensTitle, type UsageProvider, type UsageReport, type UsageSession, type UsageWindow } from "@/lib/usage-summary";
 
 const PROVIDER_LABELS: Record<UsageProvider, string> = { pi: "Pi", claude: "Claude", codex: "Codex" };
 const WINDOW_LABELS: Record<UsageWindow, string> = { 24: "24h", 168: "7 days", 720: "30 days" };
@@ -36,6 +36,28 @@ function sessionTarget(session: UsageSession): ActivityTarget {
   return { kind: "codex", id: session.id, cwd: session.cwd };
 }
 
+/** Tokens per hour (24 hours) or per day, tallest bar = most tokens; run time and cost in each bar's label. */
+function UsageChart({ data, hours, now }: { data: UsageReport; hours: UsageWindow; now: number }) {
+  const [shown, setShown] = useState<number | null>(null);
+  const bars = usageBars(data.hours, data.since, hours, now);
+  const most = Math.max(1, ...bars.map((bar) => bar.tokens));
+  const labels = bars.map((bar) => [bar.label, `${formatTokenCount(bar.tokens)} tokens`, formatActiveTime(bar.activeMs), formatUsageCost(bar.cost)].filter(Boolean).join(" · "));
+  const current = shown !== null ? bars.findIndex((bar) => bar.start === shown) : -1;
+  return <div onMouseLeave={() => setShown(null)}>
+    <div role="list" aria-label={hours === 24 ? "Tokens per hour" : "Tokens per day"} style={{ display: "flex", alignItems: "flex-end", gap: 1, height: 34, padding: "4px 7px 2px" }}>
+      {bars.map((bar, index) => <div key={bar.start} role="listitem" tabIndex={0} aria-label={labels[index]} title={labels[index]}
+        onMouseEnter={() => setShown(bar.start)} onFocus={() => setShown(bar.start)} onClick={() => setShown(bar.start)} onBlur={() => setShown(null)}
+        style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", alignItems: "flex-end", cursor: "default", outlineOffset: 1 }}>
+        <div style={{ width: "100%", height: bar.tokens ? `${Math.max(6, (bar.tokens / most) * 100)}%` : 1, borderRadius: 1, background: bar.tokens ? "var(--accent)" : "var(--border)", opacity: bar.tokens ? (index === current ? 1 : 0.7) : 1 }} />
+      </div>)}
+    </div>
+    {/* The bar under the pointer, focus or last tap; the range otherwise. */}
+    <div data-testid="usage-chart-caption" style={{ ...ellipsis, padding: "0 7px 2px", color: "var(--text-dim)", fontSize: 10 }}>
+      {current >= 0 ? labels[current] : bars.length ? `${bars[0].label} – ${bars[bars.length - 1].label}` : ""}
+    </div>
+  </div>;
+}
+
 const rowStyle = { minWidth: 0, width: "100%", minHeight: 32, display: "flex", alignItems: "center", gap: 8, padding: "4px 7px", border: 0, borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", font: "11px/1.3 inherit" } as const;
 const ellipsis = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
 const subheading = { padding: "6px 7px 2px", color: "var(--text-dim)", fontSize: 10 } as const;
@@ -54,7 +76,7 @@ export function UsageOverview({ workspaces, onSelectWorkspace, onOpen }: {
 }) {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [hours, setHours] = useState(readWindow);
-  const [report, setReport] = useState<{ hours: UsageWindow; data: UsageReport } | null>(null);
+  const [report, setReport] = useState<{ hours: UsageWindow; data: UsageReport; at: number } | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -64,7 +86,7 @@ export function UsageOverview({ workspaces, onSelectWorkspace, onOpen }: {
     fetch(`/api/usage?hours=${hours}`, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        setReport({ hours, data: await response.json() as UsageReport });
+        setReport({ hours, data: await response.json() as UsageReport, at: Date.now() });
       })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
@@ -96,6 +118,7 @@ export function UsageOverview({ workspaces, onSelectWorkspace, onOpen }: {
         <div data-testid="usage-total" title={`${usageTokensTitle(data.totals.tokens)}\nRun time counts records less than 5 minutes apart. The period starts on the hour. ${COST_NOTE}.`} style={{ padding: "2px 7px", color: "var(--text)", fontSize: 12 }}>
           {usageLine(data.totals)} <small style={{ color: "var(--text-dim)" }}>· {data.totals.sessions} {data.totals.sessions === 1 ? "session" : "sessions"}</small>
         </div>
+        <UsageChart data={data} hours={hours} now={report?.at ?? data.since} />
         <ul aria-label="Usage by CLI" style={{ display: "grid", gap: 1, margin: 0, padding: "0 7px 2px", listStyle: "none", color: "var(--text-muted)", fontSize: 10 }}>
           {USAGE_PROVIDERS.filter((provider) => data.providers[provider].sessions > 0).map((provider) => <li key={provider} title={usageTokensTitle(data.providers[provider].tokens)}>
             {PROVIDER_LABELS[provider]}: {usageLine(data.providers[provider])}
