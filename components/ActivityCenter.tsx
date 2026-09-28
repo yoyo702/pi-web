@@ -7,8 +7,9 @@ import { RecentConversations } from "./RecentConversations";
 import { RecentNotifications } from "./RecentNotifications";
 import { PushNotificationsToggle } from "./PushNotificationsToggle";
 import { getProductStatus, type ProductStatusId } from "@/lib/product-status";
-import { activityCenterSections, activitySummary, type ActivitySection } from "@/lib/activity-center";
-import { activityTarget, type ActivityTarget, type RailActivityItem, type WorkspaceActivity, type WorkspaceActivityState } from "@/lib/rail-activity";
+import { activityCenterSections, activityCounts, activitySummary, type ActivitySection } from "@/lib/activity-center";
+import { notificationOpenWorkspace } from "@/lib/activity-notifications";
+import { activityTarget, type ActivityTarget, type ClosedProjectActivity, type RailActivityItem, type WorkspaceActivity, type WorkspaceActivityState } from "@/lib/rail-activity";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 
 const activityStatus: Record<WorkspaceActivityState, ProductStatusId> = { approval: "approval", failed: "failed", working: "running", completed: "completed", idle: "idle" };
@@ -49,22 +50,26 @@ function WorkspaceSection({ section, current, onSelectWorkspace, onOpen }: { sec
 
 /**
  * The activity center, opened from the rail bell and the toolbar activity
- * button: the current workspace, the other workspaces with something running,
- * waiting, failed or just finished, the newest conversations, the server's
- * recent notifications, and
- * the "Notify this device" switch. A bottom sheet on phones.
+ * button: what runs, waits, failed or just finished across every project,
+ * then the current workspace, the other workspaces and the projects not open
+ * in the rail with something to show, the newest conversations, the server's
+ * recent notifications, and the "Notify this device" switch. A bottom sheet
+ * on phones.
  */
-export function ActivityCenter({ workspaces, activeId, activityById, onClose, onSelectWorkspace, onOpen }: {
+export function ActivityCenter({ workspaces, activeId, activityById, closedProjects, onClose, onSelectWorkspace, onOpen }: {
   workspaces: ProjectWorkspace[];
   activeId: string | null;
   activityById: Record<string, WorkspaceActivity>;
+  closedProjects: ClosedProjectActivity[];
   onClose: () => void;
   onSelectWorkspace: (workspace: ProjectWorkspace) => void;
   /** Opens an item or notification (session, terminal, Codex or Claude chat), switching workspace first when needed. */
   onOpen: (workspace: ProjectWorkspace, target: ActivityTarget) => void;
 }) {
   const { current, others } = activityCenterSections(workspaces, activeId, activityById);
-  const activeCount = others.length + (current && current.activity.state !== "idle" ? 1 : 0);
+  const overview = activitySummary(activityCounts(activityById, closedProjects));
+  // Opening one adds it to the rail.
+  const closedSections: ActivitySection[] = closedProjects.map((project) => ({ workspace: notificationOpenWorkspace({ cwd: project.root, projectRoot: project.root }, workspaces).workspace, activity: project.activity }));
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     document.addEventListener("keydown", closeOnEscape);
@@ -77,7 +82,7 @@ export function ActivityCenter({ workspaces, activeId, activityById, onClose, on
       <header className="activity-center-header">
         <Bell size={15} color="var(--text-muted)" aria-hidden="true" />
         <strong style={{ flex: 1, color: "var(--text)", fontSize: 13 }}>Workspace activity</strong>
-        <span style={{ color: "var(--text-dim)", fontSize: 10 }}>{activeCount} active</span>
+        <span data-testid="activity-overview" style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", fontSize: 10 }}>{overview || "Nothing running"}</span>
         <button type="button" aria-label="Close workspace activity" onClick={onClose} className="activity-center-close"><X size={13} /></button>
       </header>
       <div className="activity-center-body">
@@ -86,7 +91,11 @@ export function ActivityCenter({ workspaces, activeId, activityById, onClose, on
           <div className="activity-center-heading">Other workspaces</div>
           {others.map((section) => <WorkspaceSection key={section.workspace.id} section={section} current={false} onSelectWorkspace={selectWorkspace} onOpen={open} />)}
         </div>}
-        {!current && others.length === 0 && <div style={{ padding: 30, textAlign: "center", color: "var(--text-dim)", fontSize: 12 }}>No active, failed, or recently completed tasks</div>}
+        {closedSections.length > 0 && <div role="group" aria-label="Projects not in the rail" style={{ display: "grid", gap: 1 }}>
+          <div className="activity-center-heading">Projects not in the rail</div>
+          {closedSections.map((section) => <WorkspaceSection key={section.workspace.id} section={section} current={false} onSelectWorkspace={selectWorkspace} onOpen={open} />)}
+        </div>}
+        {!current && others.length === 0 && closedSections.length === 0 && <div style={{ padding: 30, textAlign: "center", color: "var(--text-dim)", fontSize: 12 }}>No active, failed, or recently completed tasks</div>}
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentConversations workspaces={workspaces} onOpen={open} /></div>
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentNotifications workspaces={workspaces} onOpen={open} /></div>
       </div>

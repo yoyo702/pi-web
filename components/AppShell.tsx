@@ -1382,7 +1382,7 @@ export function AppShell() {
 
   const activeFileTab = fileTabs.find((t) => t.id === activeFileTabId) ?? null;
   // Counts across every workspace, like the activity center it opens.
-  const { active: activityCount, approval: approvalCount } = activityTotals(workspaceActivity.activityById);
+  const { active: activityCount, approval: approvalCount } = activityTotals(workspaceActivity.activityById, workspaceActivity.closedProjects);
   const showWorkspaceTabBar = workspaceTabs.length > 1;
   const activityControl = <button type="button" aria-label="Workspace activity" title="Workspace activity" aria-haspopup="dialog" aria-expanded={activityCenterOpen} onClick={openActivityCenter} style={{ display: "flex", alignItems: "center", gap: 5, alignSelf: "stretch", flexShrink: 0, padding: "0 10px", border: 0, borderLeft: "1px solid var(--border)", background: activityCenterOpen ? "var(--bg-selected)" : "transparent", color: approvalCount > 0 ? getProductStatus("approval").color : activityCount > 0 ? "var(--accent)" : "var(--text-dim)", cursor: "pointer", font: "10.5px/1 inherit" }}>
     <Activity size={15} /><span>{activityCount}</span>{approvalCount > 0 && <ProductStatusDot status="approval" size={6} title={`${approvalCount} approval pending`} />}<UnreadNotificationBadge />
@@ -1551,6 +1551,7 @@ export function AppShell() {
         onTogglePinned={handleTogglePinnedProjectWorkspace}
         onOpenSettings={() => setSettingsOpen(true)}
         activityById={workspaceActivity.activityById}
+        closedProjects={workspaceActivity.closedProjects}
         runningByCwd={workspaceActivity.runningByCwd}
         onActivityListOpen={refreshSessionLabels}
         onOpenActivityCenter={openActivityCenter}
@@ -1565,6 +1566,7 @@ export function AppShell() {
         workspaces={projectWorkspaces}
         activeId={activeProjectId}
         activityById={workspaceActivity.activityById}
+        closedProjects={workspaceActivity.closedProjects}
         onClose={closeActivityCenter}
         onSelectWorkspace={(workspace) => void activateProjectWorkspace(workspace)}
         onOpen={handleOpenActivityItem}

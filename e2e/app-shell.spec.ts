@@ -1013,6 +1013,35 @@ test("opens a Claude conversation of a closed project from the recent list", asy
   if (!testInfo.project.name.startsWith("mobile")) await expect(page.getByRole("navigation", { name: "Project workspaces" }).getByTitle("/tmp/pi-web-act-closed")).toHaveAttribute("aria-current", "page");
 });
 
+test("lists what runs in projects not open in the rail, counts it everywhere, and opens it", async ({ page }, testInfo) => {
+  const id = "88888888-8888-4888-8888-888888888888";
+  await fakeCodexStreams(page);
+  await mockActivityWorkspaces(page);
+  await mockStatusStream(page, [
+    { type: "running", runningSessionIds: [] },
+    { type: "terminals", terminals: [], limits: { running: 20, records: 100 } },
+    { type: "codex_runtimes", runtimes: [{ threadId: "open-codex", cwd: "/tmp/pi-web-act-b", state: "running" }] },
+    { type: "claude_runtimes", runtimes: [{ sessionId: id, cwd: "/tmp/pi-web-act-closed", projectRoot: "/tmp/pi-web-act-closed", title: "Background audit", owner: "chat", state: "approval" }] },
+  ]);
+  await page.route("**/api/claude/chat/commands?*", async (route) => route.fulfill({ json: { commands: [] } }));
+  await page.route(`**/api/claude/chat/${id}?*`, async (route) => route.fulfill({ json: { session: { id, title: "Background audit" }, history: [], cursor: null, events: [], runtime: null, terminal: null, external: [] } }));
+  await page.route(`**/api/claude/chat/${id}/*`, async (route) => route.fulfill({ json: {} }));
+  await page.goto("/");
+  const toolbarButton = page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" });
+  await expect(toolbarButton).toContainText("2");
+  await toolbarButton.click();
+  const center = page.getByRole("dialog", { name: "Workspace activity" });
+  await expect(center.getByTestId("activity-overview")).toHaveText("1 waiting · 1 working");
+  const closed = center.getByRole("group", { name: "Projects not in the rail" });
+  await expect(closed).toContainText("pi-web-act-closed");
+  await expect(closed).toContainText("1 waiting");
+  await closed.getByRole("button", { name: /^Background audit · Claude chat/ }).click();
+  await expect(center).toBeHidden();
+  await expect(page.locator(`.center-workspace [role="tab"][data-tab-id="claude-chat:${id}"]`)).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("pi-web:project-workspaces:v1") || "null")?.workspaces?.map((workspace: { id: string }) => workspace.id))).toContain("/tmp/pi-web-act-closed");
+  if (!testInfo.project.name.startsWith("mobile")) await expect(page.getByRole("navigation", { name: "Project workspaces" }).getByTitle("/tmp/pi-web-act-closed")).toHaveAttribute("aria-current", "page");
+});
+
 test("the quick switcher finds a conversation of any project and opens it", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "desktop keyboard shortcut test");
   const id = "99999999-9999-4999-8999-999999999999";

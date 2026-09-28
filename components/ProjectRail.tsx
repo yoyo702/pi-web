@@ -9,7 +9,7 @@ import { ActivityItemButton, activityDefinition } from "./ActivityCenter";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { GitStatusResponse } from "@/lib/git-types";
 import { getProductStatus } from "@/lib/product-status";
-import { activityTarget, type ActivityTarget, type RailActivityItem, type WorkspaceActivity } from "@/lib/rail-activity";
+import { activityTarget, type ActivityTarget, type ClosedProjectActivity, type RailActivityItem, type WorkspaceActivity } from "@/lib/rail-activity";
 import { activitySummary, activityTotals, workspaceCloseWarning } from "@/lib/activity-center";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 
@@ -32,6 +32,8 @@ interface Props {
   onOpenSettings: () => void;
   /** From useWorkspaceActivity (shared with the activity center). */
   activityById: Record<string, WorkspaceActivity>;
+  /** Projects not in the rail with something running; their approvals badge the bell too. */
+  closedProjects?: ClosedProjectActivity[];
   runningByCwd: Record<string, number>;
   /** Called when a workspace's activity popover opens (refreshes Pi item labels). */
   onActivityListOpen: () => void;
@@ -50,7 +52,7 @@ function initials(label: string): string {
 
 const contextMenuButtonStyle: CSSProperties = { minHeight: 32, display: "flex", alignItems: "center", gap: 9, padding: "0 9px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer", font: "12px/1.2 inherit", textAlign: "left" };
 
-export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false }: Props) {
+export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false }: Props) {
   const unreadCount = useWorkspaceStatusSelector((snapshot) => snapshot.unreadNotifications);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerBusy, setPickerBusy] = useState(false);
@@ -213,7 +215,7 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
     onOpenActivityItem(workspace, activityTarget(item));
   };
   // The badge counts unread notifications; approvals waiting right now keep the approval color.
-  const approvalCount = activityTotals(activityById).approval;
+  const approvalCount = activityTotals(activityById, closedProjects).approval;
   const bellLabel = `Workspace activity${unreadCount ? ` · ${unreadCount} unread` : ""}${approvalCount ? ` · ${approvalCount} waiting` : ""}`;
 
   return <>
