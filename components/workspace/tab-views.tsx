@@ -183,6 +183,7 @@ export function FileTabView({
       onMentionLines={onMentionLines}
       onOpenFile={(filePath) => actions.openFile(filePath, { sourceSessionId: tab.sourceSessionId })}
       onDirtyChange={onDirtyChange ? handleDirtyChange : undefined}
+      onToggleFavorite={() => actions.toggleFavoriteFile(tab.filePath)}
     />
   );
 }

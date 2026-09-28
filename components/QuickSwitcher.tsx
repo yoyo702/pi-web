@@ -10,6 +10,11 @@ import { loadRecentConversations, matchConversations, resolveFavorites, type Con
 import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
 import { favoriteConversationList, isFavoriteConversation, loadFavoriteConversations, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
 import { FAVORITE_COLOR } from "./FavoriteButton";
+import { getFileIcon } from "./FileIcons";
+import { useFavoriteFiles } from "@/hooks/useFavoriteFiles";
+import { useRecentFiles } from "@/hooks/useRecentFiles";
+import { getFileName, joinFilePath } from "@/lib/file-paths";
+import { projectRelativePath } from "@/lib/recent-files";
 import { useDialogEscape } from "./agents/use-dialog-escape";
 import { isComposingKeyEvent } from "@/lib/keyboard";
 
@@ -25,19 +30,40 @@ interface QuickSwitcherProps {
   onSelectSession: (session: SessionInfo) => void;
   /** Opens a Claude or Codex conversation in its workspace, reopening a closed project first. */
   onOpenConversation: (workspace: ProjectWorkspace, target: ActivityTarget) => void;
+  /** Opens a file in its project, switching to (or reopening) that project first. */
+  onOpenFile: (workspace: ProjectWorkspace, filePath: string) => void;
 }
 
 const KIND_LABELS: Record<ConversationKind, string> = { pi: "Pi", claude: "Claude", codex: "Codex" };
 // Searched on the client: the newest of each kind are loaded.
 const SEARCH_LIMIT = 200;
+// File names are searched on the server, in every project open in the rail.
+const FILE_QUERY_MIN = 2;
+const FILE_MATCHES_PER_PROJECT = 8;
+const FILE_SEARCH_PROJECTS = 8;
+const RECENT_FILES_SHOWN = 5;
 
 type Entry =
   | { kind: "project"; key: string; label: string; workspace: ProjectWorkspace; current: boolean }
   | { kind: "tab"; key: string; label: string; id: string }
-  | { kind: "conversation"; key: string; label: string; conversation: RecentConversation; workspace: ProjectWorkspace; favorite: boolean };
+  | { kind: "conversation"; key: string; label: string; conversation: RecentConversation; workspace: ProjectWorkspace; favorite: boolean }
+  | { kind: "file"; key: string; label: string; path: string; detail: string; workspace: ProjectWorkspace; favorite: boolean };
 
-export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSelectProject, tabs, onSelectTab, activeCwd, onSelectSession, onOpenConversation }: QuickSwitcherProps) {
+/** The project a file belongs to: the open one whose folder or root holds it, else its recorded project, reopened. */
+function fileWorkspace(path: string, projectRoot: string, projects: ProjectWorkspace[]): ProjectWorkspace {
+  // The deepest holder wins, e.g. a worktree open inside its main checkout.
+  const holder = (dir: (workspace: ProjectWorkspace) => string) => projects
+    .filter((workspace) => path.startsWith(`${dir(workspace)}/`))
+    .sort((a, b) => dir(b).length - dir(a).length)[0];
+  return holder((workspace) => workspace.cwd) ?? holder((workspace) => workspace.projectRoot)
+    ?? notificationOpenWorkspace({ cwd: projectRoot, projectRoot }, projects).workspace;
+}
+
+export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSelectProject, tabs, onSelectTab, activeCwd, onSelectSession, onOpenConversation, onOpenFile }: QuickSwitcherProps) {
   const [query, setQuery] = useState("");
+  const favoriteFiles = useFavoriteFiles();
+  const recentFiles = useRecentFiles();
+  const [fileMatches, setFileMatches] = useState<{ query: string; files: { path: string; workspace: ProjectWorkspace }[] }>({ query: "", files: [] });
   const [conversations, setConversations] = useState<RecentConversation[]>([]);
   const [loadedFavorites, setLoadedFavorites] = useState<RecentConversation[]>([]);
   const favorites = useFavoriteConversations();
@@ -64,6 +90,35 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
       previouslyFocused?.focus();
     };
   }, [open]);
+
+  // The rail projects' files matching the query, the active project first
+  // (capped, so a long rail doesn't start a search per project per keystroke).
+  const fileQuery = open ? query.trim() : "";
+  useEffect(() => {
+    if (fileQuery.length < FILE_QUERY_MIN) return;
+    const controller = new AbortController();
+    const ordered = [...projects].sort((a, b) => Number(b.id === activeProjectId) - Number(a.id === activeProjectId)).slice(0, FILE_SEARCH_PROJECTS);
+    const timer = setTimeout(() => {
+      void Promise.all(ordered.map(async (workspace) => {
+        try {
+          const response = await fetch(`/api/file-index?cwd=${encodeURIComponent(workspace.cwd)}&q=${encodeURIComponent(fileQuery)}`, { signal: controller.signal });
+          if (!response.ok) return [];
+          const data = await response.json() as { matches?: { path: string; isDir: boolean }[] };
+          return (data.matches ?? []).filter((match) => !match.isDir).slice(0, FILE_MATCHES_PER_PROJECT)
+            .map((match) => ({ path: joinFilePath(workspace.cwd, match.path), workspace }));
+        } catch {
+          // A project that can't be searched (e.g. no longer allowed) is left out.
+          return [];
+        }
+      })).then((results) => {
+        if (!controller.signal.aborted) setFileMatches({ query: fileQuery, files: results.flat() });
+      });
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeProjectId, fileQuery, projects]);
 
   // Keeps Tab/Shift+Tab cycling inside the dialog instead of escaping to the page behind it.
   const trapTabFocus = (event: React.KeyboardEvent) => {
@@ -102,8 +157,24 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
     const matchedFavorites = matchConversations(resolveFavorites(favorites, [...loadedFavorites, ...conversations]), query, { cwd: null, projectRoot: null }, Infinity).map(toEntry(true));
     const matchedConversations = matchConversations(conversations.filter((conversation) => !isFavoriteConversation(favorites, conversation)), query, { cwd: activeCwd, projectRoot: activeProjectRoot })
       .map(toEntry(false));
-    return [...matchedProjects, ...matchedTabs, ...matchedFavorites, ...matchedConversations];
-  }, [projects, tabs, conversations, loadedFavorites, favorites, activeCwd, activeProjectId, query]);
+    // Starred files of every project; recent files of the active project, or with a query of every project.
+    const fileEntry = (path: string, projectRoot: string, favorite: boolean, workspace = fileWorkspace(path, projectRoot, projects)): Entry => ({
+      kind: "file", key: `file:${path}`, label: getFileName(path), path, detail: `${workspace.label} · ${projectRelativePath(path, workspace.cwd)}`, workspace, favorite,
+    });
+    // By the path inside its project, not the folders above it.
+    const fileMatchesQuery = (file: { path: string; projectRoot: string }) => !needle || projectRelativePath(file.path, file.projectRoot).toLowerCase().includes(needle);
+    const starredPaths = new Set(favoriteFiles.map((file) => file.path));
+    const matchedStarredFiles = favoriteFiles.filter(fileMatchesQuery).map((file) => fileEntry(file.path, file.projectRoot, true));
+    const matchedRecentFiles = recentFiles
+      .filter((file) => !starredPaths.has(file.path) && (needle ? fileMatchesQuery(file) : file.projectRoot === activeProjectId))
+      .slice(0, RECENT_FILES_SHOWN)
+      .map((file) => fileEntry(file.path, file.projectRoot, false));
+    const listed = new Set([...matchedStarredFiles, ...matchedRecentFiles].map((entry) => entry.key));
+    const searchedFiles = fileMatches.query === query.trim() && query.trim().length >= FILE_QUERY_MIN
+      ? fileMatches.files.filter((file) => !listed.has(`file:${file.path}`)).map((file) => fileEntry(file.path, file.workspace.projectRoot, false, file.workspace))
+      : [];
+    return [...matchedProjects, ...matchedTabs, ...matchedStarredFiles, ...matchedRecentFiles, ...matchedFavorites, ...matchedConversations, ...searchedFiles];
+  }, [projects, tabs, conversations, loadedFavorites, favorites, favoriteFiles, recentFiles, fileMatches, activeCwd, activeProjectId, query]);
 
   if (!open) return null;
 
@@ -111,6 +182,7 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
     onClose();
     if (entry.kind === "project") onSelectProject(entry.workspace);
     else if (entry.kind === "tab") onSelectTab(entry.id);
+    else if (entry.kind === "file") onOpenFile(entry.workspace, entry.path);
     else if (entry.conversation.target.kind === "pi") onSelectSession(entry.conversation.target.session);
     else onOpenConversation(entry.workspace, entry.conversation.target);
   };
@@ -142,7 +214,7 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
               if (entry) select(entry);
             }
           }}
-          placeholder="Jump to a project, tab, or conversation…"
+          placeholder="Jump to a project, tab, file, or conversation…"
           aria-label="Quick switcher search"
           style={{ padding: "12px 14px", border: "none", borderBottom: "1px solid var(--border)", background: "transparent", color: "var(--text)", font: "14px inherit", outline: "none" }}
         />
@@ -164,9 +236,11 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
               }}
             >
               <span style={{ fontSize: 10, textTransform: "uppercase", color: "var(--text-dim)", flexShrink: 0, width: 52 }}>{entry.kind === "conversation" ? KIND_LABELS[entry.conversation.kind] : entry.kind}</span>
-              {entry.kind === "conversation" && entry.favorite && <Star size={11} aria-label="Favorite" fill="currentColor" style={{ flexShrink: 0, color: FAVORITE_COLOR }} />}
+              {entry.kind === "file" && getFileIcon(entry.label, 13)}
+              {(entry.kind === "conversation" || entry.kind === "file") && entry.favorite && <Star size={11} aria-label="Favorite" fill="currentColor" style={{ flexShrink: 0, color: FAVORITE_COLOR }} />}
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.label}</span>
               {entry.kind === "project" && entry.current && <span style={{ marginLeft: "auto", flexShrink: 0, fontSize: 10, color: "var(--text-dim)" }}>current</span>}
+              {entry.kind === "file" && <span title={entry.path} style={{ marginLeft: "auto", flexShrink: 1, minWidth: 0, maxWidth: "55%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10, color: "var(--text-dim)" }}>{entry.detail}</span>}
               {entry.kind === "conversation" && <span style={{ marginLeft: "auto", flexShrink: 0, maxWidth: "40%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10, color: "var(--text-dim)" }}>{entry.workspace.label}</span>}
             </button>
           ))}

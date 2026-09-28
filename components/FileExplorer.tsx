@@ -11,9 +11,13 @@ import {
   normalizeFilePathSlashes,
 } from "@/lib/file-paths";
 import type { GitFileStatus, GitFileStatusKind, GitStatusResponse } from "@/lib/git-types";
-import { Check, ChevronUp, Copy, Eye, EyeOff, FilePlus2, FolderPlus, MoreVertical, Pencil, Search, Trash2, X } from "lucide-react";
+import { Check, ChevronUp, Copy, Eye, EyeOff, FilePlus2, FolderPlus, MoreVertical, Pencil, Search, Star, Trash2, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
+import { ExplorerShortcuts } from "./ExplorerShortcuts";
+import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { useCoarsePointer } from "@/hooks/useIsMobile";
+import { forgetFavoriteFiles, isFavoriteFile, renameFavoriteFiles, useFavoriteFiles } from "@/hooks/useFavoriteFiles";
+import { forgetRecentFiles, renameRecentFiles } from "@/hooks/useRecentFiles";
 
 interface FileEntry {
   name: string;
@@ -503,11 +507,24 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   onAtMention,
   onAtMentions,
   onUploadBusyChange,
-  onPathRenamed,
-  onPathDeleted,
+  onPathRenamed: notifyPathRenamed,
+  onPathDeleted: notifyPathDeleted,
   revealRequest,
 }, ref) {
   const isCoarsePointer = useCoarsePointer();
+  const actions = useWorkspaceActions();
+  const favoriteFiles = useFavoriteFiles();
+  // Stars and recent files follow what the Explorer renames, moves and deletes.
+  const onPathRenamed = useCallback((oldPath: string, newPath: string, isDir: boolean) => {
+    renameRecentFiles(oldPath, newPath);
+    void renameFavoriteFiles(oldPath, newPath);
+    notifyPathRenamed?.(oldPath, newPath, isDir);
+  }, [notifyPathRenamed]);
+  const onPathDeleted = useCallback((path: string, isDir: boolean) => {
+    forgetRecentFiles(path);
+    void forgetFavoriteFiles(path);
+    notifyPathDeleted?.(path, isDir);
+  }, [notifyPathDeleted]);
   const [roots, setRoots] = useState<FileNode[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1189,6 +1206,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         </div>
       )}
 
+      {!query.trim() && <ExplorerShortcuts cwd={cwd} onOpenFile={onOpenFile} />}
+
       <div ref={treeRef} role="tree" aria-label="Workspace files" style={{ padding: "2px 4px" }} onKeyDown={(event) => {
         if (!(event.target instanceof Element)) return;
         const row = event.target.closest<HTMLElement>("[data-explorer-row]");
@@ -1271,7 +1290,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         )}
       </div>
 
-      {contextMenu && <div data-explorer-overlay role="menu" style={{ ...contextMenuStyle, left: Math.min(contextMenu.x, window.innerWidth - 205), top: Math.min(contextMenu.y, window.innerHeight - 250) }}>
+      {contextMenu && <div data-explorer-overlay role="menu" style={{ ...contextMenuStyle, left: Math.min(contextMenu.x, window.innerWidth - 205), top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 380)) }}>
         {contextMenu.node && !contextMenu.node.isDir && <button type="button" role="menuitem" onClick={() => { onOpenFile(contextMenu.node!.fullPath, contextMenu.node!.name); setContextMenu(null); }} style={menuButtonStyle}>Open file</button>}
         <button type="button" role="menuitem" onClick={() => startMutation("create-file", contextMenu.node)} style={menuButtonStyle}><FilePlus2 size={13} />New file</button>
         <button type="button" role="menuitem" onClick={() => startMutation("create-folder", contextMenu.node)} style={menuButtonStyle}><FolderPlus size={13} />New folder</button>
@@ -1281,6 +1300,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         {fileClipboard && <button type="button" role="menuitem" onClick={() => void pasteInto(contextMenu.node)} style={menuButtonStyle}>Paste {fileClipboard.node.name}</button>}
         <button type="button" role="menuitem" onClick={() => void copyFullPath(contextMenu.node)} style={menuButtonStyle}><Copy size={13} />Copy full path</button>
         {contextMenu.node && onAtMention && <button type="button" role="menuitem" onClick={() => { onAtMention(relativeNodePath(contextMenu.node), contextMenu.node!.isDir); setContextMenu(null); }} style={menuButtonStyle}><MentionIcon />Insert into chat</button>}
+        {contextMenu.node && !contextMenu.node.isDir && <button type="button" role="menuitem" onClick={() => { actions.toggleFavoriteFile(contextMenu.node!.fullPath); setContextMenu(null); }} style={menuButtonStyle}><Star size={13} />{isFavoriteFile(favoriteFiles, contextMenu.node.fullPath) ? "Remove from favorites" : "Add to favorites"}</button>}
         {contextMenu.node && !contextMenu.node.isDir && <a href={`/api/files/${encodeFilePathForApi(contextMenu.node.fullPath)}?type=download`} download onClick={() => setContextMenu(null)} role="menuitem" style={{ ...menuButtonStyle, textDecoration: "none" }}>Download</a>}
       </div>}
 

@@ -48,6 +48,8 @@ export interface WorkspaceActions {
   forkClaudeChat(target: ClaudeForkTarget): void;
   closeTab(tabId: string): void;
   revealInExplorer(filePath: string): void;
+  /** Stars or unstars a file under the active project. */
+  toggleFavoriteFile(filePath: string): void;
 }
 
 const WorkspaceActionsContext = createContext<WorkspaceActions | null>(null);

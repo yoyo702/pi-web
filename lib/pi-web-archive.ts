@@ -2,10 +2,11 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 import { badRequest } from "./http-error";
+import { removeFilePaths, renameFilePaths } from "./recent-files";
 
 /**
  * pi-web's archive: Pi sessions and project workspaces the user put away, and
- * the conversations and projects they starred. All of it only changes what pi-web shows; Pi's,
+ * the conversations, projects and files they starred. All of it only changes what pi-web shows; Pi's,
  * Claude's and Codex's session files are never moved or rewritten, so the
  * state lives in `~/.pi-web/archive.json` (like `claude-session-meta.json`)
  * and is shared by every browser and device.
@@ -27,6 +28,15 @@ export interface FavoriteProject {
   favoritedAt: number;
 }
 
+/** A starred file, listed in the Explorer and the quick switcher. */
+export interface FavoriteFile {
+  /** The file's absolute path. */
+  path: string;
+  /** The root of the project it was starred in. */
+  projectRoot: string;
+  favoritedAt: number;
+}
+
 export type FavoriteKind = "pi" | "claude" | "codex";
 
 /** A starred conversation, with enough of it to list and open it before its source loads. */
@@ -44,6 +54,7 @@ interface ArchiveFile {
   projects: ArchivedProject[];
   favorites: FavoriteConversation[];
   favoriteProjects: FavoriteProject[];
+  favoriteFiles: FavoriteFile[];
 }
 
 const MAX_TEXT = 4096;
@@ -64,6 +75,11 @@ function isFavoriteProject(value: unknown): value is FavoriteProject {
   return Boolean(item) && text(item!.path) && text(item!.cwd) && text(item!.label) && typeof item!.favoritedAt === "number";
 }
 
+function isFavoriteFile(value: unknown): value is FavoriteFile {
+  const item = value as Partial<FavoriteFile> | null;
+  return Boolean(item) && text(item!.path) && text(item!.projectRoot) && typeof item!.favoritedAt === "number";
+}
+
 const FAVORITE_KINDS: readonly string[] = ["pi", "claude", "codex"];
 
 function isFavorite(value: unknown): value is FavoriteConversation {
@@ -82,6 +98,7 @@ function read(): ArchiveFile | null {
       projects: Array.isArray(parsed.projects) ? parsed.projects.filter(isProject) : [],
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites.filter(isFavorite) : [],
       favoriteProjects: Array.isArray(parsed.favoriteProjects) ? parsed.favoriteProjects.filter(isFavoriteProject) : [],
+      favoriteFiles: Array.isArray(parsed.favoriteFiles) ? parsed.favoriteFiles.filter(isFavoriteFile) : [],
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
@@ -110,7 +127,7 @@ function save(archive: ArchiveFile, verified: boolean): void {
 
 function update(change: (archive: ArchiveFile) => boolean): void {
   const stored = read();
-  const archive = stored ?? { piSessions: [], projects: [], favorites: [], favoriteProjects: [] };
+  const archive = stored ?? { piSessions: [], projects: [], favorites: [], favoriteProjects: [], favoriteFiles: [] };
   if (change(archive)) save(archive, stored !== null);
 }
 
@@ -191,6 +208,42 @@ export function removeFavoriteProject(path: string): void {
     const others = archive.favoriteProjects.filter((candidate) => candidate.path !== path);
     if (others.length === archive.favoriteProjects.length) return false;
     archive.favoriteProjects = others;
+    return true;
+  });
+}
+
+export function favoriteFiles(): FavoriteFile[] {
+  return (read()?.favoriteFiles ?? []).sort((a, b) => b.favoritedAt - a.favoritedAt);
+}
+
+/** Stars a file; starring it again keeps its place. */
+export function addFavoriteFile(file: Omit<FavoriteFile, "favoritedAt">, now = Date.now()): void {
+  if (!text(file.path) || !text(file.projectRoot)) throw badRequest("path and projectRoot are required");
+  update((archive) => {
+    const known = archive.favoriteFiles.find((candidate) => candidate.path === file.path);
+    if (known?.projectRoot === file.projectRoot) return false;
+    archive.favoriteFiles = [...archive.favoriteFiles.filter((candidate) => candidate !== known), { path: file.path, projectRoot: file.projectRoot, favoritedAt: known?.favoritedAt ?? now }];
+    return true;
+  });
+}
+
+/** Unstars a file, or every file under a deleted folder. */
+export function removeFavoriteFile(path: string): void {
+  update((archive) => {
+    const others = removeFilePaths(archive.favoriteFiles, path);
+    if (others === archive.favoriteFiles) return false;
+    archive.favoriteFiles = others;
+    return true;
+  });
+}
+
+/** Keeps the stars of a renamed file, or of the files under a renamed folder. */
+export function renameFavoriteFiles(from: string, to: string): void {
+  if (!text(from) || !text(to)) throw badRequest("from and to are required");
+  update((archive) => {
+    const renamed = renameFilePaths(archive.favoriteFiles, from, to);
+    if (renamed === archive.favoriteFiles) return false;
+    archive.favoriteFiles = renamed;
     return true;
   });
 }
