@@ -4,7 +4,7 @@
 import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useAuiState, useExternalStoreRuntime, useMessagePartText, type AppendMessage, type ThreadMessage } from "@assistant-ui/react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { CodexConversationItem } from "@/lib/agents/codex-conversation";
+import { agentsCallTitle, type CodexConversationItem } from "@/lib/agents/codex-conversation";
 import { claimChatQueueSend, EMPTY_CHAT_QUEUE, finishChatQueueSend, getChatQueue, moveChatQueue, pauseStaleChatQueue, subscribeChatQueues, updateChatQueue } from "@/lib/chat-queue-store";
 import { clearDraft, getDraft, setDraft, type ChatDraftImage } from "@/lib/draft-store";
 import type { AgentMessage, AssistantMessage, BashExecutionMessage, ToolResultMessage, UserMessage } from "@/lib/types";
@@ -13,6 +13,7 @@ import { MarkdownBody } from "../../MarkdownBody";
 import { MessageView } from "../../MessageView";
 import { useCoarsePointer } from "@/hooks/useIsMobile";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { CodexAgentsCard } from "./CodexAgentsCard";
 import { CodexRequestCard, type CodexRequestAnswer, type CodexServerRequest } from "./CodexRequestCard";
 
 const messageDates = new Map<string, Date>();
@@ -39,7 +40,7 @@ function messagesFrom(items: CodexConversationItem[]): readonly ThreadMessage[] 
     return true;
   });
   const visibleItems = turnDeduplicated.filter((item, index, all) => {
-    if (index === 0 || item.kind === "command" || item.kind === "fileChange" || item.kind === "tool" || item.kind === "toolCall" || item.kind === "notice" || item.kind === "review" || item.kind === "message" && item.role === "user") return true;
+    if (index === 0 || item.kind === "command" || item.kind === "fileChange" || item.kind === "tool" || item.kind === "toolCall" || item.kind === "notice" || item.kind === "review" || item.kind === "agents" || item.kind === "message" && item.role === "user") return true;
     const previous = all[index - 1];
     if (item.kind !== previous.kind) return true;
     if (item.kind === "reasoning" && previous.kind === "reasoning") return (item.summary || item.content).trim() !== (previous.summary || previous.content).trim();
@@ -49,7 +50,7 @@ function messagesFrom(items: CodexConversationItem[]): readonly ThreadMessage[] 
   });
   return visibleItems.map((item) => {
     if (item.kind === "message" && item.role === "user") return { id: item.id, createdAt: dateFor(item.id), role: "user" as const, content: [{ type: "text" as const, text: item.text }], attachments: [], metadata: { custom: { codexItem: item } } };
-    const text = item.kind === "message" ? item.text : item.kind === "command" ? item.command : item.kind === "fileChange" ? item.files.join("\n") : item.kind === "reasoning" ? item.summary || item.content : item.kind === "plan" ? item.text : item.kind === "tool" ? item.title : item.kind === "toolCall" ? item.toolName : item.kind === "todo" ? item.steps.map((step) => step.text).join("\n") : item.text;
+    const text = item.kind === "message" ? item.text : item.kind === "command" ? item.command : item.kind === "fileChange" ? item.files.join("\n") : item.kind === "reasoning" ? item.summary || item.content : item.kind === "plan" ? item.text : item.kind === "tool" ? item.title : item.kind === "toolCall" ? item.toolName : item.kind === "todo" ? item.steps.map((step) => step.text).join("\n") : item.kind === "agents" ? [agentsCallTitle(item), ...item.agents.map((agent) => agent.name ?? agent.id)].join("\n") : item.text;
     return { id: item.id, createdAt: dateFor(item.id), role: "assistant" as const, content: [{ type: "text" as const, text }], status: { type: "complete" as const, reason: "stop" as const }, metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: { codexItem: item } } };
   });
 }
@@ -85,6 +86,7 @@ function StyledText() {
     return <div className="codex-aui-pi-message"><MessageView isCoarsePointer={isCoarsePointer} message={message} isStreaming={!item.done} toolResults={item.done ? new Map([[item.id, result]]) : undefined} cwd={cwd} onOpenFile={onOpenFile} />{toolDetail?.(item)}</div>;
   }
   if (item?.kind === "todo") return <TodoList item={item} />;
+  if (item?.kind === "agents") return <CodexAgentsCard item={item} />;
   if (item?.kind === "notice") return <div className={`codex-aui-item-notice${item.tone === "error" ? " is-error" : ""}`} role={item.tone === "error" ? "alert" : undefined}>{item.text}</div>;
   if (item?.kind === "fileChange") {
     const path = item.files.length === 1 ? item.files[0] : `${item.files.length} files`;

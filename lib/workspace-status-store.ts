@@ -1,4 +1,5 @@
 import type { TerminalSession, TerminalStats } from "./agents/terminal";
+import type { RuntimeSubAgent } from "./sub-agents";
 
 export interface CodexRuntimeStatus {
   threadId: string;
@@ -9,6 +10,8 @@ export interface CodexRuntimeStatus {
   /** The settings the chat last ran with; missing from older servers. */
   settings?: { model: string | null; reasoningEffort: string | null; serviceTier: string | null; approvalPolicy: string } | null;
   projectRoot?: string;
+  /** Sub-agents the chat spawned: running first, then recently finished; missing from older servers. */
+  agents?: RuntimeSubAgent[];
 }
 
 /** A Claude Chat process (server/agents/claude-chat-runtime.cjs). */

@@ -54,3 +54,20 @@ test("user messages remember the turn they started, live and optimistic", async 
   const items = reduceCodexEvent(pending, { method: "item/started", params: { turnId: "turn-9", item: { id: "server-1", clientId: "client-1", type: "userMessage", content: [{ type: "text", text: "hello" }] } } });
   assert.deepEqual(items, [{ id: "client-1", kind: "message", role: "user", text: "hello", turnId: "turn-9" }]);
 });
+
+test("sub-agent tool calls become cards that name their agents and hide encrypted prompts", async () => {
+  const { reduceCodexEvent, agentsCallTitle } = await import("../../lib/agents/codex-conversation.ts");
+  const call = (id, tool, status, extra) => ({ method: status === "inProgress" ? "item/started" : "item/completed", params: { item: { type: "collabAgentToolCall", id, tool, status, senderThreadId: "parent", receiverThreadIds: [], agentsStates: {}, prompt: null, ...extra } } });
+  let items = reduceCodexEvent([], call("spawn", "spawnAgent", "inProgress", { prompt: "Audit the tests" }));
+  assert.equal(agentsCallTitle(items[0]), "Starting a sub-agent…");
+  items = reduceCodexEvent(items, call("spawn", "spawnAgent", "completed", { prompt: "Audit the tests", receiverThreadIds: ["child-1"], agentsStates: { "child-1": { status: "pendingInit", message: null } } }));
+  items = reduceCodexEvent(items, { method: "item/completed", params: { item: { type: "subAgentActivity", id: "act", kind: "started", agentThreadId: "child-1", agentPath: "/root/audit" } } });
+  assert.deepEqual(items, [{ id: "spawn", kind: "agents", tool: "spawnAgent", task: "Audit the tests", agents: [{ id: "child-1", name: "audit", status: "pendingInit" }], done: true }]);
+  // A later wait on the same agent reuses its name and shows its result.
+  items = reduceCodexEvent(items, call("wait", "wait", "completed", { receiverThreadIds: ["child-1"], agentsStates: { "child-1": { status: "completed", message: "All green" } } }));
+  assert.deepEqual(items[1], { id: "wait", kind: "agents", tool: "wait", agents: [{ id: "child-1", name: "audit", status: "completed", message: "All green" }], done: true });
+  assert.equal(agentsCallTitle(items[1]), "Waited for sub-agents");
+  items = reduceCodexEvent(items, call("spawn-2", "spawnAgent", "failed", { prompt: `gAAAAA${"x".repeat(60)}==` }));
+  assert.equal(items[2].task, undefined);
+  assert.equal(agentsCallTitle(items[2]), "Starting a sub-agent failed");
+});

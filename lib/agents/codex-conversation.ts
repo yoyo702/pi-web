@@ -12,12 +12,16 @@ export type CodexConversationItem =
   | { id: string; kind: "toolCall"; toolName: string; input: Record<string, unknown>; output?: string; isError?: boolean; diff?: string; done: boolean }
   | { id: string; kind: "notice"; text: string; tone?: "error" }
   // The agent's task list; each update replaces it and moves it to the latest position.
-  | { id: string; kind: "todo"; explanation?: string; steps: TodoStep[] };
+  | { id: string; kind: "todo"; explanation?: string; steps: TodoStep[] }
+  // A call to Codex's sub-agent tools (spawn, wait, close…) and the agents it names.
+  | { id: string; kind: "agents"; tool: string; task?: string; agents: SubAgentState[]; done: boolean; failed?: boolean };
 
 export type TodoStep = { text: string; status: "pending" | "inProgress" | "completed" };
+/** `status`: Codex's (`pendingInit`, `running`, `completed`, `errored`, `interrupted`, `shutdown`, `notFound`); `message`: its latest or final message. */
+export type SubAgentState = { id: string; name?: string; status?: string; message?: string };
 type FileChange = { path?: string; kind?: { type?: string; move_path?: string | null }; diff?: string };
 
-type AppItem = { id?: string; clientId?: string; type?: string; text?: string; command?: string; cwd?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; status?: string; changes?: FileChange[]; summary?: string[]; content?: (string | { type?: string; text?: string })[] };
+type AppItem = { id?: string; clientId?: string; type?: string; text?: string; tool?: string; prompt?: string | null; receiverThreadIds?: string[]; agentsStates?: Record<string, { status?: string; message?: string | null } | undefined>; kind?: string; agentThreadId?: string; agentPath?: string; command?: string; cwd?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; status?: string; changes?: FileChange[]; summary?: string[]; content?: (string | { type?: string; text?: string })[] };
 type AppEvent = { method?: string; params?: { item?: AppItem; itemId?: string; delta?: string; turnId?: string; text?: string; explanation?: string | null; plan?: { step?: string; status?: string }[] } };
 
 function upsert(items: CodexConversationItem[], item: CodexConversationItem) {
@@ -49,6 +53,37 @@ export function codexFileDiff(changes: FileChange[]): string | undefined {
 
 const TODO_STATUS: Record<string, TodoStep["status"]> = { pending: "pending", inProgress: "inProgress", in_progress: "inProgress", completed: "completed" };
 export function todoStatus(status: unknown): TodoStep["status"] { return TODO_STATUS[String(status)] ?? "pending"; }
+
+const AGENTS_CALL_TITLE: Record<string, [running: string, done: string]> = {
+  spawnAgent: ["Starting a sub-agent", "Started a sub-agent"],
+  wait: ["Waiting for sub-agents", "Waited for sub-agents"],
+  sendInput: ["Messaging a sub-agent", "Messaged a sub-agent"],
+  sendMessage: ["Messaging a sub-agent", "Messaged a sub-agent"],
+  followupTask: ["Giving a sub-agent a follow-up task", "Gave a sub-agent a follow-up task"],
+  resumeAgent: ["Resuming a sub-agent", "Resumed a sub-agent"],
+  interruptAgent: ["Interrupting a sub-agent", "Interrupted a sub-agent"],
+  closeAgent: ["Closing a sub-agent", "Closed a sub-agent"],
+  listAgents: ["Listing sub-agents", "Listed sub-agents"],
+};
+export function agentsCallTitle(item: Pick<Extract<CodexConversationItem, { kind: "agents" }>, "tool" | "done" | "failed">): string {
+  const [running, done] = AGENTS_CALL_TITLE[item.tool] ?? ["Using sub-agents", "Used sub-agents"];
+  return item.failed ? `${running} failed` : item.done ? done : `${running}…`;
+}
+const SUB_AGENT_STATE_LABEL: Record<string, string> = { pendingInit: "Starting", running: "Running", completed: "Done", errored: "Failed", interrupted: "Stopped", shutdown: "Closed", notFound: "Not found" };
+export function subAgentStateLabel(status: string | undefined): string { return status ? SUB_AGENT_STATE_LABEL[status] ?? status : ""; }
+
+// spawn_agent prompts can come back encrypted; those are not shown.
+const encryptedPrompt = (text: string) => /^gAAAA[\w-]{40,}={0,2}$/.test(text.trim());
+const agentPathName = (path: string | undefined) => path?.split("/").filter(Boolean).at(-1);
+/** A sub-agent's name from the latest card that knows it: calls after the spawn name agents by thread id only. */
+function knownAgentName(items: CodexConversationItem[], id: string) {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    const name = item.kind === "agents" ? item.agents.find((agent) => agent.id === id)?.name : undefined;
+    if (name) return name;
+  }
+  return undefined;
+}
 
 export function reduceCodexEvent(items: CodexConversationItem[], event: AppEvent): CodexConversationItem[] {
   const item = event.params?.item;
@@ -100,6 +135,23 @@ export function reduceCodexEvent(items: CodexConversationItem[], event: AppEvent
   if (item.type === "fileChange") return upsert(items, { id: item.id, kind: "fileChange", files: (item.changes ?? []).map((change) => change.path ?? "Changed file"), diff: codexFileDiff(item.changes ?? []), done });
   if (item.type === "reasoning") return upsert(items, { id: item.id, kind: "reasoning", summary: (item.summary ?? []).join("\n"), content: (item.content ?? []).map((part) => typeof part === "string" ? part : part.text ?? "").join("\n") });
   if (item.type === "plan") return upsert(items, { id: item.id, kind: "plan", text: item.text ?? "", streaming: !done });
+  if (item.type === "collabAgentToolCall") {
+    const agents = (item.receiverThreadIds ?? []).map((id): SubAgentState => {
+      const state = item.agentsStates?.[id];
+      const name = knownAgentName(items, id);
+      return { id, ...(name ? { name } : {}), ...(state?.status ? { status: state.status } : {}), ...(state?.message ? { message: state.message } : {}) };
+    });
+    const task = item.tool === "spawnAgent" && item.prompt && !encryptedPrompt(item.prompt) ? item.prompt : undefined;
+    return upsert(items, { id: item.id, kind: "agents", tool: item.tool ?? "", ...(task ? { task } : {}), agents, done: done || item.status !== "inProgress", ...(item.status === "failed" ? { failed: true } : {}) });
+  }
+  // Names the agent (by its task path) on the cards that list it.
+  if (item.type === "subAgentActivity") {
+    const name = agentPathName(item.agentPath);
+    if (!name || !item.agentThreadId) return items;
+    return items.map((candidate) => candidate.kind === "agents" && candidate.agents.some((agent) => agent.id === item.agentThreadId && !agent.name)
+      ? { ...candidate, agents: candidate.agents.map((agent) => agent.id === item.agentThreadId && !agent.name ? { ...agent, name } : agent) }
+      : candidate);
+  }
   if (["mcpToolCall", "dynamicToolCall", "webSearch"].includes(item.type ?? "")) return upsert(items, { id: item.id, kind: "tool", title: item.text ?? item.type ?? "Tool", output: item.aggregatedOutput ?? undefined, done });
   return items;
 }

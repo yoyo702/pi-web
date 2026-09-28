@@ -2,6 +2,7 @@
 
 import { MarkdownBody } from "../../MarkdownBody";
 import type { CodexConversationItem } from "@/lib/agents/codex-conversation";
+import { CodexAgentsCard } from "./CodexAgentsCard";
 
 export function CodexConversationView({ items, cwd }: { items: CodexConversationItem[]; cwd: string }) {
   return <>{items.map((item) => {
@@ -14,6 +15,7 @@ export function CodexConversationView({ items, cwd }: { items: CodexConversation
     if (item.kind === "fileChange") return <section key={item.id} style={cardStyle}><div style={labelStyle}>{item.done ? "✓" : "…"} File changes</div>{item.files.map((file) => <code key={file} style={{ display: "block" }}>{file}</code>)}</section>;
     if (item.kind === "tool") return <section key={item.id} style={cardStyle}><div style={labelStyle}>{item.done ? "✓" : "…"} {item.title}</div>{item.output && <pre style={outputStyle}>{item.output}</pre>}</section>;
     if (item.kind === "todo") return <section key={item.id} style={cardStyle}><div style={labelStyle}>Tasks</div>{item.steps.map((step, index) => <div key={index}>{step.status === "completed" ? "●" : step.status === "inProgress" ? "◐" : "○"} {step.text}</div>)}</section>;
+    if (item.kind === "agents") return <CodexAgentsCard key={item.id} item={item} />;
     if (item.kind === "toolCall" || item.kind === "notice") return null;
     return <section key={item.id} style={cardStyle}><div style={labelStyle}>Review</div><MarkdownBody cwd={cwd}>{item.text}</MarkdownBody></section>;
   })}</>;
