@@ -9,9 +9,9 @@ import { createServerListStore } from "./server-list-store";
  * shared copy for Recent conversations, the quick switcher and the Pi session
  * list.
  */
-const store = createServerListStore<FavoriteConversation>("/api/favorites", "favorites");
+export const favoriteConversationStore = createServerListStore<FavoriteConversation>("/api/favorites", "favorites");
 
-export const loadFavoriteConversations = store.load;
+export const loadFavoriteConversations = favoriteConversationStore.load;
 
 type Starrable = Pick<RecentConversation, "kind" | "id" | "title" | "cwd" | "projectRoot">;
 
@@ -20,19 +20,19 @@ export function isFavoriteConversation(favorites: FavoriteConversation[], conver
 }
 
 export function toggleFavoriteConversation(conversation: Starrable): Promise<void> {
-  const favorites = store.current();
+  const favorites = favoriteConversationStore.current();
   const { kind, id } = conversation;
   const others = favorites.filter((favorite) => favorite.kind !== kind || favorite.id !== id);
-  if (others.length < favorites.length) return store.change({ kind, id, favorite: false }, others);
+  if (others.length < favorites.length) return favoriteConversationStore.change({ kind, id, favorite: false }, others);
   const entry: FavoriteConversation = { kind, id, title: conversation.title, cwd: conversation.cwd, ...(conversation.projectRoot ? { projectRoot: conversation.projectRoot } : {}), favoritedAt: Date.now() };
-  return store.change({ ...entry, favorite: true }, [entry, ...favorites]);
+  return favoriteConversationStore.change({ ...entry, favorite: true }, [entry, ...favorites]);
 }
 
 /** Starred conversations, newest star first. */
 export function favoriteConversationList(): FavoriteConversation[] {
-  return store.current();
+  return favoriteConversationStore.current();
 }
 
 export function useFavoriteConversations(): FavoriteConversation[] {
-  return store.useItems();
+  return favoriteConversationStore.useItems();
 }

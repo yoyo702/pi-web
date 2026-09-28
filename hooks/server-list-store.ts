@@ -13,6 +13,8 @@ export function createServerListStore<T>(url: string, field: string) {
   const empty: T[] = [];
   let items: T[] = empty;
   let loading: Promise<void> | null = null;
+  // Replies can arrive out of order; only the latest request started may publish.
+  let latest = 0;
   const listeners = new Set<() => void>();
 
   const publish = (next: T[]) => {
@@ -21,10 +23,11 @@ export function createServerListStore<T>(url: string, field: string) {
   };
 
   const request = async (init?: RequestInit): Promise<void> => {
+    const id = ++latest;
     const response = await fetch(url, { cache: "no-store", ...init });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json() as Record<string, T[] | undefined>;
-    publish(data[field] ?? []);
+    if (id === latest) publish(data[field] ?? []);
   };
 
   const refreshWhenVisible = () => {
@@ -48,6 +51,12 @@ export function createServerListStore<T>(url: string, field: string) {
   return {
     load,
     current: () => items,
+    /** Starts a change through another route (e.g. a favorite group change); pass the result to `set`. */
+    begin: (): number => ++latest,
+    /** Takes the list that route sent back, unless a later request has started since. */
+    set: (next: T[], id: number) => { if (id === latest) publish(next); },
+    /** Reloads the server's list, e.g. after a change through another route failed. */
+    refresh: (): Promise<void> => request().catch(() => undefined),
     async change(body: Record<string, unknown>, optimistic: T[]): Promise<void> {
       publish(optimistic);
       try {

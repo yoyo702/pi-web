@@ -4,11 +4,13 @@ import { useEffect, useState } from "react";
 import { Bot, ChevronDown, ChevronRight, Star, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
 import { FAVORITE_COLOR, FavoriteButton } from "./FavoriteButton";
+import { FavoriteGroupButton, FavoriteGroupHeading } from "./FavoriteGroups";
 import { useWorkspaceStatus } from "@/hooks/useWorkspaceStatus";
 import { notificationAge, notificationOpenWorkspace } from "@/lib/activity-notifications";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
 import { conversationState, hideConversation, isHiddenConversation, loadRecentConversations, RECENT_CONVERSATION_LIMIT, resolveFavorites, type ConversationKind, type HiddenConversations, type RecentConversation } from "@/lib/recent-conversations";
+import { groupFavorites } from "@/lib/favorite-groups";
 import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
 import { favoriteConversationList, isFavoriteConversation, loadFavoriteConversations, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
 
@@ -57,6 +59,8 @@ export function RecentConversations({ workspaces, onOpen }: {
   const [hidden, setHidden] = useState(readHidden);
   // Starring or unstarring moves a row between the groups right away.
   const starred = conversations ? resolveFavorites(favorites, [...loadedFavorites, ...conversations]) : [];
+  const groupByKey = new Map(favorites.map((favorite) => [`${favorite.kind}:${favorite.id}`, favorite.group]));
+  const starredSections = groupFavorites(starred, (conversation) => groupByKey.get(conversation.key));
   const visible = conversations?.filter((conversation) => !isHiddenConversation(conversation, hidden) && !isFavoriteConversation(favorites, conversation)).slice(0, RECENT_CONVERSATION_LIMIT) ?? null;
 
   const remove = (conversation: RecentConversation) => {
@@ -104,6 +108,7 @@ export function RecentConversations({ workspaces, onOpen }: {
         <small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", fontSize: 10 }}>{meta}</small>
       </span>
     </button>
+    {isStarred && <FavoriteGroupButton target={{ type: "conversation", kind: conversation.kind, id: conversation.id }} name={conversation.title} group={groupByKey.get(conversation.key)} />}
     <FavoriteButton conversation={conversation} starred={isStarred} />
     {!isStarred && <button type="button" aria-label={`Remove ${conversation.title} from recent conversations`} title="Remove from this list (it comes back if it has new activity)" onClick={() => remove(conversation)} style={rowButtonStyle}>
       <X size={12} aria-hidden="true" />
@@ -122,7 +127,12 @@ export function RecentConversations({ workspaces, onOpen }: {
     {conversations === null && <div style={{ padding: "6px 7px", color: "var(--text-dim)", fontSize: 11 }}>Loading…</div>}
     {starred.length > 0 && <div role="group" aria-label="Favorite conversations" style={{ display: "grid", gap: 1 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "4px 7px 2px", color: "var(--text-dim)", fontSize: 10 }}><Star size={10} aria-hidden="true" fill="currentColor" style={{ color: FAVORITE_COLOR }} />Favorites</div>
-      {starred.map((conversation) => row(conversation, true))}
+      {starredSections.map((section) => section.group === null
+        ? section.items.map((conversation) => row(conversation, true))
+        : <div key={section.group} role="group" aria-label={`${section.group} group`} style={{ display: "grid", gap: 1 }}>
+          <FavoriteGroupHeading group={section.group} count={section.items.length} style={{ padding: "4px 7px 2px 11px" }} />
+          {section.items.map((conversation) => row(conversation, true))}
+        </div>)}
     </div>}
     {starred.length > 0 && visible && visible.length > 0 && <div style={{ padding: "6px 7px 2px", color: "var(--text-dim)", fontSize: 10 }}>Recent</div>}
     {visible?.map((conversation) => row(conversation, false))}

@@ -4,9 +4,11 @@ import { useState } from "react";
 import { ChevronRight, Star } from "lucide-react";
 import { getFileIcon } from "./FileIcons";
 import { FAVORITE_COLOR } from "./FavoriteButton";
+import { FavoriteGroupButton, FavoriteGroupHeading } from "./FavoriteGroups";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { useFavoriteFiles } from "@/hooks/useFavoriteFiles";
 import { useRecentFiles } from "@/hooks/useRecentFiles";
+import { groupFavorites } from "@/lib/favorite-groups";
 import { getFileName, getRelativeFilePath } from "@/lib/file-paths";
 
 const RECENT_SHOWN = 6;
@@ -43,7 +45,7 @@ export function ExplorerShortcuts({ cwd, onOpenFile }: { cwd: string; onOpenFile
 
   if (starred.length === 0 && recent.length === 0) return null;
 
-  const row = (path: string, isStarred: boolean) => {
+  const row = (path: string, isStarred: boolean, group?: string) => {
     const name = getFileName(path);
     const folder = getRelativeFilePath(path, cwd).slice(0, -name.length).replace(/\/$/, "");
     return <li key={path} style={{ display: "flex", alignItems: "center", minWidth: 0 }}>
@@ -52,25 +54,32 @@ export function ExplorerShortcuts({ cwd, onOpenFile }: { cwd: string; onOpenFile
         <span style={{ flexShrink: 0, maxWidth: "70%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
         {folder && <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", fontSize: 10 }}>{folder}</span>}
       </button>
+      {isStarred && <FavoriteGroupButton target={{ type: "file", path }} name={name} group={group} size={11} style={{ width: 22, height: 22, borderRadius: 4 }} />}
       {isStarred && <button type="button" onClick={() => actions.toggleFavoriteFile(path)} aria-label={`Remove ${name} from favorites`} title="Remove from favorites" style={{ ...iconButtonStyle, color: FAVORITE_COLOR }}><Star size={11} aria-hidden="true" fill="currentColor" /></button>}
     </li>;
   };
 
-  const section = (id: Section, label: string, paths: string[], isStarred: boolean) => paths.length > 0 && <section aria-label={`${label} files`}>
+  const section = (id: Section, label: string, count: number, rows: React.ReactNode) => count > 0 && <section aria-label={`${label} files`}>
     <button type="button" onClick={() => toggleSection(id)} aria-expanded={!collapsed[id]} style={headerStyle}>
       <ChevronRight size={11} aria-hidden="true" style={{ transform: collapsed[id] ? undefined : "rotate(90deg)", transition: "transform .12s" }} />
       {label}
-      <span style={{ marginLeft: "auto", fontWeight: 400 }}>{paths.length}</span>
+      <span style={{ marginLeft: "auto", fontWeight: 400 }}>{count}</span>
     </button>
-    {!collapsed[id] && <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>{paths.map((path) => row(path, isStarred))}</ul>}
+    {!collapsed[id] && rows}
   </section>;
 
   return <div style={{ padding: "3px 4px", borderBottom: "1px solid var(--border)" }}>
-    {section("starred", "Starred", starred.map((file) => file.path), true)}
-    {section("recent", "Recent", recent.map((file) => file.path), false)}
+    {section("starred", "Starred", starred.length, groupFavorites(starred, (file) => file.group).map((group) => group.group === null
+      ? <ul key="" style={listStyle}>{group.items.map((file) => row(file.path, true))}</ul>
+      : <div key={group.group} role="group" aria-label={`${group.group} group`}>
+        <FavoriteGroupHeading group={group.group} count={group.items.length} style={{ padding: "2px 4px 0 16px" }} />
+        <ul style={listStyle}>{group.items.map((file) => row(file.path, true, file.group))}</ul>
+      </div>))}
+    {section("recent", "Recent", recent.length, <ul style={listStyle}>{recent.map((file) => row(file.path, false))}</ul>)}
   </div>;
 }
 
+const listStyle: React.CSSProperties = { listStyle: "none", margin: 0, padding: 0 };
 const headerStyle: React.CSSProperties = { width: "100%", height: 22, display: "flex", alignItems: "center", gap: 4, padding: "0 4px", border: 0, background: "transparent", color: "var(--text-dim)", cursor: "pointer", font: "600 10px/1 inherit", textTransform: "uppercase", letterSpacing: "0.04em" };
 const rowStyle: React.CSSProperties = { minWidth: 0, flex: 1, height: 24, display: "flex", alignItems: "center", gap: 6, padding: "0 7px 0 16px", border: 0, borderRadius: 4, background: "transparent", color: "var(--text)", cursor: "pointer", font: "11px/1.2 inherit", textAlign: "left" };
 const iconButtonStyle: React.CSSProperties = { width: 22, height: 22, flexShrink: 0, display: "grid", placeItems: "center", padding: 0, border: 0, borderRadius: 4, background: "transparent", cursor: "pointer" };
