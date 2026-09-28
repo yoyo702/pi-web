@@ -101,7 +101,7 @@ lib/
   types.ts            shared TypeScript types
   normalize.ts        normalizeToolCalls() — field name mismatch between file format and our types
   workspace-status-store.ts client store applying pushed terminals/codex_runtimes/claude_runtimes/running snapshots
-  rail-activity.ts    project rail activity items (running / ended / recently completed) grouped per workspace
+  rail-activity.ts    project rail activity items (running / ended / recently completed) grouped per workspace, plus projects not open in the rail
   activity-center.ts  activity center sections (current workspace first), summaries, totals, new-notification diffing
   recent-conversations.ts newest Pi/Claude/Codex conversations for the activity center and quick switcher (merge, match, live state, loading)
   push-support.ts     whether this browser can use Web Push and why not (insecure origin, iOS Home Screen); VAPID key helpers
@@ -114,7 +114,7 @@ lib/
 
 components/
   AppShell.tsx        layout + URL state + tab management
-  ActivityCenter.tsx  "Workspace activity" panel opened by the rail bell and toolbar button (bottom sheet on phones)
+  ActivityCenter.tsx  "Workspace activity" panel opened by the rail bell and toolbar button (bottom sheet on phones): global overview, projects not in the rail
   RecentConversations.tsx "Recent conversations" list in the activity center (top 20 of all kinds, click to open)
   ServerRestartNotice.tsx "Server code changed … Restart the pi-web server" banner from the `server_code` status (dismissed per file set for the tab)
   PushNotificationsToggle.tsx "Notify this device" switch: permission, pushManager.subscribe, /api/push*; per-device event checkboxes while on
@@ -149,7 +149,7 @@ components/
 hooks/
   useAgentSession.ts  messages + streaming + SSE + fork/navigate/reconciliation logic
   useWorkspaceStatus.ts shared EventSource for /api/agent/running/events; feeds workspace-status-store
-  useWorkspaceActivity.ts per-workspace activity computed once in AppShell, shared by the rail and the activity center
+  useWorkspaceActivity.ts per-workspace (and not-in-rail project) activity computed once in AppShell, shared by the rail and the activity center
   useAudio.ts         completion sound + browser AudioContext unlock
   useDragDrop.ts      shared drag/drop state
   useIsMobile.ts      responsive breakpoint hook

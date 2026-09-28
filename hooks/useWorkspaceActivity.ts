@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
-import { computeRailActivity, groupRailActivity, terminalIsBusy, type RailActivityItem, type RailCompletedEntry, type WorkspaceActivity } from "@/lib/rail-activity";
+import { computeRailActivity, groupClosedProjectActivity, groupRailActivity, terminalIsBusy, type ClosedProjectActivity, type RailActivityItem, type RailCompletedEntry, type WorkspaceActivity } from "@/lib/rail-activity";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { SessionInfo } from "@/lib/types";
 
@@ -12,6 +12,8 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
 export interface WorkspaceActivityResult {
   /** Activity per workspace id (every workspace has an entry once computed). */
   activityById: Record<string, WorkspaceActivity>;
+  /** Activity of projects not open in the rail (a chat or terminal still running there). */
+  closedProjects: ClosedProjectActivity[];
   /** Running terminals per cwd, for the mobile project badge. */
   runningByCwd: Record<string, number>;
   /**
@@ -23,7 +25,7 @@ export interface WorkspaceActivityResult {
 }
 
 /**
- * Activity of every open workspace, derived from the pushed status snapshot
+ * Activity of every workspace, open in the rail or not, derived from the pushed status snapshot
  * (see lib/rail-activity.ts). Used once in AppShell and shared by the rail and
  * the activity center, so both show the same items.
  */
@@ -34,6 +36,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
   const claudeRuntimesStatus = useWorkspaceStatusSelector((snapshot) => snapshot.claudeRuntimes);
   const [runningByCwd, setRunningByCwd] = useState<Record<string, number>>({});
   const [activityById, setActivityById] = useState<Record<string, WorkspaceActivity>>({});
+  const [closedProjects, setClosedProjects] = useState<ClosedProjectActivity[]>([]);
   const [tick, setTick] = useState(0);
   const previousRunningRef = useRef<Map<string, RailActivityItem> | null>(null);
   const completedRef = useRef<Map<string, RailCompletedEntry>>(new Map());
@@ -74,6 +77,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
         previousRunningRef.current = result.running;
         completedRef.current = result.completed;
         const activities = groupRailActivity(result.items, workspaces);
+        const closed = groupClosedProjectActivity(result.items, workspaces);
         let nextExpiry = result.nextExpiry;
         // A running session whose project is still unknown (brand-new, or its
         // lookup was throttled) gets another lookup once the throttle lapses.
@@ -82,6 +86,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
         // Unchanged results keep their identity: AppShell renders on each change.
         setRunningByCwd((current) => sameJson(current, counts) ? current : counts);
         setActivityById((current) => sameJson(current, activities) ? current : activities);
+        setClosedProjects((current) => sameJson(current, closed) ? current : closed);
         if (Number.isFinite(nextExpiry)) expiryTimer = setTimeout(() => { if (!cancelled) setTick((current) => current + 1); }, Math.max(0, nextExpiry - now));
       } catch { /* status badges are best effort */ }
     };
@@ -107,5 +112,5 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
       .catch(() => { /* keep the cached labels */ });
   }, []);
 
-  return { activityById, runningByCwd, refreshSessionLabels };
+  return { activityById, closedProjects, runningByCwd, refreshSessionLabels };
 }

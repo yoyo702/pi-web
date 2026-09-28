@@ -1,5 +1,5 @@
 import type { ProjectWorkspace } from "./project-workspaces";
-import type { WorkspaceActivity } from "./rail-activity";
+import type { ClosedProjectActivity, WorkspaceActivity } from "./rail-activity";
 import type { ActivityNotification } from "./workspace-status-store";
 
 export interface ActivitySection {
@@ -33,15 +33,21 @@ export function activitySummary(activity: Pick<WorkspaceActivity, "approval" | "
   ].filter(Boolean).join(" · ");
 }
 
-/** Counts across every workspace for the activity buttons: running now (working or waiting) and waiting. */
-export function activityTotals(activityById: Record<string, WorkspaceActivity>): { active: number; approval: number } {
-  let active = 0;
-  let approval = 0;
-  for (const activity of Object.values(activityById)) {
-    active += activity.working + activity.approval;
-    approval += activity.approval;
+type ActivityCounts = Pick<WorkspaceActivity, "approval" | "failed" | "working" | "completed">;
+
+/** Counts across every workspace, open in the rail or not. */
+export function activityCounts(activityById: Record<string, WorkspaceActivity>, closedProjects: ClosedProjectActivity[] = []): ActivityCounts {
+  const counts: ActivityCounts = { approval: 0, failed: 0, working: 0, completed: 0 };
+  for (const activity of [...Object.values(activityById), ...closedProjects.map((project) => project.activity)]) {
+    for (const state of ["approval", "failed", "working", "completed"] as const) counts[state] += activity[state];
   }
-  return { active, approval };
+  return counts;
+}
+
+/** Counts across every workspace for the activity buttons: running now (working or waiting) and waiting. */
+export function activityTotals(activityById: Record<string, WorkspaceActivity>, closedProjects: ClosedProjectActivity[] = []): { active: number; approval: number } {
+  const { working, approval } = activityCounts(activityById, closedProjects);
+  return { active: working + approval, approval };
 }
 
 /**

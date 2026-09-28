@@ -190,24 +190,55 @@ function itemProjectRoot(item: RailActivityItem): string | undefined {
   return item.session.projectRoot;
 }
 
+/** The workspace whose cwd or project root the item belongs to. */
+function itemWorkspace(item: RailActivityItem, workspaces: ProjectWorkspace[]): ProjectWorkspace | undefined {
+  const root = itemProjectRoot(item);
+  return workspaces.find((candidate) =>
+    item.cwd === candidate.cwd ||
+    item.cwd === candidate.projectRoot ||
+    (root != null && root === candidate.projectRoot));
+}
+
+const idleActivity = (): WorkspaceActivity => ({ state: "idle", working: 0, approval: 0, failed: 0, completed: 0, items: [] });
+
+/** Counts the items and sorts them most urgent first. */
+function summarizeActivity(activity: WorkspaceActivity): void {
+  for (const item of activity.items) activity[item.state] += 1;
+  activity.items.sort((a, b) => STATE_PRIORITY[a.state] - STATE_PRIORITY[b.state]);
+  activity.state = activity.approval ? "approval" : activity.failed ? "failed" : activity.working ? "working" : activity.completed ? "completed" : "idle";
+}
+
 /** Groups items onto the workspace whose cwd or project root they belong to. */
 export function groupRailActivity(items: RailActivityItem[], workspaces: ProjectWorkspace[]): Record<string, WorkspaceActivity> {
   const activities: Record<string, WorkspaceActivity> = {};
-  for (const workspace of workspaces) activities[workspace.id] = { state: "idle", working: 0, approval: 0, failed: 0, completed: 0, items: [] };
+  for (const workspace of workspaces) activities[workspace.id] = idleActivity();
   for (const item of items) {
-    const root = itemProjectRoot(item);
-    const workspace = workspaces.find((candidate) =>
-      item.cwd === candidate.cwd ||
-      item.cwd === candidate.projectRoot ||
-      (root != null && root === candidate.projectRoot));
-    if (!workspace) continue;
-    const activity = activities[workspace.id];
-    activity.items.push(item);
-    activity[item.state] += 1;
+    const workspace = itemWorkspace(item, workspaces);
+    if (workspace) activities[workspace.id].items.push(item);
   }
-  for (const activity of Object.values(activities)) {
-    activity.items.sort((a, b) => STATE_PRIORITY[a.state] - STATE_PRIORITY[b.state]);
-    activity.state = activity.approval ? "approval" : activity.failed ? "failed" : activity.working ? "working" : activity.completed ? "completed" : "idle";
-  }
+  for (const activity of Object.values(activities)) summarizeActivity(activity);
   return activities;
+}
+
+/** Activity of a project that is not open in the rail. */
+export interface ClosedProjectActivity {
+  /** The project root (the item's folder when it has none); the project reopens there. */
+  root: string;
+  activity: WorkspaceActivity;
+}
+
+/** The items of projects not open in the rail, one entry per project, most urgent first. */
+export function groupClosedProjectActivity(items: RailActivityItem[], workspaces: ProjectWorkspace[]): ClosedProjectActivity[] {
+  const byRoot = new Map<string, ClosedProjectActivity>();
+  for (const item of items) {
+    if (itemWorkspace(item, workspaces)) continue;
+    const root = itemProjectRoot(item) || item.cwd;
+    const entry = byRoot.get(root) ?? { root, activity: idleActivity() };
+    entry.activity.items.push(item);
+    byRoot.set(root, entry);
+  }
+  const projects = [...byRoot.values()];
+  for (const project of projects) summarizeActivity(project.activity);
+  const rank = (project: ClosedProjectActivity) => STATE_PRIORITY[project.activity.state as RailActivityState];
+  return projects.sort((a, b) => rank(a) - rank(b) || a.root.localeCompare(b.root));
 }
