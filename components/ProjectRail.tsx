@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, FolderOpen, FolderPlus, GitBranch, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Search, Settings, TerminalSquare, X } from "lucide-react";
+import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, FolderOpen, FolderPlus, GitBranch, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { ActivityItemButton, activityDefinition } from "./ActivityCenter";
@@ -13,6 +13,8 @@ import { activityTarget, type ActivityTarget, type ClosedProjectActivity, type R
 import { activitySummary, activityTotals, workspaceCloseWarning } from "@/lib/activity-center";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { useArchivedProjects } from "@/hooks/useArchivedProjects";
+import { toggleFavoriteProject, useFavoriteProjects } from "@/hooks/useFavoriteProjects";
+import { FAVORITE_COLOR } from "./FavoriteButton";
 
 interface ProjectStatus {
   branch: string | null;
@@ -49,6 +51,16 @@ interface Props {
   hideMobileSwitcher?: boolean;
 }
 
+type ProjectTab = "all" | "favorites" | "archived";
+
+/** All / Favorites / Archived, above project search and in the mobile switcher. */
+function ProjectTabs({ tab, counts, onChange, className = "" }: { tab: ProjectTab; counts: Record<ProjectTab, number>; onChange: (tab: ProjectTab) => void; className?: string }) {
+  const labels: Record<ProjectTab, string> = { all: "All", favorites: "Favorites", archived: "Archived" };
+  return <div role="tablist" aria-label="Project filter" className={`project-tabs ${className}`}>
+    {(Object.keys(labels) as ProjectTab[]).map((key) => <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => onChange(key)}>{labels[key]}<small>{counts[key]}</small></button>)}
+  </div>;
+}
+
 function initials(label: string): string {
   const parts = label.split(/[\s_-]+/).filter(Boolean);
   return (parts.length > 1 ? `${parts[0][0]}${parts[1][0]}` : label.slice(0, 2)).toUpperCase();
@@ -70,12 +82,21 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
   const [projectSearchOpen, setProjectSearchOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
   const [projectSearchIndex, setProjectSearchIndex] = useState(0);
+  const [projectTab, setProjectTab] = useState<ProjectTab>("all");
+  const [mobileTab, setMobileTab] = useState<ProjectTab>("all");
   const [recentlyClosed, setRecentlyClosed] = useState<ProjectWorkspace | null>(null);
   const [recentlyClosedArchived, setRecentlyClosedArchived] = useState(false);
   const archivedProjects = useArchivedProjects();
+  const favoriteProjects = useFavoriteProjects();
   const [activityMenu, setActivityMenu] = useState<{ workspace: ProjectWorkspace; x: number; y: number } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const mobileRef = useRef<HTMLDivElement>(null);
+  const openProjectSearch = () => {
+    setProjectQuery("");
+    setProjectSearchIndex(0);
+    setProjectTab("all");
+    setProjectSearchOpen(true);
+  };
   useEffect(() => {
     setCollapsed(localStorage.getItem("pi-web:project-rail-collapsed") === "true");
     const onKeyDown = (event: KeyboardEvent) => {
@@ -84,9 +105,7 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
         setPickerOpen(true);
       } else if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "p") {
         event.preventDefault();
-        setProjectQuery("");
-        setProjectSearchIndex(0);
-        setProjectSearchOpen(true);
+        openProjectSearch();
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -217,21 +236,31 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
 
   const activeWorkspace = workspaces.find((workspace) => workspace.id === activeId) ?? null;
   const normalizedProjectQuery = projectQuery.trim().toLocaleLowerCase();
-  const filteredWorkspaces = normalizedProjectQuery
-    ? workspaces.filter((workspace) => `${workspace.label}\n${workspace.cwd}\n${statusById[workspace.id]?.branch ?? ""}`.toLocaleLowerCase().includes(normalizedProjectQuery))
-    : workspaces;
-  // Archived projects match on name and path; choosing one restores and opens it.
-  const filteredArchived = archivedProjects
+  // Archived projects, newest first; choosing one restores and opens it.
+  const archivedWorkspaces = archivedProjects
     .filter((project) => !workspaces.some((workspace) => workspace.id === project.path))
-    .filter((project) => !normalizedProjectQuery || `${project.label}\n${project.cwd}`.toLocaleLowerCase().includes(normalizedProjectQuery))
     .map((project): ProjectWorkspace => ({ id: project.path, projectRoot: project.path, cwd: project.cwd, label: project.label, sessionId: null, lastActive: project.archivedAt }));
-  const searchResults = [...filteredWorkspaces, ...filteredArchived];
+  // Starred projects, newest first, open or not; a closed one reopens when chosen.
+  const favoriteIds = new Set(favoriteProjects.map((project) => project.path));
+  const favoriteWorkspaces = favoriteProjects.map((project): ProjectWorkspace => workspaces.find((workspace) => workspace.id === project.path)
+    ?? { id: project.path, projectRoot: project.path, cwd: project.cwd, label: project.label, sessionId: null, lastActive: project.favoritedAt });
+  const isOpen = (workspace: ProjectWorkspace) => workspaces.some((candidate) => candidate.id === workspace.id);
+  const tabCounts: Record<ProjectTab, number> = { all: workspaces.length, favorites: favoriteWorkspaces.length, archived: archivedWorkspaces.length };
+  const tabWorkspaces = (tab: ProjectTab) => tab === "archived" ? archivedWorkspaces : tab === "favorites" ? favoriteWorkspaces : workspaces;
+  // Names, paths and (for open projects) branches match, within the chosen tab.
+  const searchResults = tabWorkspaces(projectTab).filter((workspace) => !normalizedProjectQuery || `${workspace.label}\n${workspace.cwd}\n${statusById[workspace.id]?.branch ?? ""}`.toLocaleLowerCase().includes(normalizedProjectQuery));
   const chooseSearchedProject = (workspace: ProjectWorkspace | undefined) => {
     if (!workspace) return;
     setProjectSearchOpen(false);
-    if (filteredArchived.includes(workspace)) onRestore(workspace);
-    else onSelect(workspace);
+    if (isOpen(workspace)) onSelect(workspace);
+    else onRestore(workspace);
   };
+  const favoriteButton = (workspace: ProjectWorkspace, props: { className?: string; style?: CSSProperties; size: number }) => {
+    const starred = favoriteIds.has(workspace.id);
+    return <button type="button" className={props.className} aria-pressed={starred} aria-label={`${starred ? "Remove" : "Add"} ${workspace.label} ${starred ? "from" : "to"} favorites`} title={starred ? "Remove from favorites" : "Add to favorites"} onClick={() => void toggleFavoriteProject(workspace)} style={props.style}><Star size={props.size} fill={starred ? "currentColor" : "none"} /></button>;
+  };
+  const emptyTabTexts: Record<ProjectTab, string> = { all: "No projects", favorites: "No favorite projects", archived: "No archived projects" };
+  const emptyTabText = normalizedProjectQuery ? "No matching projects" : emptyTabTexts[projectTab];
   const openActivityItem = (workspace: ProjectWorkspace, item: RailActivityItem) => {
     setActivityMenu(null);
     onOpenActivityItem(workspace, activityTarget(item));
@@ -243,7 +272,7 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
   return <>
     <nav className={`project-rail${collapsed ? " is-collapsed" : ""}`} aria-label="Project workspaces">
       <div style={{ display: "flex", alignItems: "center", justifyContent: collapsed ? "center" : "space-between", flexShrink: 0 }}>
-        {!collapsed && <span style={{ display: "flex", alignItems: "center", gap: 2 }}><button type="button" className="project-rail-collapse" aria-label="Search projects" title="Search projects (⌘⇧P)" onClick={() => { setProjectQuery(""); setProjectSearchIndex(0); setProjectSearchOpen(true); }}><Search size={14} /></button><button type="button" className="project-rail-collapse" aria-label="Workspace activity" title={bellLabel} onClick={onOpenActivityCenter} style={{ position: "relative" }}><Bell size={14} />{(unreadCount > 0 || approvalCount > 0) && <span data-testid="activity-unread-badge" style={{ position: "absolute", top: 1, right: 1, minWidth: 12, height: 12, display: "grid", placeItems: "center", padding: "0 2px", borderRadius: 999, background: approvalCount > 0 ? getProductStatus("approval").color : "var(--accent)", color: "white", fontSize: 7, fontWeight: 800 }}>{unreadCount > 0 ? Math.min(99, unreadCount) : ""}</span>}</button><button type="button" className="project-rail-collapse" aria-label="Settings" title="Settings" onClick={onOpenSettings}><Settings size={14} /></button></span>}
+        {!collapsed && <span style={{ display: "flex", alignItems: "center", gap: 2 }}><button type="button" className="project-rail-collapse" aria-label="Search projects" title="Search projects (⌘⇧P)" onClick={openProjectSearch}><Search size={14} /></button><button type="button" className="project-rail-collapse" aria-label="Workspace activity" title={bellLabel} onClick={onOpenActivityCenter} style={{ position: "relative" }}><Bell size={14} />{(unreadCount > 0 || approvalCount > 0) && <span data-testid="activity-unread-badge" style={{ position: "absolute", top: 1, right: 1, minWidth: 12, height: 12, display: "grid", placeItems: "center", padding: "0 2px", borderRadius: 999, background: approvalCount > 0 ? getProductStatus("approval").color : "var(--accent)", color: "white", fontSize: 7, fontWeight: 800 }}>{unreadCount > 0 ? Math.min(99, unreadCount) : ""}</span>}</button><button type="button" className="project-rail-collapse" aria-label="Settings" title="Settings" onClick={onOpenSettings}><Settings size={14} /></button></span>}
         <button type="button" className="project-rail-collapse" aria-label={collapsed ? "Expand project bar" : "Collapse project bar"} title={collapsed ? "Expand project bar" : "Collapse project bar"} onClick={toggleCollapsed}>{collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}</button>
       </div>
       <div className="project-rail-list">
@@ -266,11 +295,12 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
       </div>
       <button type="button" className="project-rail-add" aria-label="Open project" title="Open project (⌘⇧O)" onClick={() => { setPickerError(null); setPickerOpen(true); }}><FolderPlus size={16} /><span>Open project</span></button>
     </nav>
-    {contextMenu && <div className="project-rail-context" role="menu" aria-label={`${contextMenu.workspace.label} actions`} style={{ position: "fixed", zIndex: 1200, width: 196, display: "grid", gap: 2, padding: 5, left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 204)), top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 272)), border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 14px 38px rgba(0,0,0,.32)" }}>
+    {contextMenu && <div className="project-rail-context" role="menu" aria-label={`${contextMenu.workspace.label} actions`} style={{ position: "fixed", zIndex: 1200, width: 196, display: "grid", gap: 2, padding: 5, left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 204)), top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 306)), border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 14px 38px rgba(0,0,0,.32)" }}>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onSelect(contextMenu.workspace); setContextMenu(null); }}><FolderOpen size={14} />Open project</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onOpenTerminal(contextMenu.workspace); setContextMenu(null); }}><TerminalSquare size={14} />New terminal</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { setRenameTarget(contextMenu.workspace); setRenameValue(contextMenu.workspace.label); setContextMenu(null); }}><Pencil size={14} />Rename</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onTogglePinned(contextMenu.workspace); setContextMenu(null); }}>{contextMenu.workspace.pinned ? <PinOff size={14} /> : <Pin size={14} />}{contextMenu.workspace.pinned ? "Unpin project" : "Pin project"}</button>
+      <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { void toggleFavoriteProject(contextMenu.workspace); setContextMenu(null); }}><Star size={14} fill={favoriteIds.has(contextMenu.workspace.id) ? "currentColor" : "none"} />{favoriteIds.has(contextMenu.workspace.id) ? "Remove from favorites" : "Add to favorites"}</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { void navigator.clipboard.writeText(contextMenu.workspace.cwd).catch(() => undefined); setContextMenu(null); }}><Clipboard size={14} />Copy path</button>
       <div className="project-rail-context-separator" style={{ height: 1, margin: "3px 4px", background: "var(--border)" }} />
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { archiveWorkspace(contextMenu.workspace); setContextMenu(null); }}><Archive size={14} />Archive project</button>
@@ -289,16 +319,24 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
         else if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); if (searchResults.length) setProjectSearchIndex((current) => (current + (event.key === "ArrowDown" ? 1 : -1) + searchResults.length) % searchResults.length); }
         else if (event.key === "Enter") { event.preventDefault(); chooseSearchedProject(searchResults[projectSearchIndex]); }
       }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 9, padding: "0 13px", borderBottom: "1px solid var(--border)" }}><Search size={15} color="var(--text-dim)" /><input autoFocus value={projectQuery} onChange={(event) => { setProjectQuery(event.target.value); setProjectSearchIndex(0); }} placeholder="Search projects, paths, or branches" aria-label="Search projects" style={{ minWidth: 0, flex: 1, height: 46, padding: 0, border: 0, outline: 0, background: "transparent", color: "var(--text)", font: "13px/1 inherit" }} /><kbd style={{ color: "var(--text-dim)", font: "10px/1 var(--font-mono)" }}>esc</kbd></div>
+        <div style={{ display: "flex", alignItems: "center", gap: 9, padding: "0 13px", borderBottom: "1px solid var(--border)" }}><Search size={15} color="var(--text-dim)" /><input autoFocus value={projectQuery} onChange={(event) => { setProjectQuery(event.target.value); setProjectSearchIndex(0); }} placeholder={projectTab === "archived" ? "Search archived projects" : "Search projects, paths, or branches"} aria-label="Search projects" style={{ minWidth: 0, flex: 1, height: 46, padding: 0, border: 0, outline: 0, background: "transparent", color: "var(--text)", font: "13px/1 inherit" }} /><kbd style={{ color: "var(--text-dim)", font: "10px/1 var(--font-mono)" }}>esc</kbd></div>
+        <div style={{ padding: "7px 8px 1px" }}><ProjectTabs tab={projectTab} counts={tabCounts} onChange={(tab) => { setProjectTab(tab); setProjectSearchIndex(0); }} /></div>
         <div role="listbox" aria-label="Project results" style={{ minHeight: 0, overflowY: "auto", padding: 6 }}>
-          {filteredWorkspaces.map((workspace, index) => { const status = statusById[workspace.id]; const activity = activityById[workspace.id]; return <button key={workspace.id} type="button" role="option" aria-selected={index === projectSearchIndex} onMouseEnter={() => setProjectSearchIndex(index)} onClick={() => chooseSearchedProject(workspace)} style={{ width: "100%", minHeight: 48, display: "flex", alignItems: "center", gap: 10, padding: "6px 9px", border: 0, borderRadius: 7, background: index === projectSearchIndex ? "var(--bg-selected)" : "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left" }}><span className="project-rail-icon">{initials(workspace.label)}</span><span style={{ minWidth: 0, flex: 1, display: "grid", gap: 3 }}><strong style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12 }}>{workspace.pinned && <Pin size={10} />}{workspace.label}</strong><small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", font: "10px/1.2 var(--font-mono)" }}>{workspace.cwd}</small></span><span style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text-dim)", fontSize: 10 }}>{status?.branch && <span style={{ display: "flex", alignItems: "center", gap: 3 }}><GitBranch size={11} />{status.branch}</span>}{status?.changedFiles ? <span style={{ color: getProductStatus("git-changes").color }}>{status.changedFiles} Git changes</span> : null}{activity && activity.state !== "idle" && <span style={{ display: "flex", alignItems: "center", gap: 4, color: activityDefinition(activity.state).color }}><Activity size={11} />{activityDefinition(activity.state).label}</span>}</span></button>; })}
-          {filteredArchived.length > 0 && <div role="group" aria-label="Archived projects">
-            <div style={{ padding: "8px 9px 4px", color: "var(--text-dim)", fontSize: 10, fontWeight: 650, letterSpacing: ".05em", textTransform: "uppercase" }}>Archived</div>
-            {filteredArchived.map((workspace, archivedIndex) => { const index = filteredWorkspaces.length + archivedIndex; return <button key={workspace.id} type="button" role="option" aria-selected={index === projectSearchIndex} title="Restore and open" onMouseEnter={() => setProjectSearchIndex(index)} onClick={() => chooseSearchedProject(workspace)} style={{ width: "100%", minHeight: 44, display: "flex", alignItems: "center", gap: 10, padding: "6px 9px", border: 0, borderRadius: 7, background: index === projectSearchIndex ? "var(--bg-selected)" : "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left" }}><span className="project-rail-icon" style={{ opacity: .6 }}>{initials(workspace.label)}</span><span style={{ minWidth: 0, flex: 1, display: "grid", gap: 3 }}><strong style={{ fontSize: 12 }}>{workspace.label}</strong><small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", font: "10px/1.2 var(--font-mono)" }}>{workspace.cwd}</small></span><span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text-dim)", fontSize: 10 }}><ArchiveRestore size={11} />Restore</span></button>; })}
-          </div>}
-          {searchResults.length === 0 && <div style={{ padding: 24, color: "var(--text-dim)", fontSize: 12, textAlign: "center" }}>No matching projects</div>}
+          {searchResults.map((workspace, index) => {
+            const selected = index === projectSearchIndex;
+            const rowStyle: CSSProperties = { minWidth: 0, flex: 1, minHeight: projectTab === "archived" ? 44 : 48, display: "flex", alignItems: "center", gap: 10, padding: "6px 9px", border: 0, borderRadius: 7, background: "transparent", color: projectTab === "archived" ? "var(--text-muted)" : "var(--text)", cursor: "pointer", textAlign: "left" };
+            const copy = <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 3 }}><strong style={{ fontSize: 12 }}>{workspace.label}</strong><small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", font: "10px/1.2 var(--font-mono)" }}>{workspace.cwd}</small></span>;
+            if (projectTab === "archived") return <div key={workspace.id} style={{ display: "flex", borderRadius: 7, background: selected ? "var(--bg-selected)" : "transparent" }}><button type="button" role="option" aria-selected={selected} title="Restore and open" onMouseEnter={() => setProjectSearchIndex(index)} onClick={() => chooseSearchedProject(workspace)} style={rowStyle}><span className="project-rail-icon" style={{ opacity: .6 }}>{initials(workspace.label)}</span>{copy}<span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text-dim)", fontSize: 10 }}><ArchiveRestore size={11} />Restore</span></button></div>;
+            const status = statusById[workspace.id];
+            const activity = activityById[workspace.id];
+            return <div key={workspace.id} style={{ display: "flex", alignItems: "center", borderRadius: 7, background: selected ? "var(--bg-selected)" : "transparent" }} onMouseEnter={() => setProjectSearchIndex(index)}>
+              <button type="button" role="option" aria-selected={selected} onClick={() => chooseSearchedProject(workspace)} style={rowStyle}><span className="project-rail-icon" style={isOpen(workspace) ? undefined : { opacity: .6 }}>{initials(workspace.label)}</span>{copy}<span style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text-dim)", fontSize: 10 }}>{!isOpen(workspace) && <span>Closed</span>}{status?.branch && <span style={{ display: "flex", alignItems: "center", gap: 3 }}><GitBranch size={11} />{status.branch}</span>}{status?.changedFiles ? <span style={{ color: getProductStatus("git-changes").color }}>{status.changedFiles} Git changes</span> : null}{activity && activity.state !== "idle" && <span style={{ display: "flex", alignItems: "center", gap: 4, color: activityDefinition(activity.state).color }}><Activity size={11} />{activityDefinition(activity.state).label}</span>}</span></button>
+              {favoriteButton(workspace, { size: 13, style: { flexShrink: 0, width: 30, height: 30, marginRight: 4, display: "grid", placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: favoriteIds.has(workspace.id) ? FAVORITE_COLOR : "var(--text-dim)", cursor: "pointer" } })}
+            </div>;
+          })}
+          {searchResults.length === 0 && <div style={{ padding: 24, color: "var(--text-dim)", fontSize: 12, textAlign: "center" }}>{emptyTabText}</div>}
         </div>
-        <footer style={{ display: "flex", gap: 12, padding: "7px 12px", borderTop: "1px solid var(--border)", color: "var(--text-dim)", fontSize: 10 }}><span>↑↓ Navigate</span><span>Enter Open</span><span style={{ marginLeft: "auto" }}>{workspaces.length} projects{archivedProjects.length > 0 ? ` · ${archivedProjects.length} archived` : ""}</span></footer>
+        <footer style={{ display: "flex", gap: 12, padding: "7px 12px", borderTop: "1px solid var(--border)", color: "var(--text-dim)", fontSize: 10 }}><span>↑↓ Navigate</span><span>Enter {projectTab === "archived" ? "Restore" : "Open"}</span></footer>
       </section>
     </div>}
     {activityMenu && (() => {
@@ -316,15 +354,23 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
     })()}
     {recentlyClosed && <div role="status" aria-live="polite" style={{ position: "fixed", left: 14, bottom: 14, zIndex: 1400, maxWidth: "min(390px,calc(100vw - 28px))", minHeight: 44, display: "flex", alignItems: "center", gap: 10, padding: "8px 9px 8px 13px", border: "1px solid var(--border)", borderRadius: 9, background: "var(--bg-panel)", color: "var(--text)", boxShadow: "0 16px 44px rgba(0,0,0,.36)", fontSize: 12 }}><span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{recentlyClosedArchived ? "Archived" : "Closed"} <strong>{recentlyClosed.label}</strong></span><kbd style={{ color: "var(--text-dim)", font: "9px/1 var(--font-mono)" }}>⌘⇧T</kbd><button type="button" onClick={() => { const workspace = recentlyClosed; setRecentlyClosed(null); onRestore(workspace); }} style={{ minHeight: 28, padding: "0 9px", border: 0, borderRadius: 5, background: "var(--bg-selected)", color: "var(--accent)", cursor: "pointer", font: "600 11px/1 inherit" }}>Undo</button><button type="button" aria-label={recentlyClosedArchived ? "Dismiss archived project notice" : "Dismiss closed project notice"} onClick={() => setRecentlyClosed(null)} style={{ width: 28, height: 28, display: "grid", placeItems: "center", padding: 0, border: 0, borderRadius: 5, background: "transparent", color: "var(--text-dim)", cursor: "pointer" }}><X size={13} /></button></div>}
     {!hideMobileSwitcher && <div className="project-mobile-switcher" ref={mobileRef}>
-      <button type="button" className="project-mobile-trigger" aria-label="Switch project" aria-expanded={mobileOpen} onClick={() => setMobileOpen((open) => !open)}><span>{activeWorkspace?.label ?? "Projects"}</span><ChevronDown size={13} /></button>
+      <button type="button" className="project-mobile-trigger" aria-label="Switch project" aria-expanded={mobileOpen} onClick={() => { setMobileTab("all"); setMobileOpen((open) => !open); }}><span>{activeWorkspace?.label ?? "Projects"}</span><ChevronDown size={13} /></button>
       {mobileOpen && <div className="project-mobile-menu" role="menu" aria-label="Project workspaces">
-        {workspaces.map((workspace) => <div key={workspace.id} className={`project-mobile-row${workspace.id === activeId ? " is-active" : ""}`}>
-          <button type="button" role="menuitem" onClick={() => { setMobileOpen(false); onSelect(workspace); }}><span className="project-rail-icon">{initials(workspace.label)}</span><span className="project-mobile-label">{workspace.label}</span>{statusById[workspace.id]?.changedFiles ? <span className="project-mobile-git-status"><ProductStatusDot status="git-changes" size={6} />{statusById[workspace.id].changedFiles} Git changes</span> : null}{(runningByCwd[workspace.cwd] ?? 0) > 0 && <span className="project-rail-badge">{runningByCwd[workspace.cwd]}</span>}</button>
-          <button type="button" className="project-mobile-archive" aria-label={`Archive ${workspace.label}`} onClick={() => archiveWorkspace(workspace)}><Archive size={13} /></button>
-          <button type="button" aria-label={`Close ${workspace.label}`} onClick={() => closeWorkspace(workspace)}><X size={13} /></button>
-        </div>)}
+        <ProjectTabs tab={mobileTab} counts={tabCounts} onChange={setMobileTab} className="project-mobile-tabs" />
+        {mobileTab === "archived"
+          ? archivedWorkspaces.map((workspace) => <div key={workspace.id} className="project-mobile-row">
+            <button type="button" role="menuitem" title="Restore and open" onClick={() => { setMobileOpen(false); onRestore(workspace); }}><span className="project-rail-icon" style={{ opacity: .6 }}>{initials(workspace.label)}</span><span className="project-mobile-label">{workspace.label}</span><span className="project-mobile-restore"><ArchiveRestore size={11} />Restore</span></button>
+          </div>)
+          : tabWorkspaces(mobileTab).map((workspace) => <div key={workspace.id} className={`project-mobile-row${workspace.id === activeId ? " is-active" : ""}`}>
+            <button type="button" role="menuitem" onClick={() => { setMobileOpen(false); if (isOpen(workspace)) onSelect(workspace); else onRestore(workspace); }}><span className="project-rail-icon" style={isOpen(workspace) ? undefined : { opacity: .6 }}>{initials(workspace.label)}</span><span className="project-mobile-label">{workspace.label}</span>{statusById[workspace.id]?.changedFiles ? <span className="project-mobile-git-status"><ProductStatusDot status="git-changes" size={6} />{statusById[workspace.id].changedFiles} Git changes</span> : null}{(runningByCwd[workspace.cwd] ?? 0) > 0 && <span className="project-rail-badge">{runningByCwd[workspace.cwd]}</span>}</button>
+            {favoriteButton(workspace, { size: 13, className: favoriteIds.has(workspace.id) ? "is-favorite" : undefined })}
+            {isOpen(workspace) && <>
+              <button type="button" aria-label={`Archive ${workspace.label}`} onClick={() => archiveWorkspace(workspace)}><Archive size={13} /></button>
+              <button type="button" aria-label={`Close ${workspace.label}`} onClick={() => closeWorkspace(workspace)}><X size={13} /></button>
+            </>}
+          </div>)}
+        {tabCounts[mobileTab] === 0 && <div className="project-mobile-empty">{emptyTabTexts[mobileTab]}</div>}
         <button type="button" className="project-mobile-add" onClick={() => { setMobileOpen(false); setPickerOpen(true); }}><FolderPlus size={14} />Open project</button>
-        {archivedProjects.length > 0 && <button type="button" className="project-mobile-add" onClick={() => { setMobileOpen(false); setProjectQuery(""); setProjectSearchIndex(0); setProjectSearchOpen(true); }}><ArchiveRestore size={14} />Archived projects ({archivedProjects.length})</button>}
       </div>}
     </div>}
     {pickerOpen && <DirectoryPicker

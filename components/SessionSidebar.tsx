@@ -11,7 +11,9 @@ import { getProductStatus } from "@/lib/product-status";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { useWorkspaceStatusMessages } from "@/hooks/useWorkspaceStatus";
 import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
-import { Archive, ArchiveRestore, ChevronDown, Search, Settings, X } from "lucide-react";
+import { isFavoriteConversation, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
+import { FAVORITE_COLOR, FavoriteButton } from "./FavoriteButton";
+import { Archive, ArchiveRestore, ChevronDown, Search, Settings, Star, X } from "lucide-react";
 
 declare global {
   interface Window {
@@ -1751,6 +1753,7 @@ const SessionItem = memo(function SessionItem({
   }, [actionError]);
 
   const title = getSessionDisplayTitle(session);
+  const starred = isFavoriteConversation(useFavoriteConversations(), { kind: "pi", id: session.id });
 
   const startRename = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1947,6 +1950,7 @@ const SessionItem = memo(function SessionItem({
               }}
               title={title}
             >
+              {starred && <Star size={10} aria-label="Favorite" fill="currentColor" style={{ flexShrink: 0, color: FAVORITE_COLOR }} />}
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
                 {title}
               </span>
@@ -2016,6 +2020,7 @@ const SessionItem = memo(function SessionItem({
           {/* Action buttons — shown on hover */}
           {hovered && (
             <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+              <FavoriteButton conversation={{ kind: "pi", id: session.id, title, cwd: session.cwd, projectRoot: session.projectRoot }} starred={starred} size={14} style={{ width: 32, height: 32, background: "var(--bg-hover)", border: "1px solid var(--border)", borderRadius: 7 }} />
               <button
                 onClick={startRename}
                 title="Rename"
