@@ -1013,6 +1013,52 @@ test("opens a Claude conversation of a closed project from the recent list", asy
   if (!testInfo.project.name.startsWith("mobile")) await expect(page.getByRole("navigation", { name: "Project workspaces" }).getByTitle("/tmp/pi-web-act-closed")).toHaveAttribute("aria-current", "page");
 });
 
+test("the quick switcher finds a conversation of any project and opens it", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop keyboard shortcut test");
+  const id = "99999999-9999-4999-8999-999999999999";
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  await fakeCodexStreams(page);
+  await mockActivityWorkspaces(page, [], [], {
+    codex: [{ id: "switch-codex", name: "Refactor tabs", cwd: "/tmp/pi-web-act-a", updatedAt: minutesAgo(5) }],
+    claude: [{ id, title: "Fix 288", firstMessage: null, cwd: "/tmp/pi-web-act-closed", projectRoot: "/tmp/pi-web-act-closed", gitBranch: null, createdAt: null, updatedAt: minutesAgo(2), size: 1, archived: false, runtime: null }],
+  });
+  await page.route("**/api/claude/chat/commands?*", async (route) => route.fulfill({ json: { commands: [] } }));
+  await page.route(`**/api/claude/chat/${id}?*`, async (route) => route.fulfill({ json: { session: { id, title: "Fix 288" }, history: [], cursor: null, events: [], runtime: null, terminal: null, external: [] } }));
+  await page.route(`**/api/claude/chat/${id}/*`, async (route) => route.fulfill({ json: {} }));
+  await page.goto("/");
+  await expect(page.getByRole("navigation", { name: "Project workspaces" })).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+k");
+  const dialog = page.getByRole("dialog", { name: "Quick switcher" });
+  // Without a query, only the active project's conversations.
+  await expect(dialog.getByRole("option").filter({ hasText: "Refactor tabs" })).toContainText("Codex");
+  await expect(dialog.getByRole("option").filter({ hasText: "Fix 288" })).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Quick switcher search" }).fill("288");
+  const option = dialog.getByRole("option").filter({ hasText: "Fix 288" });
+  await expect(option).toContainText("Claude");
+  await expect(option).toContainText("pi-web-act-closed");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(`.center-workspace [role="tab"][data-tab-id="claude-chat:${id}"]`)).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("navigation", { name: "Project workspaces" }).getByTitle("/tmp/pi-web-act-closed")).toHaveAttribute("aria-current", "page");
+});
+
+test("says when the server runs older code than is on disk, until dismissed", async ({ page }) => {
+  await mockActivityWorkspaces(page);
+  await mockStatusStream(page, [
+    { type: "running", runningSessionIds: [] },
+    { type: "server_code", changed: ["server/agents/claude-sessions-api.cjs", "server/pi-web-server.js"] },
+  ]);
+  await page.goto("/");
+  const notice = page.getByTestId("server-restart-notice");
+  await expect(notice).toContainText("Server code changed (claude-sessions-api.cjs +1 more). Restart the pi-web server to apply it.");
+  await notice.getByRole("button", { name: "Dismiss restart notice" }).click();
+  await expect(notice).toHaveCount(0);
+  // Stays dismissed in this tab for the same files.
+  await page.reload();
+  await expect(page.locator(".center-workspace")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
 test("removes a conversation from the recent list until it has new activity", async ({ page }) => {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
   await mockActivityWorkspaces(page, [], [], {

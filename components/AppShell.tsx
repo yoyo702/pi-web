@@ -48,6 +48,7 @@ import { useMobileOverlayHistory } from "@/hooks/useMobileOverlayHistory";
 import { useProjectWorkspaces } from "@/hooks/useProjectWorkspaces";
 import { useWorkspaceActivity } from "@/hooks/useWorkspaceActivity";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
+import { ServerRestartNotice } from "./ServerRestartNotice";
 import { busyChatForTab, type BusyChat } from "@/lib/chat-tab-close";
 import { claudeReopenSettings, codexReopenSettings } from "@/lib/chat-reopen";
 import { activityTotals } from "@/lib/activity-center";
@@ -1578,6 +1579,7 @@ export function AppShell() {
         onSelectTab={handleSelectWorkspaceTab}
         activeCwd={activeCwd}
         onSelectSession={handleSelectSession}
+        onOpenConversation={handleOpenActivityItem}
       />
 
       {/* Left sidebar */}
@@ -1921,6 +1923,7 @@ export function AppShell() {
       onModelsChanged={() => setModelsRefreshKey((key) => key + 1)}
       onPluginsReloaded={() => setSessionKey((key) => key + 1)}
     />}
+    <ServerRestartNotice />
     {discardedDraftNotice && <div role="status" aria-live="polite" data-testid="discarded-draft-notice" style={{ position: "fixed", right: 14, bottom: 14, zIndex: 1400, maxWidth: "min(420px,calc(100vw - 28px))", minHeight: 44, display: "flex", alignItems: "center", gap: 10, padding: "8px 9px 8px 13px", border: "1px solid var(--border)", borderRadius: 9, background: "var(--bg-panel)", color: "var(--text)", boxShadow: "0 16px 44px rgba(0,0,0,.36)", fontSize: 12 }}><span style={{ minWidth: 0, flex: 1, overflowWrap: "anywhere" }}>{discardedDraftNotice}</span><button type="button" aria-label="Dismiss notice" onClick={() => setDiscardedDraftNotice(null)} style={{ width: 28, height: 28, display: "grid", placeItems: "center", padding: 0, border: 0, borderRadius: 5, background: "transparent", color: "var(--text-dim)", cursor: "pointer" }}><X size={13} /></button></div>}
     </WorkspaceActionsProvider>
   );

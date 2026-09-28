@@ -53,6 +53,8 @@ export interface WorkspaceStatusSnapshot {
   /** Newest first. */
   notifications: ActivityNotification[] | null;
   unreadNotifications: number;
+  /** Server files changed on disk since the server loaded them; it needs a restart to run them. */
+  serverCodeChanged: string[] | null;
 }
 
 export interface WorkspaceStatusStore {
@@ -74,6 +76,7 @@ const EMPTY_SNAPSHOT: WorkspaceStatusSnapshot = {
   claudeRuntimes: null,
   notifications: null,
   unreadNotifications: 0,
+  serverCodeChanged: null,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -129,6 +132,11 @@ export function createWorkspaceStatusStore(): WorkspaceStatusStore {
           if (!Array.isArray(message.notifications)) return;
           const unread = typeof message.unread === "number" ? message.unread : 0;
           notify({ ...snapshot, notifications: message.notifications as ActivityNotification[], unreadNotifications: unread });
+          return;
+        }
+        case "server_code": {
+          if (!Array.isArray(message.changed)) return;
+          notify({ ...snapshot, serverCodeChanged: message.changed as string[] });
           return;
         }
         default:

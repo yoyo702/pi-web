@@ -286,6 +286,9 @@ test("selecting a different project's session via Quick Switcher prompts to disc
   const projectA = mkdtempSync(join(tmpdir(), `pi-web-e2e-qs-proj-a-${testInfo.project.name}-`));
   writeFileSync(join(projectA, "note.txt"), "note a\n");
   await page.request.post("/api/cwd/validate", { data: { cwd: projectA } });
+  // The switcher also searches the Codex and Claude lists; never the real catalogs.
+  await page.route("**/api/codex/sessions?*", async (route) => route.fulfill({ json: { sessions: [], nextCursor: null } }));
+  await page.route("**/api/claude/sessions?*", async (route) => route.fulfill({ json: { sessions: [], nextCursor: null } }));
   // session-b shares project A's cwd (so Quick Switcher's activeCwd-scoped
   // session search surfaces it) but declares a *different* projectRoot — the
   // same shape as a session sidebar entry sharing a worktree whose backend-

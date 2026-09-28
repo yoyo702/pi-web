@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionInfo } from "@/lib/types";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
-import { filterSessionsByQuery, getSessionDisplayTitle } from "@/lib/session-list";
+import type { ActivityTarget } from "@/lib/rail-activity";
+import { notificationOpenWorkspace } from "@/lib/activity-notifications";
+import { loadRecentConversations, matchConversations, type ConversationKind, type RecentConversation } from "@/lib/recent-conversations";
 import { useDialogEscape } from "./agents/use-dialog-escape";
 import { isComposingKeyEvent } from "@/lib/keyboard";
 
@@ -17,16 +19,22 @@ interface QuickSwitcherProps {
   onSelectTab: (id: string) => void;
   activeCwd: string | null;
   onSelectSession: (session: SessionInfo) => void;
+  /** Opens a Claude or Codex conversation in its workspace, reopening a closed project first. */
+  onOpenConversation: (workspace: ProjectWorkspace, target: ActivityTarget) => void;
 }
+
+const KIND_LABELS: Record<ConversationKind, string> = { pi: "Pi", claude: "Claude", codex: "Codex" };
+// Searched on the client: the newest of each kind are loaded.
+const SEARCH_LIMIT = 200;
 
 type Entry =
   | { kind: "project"; key: string; label: string; workspace: ProjectWorkspace; current: boolean }
   | { kind: "tab"; key: string; label: string; id: string }
-  | { kind: "session"; key: string; label: string; session: SessionInfo };
+  | { kind: "conversation"; key: string; label: string; conversation: RecentConversation; workspace: ProjectWorkspace };
 
-export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSelectProject, tabs, onSelectTab, activeCwd, onSelectSession }: QuickSwitcherProps) {
+export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSelectProject, tabs, onSelectTab, activeCwd, onSelectSession, onOpenConversation }: QuickSwitcherProps) {
   const [query, setQuery] = useState("");
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [conversations, setConversations] = useState<RecentConversation[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -38,13 +46,13 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
     // Restore focus to whatever had it before the switcher opened once it closes.
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     inputRef.current?.focus();
-    let cancelled = false;
-    fetch("/api/sessions", { cache: "no-store" })
-      .then((response) => (response.ok ? response.json() as Promise<{ sessions?: SessionInfo[] }> : null))
-      .then((data) => { if (!cancelled) setSessions(data?.sessions ?? []); })
-      .catch(() => { if (!cancelled) setSessions([]); });
+    const controller = new AbortController();
+    // A source that fails is left out.
+    void loadRecentConversations({ signal: controller.signal, limit: SEARCH_LIMIT, perKind: true }).then((result) => {
+      if (!controller.signal.aborted) setConversations(result.conversations);
+    });
     return () => {
-      cancelled = true;
+      controller.abort();
       previouslyFocused?.focus();
     };
   }, [open]);
@@ -80,12 +88,12 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
     const matchedTabs = tabs
       .filter((tab) => !needle || tab.label.toLowerCase().includes(needle))
       .map((tab): Entry => ({ kind: "tab", key: `tab:${tab.id}`, label: tab.label, id: tab.id }));
-    const scopedSessions = activeCwd ? sessions.filter((session) => session.cwd === activeCwd) : sessions;
-    const matchedSessions = filterSessionsByQuery(scopedSessions, query)
-      .slice(0, 20)
-      .map((session): Entry => ({ kind: "session", key: `session:${session.id}`, label: getSessionDisplayTitle(session), session }));
-    return [...matchedProjects, ...matchedTabs, ...matchedSessions];
-  }, [projects, tabs, sessions, activeCwd, activeProjectId, query]);
+    const activeProjectRoot = projects.find((workspace) => workspace.id === activeProjectId)?.projectRoot ?? null;
+    // With a query, every project's conversations; without one, the active project's.
+    const matchedConversations = matchConversations(conversations, query, { cwd: activeCwd, projectRoot: activeProjectRoot })
+      .map((conversation): Entry => ({ kind: "conversation", key: conversation.key, label: conversation.title, conversation, workspace: notificationOpenWorkspace(conversation, projects).workspace }));
+    return [...matchedProjects, ...matchedTabs, ...matchedConversations];
+  }, [projects, tabs, conversations, activeCwd, activeProjectId, query]);
 
   if (!open) return null;
 
@@ -93,7 +101,8 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
     onClose();
     if (entry.kind === "project") onSelectProject(entry.workspace);
     else if (entry.kind === "tab") onSelectTab(entry.id);
-    else onSelectSession(entry.session);
+    else if (entry.conversation.target.kind === "pi") onSelectSession(entry.conversation.target.session);
+    else onOpenConversation(entry.workspace, entry.conversation.target);
   };
 
   return (
@@ -123,7 +132,7 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
               if (entry) select(entry);
             }
           }}
-          placeholder="Jump to a project, tab, or session…"
+          placeholder="Jump to a project, tab, or conversation…"
           aria-label="Quick switcher search"
           style={{ padding: "12px 14px", border: "none", borderBottom: "1px solid var(--border)", background: "transparent", color: "var(--text)", font: "14px inherit", outline: "none" }}
         />
@@ -144,9 +153,10 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
                 color: "var(--text)", cursor: "pointer", font: "13px inherit",
               }}
             >
-              <span style={{ fontSize: 10, textTransform: "uppercase", color: "var(--text-dim)", flexShrink: 0, width: 52 }}>{entry.kind}</span>
+              <span style={{ fontSize: 10, textTransform: "uppercase", color: "var(--text-dim)", flexShrink: 0, width: 52 }}>{entry.kind === "conversation" ? KIND_LABELS[entry.conversation.kind] : entry.kind}</span>
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.label}</span>
               {entry.kind === "project" && entry.current && <span style={{ marginLeft: "auto", flexShrink: 0, fontSize: 10, color: "var(--text-dim)" }}>current</span>}
+              {entry.kind === "conversation" && <span style={{ marginLeft: "auto", flexShrink: 0, maxWidth: "40%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10, color: "var(--text-dim)" }}>{entry.workspace.label}</span>}
             </button>
           ))}
         </div>
