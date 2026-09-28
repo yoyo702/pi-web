@@ -115,8 +115,21 @@ function readTail(target, size) {
       if (line.indexOf("title") === -1) continue;
       try { titleOf(JSON.parse(line), titles); } catch { /* partial or unrelated record */ }
     }
+    return { titles, lastActivityAt: lastActivityOf(lines) };
   } finally { fs.closeSync(handle); }
-  return titles;
+}
+// The time of the last message. A Claude left open rewrites its mode and
+// prompt records now and then, which moves the file's mtime without a turn.
+function lastActivityOf(lines) {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (line.length > LINE_MAX || line.indexOf("\"timestamp\"") === -1) continue;
+    try {
+      const record = JSON.parse(line);
+      if ((record.type === "user" || record.type === "assistant") && typeof record.timestamp === "string" && !Number.isNaN(Date.parse(record.timestamp))) return new Date(record.timestamp).toISOString();
+    } catch { /* partial record */ }
+  }
+  return null;
 }
 
 function headFor(target, stat) {
@@ -135,7 +148,7 @@ function sessionAt(target, id, stat, overrides) {
   const head = headFor(target, stat);
   const tail = cachedFor(tailCache, target, stat, () => readTail(target, stat.size));
   const override = overrides[id];
-  const title = override?.title || tail.custom || head.titles.custom || tail.ai || head.titles.ai || null;
+  const title = override?.title || tail.titles.custom || head.titles.custom || tail.titles.ai || head.titles.ai || null;
   // A file without a prompt is a session that was opened and left, or only
   // holds title records; there is nothing to resume.
   if (!head.firstMessage) return null;
@@ -146,7 +159,9 @@ function sessionAt(target, id, stat, overrides) {
     cwd: head.cwd,
     gitBranch: head.gitBranch,
     createdAt: head.createdAt,
-    updatedAt: stat.mtime.toISOString(),
+    updatedAt: tail.lastActivityAt || stat.mtime.toISOString(),
+    // The file's last write, for the busy check; not sent to the browser.
+    modifiedAt: stat.mtime.toISOString(),
     size: stat.size,
     archived: Boolean(override?.archived),
     path: target,
@@ -230,10 +245,15 @@ function listRecentSessions({ limit = 20 } = {}) {
   const overrides = meta.getAll();
   const sessions = [];
   for (const { target, id, stat } of files) {
-    if (sessions.length >= size) break;
+    // A session's last message is never newer than its file, so once the list
+    // is full, older files cannot place.
+    if (sessions.length >= size && stat.mtime.toISOString() < sessions[size - 1].updatedAt) break;
     try {
       const session = sessionAt(target, id, stat, overrides);
-      if (session && session.cwd && !session.archived) sessions.push(session);
+      if (!session || !session.cwd || session.archived) continue;
+      sessions.push(session);
+      sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      if (sessions.length > size) sessions.pop();
     } catch { /* skip unreadable files */ }
   }
   return { sessions };

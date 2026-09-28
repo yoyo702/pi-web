@@ -233,6 +233,18 @@ test("cached session summaries refresh when the session file changes", () => wit
   assert.equal((await catalog.listSessions({})).sessions[0].lastUserMessage, "A newer question");
 }));
 
+test("dates a session by its last model output, not by a later settings event", () => withCatalog(async ({ catalog, fixture }) => {
+  const timed = (timestamp, payload, type) => `${JSON.stringify({ timestamp, type, payload })}\n`;
+  fs.appendFileSync(fixture.activeFile, timed("2026-01-02T01:00:00Z", { type: "message", role: "assistant", content: [{ type: "output_text", text: "Done" }] }, "response_item")
+    + timed("2026-01-05T00:00:00Z", { type: "thread_settings_applied" }, "event_msg"));
+  fs.utimesSync(fixture.activeFile, new Date("2026-01-05T00:00:00Z"), new Date("2026-01-05T00:00:00Z"));
+  const { sessions } = await catalog.listSessions({});
+  // The app-server listed it first; the page is ordered by the time it shows.
+  assert.deepEqual(sessions.map((session) => session.id), [UNNAMED_ID, FORK_ID, ACTIVE_ID]);
+  assert.equal(sessions[2].updatedAt, "2026-01-02T01:00:00.000Z");
+  assert.equal("lastActivityAt" in sessions[2], false);
+}));
+
 test("backward message reads preserve UTF-8 characters split across chunk boundaries", () => withCatalog(async ({ catalog }) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-codex-utf8-"));
   const file = path.join(directory, "session.jsonl");
