@@ -121,6 +121,8 @@ lib/
   favorite-groups.ts  favorite group names: normalize, shared name list, ungrouped-first sections
   recent-files.ts     recently opened files (this browser, localStorage) and path rename/removal helpers shared with starred files
   recent-conversations.ts newest Pi/Claude/Codex conversations for the activity center and quick switcher (merge, match, live state, loading)
+  usage-stats.ts      GET /api/usage: run time, tokens and Pi cost from Pi/Claude/Codex session files, hourly buckets cached per file (size+mtime)
+  usage-summary.ts    UsageReport types and token/cost/time formatting (client-safe)
   pi-web-archive.ts   archived Pi session ids and projects, starred conversations, projects and files (~/.pi-web/archive.json, 0600, PI_WEB_ARCHIVE_FILE; tests and e2e always set it); Pi's session files are never touched
   push-support.ts     whether this browser can use Web Push and why not (insecure origin, iOS Home Screen); VAPID key helpers
   worktree.ts         project/worktree resolution and git worktree operations
@@ -135,6 +137,7 @@ components/
   ActivityCenter.tsx  "Workspace activity" panel opened by the rail bell and toolbar button (bottom sheet on phones): global overview, projects not in the rail, Git overview (GitOverview.tsx)
   SubAgentList.tsx    a chat's sub-agents under its activity-center row (status, latest action, duration, "No activity for Nm")
   RecentConversations.tsx "Recent conversations" list in the activity center (starred ones first, then top 20 of all kinds, click to open)
+  UsageOverview.tsx   "Usage" in the activity center: 24h/7d/30d totals, per CLI, per project, top sessions (collapsed by default)
   ExplorerShortcuts.tsx collapsible "Starred" / "Recent" file lists above the Explorer tree
   FavoriteButton.tsx  star toggle for a Pi/Claude/Codex conversation (FAVORITE_COLOR)
   FavoriteGroups.tsx  FavoriteGroupButton (group menu for a starred item) + FavoriteGroupHeading (rename/ungroup)

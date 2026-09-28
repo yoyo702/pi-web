@@ -196,12 +196,13 @@ TianForge pi 不应把 Codex、Claude 和 Terminal 做成与产品割裂的测�
 - 推送：通知列表作为 `notifications` 快照（`{notifications, unread}`，新的在前）通过状态 SSE（`/api/agent/running/events`）推送，连接时先发一次完整快照。
 - 活动中心（`components/ActivityCenter.tsx`）：项目栏铃铛和中间工具栏的 “Workspace activity” 按钮（手机上也有）打开同一个面板（对话框 “Workspace activity”）。活动数据由 `hooks/useWorkspaceActivity.ts` 在 AppShell 里算一次，项目栏角标、弹出菜单和活动中心共用（规则见 `lib/rail-activity.ts`）。活动中心看的是全局任务状态：包括项目栏里没有打开的项目中运行、等待审批或刚结束的任务。
   - 标题栏的概览（`activity-overview`）汇总所有项目：例如 “1 waiting · 2 working · 1 failed”，什么都没有时为 “Nothing running”。
-  - 顺序：当前项目在最前（标 “Current”，空闲时显示 “Nothing running”），然后 “Other workspaces”：其他有运行、等待、失败或刚完成条目的项目（按项目栏顺序，空闲的不列出），每个项目下列出条目；然后 “Projects not in the rail”：项目栏里没有打开、但有运行、等待、失败或刚完成任务的项目（按项目根目录分组，worktree 归到主项目，最紧急的在前），点击项目或条目会把该项目加回项目栏并打开目标；然后是 “Recent conversations” 列表、“Recent” 通知列表和 “Notify this device” 开关。
+  - 顺序：当前项目在最前（标 “Current”，空闲时显示 “Nothing running”），然后 “Other workspaces”：其他有运行、等待、失败或刚完成条目的项目（按项目栏顺序，空闲的不列出），每个项目下列出条目；然后 “Projects not in the rail”：项目栏里没有打开、但有运行、等待、失败或刚完成任务的项目（按项目根目录分组，worktree 归到主项目，最紧急的在前），点击项目或条目会把该项目加回项目栏并打开目标；然后是 “Recent conversations” 列表、“Recent” 通知列表、“Usage” 用量和 “Notify this device” 开关。
   - 点击项目名切换到该项目，点击条目切换项目并打开对应的会话、终端或聊天；打开任何东西都会关闭面板。Esc、点击面板外或关闭按钮关闭。
   - 子代理（目前是 Codex 聊天）：条目下缩进列出它启动的子代理（分组 “<条目名> sub-agents”，最多 20 个，运行中的在前，其余按最后活动时间），每行显示状态圆点、名字（Codex 的昵称，否则任务路径名，否则 “Agent <id 前 8 位>”）、最新动作（“Running <命令>”、“Editing <文件>”、“Using <工具>”、“Searching the web”、“Thinking”，结束后为最后一条回复或错误，没有时显示任务）、已运行时长（结束的算到最后一次活动）和状态（Running / Done / Failed / Stopped）；悬停显示任务和最新动作。运行中的子代理超过 5 分钟没有任何事件时，状态改为审批颜色的 “No activity for Nm”。点击打开所属聊天。聊天这一轮已结束但还有子代理在跑时，条目仍算运行中（Working）。
   - 手机上（宽度 ≤ 640px）是贴底的全宽面板（最高 82% 屏幕高度），电脑上是居中弹窗。
   - 铃铛角标为未读数；有等待审批的任务时角标为审批颜色，鼠标悬停显示未读数和等待数。工具栏按钮显示所有项目（包括项目栏里没有打开的）中运行中（含等待）的条目数、审批圆点和未读数；铃铛的审批颜色同样算上没有打开的项目。浏览器标签标题：有等待审批的任务时为 “(N waiting) <项目> - TianForge pi”（N 为所有已打开项目的等待数），否则有未读通知时为 “(N) <项目> - TianForge pi”，都没有时为 “<项目> - TianForge pi”。
   - “Recent conversations” 列表（`components/RecentConversations.tsx`，规则见 `lib/recent-conversations.ts`）：每次打开面板读取一次，Pi、Claude、Codex 会话按最后活动时间混排，取最新 20 条。三种会话都来自所有项目（包括项目栏里没有打开的）：Pi 会话读 `/api/sessions`，Codex 会话读 `/api/codex/sessions`，Claude 会话读 `/api/claude/sessions?all=true&limit=`（所有目录中最新的未归档会话，只读取最新的几个会话文件）。Codex、Claude 列表为每个会话附带所在项目根目录 `projectRoot`，worktree 里的会话归到主项目；没有目录的会话不列出。每行显示标题、项目、类型、状态（运行中 “Working” / 等待审批 “Waiting for approval”，来自状态 SSE；Claude、Codex 会话被终端 resume 时也算运行中）和最后活动时间。点击后切换到所在项目打开该会话或聊天（项目已关闭时重新打开该项目，悬停提示会说明）。某个来源读取失败时其余照常显示，并注明 “Could not load <类型> conversations”；都没有时显示 “No conversations yet”。点击标题可收起或展开列表，收起状态保存在本设备（localStorage `pi-web:recent-conversations-collapsed`）；收起时不读取会话列表，展开时才读取。每行右侧的 × 把该会话从列表中移除（不删除会话本身，也不打开它），保存在本设备（localStorage `pi-web:recent-conversations-hidden`，记录移除时的最后活动时间，最多 200 条，超出时忘掉最早的）；该会话之后有新活动时重新出现。移除后列表用多读取的会话补足 20 条。
+  - “Usage” 用量（`components/UsageOverview.tsx`，接口 `GET /api/usage?hours=24|168|720`，读取见 `lib/usage-stats.ts`）：最近 24 小时、7 天或 30 天里 Pi、Claude、Codex 会话的运行时间、token 和费用。运行时间是会话文件里相邻两条记录间隔不超过 5 分钟的时间之和（更长的间隔算空闲）；token 为输入、输出、缓存读、缓存写之和（悬停看分项）；费用只有 Pi 在会话文件里记录，Claude、Codex 只有 token。显示总计和会话数、按 CLI 分项、按项目（worktree 归到主项目，最多 8 个，token 多的在前，点击切换到该项目，已关闭的项目重新打开）和 token 最多的 5 个会话（点击打开该会话或聊天）。读取 `~/.pi/agent/sessions`、`~/.claude/projects`（含子代理文件，子代理 token 计入所属会话，时间不重复计）、`~/.codex/sessions` 与 `archived_sessions`；只打开窗口开始后修改过的文件，按文件大小和修改时间缓存按小时汇总的结果，未变的文件不再读取；窗口以整点为界。Claude 同一条回复分多行写入时只计一次；Codex 按累计 token 的增量计。默认收起，收起时不读取；展开状态和时间窗口保存在本设备（localStorage `pi-web:usage-collapsed`、`pi-web:usage-window`）。读取失败显示 “Could not read usage”，没有会话时显示 “No sessions in this period”。
   - “Recent” 列表：未读加粗，显示项目、类型、事件、时间，失败时附原因；点击后标为已读，并切换到所在项目打开对应的聊天、会话或终端（项目已关闭时重新打开该项目（加回项目栏）再打开目标；终端记录只在内存中，服务端重启或 “Clear ended” 之后点击终端通知只切换到所在项目）。没有通知时显示 “No notifications in the last 7 days”。
 - Agents 面板的任务完成提示（右下角 toast，8 秒自动消失）由新到的通知触发：本项目的 “Task: <脚本>” 终端有新的未读通知（完成或失败）时显示，内容附终端最后几行输出；点击 toast 打开终端并把该通知标为已读。为此，项目任务终端（标题以 “Task: ” 开头，与 Agents 面板的任务分组规则相同）正常退出也记为完成（普通 shell 正常退出仍不记录）。用户点 Stop 停止的任务不记录，所以也不再提示。页面打开前已有的通知不提示。
 - 系统推送（Web Push，`server/web-push.cjs`）：每条新通知同时发到开启了 “Notify this device” 且选了该事件的设备，锁屏的手机也能收到。
@@ -276,11 +277,12 @@ Claude/Codex 终端运行时带 `activity`：`working`（正在跑一轮）、`w
 - 审批卡片只针对真实协议审批请求显示；Codex 的每个请求要么显示卡片，要么立即被拒绝，不会让一轮一直等待。
 - 一个 Chat 的消息和 Thinking 不重复渲染。
 - 模板变量按项目填入；缺值的项目不启动并说明原因，其他项目照常启动。
+- 用量统计只计时间窗口内的记录；Claude 同一条回复只计一次，Codex 按累计值的增量计。
 
 ## 后续计划
 
 - 跨项目任务队列（任务模板、变量和批量启动已实现，见上）。
-- 更细粒度的资源使用和运行时间统计。
+- 用量按天的趋势和 Claude / Codex 的费用估算（运行时间、token 和 Pi 记录的费用已实现，见活动通知中的 “Usage”）。
 
 ## 依赖
 
