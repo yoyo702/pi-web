@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -55,4 +55,40 @@ test("lists the Git state of every open project, changes first, and opens Git Re
   await expect(page.getByRole("button", { name: `Copy project path: ${dirty}` })).toBeAttached();
   await expect(page.getByRole("tab", { name: "Git Review" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".right-panel-container").getByRole("button", { name: "? new.txt" })).toBeVisible();
+});
+
+test("a project folder holding several repositories lists each one and opens Git Review on it", async ({ page, isMobile }, testInfo) => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), `pi-web-e2e-git-folder-${testInfo.project.name}-`)));
+  for (const name of ["api", "web"]) renameSync(makeRepo(`pi-web-e2e-git-nested-${name}-`), join(folder, name));
+  mkdirSync(join(folder, "docs"));
+  writeFileSync(join(folder, "web", "new.txt"), "new\n");
+  await page.request.post("/api/cwd/validate", { data: { cwd: folder } });
+  await page.route("**/api/codex/sessions?*", (route) => route.fulfill({ json: { sessions: [], nextCursor: null } }));
+  await page.route("**/api/claude/sessions?*", (route) => route.fulfill({ json: { sessions: [], nextCursor: null } }));
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [
+    { id: "session-folder", path: "/tmp/pi-web-e2e/git-folder.jsonl", cwd: folder, projectRoot: folder,
+      created: "2026-08-03T00:00:00.000Z", modified: "2026-08-03T00:00:00.000Z", messageCount: 1, firstMessage: "folder" },
+  ], runningSessionIds: [] } }));
+  await page.goto("/");
+  await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeAttached();
+
+  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  const overview = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "Git overview" });
+  const rows = overview.getByRole("button", { name: / · main · / });
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toHaveAccessibleName(`${basename(folder)} / web · main · 1 untracked file, This branch is not tracking a remote branch`);
+  await expect(rows.nth(1)).toHaveAccessibleName(`${basename(folder)} / api · main · This branch is not tracking a remote branch`);
+
+  await rows.nth(0).click();
+  await expect(page.getByRole("tab", { name: "Git Review" })).toHaveAttribute("aria-selected", "true");
+  const panel = page.locator(".right-panel-container");
+  await expect(panel.getByRole("combobox", { name: "Git repository" })).toHaveValue(join(folder, "web"));
+  await expect(panel.getByRole("button", { name: "? new.txt" })).toBeVisible();
+
+  // With Git Review already open, picking the other repository switches it (on phones Git Review covers the center).
+  if (isMobile) return;
+  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await rows.nth(1).click();
+  await expect(panel.getByRole("combobox", { name: "Git repository" })).toHaveValue(join(folder, "api"));
+  await expect(panel.getByRole("button", { name: "? new.txt" })).toHaveCount(0);
 });

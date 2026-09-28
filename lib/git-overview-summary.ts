@@ -1,5 +1,7 @@
 /** Most projects one overview request reads. */
 export const GIT_OVERVIEW_MAX_PROJECTS = 30;
+/** Most repositories read inside one project folder that is not itself a repository. */
+export const GIT_OVERVIEW_MAX_NESTED = 20;
 
 /** One project's Git state for the cross-project overview. */
 export interface GitOverviewEntry {
@@ -16,7 +18,12 @@ export interface GitOverviewEntry {
   untracked: number;
   conflicted: number;
   error?: string;
+  /** For a project folder that is not a repository: the repositories inside it. */
+  nested?: GitOverviewNestedEntry[];
 }
+
+/** A repository inside a project folder; `cwd` is its path, `relativePath` is from the project folder. */
+export type GitOverviewNestedEntry = Omit<GitOverviewEntry, "nested"> & { relativePath: string };
 
 export type GitOverviewTone = "danger" | "warning" | "accent" | "dim";
 

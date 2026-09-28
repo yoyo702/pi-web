@@ -8,6 +8,9 @@ const SKIPPED_DIRECTORY_NAMES = new Set([
 ]);
 const MAX_DISCOVERY_DEPTH = 3;
 const MAX_REPOSITORIES = 50;
+// A large folder that is not a repository (say, the home folder) must not take long;
+// the Git overview runs this for such projects whenever it opens.
+const MAX_VISITED_DIRECTORIES = 2_000;
 
 export interface GitRepositoryEntry {
   /** Directory passed to Git APIs. For a workspace already inside a repo this
@@ -52,12 +55,14 @@ export async function discoverGitRepositories(workspaceCwd: string): Promise<Git
 
   const repositories: GitRepositoryEntry[] = [];
   const queue: Array<{ directory: string; depth: number }> = [{ directory: workspaceCwd, depth: 0 }];
+  let visited = 0;
 
-  while (queue.length > 0 && repositories.length < MAX_REPOSITORIES) {
+  while (queue.length > 0 && repositories.length < MAX_REPOSITORIES && visited < MAX_VISITED_DIRECTORIES) {
     const { directory, depth } = queue.shift()!;
+    visited += 1;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(directory, { withFileTypes: true });
+      entries = await fs.promises.readdir(directory, { withFileTypes: true });
     } catch {
       continue;
     }

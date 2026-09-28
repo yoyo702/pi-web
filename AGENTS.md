@@ -65,7 +65,7 @@ app/api/
   files/[...path]/route.ts        GET file contents for viewer
   access/route.ts                 GET LAN/Tailscale access origins and reachability
   git/repositories/route.ts       GET Git repositories found under a workspace
-  git/overview/route.ts           POST {cwds} (≤30) → {repositories: GitOverviewEntry[]} branch/changes/ahead-behind per project, read-only (no fetch)
+  git/overview/route.ts           POST {cwds} (≤30) → {repositories: GitOverviewEntry[]} branch/changes/ahead-behind per project, read-only (no fetch); a folder that is not a repository gets `nested` entries for the repositories inside it (≤20)
   home/route.ts                   GET user home directory
   models/route.ts                 GET { models, modelList, defaultModel }
   models-config/route.ts          GET/PUT — read/write ~/.pi/agent/models.json
@@ -109,6 +109,7 @@ lib/
   git-repositories.ts discovers nested Git repositories within an allowed workspace
   git-overview.ts     cross-project Git overview: one `git --no-optional-locks status --porcelain=v2 --branch` per project, 4 at a time
   git-overview-summary.ts GitOverviewEntry type, row badges and attention order (client-safe)
+  git-repository-selection.ts selectGitRepository(): pick the repository Git Review shows for a project (localStorage + window event)
   tool-presets.ts     PRESET_NONE/DEFAULT/FULL + getPresetFromTools()
   types.ts            shared TypeScript types
   normalize.ts        normalizeToolCalls() — field name mismatch between file format and our types

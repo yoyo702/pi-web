@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { GitBranch, RefreshCw } from "lucide-react";
 import { GIT_OVERVIEW_MAX_PROJECTS, gitOverviewBadges, sortGitOverview, type GitOverviewEntry, type GitOverviewTone } from "@/lib/git-overview-summary";
+import { selectGitRepository } from "@/lib/git-repository-selection";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 
 const TONE_COLOR: Record<GitOverviewTone, string> = { danger: "var(--status-failed)", warning: "var(--status-git-changes)", accent: "var(--accent)", dim: "var(--text-dim)" };
@@ -10,7 +11,8 @@ const TONE_COLOR: Record<GitOverviewTone, string> = { danger: "var(--status-fail
 /**
  * Branch, uncommitted changes and unpushed/unpulled commits of every open
  * project, read when the activity center opens (never fetches). Projects that
- * need attention come first; a row opens Git Review in its project.
+ * need attention come first; a row opens Git Review in its project. A project
+ * folder that is not a repository shows the repositories inside it.
  */
 export function GitOverview({ workspaces, onOpenGit }: { workspaces: ProjectWorkspace[]; onOpenGit: (workspace: ProjectWorkspace) => void }) {
   const [entries, setEntries] = useState<Map<string, GitOverviewEntry> | null>(null);
@@ -48,9 +50,11 @@ export function GitOverview({ workspaces, onOpenGit }: { workspaces: ProjectWork
     return () => requestRef.current?.abort();
   }, [load]);
 
-  const rows = sortGitOverview(workspaces.flatMap((workspace) => {
+  const rows = sortGitOverview(workspaces.flatMap((workspace): { workspace: ProjectWorkspace; entry: GitOverviewEntry; label: string }[] => {
     const entry = entries?.get(workspace.cwd);
-    return entry ? [{ workspace, entry }] : [];
+    if (!entry) return [];
+    if (entry.nested) return entry.nested.map((nested) => ({ workspace, entry: nested, label: `${workspace.label} / ${nested.relativePath}` }));
+    return [{ workspace, entry, label: workspace.label }];
   }));
   // Nothing to say about a set of non-Git projects.
   if (entries && !rows.length && !failed) return null;
@@ -64,16 +68,20 @@ export function GitOverview({ workspaces, onOpenGit }: { workspaces: ProjectWork
     </header>
     {failed && <div role="alert" style={{ padding: "4px 7px", color: TONE_COLOR.danger, fontSize: 11 }}>Could not read Git status</div>}
     {!entries && !failed && <div style={{ padding: "4px 7px", color: "var(--text-dim)", fontSize: 11 }}>Reading Git status…</div>}
-    {rows.map(({ workspace, entry }) => {
+    {rows.map(({ workspace, entry, label }) => {
       const badges = gitOverviewBadges(entry);
       const branch = entry.branch ?? "detached HEAD";
-      return <button key={workspace.id} type="button" onClick={() => onOpenGit(workspace)}
-        aria-label={`${workspace.label} · ${branch} · ${badges.length ? badges.map((badge) => badge.title).join(", ") : "clean"}`}
-        title={`${workspace.cwd}\nOpen Git Review`}
+      return <button key={`${workspace.id}\0${entry.cwd}`} type="button"
+        onClick={() => {
+          if (entry.cwd !== workspace.cwd) selectGitRepository(workspace.cwd, entry.cwd);
+          onOpenGit(workspace);
+        }}
+        aria-label={`${label} · ${branch} · ${badges.length ? badges.map((badge) => badge.title).join(", ") : "clean"}`}
+        title={`${entry.cwd}\nOpen Git Review`}
         style={rowStyle}>
         <GitBranch size={12} aria-hidden="true" style={{ flexShrink: 0, color: "var(--text-dim)" }} />
         <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 2 }}>
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 600 }}>{workspace.label}</span>
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 600 }}>{label}</span>
           <small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", font: "10px/1.2 var(--font-mono)" }}>{branch}</small>
         </span>
         <span style={{ flexShrink: 0, display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 4, maxWidth: "55%" }}>

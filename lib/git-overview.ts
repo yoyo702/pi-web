@@ -1,8 +1,11 @@
 import { GIT_TIMEOUT_MS, gitFailureMessage, runGit } from "./git-exec";
-import { GIT_OVERVIEW_MAX_PROJECTS, type GitOverviewEntry } from "./git-overview-summary";
+import { GIT_OVERVIEW_MAX_NESTED, GIT_OVERVIEW_MAX_PROJECTS, type GitOverviewEntry } from "./git-overview-summary";
+import { discoverGitRepositories } from "./git-repositories";
 
 export { GIT_OVERVIEW_MAX_PROJECTS, type GitOverviewEntry };
 const CONCURRENCY = 4;
+// Repositories inside one project folder; the projects themselves are already read 4 at a time.
+const NESTED_CONCURRENCY = 2;
 const STATUS_ARGS = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"];
 
 /** Parses `git status --porcelain=v2 --branch -z`. */
@@ -37,7 +40,7 @@ export function parseGitOverviewStatus(output: string): Omit<GitOverviewEntry, "
   return entry;
 }
 
-async function overviewOf(cwd: string): Promise<GitOverviewEntry> {
+async function overviewOf(cwd: string, { nested = true } = {}): Promise<GitOverviewEntry> {
   try {
     // --no-optional-locks: a background read must not take index.lock from an agent running git.
     const output = await runGit(["--no-optional-locks", ...STATUS_ARGS], { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
@@ -45,21 +48,35 @@ async function overviewOf(cwd: string): Promise<GitOverviewEntry> {
   } catch (error) {
     const message = gitFailureMessage(error, STATUS_ARGS, GIT_TIMEOUT_MS);
     const empty = { cwd, branch: null, upstream: null, ahead: null, behind: null, changed: 0, untracked: 0, conflicted: 0 };
-    if (/not a git repository/i.test(message)) return { ...empty, isGitRepository: false };
+    if (/not a git repository/i.test(message)) {
+      if (!nested) return { ...empty, isGitRepository: false };
+      // A folder holding several repositories (the same ones Git Review lets you pick from).
+      const repositories = (await discoverGitRepositories(cwd)).slice(0, GIT_OVERVIEW_MAX_NESTED);
+      if (!repositories.length) return { ...empty, isGitRepository: false };
+      const entries = await mapLimited(repositories, (repository) => overviewOf(repository.path, { nested: false }), NESTED_CONCURRENCY);
+      return { ...empty, isGitRepository: false, nested: entries.map((entry, index) => ({ ...entry, relativePath: repositories[index].relativePath })) };
+    }
     return { ...empty, isGitRepository: true, error: message };
   }
 }
 
-/** Branch, local changes and unpushed/unpulled commits of each directory, a few at a time. */
-export async function getGitOverview(cwds: string[]): Promise<GitOverviewEntry[]> {
-  const results: GitOverviewEntry[] = new Array(cwds.length);
+async function mapLimited<T, R>(items: T[], read: (item: T) => Promise<R>, limit = CONCURRENCY): Promise<R[]> {
+  const results: R[] = new Array(items.length);
   let next = 0;
   const worker = async () => {
-    while (next < cwds.length) {
+    while (next < items.length) {
       const index = next++;
-      results[index] = await overviewOf(cwds[index]);
+      results[index] = await read(items[index]);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, cwds.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return results;
+}
+
+/**
+ * Branch, local changes and unpushed/unpulled commits of each directory, a few
+ * at a time. A directory that is not a repository lists the repositories inside it.
+ */
+export function getGitOverview(cwds: string[]): Promise<GitOverviewEntry[]> {
+  return mapLimited(cwds, (cwd) => overviewOf(cwd));
 }
