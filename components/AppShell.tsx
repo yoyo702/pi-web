@@ -66,6 +66,9 @@ const rightPanelHeaderButtonStyle: React.CSSProperties = { width: 36, height: 36
 const rightPanelToolMenuStyle: React.CSSProperties = { position: "absolute", zIndex: 500, top: 38, right: 2, width: 190, display: "grid", gap: 2, padding: 5, border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 14px 36px rgba(0,0,0,.26)" };
 const rightPanelToolItemStyle: React.CSSProperties = { minHeight: 32, display: "flex", alignItems: "center", gap: 8, padding: "0 9px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer", font: "12px/1.2 inherit", textAlign: "left" };
 
+/** What to open in another project's side panel once it is active. */
+type SideOpenTarget = { kind: "file"; path: string } | { kind: "git" };
+
 /** Settings the caller knows; merging an unknown one would wipe what an open tab saved. */
 function definedOnly<T extends Record<string, unknown>>(values: T): Partial<T> {
   return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)) as Partial<T>;
@@ -1263,41 +1266,49 @@ export function AppShell() {
     });
   }, [activateProjectWorkspace, activeCwd, activeProjectId, openActivityCenter]);
 
-  // A file picked in the quick switcher from another project opens once that
-  // project is active and its side panels are loaded.
-  const [fileOpenIntent, setFileOpenIntent] = useState<{ path: string; token: number | null } | null>(null);
-  const handleOpenProjectFile = useCallback((workspace: ProjectWorkspace, filePath: string) => {
+  // A file picked in the quick switcher, or Git Review picked in the activity
+  // center, for another project opens once that project is active and its
+  // side panels are loaded.
+  const [sideOpenIntent, setSideOpenIntent] = useState<{ target: SideOpenTarget; key: string; token: number | null } | null>(null);
+  const openSideTarget = useCallback((target: SideOpenTarget) => {
+    if (target.kind === "file") handleOpenFile(target.path, getFileName(target.path));
+    else openGitReview();
+  }, [handleOpenFile, openGitReview]);
+  const openInProject = useCallback((workspace: ProjectWorkspace, target: SideOpenTarget) => {
     if (workspace.id === activeProjectId) {
-      handleOpenFile(filePath, getFileName(filePath));
+      openSideTarget(target);
       return;
     }
-    setFileOpenIntent({ path: filePath, token: null });
+    const key = target.kind === "file" ? `file:${target.path}` : `git:${workspace.id}`;
+    setSideOpenIntent({ target, key, token: null });
     let activated = false;
     void activateProjectWorkspace(workspace, ({ token }) => {
       activated = true;
-      setFileOpenIntent((current) => current?.path === filePath ? { ...current, token } : current);
+      setSideOpenIntent((current) => current?.key === key ? { ...current, token } : current);
     }).finally(() => {
-      if (!activated) setFileOpenIntent((current) => current?.path === filePath && current.token === null ? null : current);
+      if (!activated) setSideOpenIntent((current) => current?.key === key && current.token === null ? null : current);
     });
-  }, [activateProjectWorkspace, activeProjectId, handleOpenFile]);
+  }, [activateProjectWorkspace, activeProjectId, openSideTarget]);
+  const handleOpenProjectFile = useCallback((workspace: ProjectWorkspace, filePath: string) => openInProject(workspace, { kind: "file", path: filePath }), [openInProject]);
+  const handleOpenProjectGit = useCallback((workspace: ProjectWorkspace) => openInProject(workspace, { kind: "git" }), [openInProject]);
   useEffect(() => {
-    const intent = fileOpenIntent;
+    const intent = sideOpenIntent;
     if (!intent || intent.token === null) return;
     // The user moved to another project before it could open.
     if (intent.token !== projectSwitchTokenRef.current) {
-      setFileOpenIntent(null);
+      setSideOpenIntent(null);
       return;
     }
     if (!activeProjectId || sideHydratedProject !== activeProjectId) return;
-    setFileOpenIntent(null);
-    handleOpenFile(intent.path, getFileName(intent.path));
-  }, [activeProjectId, fileOpenIntent, handleOpenFile, sideHydratedProject]);
-  const fileOpenIntentPath = fileOpenIntent?.path ?? null;
+    setSideOpenIntent(null);
+    openSideTarget(intent.target);
+  }, [activeProjectId, openSideTarget, sideHydratedProject, sideOpenIntent]);
+  const sideOpenIntentKey = sideOpenIntent?.key ?? null;
   useEffect(() => {
-    if (fileOpenIntentPath === null) return;
-    const timer = setTimeout(() => setFileOpenIntent((current) => current?.path === fileOpenIntentPath ? null : current), 10_000);
+    if (sideOpenIntentKey === null) return;
+    const timer = setTimeout(() => setSideOpenIntent((current) => current?.key === sideOpenIntentKey ? null : current), 10_000);
     return () => clearTimeout(timer);
-  }, [fileOpenIntentPath]);
+  }, [sideOpenIntentKey]);
 
   // An intent that cannot run soon (e.g. the terminal list never loads) is
   // dropped rather than popping a tab open much later.
@@ -1636,6 +1647,7 @@ export function AppShell() {
         onClose={closeActivityCenter}
         onSelectWorkspace={(workspace) => void activateProjectWorkspace(workspace)}
         onOpen={handleOpenActivityItem}
+        onOpenGit={handleOpenProjectGit}
       />}
       <QuickSwitcher
         open={quickSwitcherOpen}
