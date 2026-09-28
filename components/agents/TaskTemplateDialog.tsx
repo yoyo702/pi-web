@@ -4,6 +4,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import type { TerminalPermissionMode } from "@/lib/agents/terminal";
 import { projectLabel } from "@/lib/project-workspaces";
+import { TASK_TEMPLATE_VARIABLES } from "@/lib/task-template-variables";
 import { useDialogEscape } from "./use-dialog-escape";
 
 /** A saved Claude/Codex terminal launch (server/task-templates.cjs). */
@@ -114,6 +115,9 @@ export function TaskTemplateDialog({ cwd, template, initial, onClose, onSaved }:
         <label style={labelStyle}>Initial prompt (optional)
           <textarea value={initialPrompt} maxLength={8000} rows={4} disabled={busy} onChange={(event) => setInitialPrompt(event.target.value)} placeholder="Sent as the first message" style={{ ...inputStyle, resize: "vertical" }} />
         </label>
+        <p style={{ ...mutedStyle, margin: "6px 0 0" }}>
+          The name and prompt can use {Object.entries(TASK_TEMPLATE_VARIABLES).map(([name, description], index) => <span key={name}>{index > 0 && ", "}<code title={description}>{`{{${name}}}`}</code></span>)}, filled in when it runs.
+        </p>
         {provider === "codex" && <label style={{ display: "flex", gap: 8, marginTop: 12, color: "var(--text-muted)", fontSize: 12 }}><input type="checkbox" checked={webSearch} disabled={busy} onChange={(event) => setWebSearch(event.target.checked)} />Enable live web search</label>}
         <label style={labelStyle}>Available in
           <select value={scope} disabled={busy} onChange={(event) => setScope(event.target.value as "workspace" | "all")} style={inputStyle} title={workspace}>
