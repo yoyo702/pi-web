@@ -20,6 +20,9 @@ const state = global.__piWebAuthState || {
 };
 global.__piWebAuthState = state;
 state.pairings ||= new Map();
+// Long-lived connections (event streams, terminal sockets) check the session
+// only when they open; signing a device out closes the ones it still holds.
+state.connections ||= new Set();
 
 // Session tokens are stateless HMACs, so logout must be remembered until the
 // token would have expired anyway — including across restarts, or a stolen
@@ -305,6 +308,7 @@ function revokeDevice(req, id) {
   state.revoked.set(hash, device.expiresAt);
   persistRevokedSessions();
   persistDevices();
+  closeRevokedConnections(req);
   const token = sessionToken(req);
   return { current: Boolean(token) && tokenHash(token) === hash };
 }
@@ -316,7 +320,31 @@ function revokeOtherDevices(req) {
   state.notBefore = Date.now();
   state.devices.clear();
   state.sessions.clear();
-  return createSession(current ? { userAgent: current.userAgent, address: current.address, via: current.via } : requestMeta(req, "password"));
+  const fresh = createSession(current ? { userAgent: current.userAgent, address: current.address, via: current.via } : requestMeta(req, "password"));
+  // This browser keeps its open streams and terminals under its new session.
+  for (const connection of state.connections) if (connection.token === token) connection.token = fresh.token;
+  closeRevokedConnections(req);
+  return fresh;
+}
+
+/** Remember a long-lived connection so signing its device out can close it.
+ * Returns the function to call once the connection ends. */
+function trackConnection(req, close) {
+  const token = sessionToken(req);
+  if (!configured() || !token) return () => {};
+  const connection = { req, token, close };
+  state.connections.add(connection);
+  return () => { state.connections.delete(connection); };
+}
+
+/** Close connections whose session is no longer valid, except `except` — the
+ * request doing the signing out, which still has to answer. */
+function closeRevokedConnections(except) {
+  for (const connection of state.connections) {
+    if (connection.req === except || getSession(connection.token)) continue;
+    state.connections.delete(connection);
+    try { connection.close(); } catch { /* already closed */ }
+  }
 }
 
 function purgePairingTokens(now = Date.now()) {
@@ -360,6 +388,7 @@ function revokeSessionFromRequest(req) {
     state.revoked.set(hash, session.expiresAt);
     persistRevokedSessions();
     if (state.devices.delete(hash)) persistDevices();
+    closeRevokedConnections(req);
   }
 }
 
@@ -413,6 +442,7 @@ module.exports = {
   listDevices,
   revokeDevice,
   revokeOtherDevices,
+  trackConnection,
   isSameOrigin,
   cookieValue,
   clearCookie,

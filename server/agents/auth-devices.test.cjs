@@ -145,3 +145,34 @@ test("the devices API lists, signs out one device and signs out the others", asy
   assert.deepEqual(res.body, { current: true });
   assert.match(res.headers["Set-Cookie"], /Max-Age=0/);
 });
+
+test("signing a device out closes the streams and terminals it still has open", () => {
+  const auth = loadFreshAuth();
+  const IPAD = PHONE.replace("iPhone", "iPad");
+  const laptop = signIn(auth, MAC);
+  const phone = signIn(auth, PHONE);
+  const tablet = signIn(auth, IPAD);
+  const closed = [];
+  const open = (name, token) => auth.trackConnection(requestWith(token, auth), () => closed.push(name));
+  open("laptop-stream", laptop);
+  open("phone-stream", phone);
+  open("tablet-stream", tablet);
+  open("phone-terminal", phone)(); // already ended: not closed again
+  // The request doing the signing out still has to answer, so it is never closed.
+  const call = (token, action) => {
+    const req = requestWith(token, auth);
+    const untrack = auth.trackConnection(req, () => closed.push("the calling request"));
+    try { return action(req); } finally { untrack(); }
+  };
+
+  const phoneId = auth.listDevices(requestWith(laptop, auth)).find((device) => device.userAgent === PHONE).id;
+  call(laptop, (req) => auth.revokeDevice(req, phoneId));
+  assert.deepEqual(closed, ["phone-stream"]);
+
+  // Everything else goes; the caller's own connections move to its new session.
+  const fresh = call(laptop, (req) => auth.revokeOtherDevices(req));
+  assert.deepEqual(closed, ["phone-stream", "tablet-stream"]);
+
+  call(fresh.token, (req) => auth.revokeSessionFromRequest(req));
+  assert.deepEqual(closed, ["phone-stream", "tablet-stream", "laptop-stream"]);
+});

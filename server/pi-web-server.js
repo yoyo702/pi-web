@@ -242,6 +242,7 @@ function handleRequest(req, res) {
     const internal = auth.safeEqual(req.headers["x-pi-web-internal"], global.__piWebInternalTerminalToken);
     if (!internal && auth.configured() && !auth.getSessionFromRequest(req)) return writeJson(res, 401, { error: "authentication required" });
     if (!internal && !auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin mutation rejected" });
+    if (!internal) res.once("close", auth.trackConnection(req, () => res.destroy()));
     return terminalApi.handleTerminalRequest(req, res, url);
   }
   const publicPath = url.pathname === "/login"
@@ -275,6 +276,9 @@ function handleRequest(req, res) {
     res.end(JSON.stringify({ error: "cross-origin mutation rejected" }));
     return;
   }
+  // Every signed-in response is tracked until it finishes, so signing this device
+  // out also ends the long ones (event streams stay open for hours).
+  if (session) res.once("close", auth.trackConnection(req, () => res.destroy()));
   const codexSessionsApi = require("./agents/codex-sessions-api.cjs");
   if (codexSessionsApi.isCodexSessionPath(url.pathname)) {
     return codexSessionsApi.handleCodexSessionRequest(req, res, url);
@@ -341,6 +345,7 @@ server.on("upgrade", (req, socket, head) => {
     return;
   }
 
+  socket.once("close", auth.trackConnection(req, () => socket.destroy()));
   try {
     const { acceptTerminalWebSocket } = require("./agents/terminal-websocket.cjs");
     acceptTerminalWebSocket(req, socket, head, url.pathname.split("/")[3]);
