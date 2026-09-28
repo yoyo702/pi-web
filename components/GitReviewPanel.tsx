@@ -18,6 +18,7 @@ import type {
 } from "@/lib/git-types";
 import { getFileName, getRelativeFilePath } from "@/lib/file-paths";
 import { discardConfirmMessage } from "@/lib/git-discard";
+import { SELECT_GIT_REPOSITORY_EVENT, selectedRepositoryStorageKey, type SelectGitRepositoryDetail } from "@/lib/git-repository-selection";
 import { DiffView } from "./FileViewer";
 import { GitLineDiffView } from "./GitLineDiffView";
 import { PrecommitChecks } from "./PrecommitChecks";
@@ -38,10 +39,6 @@ interface GitRepositoryEntry {
   repositoryRoot: string;
   label: string;
   relativePath: string;
-}
-
-function selectedRepositoryStorageKey(workspaceCwd: string): string {
-  return `pi-web:git-repository:${encodeURIComponent(workspaceCwd)}`;
 }
 
 /** Per-repository draft key; null for a missing repository so drafts never land on a shared key. */
@@ -221,6 +218,20 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
       .finally(() => { if (!controller.signal.aborted) setRepositoriesLoading(false); });
     return () => controller.abort();
   }, [cwd]);
+
+  // The Git overview picks a repository inside this project.
+  useEffect(() => {
+    const onSelect = (event: Event) => {
+      const { workspaceCwd, repositoryPath } = (event as CustomEvent<SelectGitRepositoryDetail>).detail;
+      if (workspaceCwd !== cwd || !repositories.some((repository) => repository.path === repositoryPath)) return;
+      setSelectedRepositoryPath(repositoryPath);
+      setSelected(null);
+      setDiff(null);
+      setActionError(null);
+    };
+    window.addEventListener(SELECT_GIT_REPOSITORY_EVENT, onSelect);
+    return () => window.removeEventListener(SELECT_GIT_REPOSITORY_EVENT, onSelect);
+  }, [cwd, repositories]);
 
   useEffect(() => {
     if (!cwd || !selectedRepositoryPath) return;
