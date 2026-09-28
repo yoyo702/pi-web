@@ -1,7 +1,6 @@
 import { createReadStream } from "fs";
-import { readdir, stat } from "fs/promises";
+import { open, readdir, stat } from "fs/promises";
 import { basename, dirname, join } from "path";
-import { createInterface } from "readline";
 import { emptyUsageTokens, USAGE_PROVIDERS, type UsageProvider, type UsageHour, type UsageReport, type UsageSession, type UsageTokens, type UsageTotals, usageTokenTotal } from "./usage-summary";
 
 /** Gaps between two records longer than this are idle time, not run time. */
@@ -38,9 +37,63 @@ function textOf(content: unknown): string {
   return content.map((block) => record(block)?.type === "text" ? String(record(block)?.text ?? "") : "").join("");
 }
 
-/** Reads one Pi, Claude or Codex session file into hourly token, cost and active-time buckets. */
-export async function readFileUsage(provider: UsageProvider, path: string): Promise<FileUsage> {
-  const usage: FileUsage = { provider, sessionId: "", cwd: null, title: null, path, hours: new Map(), lastActive: 0 };
+/** Where reading a session file stopped, so appended lines can be read on their own. */
+export interface FileParse {
+  /** Everything but Claude replies, which a later line can still replace. */
+  usage: FileUsage;
+  claudeReplies: Map<string, { at: number; tokens: UsageTokens }>;
+  codexTotal: UsageTokens;
+  previous: number;
+  /** Bytes read: up to the end of the last whole line. */
+  offset: number;
+  /** The first bytes and the bytes before `offset`, to tell an appended file from a rewritten one. */
+  head: string;
+  tail: string;
+}
+
+const MARK_BYTES = 64;
+
+async function bytesAt(path: string, start: number, length: number): Promise<string> {
+  if (length <= 0) return "";
+  const file = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await file.read(buffer, 0, length, start);
+    return buffer.subarray(0, bytesRead).toString("hex");
+  } finally { await file.close(); }
+}
+
+/** Whole lines from byte `start` with the offset after each; a last line without a newline only if it is complete JSON. */
+async function* linesFrom(path: string, start: number): AsyncGenerator<{ line: string; end: number }> {
+  let pending: Buffer = Buffer.alloc(0);
+  let offset = start;
+  for await (const chunk of createReadStream(path, { start })) {
+    let data = pending.length ? Buffer.concat([pending, chunk as Buffer]) : chunk as Buffer;
+    let newline;
+    while ((newline = data.indexOf(10)) !== -1) {
+      offset += newline + 1;
+      yield { line: data.subarray(0, newline).toString("utf8"), end: offset };
+      data = data.subarray(newline + 1);
+    }
+    pending = data;
+  }
+  if (!pending.length) return;
+  const line = pending.toString("utf8");
+  try { JSON.parse(line); } catch { return; /* still being written */ }
+  yield { line, end: offset + pending.length };
+}
+
+/**
+ * Reads one Pi, Claude or Codex session file into hourly token, cost and
+ * active-time buckets. Given where an earlier read stopped (`from`, left
+ * unchanged), reads only the lines appended since.
+ */
+export async function parseSessionFile(provider: UsageProvider, path: string, from?: FileParse): Promise<FileParse> {
+  const parse: FileParse = from ? structuredClone(from) : {
+    usage: { provider, sessionId: "", cwd: null, title: null, path, hours: new Map(), lastActive: 0 },
+    claudeReplies: new Map(), codexTotal: emptyUsageTokens(), previous: 0, offset: 0, head: "", tail: "",
+  };
+  const { usage, claudeReplies } = parse;
   // Claude subagents run inside their parent session: count their tokens, not their time twice.
   const subagent = provider === "claude" && basename(dirname(path)) === "subagents";
   const countTime = !subagent;
@@ -58,24 +111,20 @@ export async function readFileUsage(provider: UsageProvider, path: string): Prom
     bucket.input += tokens.input; bucket.output += tokens.output; bucket.cacheRead += tokens.cacheRead; bucket.cacheWrite += tokens.cacheWrite;
     bucket.cost += cost;
   };
-  // Claude writes one line per content block of a reply, each with the reply's usage so far.
-  const claudeReplies = new Map<string, { at: number; tokens: UsageTokens }>();
-  let codexTotal: UsageTokens = emptyUsageTokens();
-  let previous = 0;
 
-  const lines = createInterface({ input: createReadStream(path, { encoding: "utf8" }), crlfDelay: Infinity });
-  for await (const line of lines) {
+  for await (const { line, end } of linesFrom(path, parse.offset)) {
+    parse.offset = end;
     if (!line) continue;
     let entry: UsageRecord | null;
     try { entry = record(JSON.parse(line)); } catch { continue; }
     if (!entry) continue;
     const at = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
     if (Number.isFinite(at)) {
-      if (countTime && previous && at > previous && at - previous <= USAGE_IDLE_GAP_MS) hour(at).activeMs += at - previous;
-      if (at > previous) previous = at;
+      if (countTime && parse.previous && at > parse.previous && at - parse.previous <= USAGE_IDLE_GAP_MS) hour(at).activeMs += at - parse.previous;
+      if (at > parse.previous) parse.previous = at;
       usage.lastActive = Math.max(usage.lastActive, at);
     }
-    const when = Number.isFinite(at) ? at : previous;
+    const when = Number.isFinite(at) ? at : parse.previous;
 
     if (provider === "pi") {
       if (entry.type === "session") { usage.sessionId = String(entry.id ?? ""); if (typeof entry.cwd === "string") usage.cwd = entry.cwd; continue; }
@@ -115,15 +164,43 @@ export async function readFileUsage(provider: UsageProvider, path: string): Prom
         // drops has restarted from zero, so all of it is new.
         const cached = count(total.cached_input_tokens);
         const next = { input: Math.max(0, count(total.input_tokens) - cached), output: count(total.output_tokens), cacheRead: cached, cacheWrite: count(total.cache_write_input_tokens) };
-        const added = (key: keyof UsageTokens) => next[key] >= codexTotal[key] ? next[key] - codexTotal[key] : next[key];
+        const added = (key: keyof UsageTokens) => next[key] >= parse.codexTotal[key] ? next[key] - parse.codexTotal[key] : next[key];
         addTokens(when, { input: added("input"), output: added("output"), cacheRead: added("cacheRead"), cacheWrite: added("cacheWrite") });
-        codexTotal = next;
+        parse.codexTotal = next;
       }
     }
   }
-  for (const { at, tokens } of claudeReplies.values()) addTokens(at, tokens);
-  if (!usage.sessionId) usage.sessionId = path;
-  return usage;
+  if (!parse.head) parse.head = await bytesAt(path, 0, MARK_BYTES);
+  parse.tail = await bytesAt(path, Math.max(0, parse.offset - MARK_BYTES), Math.min(parse.offset, MARK_BYTES));
+  return parse;
+}
+
+/** The file's usage with its Claude replies, each counted once. */
+export function fileUsageOf(parse: FileParse): FileUsage {
+  const sessionId = parse.usage.sessionId || parse.usage.path;
+  if (!parse.claudeReplies.size) return { ...parse.usage, sessionId };
+  const hours = new Map([...parse.usage.hours].map(([key, bucket]) => [key, { ...bucket }]));
+  for (const { at, tokens } of parse.claudeReplies.values()) {
+    const key = Math.floor(at / HOUR_MS);
+    let bucket = hours.get(key);
+    if (!bucket) hours.set(key, bucket = { ...emptyUsageTokens(), cost: 0, activeMs: 0 });
+    bucket.input += tokens.input; bucket.output += tokens.output; bucket.cacheRead += tokens.cacheRead; bucket.cacheWrite += tokens.cacheWrite;
+  }
+  return { ...parse.usage, sessionId, hours };
+}
+
+/**
+ * Whether `parse` still describes the start of the file: it only grew since.
+ * Session files are appended to or rewritten whole (repair); an in-place edit
+ * of the same length between the two marks would go unnoticed.
+ */
+async function onlyAppended(path: string, parse: FileParse, size: number): Promise<boolean> {
+  if (size < parse.offset) return false;
+  const [head, tail] = await Promise.all([
+    bytesAt(path, 0, MARK_BYTES),
+    bytesAt(path, Math.max(0, parse.offset - MARK_BYTES), Math.min(parse.offset, MARK_BYTES)),
+  ]);
+  return head.startsWith(parse.head) && tail === parse.tail;
 }
 
 /** `.jsonl` files at most `depth` folders below `dir`. */
@@ -162,23 +239,24 @@ async function eachLimited<T>(items: T[], limit: number, task: (item: T) => Prom
   }));
 }
 
-type UsageCache = Map<string, { signature: string; usage: FileUsage }>;
+type UsageCache = Map<string, { signature: string; parse: FileParse; usage: FileUsage }>;
 declare global { var __piWebUsageCache: UsageCache | undefined }
 
 /**
- * Usage of every session file changed since `since`. Files are re-read only
- * when their size or mtime changes; a file untouched since `since` has
+ * Usage of every session file changed since `since`. A file is read again
+ * only when its size or mtime changes, and then only the lines appended
+ * since (all of it if it was rewritten); a file untouched since `since` has
  * nothing in the window and is not opened.
  */
 export async function readUsage(roots: UsageRoots, since: number, cache: UsageCache = (globalThis.__piWebUsageCache ??= new Map())): Promise<FileUsage[]> {
   const files = await sessionFiles(roots);
   const listed = new Set(files.map((file) => file.path));
   for (const path of cache.keys()) if (!listed.has(path)) cache.delete(path);
-  const candidates: (typeof files[number] & { signature: string })[] = [];
+  const candidates: (typeof files[number] & { size: number; signature: string })[] = [];
   await eachLimited(files, STAT_CONCURRENCY, async (file) => {
     try {
       const info = await stat(file.path);
-      if (info.mtimeMs >= since) candidates.push({ ...file, signature: `${info.size}:${info.mtimeMs}` });
+      if (info.mtimeMs >= since) candidates.push({ ...file, size: info.size, signature: `${info.size}:${info.mtimeMs}` });
     } catch { /* removed since listing */ }
   });
 
@@ -187,8 +265,10 @@ export async function readUsage(roots: UsageRoots, since: number, cache: UsageCa
     const cached = cache.get(file.path);
     if (cached?.signature === file.signature) { results.push(cached.usage); return; }
     try {
-      const usage = await readFileUsage(file.provider, file.path);
-      cache.set(file.path, { signature: file.signature, usage });
+      const from = cached && await onlyAppended(file.path, cached.parse, file.size) ? cached.parse : undefined;
+      const parse = await parseSessionFile(file.provider, file.path, from);
+      const usage = fileUsageOf(parse);
+      cache.set(file.path, { signature: file.signature, parse, usage });
       results.push(usage);
     } catch { /* a file removed or unreadable mid-scan has no usage */ }
   });
