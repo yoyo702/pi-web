@@ -8,7 +8,8 @@ export async function POST(request: Request) {
     recordFailure(key: string): void;
     clearFailures(key: string): void;
     verifyPassword(password: unknown): boolean;
-    createSession(): { token: string; expiresAt: number };
+    createSession(meta?: unknown): { token: string; expiresAt: number };
+    requestMeta(req: Request, via: string): unknown;
     cookieValue(token: string, expiresAt: number, secure: boolean): string;
   };
   if (!auth.configured()) {
@@ -35,7 +36,7 @@ export async function POST(request: Request) {
   }
 
   auth.clearFailures(key);
-  const { token, expiresAt } = auth.createSession();
+  const { token, expiresAt } = auth.createSession(auth.requestMeta(request, "password"));
   const response = NextResponse.json({ authenticated: true, passwordRequired: true }, {
     headers: { "Cache-Control": "no-store" },
   });

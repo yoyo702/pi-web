@@ -40,17 +40,54 @@ function loadRevokedSessions() {
   } catch { /* nothing revoked yet */ }
   return revoked;
 }
+// Write-then-rename: a torn write would read back as "nothing signed out".
+function writePrivateFile(file, content) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tempPath = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tempPath, content, { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(tempPath, file);
+}
+
 function persistRevokedSessions() {
   const now = Date.now();
   for (const [hash, expiresAt] of state.revoked) if (expiresAt <= now) state.revoked.delete(hash);
   try {
-    fs.mkdirSync(path.dirname(revokedSessionsFile), { recursive: true });
-    fs.writeFileSync(revokedSessionsFile, JSON.stringify(Object.fromEntries(state.revoked)), { encoding: "utf8", mode: 0o600 });
+    writePrivateFile(revokedSessionsFile, JSON.stringify(Object.fromEntries(state.revoked)));
   } catch (error) {
     console.warn("[pi-web auth] could not persist session revocation:", error instanceof Error ? error.message : error);
   }
 }
 state.revoked ||= loadRevokedSessions();
+
+// Signed-in devices, so a user can see where they are signed in and sign a
+// device out. Keyed by token hash like the revocations; raw tokens are never
+// stored. `notBefore` is the "sign out everywhere else" cutoff: every token
+// issued before it is rejected.
+const devicesFile = process.env.PI_WEB_AUTH_DEVICES_FILE || path.join(os.homedir(), ".pi-web", "auth-devices.json");
+const LAST_SEEN_RESOLUTION_MS = 1000 * 60;
+function loadDevices() {
+  const devices = new Map();
+  let notBefore = 0;
+  try {
+    const stored = JSON.parse(fs.readFileSync(devicesFile, "utf8"));
+    if (typeof stored?.notBefore === "number") notBefore = stored.notBefore;
+    const now = Date.now();
+    for (const device of Array.isArray(stored?.devices) ? stored.devices : []) {
+      if (typeof device?.hash === "string" && typeof device.expiresAt === "number" && device.expiresAt > now) devices.set(device.hash, device);
+    }
+  } catch { /* no devices yet */ }
+  return { devices, notBefore };
+}
+function persistDevices() {
+  const now = Date.now();
+  for (const [hash, device] of state.devices) if (device.expiresAt <= now) state.devices.delete(hash);
+  try {
+    writePrivateFile(devicesFile, JSON.stringify({ notBefore: state.notBefore, devices: [...state.devices.values()] }));
+  } catch (error) {
+    console.warn("[pi-web auth] could not persist signed-in devices:", error instanceof Error ? error.message : error);
+  }
+}
+if (!state.devices) Object.assign(state, loadDevices());
 
 // Move the password out of process.env as soon as the server loads auth so
 // agent bash tools and spawned CLIs (which inherit process.env) never see it.
@@ -91,23 +128,62 @@ function parseCookies(header) {
 
 function getSession(token) {
   if (!token) return null;
+  // Revocation is checked before the cache: a device signed out from another
+  // browser must stop working at once, not when the cache entry expires.
+  const hash = state.revoked.size > 0 ? tokenHash(token) : null;
+  const revokedUntil = hash ? state.revoked.get(hash) : undefined;
+  if (revokedUntil) {
+    if (revokedUntil > Date.now()) { state.sessions.delete(token); return null; }
+    state.revoked.delete(hash);
+  }
   const session = state.sessions.get(token);
   if (session?.expiresAt <= Date.now()) {
     state.sessions.delete(token);
   } else if (session) {
-    return session;
+    return issuedBeforeCutoff(session) ? null : session;
   }
-  const hash = state.revoked.size > 0 ? tokenHash(token) : null;
-  const revokedUntil = hash ? state.revoked.get(hash) : undefined;
-  if (revokedUntil) {
-    if (revokedUntil > Date.now()) return null;
-    state.revoked.delete(hash);
-  }
-  return verifySessionToken(token);
+  const verified = verifySessionToken(token);
+  return verified && !issuedBeforeCutoff(verified) ? verified : null;
+}
+
+function issuedBeforeCutoff(session) {
+  return state.notBefore > 0 && session.expiresAt - SESSION_TTL_MS <= state.notBefore;
+}
+
+function header(req, name) {
+  const value = req?.headers?.get ? req.headers.get(name) : req?.headers?.[name];
+  return typeof value === "string" ? value : "";
+}
+
+function sessionToken(req) {
+  return parseCookies(header(req, "cookie"))[COOKIE_NAME];
+}
+
+/** Who is signing in, for the device list. */
+function requestMeta(req, via) {
+  return { userAgent: header(req, "user-agent").slice(0, 300), address: clientKey(req), via };
 }
 
 function getSessionFromRequest(req) {
-  return getSession(parseCookies(req.headers?.cookie)[COOKIE_NAME]);
+  const token = sessionToken(req);
+  const session = getSession(token);
+  if (session) touchDevice(token, session, req);
+  return session;
+}
+
+/** Record when a device was last seen, at most once a minute. Sessions from
+ * before the device list existed are added on first use. */
+function touchDevice(token, session, req) {
+  const hash = tokenHash(token);
+  const now = Date.now();
+  const device = state.devices.get(hash);
+  if (device) {
+    if (now - device.lastSeenAt < LAST_SEEN_RESOLUTION_MS) return;
+    device.lastSeenAt = now;
+  } else {
+    state.devices.set(hash, { hash, id: hash.slice(0, 16), createdAt: now, lastSeenAt: now, expiresAt: session.expiresAt, ...requestMeta(req, "unknown") });
+  }
+  persistDevices();
 }
 
 function isLoopbackAddress(address) {
@@ -194,12 +270,53 @@ function verifySessionToken(token) {
   return Number.isSafeInteger(expiresAt) && expiresAt > Date.now() ? { expiresAt } : null;
 }
 
-function createSession() {
-  const expiresAt = Date.now() + SESSION_TTL_MS;
+/** `meta` ({ userAgent, address, via }) describes the device in the device list. */
+function createSession(meta = {}) {
+  // Always after the sign-out cutoff, even within the same millisecond.
+  const now = Math.max(Date.now(), state.notBefore + 1);
+  const expiresAt = now + SESSION_TTL_MS;
   const unsigned = `v1.${expiresAt}.${crypto.randomBytes(24).toString("base64url")}`;
   const token = `${unsigned}.${sessionSignature(unsigned)}`;
   state.sessions.set(token, { expiresAt });
+  const hash = tokenHash(token);
+  state.devices.set(hash, { hash, id: hash.slice(0, 16), createdAt: now, lastSeenAt: now, expiresAt,
+    userAgent: String(meta.userAgent || "").slice(0, 300), address: String(meta.address || ""), via: meta.via || "password" });
+  persistDevices();
   return { token, expiresAt };
+}
+
+/** Signed-in devices, most recently active first; `current` marks the caller's. */
+function listDevices(req) {
+  const token = sessionToken(req);
+  const currentHash = token ? tokenHash(token) : null;
+  const now = Date.now();
+  return [...state.devices.values()]
+    .filter((device) => device.expiresAt > now)
+    .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+    .map(({ hash, ...device }) => ({ ...device, current: hash === currentHash }));
+}
+
+/** Sign one device out. Returns null for an unknown id. */
+function revokeDevice(req, id) {
+  const entry = [...state.devices].find(([, device]) => device.id === id);
+  if (!entry) return null;
+  const [hash, device] = entry;
+  state.devices.delete(hash);
+  state.revoked.set(hash, device.expiresAt);
+  persistRevokedSessions();
+  persistDevices();
+  const token = sessionToken(req);
+  return { current: Boolean(token) && tokenHash(token) === hash };
+}
+
+/** Sign out every device but the caller's, which gets a fresh session. */
+function revokeOtherDevices(req) {
+  const token = sessionToken(req);
+  const current = token ? state.devices.get(tokenHash(token)) : undefined;
+  state.notBefore = Date.now();
+  state.devices.clear();
+  state.sessions.clear();
+  return createSession(current ? { userAgent: current.userAgent, address: current.address, via: current.via } : requestMeta(req, "password"));
 }
 
 function purgePairingTokens(now = Date.now()) {
@@ -224,23 +341,25 @@ function createPairingToken() {
 }
 
 /** Redeem a pairing token exactly once and return a normal authenticated session. */
-function redeemPairingToken(token) {
+function redeemPairingToken(token, meta = {}) {
   if (typeof token !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(token)) return null;
   const pairing = state.pairings.get(token);
   if (!pairing) return null;
   state.pairings.delete(token);
   if (pairing.expiresAt <= Date.now()) return null;
-  return createSession();
+  return createSession({ ...meta, via: "pair" });
 }
 
 function revokeSessionFromRequest(req) {
-  const token = parseCookies(req.headers?.cookie)[COOKIE_NAME];
+  const token = sessionToken(req);
   if (!token) return;
   const session = getSession(token);
   state.sessions.delete(token);
   if (session?.expiresAt > Date.now()) {
-    state.revoked.set(tokenHash(token), session.expiresAt);
+    const hash = tokenHash(token);
+    state.revoked.set(hash, session.expiresAt);
     persistRevokedSessions();
+    if (state.devices.delete(hash)) persistDevices();
   }
 }
 
@@ -290,6 +409,10 @@ module.exports = {
   redeemPairingToken,
   getSessionFromRequest,
   revokeSessionFromRequest,
+  requestMeta,
+  listDevices,
+  revokeDevice,
+  revokeOtherDevices,
   isSameOrigin,
   cookieValue,
   clearCookie,

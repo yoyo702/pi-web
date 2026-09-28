@@ -1,15 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Box, CircleHelp, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
+import { Box, CircleHelp, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
 import { useAudio } from "@/hooks/useAudio";
 import { MobileAccessDialog } from "./MobileAccessDialog";
 import { ModelsConfig } from "./ModelsConfig";
 import { PluginsConfig } from "./PluginsConfig";
 import { ProductStatusGuide } from "./ProductStatus";
+import { SignedInDevices } from "./SignedInDevices";
 import { SkillsConfig } from "./SkillsConfig";
 
-type SettingsSection = "general" | "access" | "models" | "skills" | "plugins" | "status";
+type SettingsSection = "general" | "access" | "devices" | "models" | "skills" | "plugins" | "status";
 
 interface Props {
   isDark: boolean;
@@ -24,6 +25,7 @@ interface Props {
 const sections: Array<{ id: SettingsSection; label: string; projectRequired?: boolean; icon: typeof Settings }> = [
   { id: "general", label: "Appearance", icon: Settings },
   { id: "access", label: "Remote access", icon: Wifi },
+  { id: "devices", label: "Devices", icon: MonitorSmartphone },
   { id: "models", label: "Models", icon: Box },
   { id: "skills", label: "Skills", projectRequired: true, icon: Sparkles },
   { id: "plugins", label: "Plugins", projectRequired: true, icon: Puzzle },
@@ -66,6 +68,7 @@ export function SettingsPanel({ isDark, cwd, sessionId, onClose, onToggleTheme, 
             <section className="settings-section"><h3>Notifications</h3><button type="button" className="settings-action-row" onClick={onSoundToggle}>{soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}<span><strong>Completion sound</strong><small>Play a tone when an agent finishes</small></span><span className="settings-value">{soundEnabled ? "On" : "Off"}</span></button></section>
           </>}
           {section === "access" && <MobileAccessDialog embedded onClose={closeChild} />}
+          {section === "devices" && <SignedInDevices />}
           {section === "models" && <ModelsConfig embedded onClose={() => { onModelsChanged?.(); closeChild(); }} onDirtyChange={setModelsDirty} />}
           {section === "skills" && cwd && <SkillsConfig embedded cwd={cwd} onClose={closeChild} />}
           {section === "plugins" && cwd && <PluginsConfig embedded cwd={cwd} sessionId={sessionId} onClose={closeChild} onReloaded={onPluginsReloaded} />}
