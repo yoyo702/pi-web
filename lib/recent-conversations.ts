@@ -87,6 +87,18 @@ export function codexConversation(session: CodexSessionSummary): RecentConversat
   };
 }
 
+/**
+ * A session found in its file (usage, message search) as a list row. The Pi
+ * session is enough to open it; the opener refreshes it from the session list.
+ */
+export function sessionFileConversation(session: { provider: ConversationKind; id: string; path: string; cwd: string; projectRoot: string; title: string | null; lastActive: number }): RecentConversation {
+  const title = session.title || "Untitled session";
+  const base = { key: `${session.provider}:${session.id}`, id: session.id, title, cwd: session.cwd, ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}), updatedAt: session.lastActive };
+  if (session.provider === "pi") return { ...base, kind: "pi", target: { kind: "pi", id: session.id, session: { path: session.path, id: session.id, cwd: session.cwd, created: "", modified: "", messageCount: 0, firstMessage: title, ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}) } } };
+  if (session.provider === "claude") return { ...base, kind: "claude", target: { kind: "claude", id: session.id, cwd: session.cwd, title } };
+  return { ...base, kind: "codex", target: { kind: "codex", id: session.id, cwd: session.cwd } };
+}
+
 /** Newest first, one entry per conversation, without removed ones, at most `limit`. */
 export function mergeRecentConversations(lists: RecentConversation[][], limit = RECENT_CONVERSATION_LIMIT, hidden: HiddenConversations = {}): RecentConversation[] {
   const byKey = new Map<string, RecentConversation>();

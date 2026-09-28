@@ -65,6 +65,7 @@ app/api/
   files/[...path]/route.ts        GET file contents for viewer
   access/route.ts                 GET LAN/Tailscale access origins and reachability
   git/repositories/route.ts       GET Git repositories found under a workspace
+  message-search/route.ts         GET ?q= → {results, truncated}: sessions whose messages contain q, archived ones left out
   git/overview/route.ts           POST {cwds} (≤30) → {repositories: GitOverviewEntry[]} branch/changes/ahead-behind per project, read-only (no fetch); a folder that is not a repository gets `nested` entries for the repositories inside it (≤20)
   home/route.ts                   GET user home directory
   models/route.ts                 GET { models, modelList, defaultModel }
@@ -123,6 +124,9 @@ lib/
   recent-conversations.ts newest Pi/Claude/Codex conversations for the activity center and quick switcher (merge, match, live state, loading)
   usage-stats.ts      GET /api/usage: run time, tokens and Pi cost from Pi/Claude/Codex session files, hourly buckets cached per file (size+mtime), appended lines read on their own
   usage-summary.ts    UsageReport types and token/cost/time formatting (client-safe)
+  session-records.ts  Pi/Claude/Codex session folders (CLAUDE_CONFIG_DIR, CODEX_HOME) and record helpers shared by usage and message search
+  message-search.ts   GET /api/message-search: `git grep` finds session files containing the query, the newest are parsed for user/assistant message matches (tool output skipped), ~2.5s budget; PI_WEB_MESSAGE_SEARCH_ROOT (e2e) replaces the real folders
+  message-search-summary.ts MessageSearchResult types and messageQueryReady() (3 chars, 2 non-ASCII; client-safe)
   pi-web-archive.ts   archived Pi session ids and projects, starred conversations, projects and files (~/.pi-web/archive.json, 0600, PI_WEB_ARCHIVE_FILE; tests and e2e always set it); Pi's session files are never touched
   push-support.ts     whether this browser can use Web Push and why not (insecure origin, iOS Home Screen); VAPID key helpers
   worktree.ts         project/worktree resolution and git worktree operations
