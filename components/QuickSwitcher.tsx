@@ -6,6 +6,7 @@ import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
 import { notificationOpenWorkspace } from "@/lib/activity-notifications";
 import { loadRecentConversations, matchConversations, type ConversationKind, type RecentConversation } from "@/lib/recent-conversations";
+import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
 import { useDialogEscape } from "./agents/use-dialog-escape";
 import { isComposingKeyEvent } from "@/lib/keyboard";
 
@@ -48,7 +49,7 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
     inputRef.current?.focus();
     const controller = new AbortController();
     // A source that fails is left out.
-    void loadRecentConversations({ signal: controller.signal, limit: SEARCH_LIMIT, perKind: true }).then((result) => {
+    void loadArchivedProjects().then(() => loadRecentConversations({ signal: controller.signal, limit: SEARCH_LIMIT, perKind: true, archivedProjects: archivedProjectPaths() })).then((result) => {
       if (!controller.signal.aborted) setConversations(result.conversations);
     });
     return () => {

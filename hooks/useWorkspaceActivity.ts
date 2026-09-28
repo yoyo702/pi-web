@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
+import { useArchivedProjects } from "@/hooks/useArchivedProjects";
 import { computeRailActivity, groupClosedProjectActivity, groupRailActivity, terminalIsBusy, type ClosedProjectActivity, type RailActivityItem, type RailCompletedEntry, type WorkspaceActivity } from "@/lib/rail-activity";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { SessionInfo } from "@/lib/types";
@@ -42,6 +43,8 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
   const completedRef = useRef<Map<string, RailCompletedEntry>>(new Map());
   const sessionsByIdRef = useRef<Map<string, SessionInfo>>(new Map());
   const sessionRootsFetchedAtRef = useRef(0);
+  const archivedProjects = useArchivedProjects();
+  const archivedRoots = useMemo(() => new Set(archivedProjects.map((project) => project.path)), [archivedProjects]);
 
   useEffect(() => {
     let cancelled = false;
@@ -77,7 +80,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
         previousRunningRef.current = result.running;
         completedRef.current = result.completed;
         const activities = groupRailActivity(result.items, workspaces);
-        const closed = groupClosedProjectActivity(result.items, workspaces);
+        const closed = groupClosedProjectActivity(result.items, workspaces, archivedRoots);
         let nextExpiry = result.nextExpiry;
         // A running session whose project is still unknown (brand-new, or its
         // lookup was throttled) gets another lookup once the throttle lapses.
@@ -92,7 +95,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
     };
     void compute();
     return () => { cancelled = true; if (expiryTimer) clearTimeout(expiryTimer); };
-  }, [terminalsStatus, runningSessionIdsStatus, codexRuntimesStatus, claudeRuntimesStatus, workspaces, tick]);
+  }, [terminalsStatus, runningSessionIdsStatus, codexRuntimesStatus, claudeRuntimesStatus, workspaces, archivedRoots, tick]);
 
   const refreshSessionLabels = useCallback(() => {
     if (Date.now() - sessionRootsFetchedAtRef.current < SESSION_LOOKUP_THROTTLE_MS) return;

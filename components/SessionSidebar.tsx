@@ -10,7 +10,8 @@ import { filterSessionsByQuery, getSessionDisplayTitle, resolveSessionLineage, s
 import { getProductStatus } from "@/lib/product-status";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { useWorkspaceStatusMessages } from "@/hooks/useWorkspaceStatus";
-import { ChevronDown, Search, Settings, X } from "lucide-react";
+import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
+import { Archive, ArchiveRestore, ChevronDown, Search, Settings, X } from "lucide-react";
 
 declare global {
   interface Window {
@@ -76,6 +77,8 @@ interface WorktreeState {
 const UNREAD_SESSIONS_STORAGE_KEY = "pi-web:unread-session-ids";
 const SESSION_VIEW_STORAGE_KEY = "pi-web:session-view";
 const sidebarSectionHeaderStyle: CSSProperties = { display: "flex", alignItems: "center", gap: 6, width: "100%", flex: "0 0 auto", padding: "7px 10px", border: 0, borderTop: "1px solid var(--border)", background: "none", color: "var(--text-muted)", cursor: "pointer", fontSize: 11, fontWeight: 600, letterSpacing: "0.05em", textTransform: "uppercase", textAlign: "left" };
+const sessionFilterButtonStyle: CSSProperties = { flex: 1, minHeight: 24, padding: "2px 7px", border: 0, borderRadius: 4, background: "transparent", color: "var(--text-dim)", cursor: "pointer", font: "11px/1.2 inherit" };
+const sessionFilterButtonActiveStyle: CSSProperties = { background: "var(--bg-selected)", color: "var(--text)" };
 const sidebarModuleNavStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 3, flex: "0 0 auto", margin: "0 8px 7px", padding: 3, border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg)" };
 
 function SidebarModuleButton({ active, label, title, onClick, className }: { active: boolean; label: string; title: string; onClick: () => void; className?: string }) {
@@ -341,6 +344,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [sessionsExpanded, setSessionsExpanded] = useState(true);
   const [sessionSearch, setSessionSearch] = useState("");
   const [sessionView, setSessionView] = useState<"tree" | "recent">("tree");
+  const [showArchivedSessions, setShowArchivedSessions] = useState(false);
   const [agentsExpanded, setAgentsExpanded] = useState(true);
   const [sidebarMode, setSidebarMode] = useState<"sessions" | "agents">("sessions");
   const [loading, setLoading] = useState(true);
@@ -612,8 +616,15 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         // Session not found — notify parent so it can show the placeholder
         onInitialRestoreDone?.();
       }
-      const projects = getRecentProjects(allSessions);
-      if (projects.length > 0) setSelectedCwd(projects[0]);
+      // Start in the most recent project the user hasn't archived.
+      let cancelled = false;
+      void loadArchivedProjects().then(() => {
+        if (cancelled) return;
+        const archived = archivedProjectPaths();
+        const projects = getRecentProjects(allSessions.filter((s) => !s.archived)).filter((root) => !archived.has(root));
+        if (projects.length > 0) setSelectedCwd((current) => current ?? projects[0]);
+      });
+      return () => { cancelled = true; };
     }
   }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone]);
 
@@ -745,8 +756,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const scoped = selectedProject
       ? allSessions.filter((s) => (s.projectRoot ?? s.cwd) === selectedProject)
       : allSessions;
-    return filterSessionsByQuery(scoped, sessionSearch);
-  }, [allSessions, selectedProject, sessionSearch]);
+    return filterSessionsByQuery(scoped.filter((s) => Boolean(s.archived) === showArchivedSessions), sessionSearch);
+  }, [allSessions, selectedProject, sessionSearch, showArchivedSessions]);
   const showWorktreeSwitcher = Boolean(
     worktreeState?.isGit
     && worktreeState.isTopLevel
@@ -1307,6 +1318,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             </button>
           )}
         </label>
+        <div role="group" aria-label="Pi session filter" style={{ display: "flex", gap: 2, margin: "0 8px 4px", padding: 2, border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)" }}>
+          <button type="button" onClick={() => setShowArchivedSessions(false)} aria-pressed={!showArchivedSessions} style={{ ...sessionFilterButtonStyle, ...(!showArchivedSessions ? sessionFilterButtonActiveStyle : {}) }}>Active</button>
+          <button type="button" onClick={() => setShowArchivedSessions(true)} aria-pressed={showArchivedSessions} style={{ ...sessionFilterButtonStyle, ...(showArchivedSessions ? sessionFilterButtonActiveStyle : {}) }}>Archived</button>
+        </div>
         {loading && (
           <div style={{ padding: "16px 14px", color: "var(--text-muted)", fontSize: 12 }}>
             Loading...
@@ -1319,7 +1334,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         )}
         {!loading && !error && filteredSessions.length === 0 && (
           <div style={{ padding: "16px 14px", color: "var(--text-muted)", fontSize: 12 }}>
-            No sessions found
+            {sessionSearch ? "No sessions found" : showArchivedSessions ? "No archived Pi sessions" : "No sessions found"}
           </div>
         )}
         {sessionView === "tree" && sessionTree.map((node) => (
@@ -1765,6 +1780,26 @@ const SessionItem = memo(function SessionItem({
     }
   }, [renameValue, session.id, session.name, onRenamed]);
 
+  const toggleArchived = useCallback(async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const archived = !session.archived;
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(session.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ archived }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { error?: string };
+        throw new Error(body.error ?? `HTTP ${res.status}`);
+      }
+      setActionError(null);
+      onRenamed?.();
+    } catch (error) {
+      setActionError(`${archived ? "Archive" : "Restore"} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }, [session.id, session.archived, onRenamed]);
+
   const handleDeleteClick = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
     setConfirmDelete(true);
@@ -2006,6 +2041,31 @@ const SessionItem = memo(function SessionItem({
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
                 </svg>
+              </button>
+              <button
+                onClick={toggleArchived}
+                title={session.archived ? "Restore" : "Archive"}
+                aria-label={session.archived ? "Restore session" : "Archive session"}
+                style={{
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  width: 32, height: 32, padding: 0,
+                  background: "var(--bg-hover)", border: "1px solid var(--border)",
+                  borderRadius: 7, color: "var(--text-muted)",
+                  cursor: "pointer", flexShrink: 0,
+                  transition: "background 0.12s, color 0.12s, border-color 0.12s",
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.background = "var(--bg-selected)";
+                  e.currentTarget.style.color = "var(--accent)";
+                  e.currentTarget.style.borderColor = "rgba(37,99,235,0.35)";
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = "var(--bg-hover)";
+                  e.currentTarget.style.color = "var(--text-muted)";
+                  e.currentTarget.style.borderColor = "var(--border)";
+                }}
+              >
+                {session.archived ? <ArchiveRestore size={14} aria-hidden="true" /> : <Archive size={14} aria-hidden="true" />}
               </button>
               <button
                 onClick={handleDeleteClick}

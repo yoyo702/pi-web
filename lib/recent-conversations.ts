@@ -128,24 +128,26 @@ async function getJson<T>(fetchImpl: typeof fetch, url: string, signal?: AbortSi
 
 /**
  * The newest conversations of every kind and project, leaving out removed
- * ones: `limit` in all, or with `perKind` `limit` of each kind (so many of
+ * ones, archived Pi sessions and those of `archivedProjects` (project roots): `limit` in all, or with `perKind` `limit` of each kind (so many of
  * one kind can't crowd out the others). A source that fails is left out and
  * named in `failed`.
  */
-export async function loadRecentConversations(options: { fetchImpl?: typeof fetch; signal?: AbortSignal; limit?: number; hidden?: HiddenConversations; perKind?: boolean } = {}): Promise<{ conversations: RecentConversation[]; failed: ConversationKind[] }> {
+export async function loadRecentConversations(options: { fetchImpl?: typeof fetch; signal?: AbortSignal; limit?: number; hidden?: HiddenConversations; perKind?: boolean; archivedProjects?: ReadonlySet<string> } = {}): Promise<{ conversations: RecentConversation[]; failed: ConversationKind[] }> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const limit = options.limit ?? RECENT_CONVERSATION_LIMIT;
   const hidden = options.hidden ?? {};
   // Removed conversations may all come from one source; ask each for enough to still fill the list.
-  const fetchLimit = String(Math.min(FETCH_LIMIT_MAX, limit + Object.keys(hidden).length));
+  const archivedProjects = options.archivedProjects ?? new Set<string>();
+  // Archived projects can hold any number of the newest conversations: fetch the most.
+  const fetchLimit = String(archivedProjects.size ? FETCH_LIMIT_MAX : Math.min(FETCH_LIMIT_MAX, limit + Object.keys(hidden).length));
   const sources: Array<[ConversationKind, Promise<RecentConversation[]>]> = [
-    ["pi", getJson<{ sessions: SessionInfo[] }>(fetchImpl, "/api/sessions", options.signal).then(({ sessions }) => sessions.map(piConversation))],
+    ["pi", getJson<{ sessions: SessionInfo[] }>(fetchImpl, "/api/sessions", options.signal).then(({ sessions }) => sessions.filter((session) => !session.archived).map(piConversation))],
     ["codex", getJson<{ sessions: CodexSessionSummary[] }>(fetchImpl, `/api/codex/sessions?${new URLSearchParams({ limit: fetchLimit })}`, options.signal).then(({ sessions }) => sessions.flatMap((session) => codexConversation(session) ?? []))],
     ["claude", getJson<{ sessions: ClaudeSessionSummary[] }>(fetchImpl, `/api/claude/sessions?${new URLSearchParams({ all: "true", limit: fetchLimit })}`, options.signal).then(({ sessions }) => sessions.flatMap((session) => claudeConversation(session) ?? []))],
   ];
   const settled = await Promise.allSettled(sources.map(([, promise]) => promise));
   const failed = sources.flatMap(([kind], index) => settled[index].status === "rejected" ? [kind] : []);
-  const lists = settled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+  const lists = settled.flatMap((result) => result.status === "fulfilled" ? [result.value.filter((conversation) => !archivedProjects.has(conversation.projectRoot ?? conversation.cwd))] : []);
   const conversations = options.perKind
     ? mergeRecentConversations(lists.map((list) => mergeRecentConversations([list], limit, hidden)), Infinity)
     : mergeRecentConversations(lists, limit, hidden);

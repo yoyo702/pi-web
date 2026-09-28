@@ -229,12 +229,17 @@ export interface ClosedProjectActivity {
   activity: WorkspaceActivity;
 }
 
-/** The items of projects not open in the rail, one entry per project, most urgent first. */
-export function groupClosedProjectActivity(items: RailActivityItem[], workspaces: ProjectWorkspace[]): ClosedProjectActivity[] {
+/**
+ * The items of projects not open in the rail, one entry per project, most
+ * urgent first. Archived projects (`archivedRoots`) only show what still runs
+ * or waits for approval, not what finished or failed.
+ */
+export function groupClosedProjectActivity(items: RailActivityItem[], workspaces: ProjectWorkspace[], archivedRoots: ReadonlySet<string> = new Set()): ClosedProjectActivity[] {
   const byRoot = new Map<string, ClosedProjectActivity>();
   for (const item of items) {
     if (itemWorkspace(item, workspaces)) continue;
     const root = itemProjectRoot(item) || item.cwd;
+    if (archivedRoots.has(root) && item.state !== "working" && item.state !== "approval") continue;
     const entry = byRoot.get(root) ?? { root, activity: idleActivity() };
     entry.activity.items.push(item);
     byRoot.set(root, entry);

@@ -46,6 +46,7 @@ import { usePanelResize } from "@/hooks/usePanelResize";
 import { useSessionMeta } from "@/hooks/useSessionMeta";
 import { useMobileOverlayHistory } from "@/hooks/useMobileOverlayHistory";
 import { useProjectWorkspaces } from "@/hooks/useProjectWorkspaces";
+import { archiveProjectWorkspace, restoreArchivedProject, useArchivedProjects } from "@/hooks/useArchivedProjects";
 import { useWorkspaceActivity } from "@/hooks/useWorkspaceActivity";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { ServerRestartNotice } from "./ServerRestartNotice";
@@ -362,6 +363,7 @@ export function AppShell() {
     setProjectSelectionDismissed(false);
     setActiveProjectId(projectRoot);
     setProjectWorkspaces((current) => upsertProjectWorkspace(current, { projectRoot, cwd, sessionId }));
+    void restoreArchivedProject(projectRoot);
     return true;
   }, [activeProjectId, confirmDiscardAllDirtyFileTabs, setActiveProjectId, setProjectWorkspaces]);
 
@@ -538,6 +540,8 @@ export function AppShell() {
     setActiveProjectId(authorizedWorkspace.id);
     setProjectSelectionDismissed(false);
     setProjectWorkspaces((current) => upsertProjectWorkspace(current, { ...authorizedWorkspace, lastActive: Date.now() }));
+    // Opening an archived project (from search, the picker or its activity) restores it.
+    void restoreArchivedProject(authorizedWorkspace.id);
     setActiveCwd(authorizedWorkspace.cwd);
     activateWorkspaceTab("pi");
     setSelectedSession(null);
@@ -574,15 +578,16 @@ export function AppShell() {
     await activateProjectWorkspace(workspace);
   }, [activateProjectWorkspace]);
 
-  const handleCloseProjectWorkspace = useCallback((workspace: ProjectWorkspace) => {
+  /** False when the user kept the project open (unsaved files). */
+  const handleCloseProjectWorkspace = useCallback((workspace: ProjectWorkspace): boolean => {
     // Closing the active project clears or hands off its entire side-panel
     // tab set (see activateProjectWorkspace's own guard, and the no-`next`
     // branch below) — ask before dropping any of it.
-    if (workspace.id === activeProjectId && !confirmDiscardAllDirtyFileTabs()) return;
+    if (workspace.id === activeProjectId && !confirmDiscardAllDirtyFileTabs()) return false;
     if (workspace.id === activeProjectId) persistCurrentProjectPanels();
     const remaining = projectWorkspaces.filter((candidate) => candidate.id !== workspace.id);
     setProjectWorkspaces(remaining);
-    if (workspace.id !== activeProjectId) return;
+    if (workspace.id !== activeProjectId) return true;
     const next = remaining[0];
     if (next) void activateProjectWorkspace(next);
     else {
@@ -596,7 +601,24 @@ export function AppShell() {
       setSessionKey((key) => key + 1);
       router.replace("/", { scroll: false });
     }
+    return true;
   }, [activeProjectId, activateProjectWorkspace, confirmDiscardAllDirtyFileTabs, persistCurrentProjectPanels, projectWorkspaces, router, setActiveProjectId, setProjectWorkspaces]);
+
+  const handleArchiveProjectWorkspace = useCallback((workspace: ProjectWorkspace): boolean => {
+    if (!handleCloseProjectWorkspace(workspace)) return false;
+    void archiveProjectWorkspace(workspace);
+    return true;
+  }, [handleCloseProjectWorkspace]);
+
+  // The archive is shared by every device; drop projects archived elsewhere
+  // from this browser's rail (the open one stays until the user leaves it).
+  const archivedProjects = useArchivedProjects();
+  useEffect(() => {
+    const archived = new Set(archivedProjects.map((project) => project.path));
+    setProjectWorkspaces((current) => current.some((workspace) => workspace.id !== activeProjectId && archived.has(workspace.id))
+      ? current.filter((workspace) => workspace.id === activeProjectId || !archived.has(workspace.id))
+      : current);
+  }, [activeProjectId, archivedProjects, setProjectWorkspaces]);
 
 
   useEffect(() => {
@@ -1545,6 +1567,7 @@ export function AppShell() {
         onSelect={(workspace) => void activateProjectWorkspace(workspace)}
         onAdd={(path) => void handleAddProjectWorkspace(path)}
         onClose={handleCloseProjectWorkspace}
+        onArchive={handleArchiveProjectWorkspace}
         onRestore={(workspace) => void activateProjectWorkspace(workspace)}
         onReorder={handleReorderProjectWorkspaces}
         onRename={handleRenameProjectWorkspace}
