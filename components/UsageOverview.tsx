@@ -5,6 +5,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { notificationOpenWorkspace } from "@/lib/activity-notifications";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
+import { sessionFileConversation } from "@/lib/recent-conversations";
 import { formatActiveTime, formatTokenCount, formatUsageCost, USAGE_PROVIDERS, USAGE_WINDOWS, usageBars, usageLine, usageTokensTitle, type UsageProvider, type UsageReport, type UsageSession, type UsageWindow } from "@/lib/usage-summary";
 
 const PROVIDER_LABELS: Record<UsageProvider, string> = { pi: "Pi", claude: "Claude", codex: "Codex" };
@@ -24,16 +25,6 @@ function readWindow(): UsageWindow {
     const stored = Number(localStorage.getItem(WINDOW_STORAGE_KEY));
     return USAGE_WINDOWS.find((hours) => hours === stored) ?? 24;
   } catch { return 24; /* storage can be unavailable */ }
-}
-
-function sessionTarget(session: UsageSession): ActivityTarget {
-  const title = session.title ?? "Untitled session";
-  if (session.provider === "pi") {
-    // Enough to open the session; the opener refreshes it from the session list.
-    return { kind: "pi", id: session.id, session: { path: session.path, id: session.id, cwd: session.cwd, created: "", modified: "", messageCount: 0, firstMessage: title, ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}) } };
-  }
-  if (session.provider === "claude") return { kind: "claude", id: session.id, cwd: session.cwd, title };
-  return { kind: "codex", id: session.id, cwd: session.cwd };
 }
 
 /** Tokens per hour (24 hours) or per day, tallest bar = most tokens; run time and cost in each bar's label. */
@@ -141,7 +132,7 @@ export function UsageOverview({ workspaces, onSelectWorkspace, onOpen }: {
           {data.sessions.slice(0, SESSION_ROWS).map((session) => {
             const { workspace } = notificationOpenWorkspace({ cwd: session.cwd, projectRoot: session.projectRoot }, workspaces);
             const title = session.title ?? "Untitled session";
-            return <button key={`${session.provider}:${session.id}`} type="button" onClick={() => onOpen(workspace, sessionTarget(session))}
+            return <button key={`${session.provider}:${session.id}`} type="button" onClick={() => onOpen(workspace, sessionFileConversation(session).target)}
               aria-label={`${title} · ${PROVIDER_LABELS[session.provider]} · ${workspace.label} · ${usageLine(session)}`}
               title={`${title}\n${session.cwd}\n${usageTokensTitle(session.tokens)}`} style={rowStyle}>
               <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 2 }}>

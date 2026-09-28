@@ -1,6 +1,7 @@
 import { createReadStream } from "fs";
 import { open, readdir, stat } from "fs/promises";
 import { basename, dirname, join } from "path";
+import { firstLine, record, textOf, type SessionRecord, type SessionRoots } from "./session-records";
 import { emptyUsageTokens, USAGE_PROVIDERS, type UsageProvider, type UsageHour, type UsageReport, type UsageSession, type UsageTokens, type UsageTotals, usageTokenTotal } from "./usage-summary";
 
 /** Gaps between two records longer than this are idle time, not run time. */
@@ -9,7 +10,6 @@ const HOUR_MS = 3_600_000;
 const TOP_SESSIONS = 10;
 const PARSE_CONCURRENCY = 4;
 const STAT_CONCURRENCY = 32;
-const TITLE_LENGTH = 120;
 
 interface HourUsage extends UsageTokens { cost: number; activeMs: number }
 
@@ -24,18 +24,7 @@ export interface FileUsage {
   lastActive: number;
 }
 
-export interface UsageRoots { pi: string; claude: string; codex: string }
-
-type UsageRecord = Record<string, unknown>;
-const record = (value: unknown): UsageRecord | null => value && typeof value === "object" && !Array.isArray(value) ? value as UsageRecord : null;
 const count = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
-const firstLine = (text: string) => text.trim().split("\n")[0].slice(0, TITLE_LENGTH);
-
-function textOf(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((block) => record(block)?.type === "text" ? String(record(block)?.text ?? "") : "").join("");
-}
 
 /** Where reading a session file stopped, so appended lines can be read on their own. */
 export interface FileParse {
@@ -115,7 +104,7 @@ export async function parseSessionFile(provider: UsageProvider, path: string, fr
   for await (const { line, end } of linesFrom(path, parse.offset)) {
     parse.offset = end;
     if (!line) continue;
-    let entry: UsageRecord | null;
+    let entry: SessionRecord | null;
     try { entry = record(JSON.parse(line)); } catch { continue; }
     if (!entry) continue;
     const at = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
@@ -217,7 +206,7 @@ async function jsonlFiles(dir: string, depth: number): Promise<string[]> {
 }
 
 /** Session files of each CLI: Pi `sessions/<cwd>/`, Claude `projects/<cwd>/` (and `<session>/subagents/`), Codex `sessions/Y/M/D/` and `archived_sessions/`. */
-async function sessionFiles(roots: UsageRoots): Promise<{ provider: UsageProvider; path: string }[]> {
+async function sessionFiles(roots: SessionRoots): Promise<{ provider: UsageProvider; path: string }[]> {
   const [pi, claude, codex, archived] = await Promise.all([
     jsonlFiles(join(roots.pi, "sessions"), 1),
     jsonlFiles(join(roots.claude, "projects"), 3),
@@ -248,7 +237,7 @@ declare global { var __piWebUsageCache: UsageCache | undefined }
  * since (all of it if it was rewritten); a file untouched since `since` has
  * nothing in the window and is not opened.
  */
-export async function readUsage(roots: UsageRoots, since: number, cache: UsageCache = (globalThis.__piWebUsageCache ??= new Map())): Promise<FileUsage[]> {
+export async function readUsage(roots: SessionRoots, since: number, cache: UsageCache = (globalThis.__piWebUsageCache ??= new Map())): Promise<FileUsage[]> {
   const files = await sessionFiles(roots);
   const listed = new Set(files.map((file) => file.path));
   for (const path of cache.keys()) if (!listed.has(path)) cache.delete(path);

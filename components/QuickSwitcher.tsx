@@ -6,7 +6,8 @@ import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
 import { notificationOpenWorkspace } from "@/lib/activity-notifications";
 import { Star } from "lucide-react";
-import { loadRecentConversations, matchConversations, resolveFavorites, type ConversationKind, type RecentConversation } from "@/lib/recent-conversations";
+import { loadRecentConversations, matchConversations, resolveFavorites, sessionFileConversation, type ConversationKind, type RecentConversation } from "@/lib/recent-conversations";
+import { messageQueryReady, type MessageSearchResponse, type MessageSearchResult } from "@/lib/message-search-summary";
 import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
 import { favoriteConversationList, isFavoriteConversation, loadFavoriteConversations, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
 import { FAVORITE_COLOR } from "./FavoriteButton";
@@ -42,12 +43,25 @@ const FILE_QUERY_MIN = 2;
 const FILE_MATCHES_PER_PROJECT = 8;
 const FILE_SEARCH_PROJECTS = 8;
 const RECENT_FILES_SHOWN = 5;
+// Message text is searched on the server once typing pauses.
+const MESSAGE_SEARCH_DELAY = 300;
 
 type Entry =
   | { kind: "project"; key: string; label: string; workspace: ProjectWorkspace; current: boolean }
   | { kind: "tab"; key: string; label: string; id: string }
   | { kind: "conversation"; key: string; label: string; conversation: RecentConversation; workspace: ProjectWorkspace; favorite: boolean }
-  | { kind: "file"; key: string; label: string; path: string; detail: string; workspace: ProjectWorkspace; favorite: boolean };
+  | { kind: "file"; key: string; label: string; path: string; detail: string; workspace: ProjectWorkspace; favorite: boolean }
+  | { kind: "message"; key: string; label: string; conversation: RecentConversation; workspace: ProjectWorkspace; found: MessageSearchResult };
+
+/** The snippet with the query marked. */
+function Snippet({ found }: { found: MessageSearchResult }) {
+  const { snippet, match } = found;
+  return <>
+    {snippet.slice(0, match.start)}
+    <mark style={{ background: "transparent", color: "var(--accent)", fontWeight: 600 }}>{snippet.slice(match.start, match.start + match.length)}</mark>
+    {snippet.slice(match.start + match.length)}
+  </>;
+}
 
 /** The project a file belongs to: the open one whose folder or root holds it, else its recorded project, reopened. */
 function fileWorkspace(path: string, projectRoot: string, projects: ProjectWorkspace[]): ProjectWorkspace {
@@ -64,6 +78,7 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
   const favoriteFiles = useFavoriteFiles();
   const recentFiles = useRecentFiles();
   const [fileMatches, setFileMatches] = useState<{ query: string; files: { path: string; workspace: ProjectWorkspace }[] }>({ query: "", files: [] });
+  const [messageMatches, setMessageMatches] = useState<{ query: string; found: MessageSearchResponse | null }>({ query: "", found: null });
   const [conversations, setConversations] = useState<RecentConversation[]>([]);
   const [loadedFavorites, setLoadedFavorites] = useState<RecentConversation[]>([]);
   const favorites = useFavoriteConversations();
@@ -120,6 +135,26 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
     };
   }, [activeProjectId, fileQuery, projects]);
 
+  // Sessions of every CLI whose messages contain the query (not only titles);
+  // null `found` means the search failed.
+  const messageQuery = open && messageQueryReady(query) ? query.trim() : "";
+  useEffect(() => {
+    if (!messageQuery) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetch(`/api/message-search?q=${encodeURIComponent(messageQuery)}`, { signal: controller.signal })
+        .then(async (response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          setMessageMatches({ query: messageQuery, found: await response.json() as MessageSearchResponse });
+        })
+        .catch(() => { if (!controller.signal.aborted) setMessageMatches({ query: messageQuery, found: null }); });
+    }, MESSAGE_SEARCH_DELAY);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [messageQuery]);
+
   // Keeps Tab/Shift+Tab cycling inside the dialog instead of escaping to the page behind it.
   const trapTabFocus = (event: React.KeyboardEvent) => {
     if (event.key !== "Tab") return;
@@ -173,10 +208,23 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
     const searchedFiles = fileMatches.query === query.trim() && query.trim().length >= FILE_QUERY_MIN
       ? fileMatches.files.filter((file) => !listed.has(`file:${file.path}`)).map((file) => fileEntry(file.path, file.workspace.projectRoot, false, file.workspace))
       : [];
-    return [...matchedProjects, ...matchedTabs, ...matchedStarredFiles, ...matchedRecentFiles, ...matchedFavorites, ...matchedConversations, ...searchedFiles];
-  }, [projects, tabs, conversations, loadedFavorites, favorites, favoriteFiles, recentFiles, fileMatches, activeCwd, activeProjectId, query]);
+    // Last, as they arrive last; a conversation already listed by its title isn't repeated.
+    const listedConversations = new Set([...matchedFavorites, ...matchedConversations].map((entry) => entry.key));
+    const foundMessages = messageMatches.query === query.trim() && messageMatches.found
+      ? messageMatches.found.results.flatMap((found): Entry[] => {
+        const conversation = sessionFileConversation(found);
+        return listedConversations.has(conversation.key) ? [] : [{ kind: "message", key: `message:${conversation.key}`, label: conversation.title, conversation, workspace: notificationOpenWorkspace(conversation, projects).workspace, found }];
+      })
+      : [];
+    return [...matchedProjects, ...matchedTabs, ...matchedStarredFiles, ...matchedRecentFiles, ...matchedFavorites, ...matchedConversations, ...searchedFiles, ...foundMessages];
+  }, [projects, tabs, conversations, loadedFavorites, favorites, favoriteFiles, recentFiles, fileMatches, messageMatches, activeCwd, activeProjectId, query]);
 
   if (!open) return null;
+  const messagesDone = messageMatches.query === messageQuery;
+  const messageStatus = !messageQuery ? null
+    : !messagesDone ? "Searching messages…"
+      : !messageMatches.found ? "Could not search messages"
+        : messageMatches.found.truncated ? "Only the newest matching sessions are shown; type more to narrow the search" : null;
 
   const select = (entry: Entry) => {
     onClose();
@@ -214,12 +262,12 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
               if (entry) select(entry);
             }
           }}
-          placeholder="Jump to a project, tab, file, or conversation…"
+          placeholder="Jump to a project, tab, file, conversation, or message…"
           aria-label="Quick switcher search"
           style={{ padding: "12px 14px", border: "none", borderBottom: "1px solid var(--border)", background: "transparent", color: "var(--text)", font: "14px inherit", outline: "none" }}
         />
         <div role="listbox" aria-label="Quick switcher results" style={{ overflowY: "auto" }}>
-          {entries.length === 0 && <div style={{ padding: "14px", color: "var(--text-dim)", fontSize: 12.5 }}>No matches</div>}
+          {entries.length === 0 && (!messageQuery || messagesDone) && <div style={{ padding: "14px", color: "var(--text-dim)", fontSize: 12.5 }}>No matches</div>}
           {entries.map((entry, index) => (
             <button
               key={entry.key}
@@ -235,15 +283,23 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
                 color: "var(--text)", cursor: "pointer", font: "13px inherit",
               }}
             >
-              <span style={{ fontSize: 10, textTransform: "uppercase", color: "var(--text-dim)", flexShrink: 0, width: 52 }}>{entry.kind === "conversation" ? KIND_LABELS[entry.conversation.kind] : entry.kind}</span>
+              <span style={{ fontSize: 10, textTransform: "uppercase", color: "var(--text-dim)", flexShrink: 0, width: 52 }}>{entry.kind === "conversation" || entry.kind === "message" ? KIND_LABELS[entry.conversation.kind] : entry.kind}</span>
               {entry.kind === "file" && getFileIcon(entry.label, 13)}
               {(entry.kind === "conversation" || entry.kind === "file") && entry.favorite && <Star size={11} aria-label="Favorite" fill="currentColor" style={{ flexShrink: 0, color: FAVORITE_COLOR }} />}
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.label}</span>
+              {entry.kind === "message"
+                ? <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 2 }}>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.label}</span>
+                  <small data-testid="message-snippet" title={entry.found.matches > 1 ? `${entry.found.matches} matching messages` : undefined} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 11, color: "var(--text-muted)" }}>
+                    {entry.found.role === "assistant" ? "Reply: " : ""}<Snippet found={entry.found} />
+                  </small>
+                </span>
+                : <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.label}</span>}
               {entry.kind === "project" && entry.current && <span style={{ marginLeft: "auto", flexShrink: 0, fontSize: 10, color: "var(--text-dim)" }}>current</span>}
               {entry.kind === "file" && <span title={entry.path} style={{ marginLeft: "auto", flexShrink: 1, minWidth: 0, maxWidth: "55%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10, color: "var(--text-dim)" }}>{entry.detail}</span>}
-              {entry.kind === "conversation" && <span style={{ marginLeft: "auto", flexShrink: 0, maxWidth: "40%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10, color: "var(--text-dim)" }}>{entry.workspace.label}</span>}
+              {(entry.kind === "conversation" || entry.kind === "message") && <span style={{ marginLeft: "auto", flexShrink: 0, maxWidth: "40%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10, color: "var(--text-dim)" }}>{entry.workspace.label}</span>}
             </button>
           ))}
+          {messageStatus && <div role="status" style={{ padding: "8px 14px", color: "var(--text-dim)", fontSize: 11.5 }}>{messageStatus}</div>}
         </div>
       </div>
     </div>
