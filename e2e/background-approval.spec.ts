@@ -274,3 +274,26 @@ test("a Codex chat opened from a notification keeps the runtime's model and Full
   expect(reads[0].searchParams.get("model")).toBe("gpt-5.5");
   await expect(page.locator('button[title="Chat configuration"]')).toHaveText("Full access");
 });
+
+test("notifications about the tab being looked at are marked read", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop tab bar test");
+  const shown = "eeeeeeee-5555-4555-8555-eeeeeeeeeeee";
+  const hidden = "ffffffff-6666-4666-8666-ffffffffffff";
+  const { readRequests } = await mockBackgroundWorkspaces(page, {
+    notifications: [
+      { id: "n-shown", kind: "codex", event: "completed", targetId: shown, cwd: ROOT_A, title: "Shown", createdAt: Date.now() - 60_000, read: false },
+      { id: "n-hidden", kind: "codex", event: "failed", targetId: hidden, cwd: ROOT_A, title: "Hidden", createdAt: Date.now() - 60_000, read: false },
+    ],
+    tabs: { activeId: `codex-chat:${shown}`, tabs: [
+      { id: `codex-chat:${shown}`, label: "Shown", kind: "codex-chat", sourceSessionId: shown, cwd: ROOT_A, approvalPolicy: "untrusted" },
+      { id: `codex-chat:${hidden}`, label: "Hidden", kind: "codex-chat", sourceSessionId: hidden, cwd: ROOT_A, approvalPolicy: "untrusted" },
+    ] },
+  });
+  await mockCodexChat(page, shown);
+  await mockCodexChat(page, hidden);
+  await page.goto("/");
+  await expect.poll(() => readRequests).toContainEqual({ ids: ["n-shown"] });
+  expect(readRequests).not.toContainEqual({ ids: ["n-hidden"] });
+  await page.locator(".center-workspace").getByRole("tab", { name: /Hidden/ }).click();
+  await expect.poll(() => readRequests).toContainEqual({ ids: ["n-hidden"] });
+});

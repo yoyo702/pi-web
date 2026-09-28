@@ -55,7 +55,7 @@ import { ServerRestartNotice } from "./ServerRestartNotice";
 import { busyChatForTab, type BusyChat } from "@/lib/chat-tab-close";
 import { claudeReopenSettings, codexReopenSettings } from "@/lib/chat-reopen";
 import { activityTotals } from "@/lib/activity-center";
-import { markNotificationsRead, notificationOpenWorkspace, notificationTarget } from "@/lib/activity-notifications";
+import { markNotificationsRead, notificationOpenWorkspace, notificationTarget, unreadNotificationsForTab } from "@/lib/activity-notifications";
 import { Activity, ArrowLeft, Bot, Files, GitBranch, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, PanelsTopLeft, Plus, TerminalSquare, X } from "lucide-react";
 import { projectLabel, upsertProjectWorkspace, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { getProductStatus } from "@/lib/product-status";
@@ -922,11 +922,14 @@ export function AppShell() {
     else setPendingChatClose({ tabId, label: busy.label, chat: busy.chat });
   }, []);
 
+  // Locked tabs only close after being unlocked from the tab context menu.
+  const isWorkspaceTabLocked = useCallback((tabId: string) => workspaceTabs.some((tab) => tab.id === tabId && tab.locked), [workspaceTabs]);
   const handleCloseWorkspaceTab = useCallback((tabId: string) => {
+    if (isWorkspaceTabLocked(tabId)) return;
     const busy = classifyBusyTab(tabId);
     if (busy) { openBusyTabConfirmation(tabId, busy); return; }
     removeWorkspaceTab(tabId);
-  }, [classifyBusyTab, openBusyTabConfirmation, removeWorkspaceTab]);
+  }, [classifyBusyTab, isWorkspaceTabLocked, openBusyTabConfirmation, removeWorkspaceTab]);
 
   // Bulk close (Close Others / Close All): idle tabs close immediately
   // through the same removal funnel as a single close. Busy tabs cannot all
@@ -937,7 +940,8 @@ export function AppShell() {
   // confirmation opens now; the rest wait in pendingCloseQueue and are
   // confirmed one at a time by advanceCloseQueue below, so exactly one
   // RunningCloseDialog is ever mounted.
-  const closeWorkspaceTabsSequentially = useCallback((ids: string[]) => {
+  const closeWorkspaceTabsSequentially = useCallback((requestedIds: string[]) => {
+    const ids = requestedIds.filter((id) => !isWorkspaceTabLocked(id));
     // Opens the batch that removeWorkspaceTab (idle tabs, below, and busy
     // ones later via advanceCloseQueue) accumulates into instead of each
     // pushing its own single-tab batch. Scoped to the project active right
@@ -957,7 +961,7 @@ export function AppShell() {
     if (!firstBusy) { removeWorkspaceTab(firstId); finalizeActiveCloseBatch(); return; } // raced idle between classify and here
     setPendingCloseQueue(rest);
     openBusyTabConfirmation(firstId, firstBusy);
-  }, [activeCwd, classifyBusyTab, openBusyTabConfirmation, removeWorkspaceTab, finalizeActiveCloseBatch]);
+  }, [activeCwd, classifyBusyTab, isWorkspaceTabLocked, openBusyTabConfirmation, removeWorkspaceTab, finalizeActiveCloseBatch]);
 
   // Called after a busy tab's dialog resolves by keeping it running or
   // stopping it (never after Cancel, which clears the queue instead — see
@@ -1407,6 +1411,28 @@ export function AppShell() {
     handleOpenActivityItem(notificationOpenWorkspace(notification, projectWorkspaces).workspace, notificationTarget(notification));
   }, [activeCwd, activeProjectId, closeActivityCenter, handleOpenActivityItem, notificationLog, openActivityCenter, pendingNotificationId, projectWorkspaces, projectWorkspacesHydrated]);
 
+  // Notifications about the tab being looked at are read: when they arrive
+  // while the window has focus, and when the tab or the window gets it (on a
+  // phone, not while the sidebar covers the tab).
+  const [windowFocused, setWindowFocused] = useState(false);
+  useEffect(() => {
+    const update = () => setWindowFocused(document.visibilityState === "visible" && document.hasFocus());
+    update();
+    window.addEventListener("focus", update);
+    window.addEventListener("blur", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.removeEventListener("focus", update);
+      window.removeEventListener("blur", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+  const viewedTab = windowFocused && !(isMobile && sidebarOpen) ? workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId) : undefined;
+  const viewedPiSessionId = selectedSession?.id ?? null;
+  useEffect(() => {
+    if (viewedTab && notificationLog) void markNotificationsRead({ ids: unreadNotificationsForTab(notificationLog, viewedTab, viewedPiSessionId) });
+  }, [notificationLog, viewedPiSessionId, viewedTab]);
+
   // The context value is ref-backed so its identity never changes. Consumers
   // derive callbacks from it (e.g. ChatWindow's onOpenFile) and MessageView's
   // memo comparator relies on stable callback identity; recreating the value on
@@ -1724,6 +1750,7 @@ export function AppShell() {
               onCloseTab={handleCloseWorkspaceTab}
               onCloseTabs={closeWorkspaceTabsSequentially}
               onReorderTabs={(id, beforeId) => dispatchCenter({ type: "reorder", id, beforeId })}
+              onToggleTabLocked={(id) => dispatchCenter({ type: "toggleLock", id })}
               onRevealAgent={handleRevealAgent}
             />
           </div>

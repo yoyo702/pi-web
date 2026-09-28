@@ -43,7 +43,8 @@ export type CenterAction =
   | { type: "removeWhere"; predicate: (tab: CenterTab) => boolean }
   | { type: "update"; update: (tab: CenterTab) => CenterTab }
   | { type: "setSplit"; split: TerminalSplit | null | ((current: TerminalSplit | null) => TerminalSplit | null) }
-  | { type: "reorder"; id: string; beforeId: string | null };
+  | { type: "reorder"; id: string; beforeId: string | null }
+  | { type: "toggleLock"; id: string };
 
 function mount(state: CenterState): CenterState {
   return state.mountedIds.includes(state.activeId) ? state : { ...state, mountedIds: [...state.mountedIds, state.activeId] };
@@ -76,6 +77,9 @@ export function centerReducer(state: CenterState, action: CenterAction): CenterS
       const split = state.split && action.id === terminalTabId(state.split.secondaryTerminalId) ? null : state.split;
       return mount({ ...state, split, activeId: action.id });
     }
+    case "toggleLock":
+      if (action.id === PI_TAB.id) return state;
+      return { ...state, tabs: state.tabs.map((tab) => tab.id === action.id ? { ...tab, locked: !tab.locked } : tab) };
     case "remove": {
       if (action.id === PI_TAB.id) return state;
       const index = state.tabs.findIndex((tab) => tab.id === action.id);

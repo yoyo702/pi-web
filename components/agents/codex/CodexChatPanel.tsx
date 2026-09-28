@@ -208,6 +208,9 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
         setTurnOrder(turnOrderOf(turns, data.events));
         const history: CodexConversationItem[] = persistedEvents.length ? [] : (data.history ?? []).map((message, index) => ({ id: `history-${index}`, kind: "message", role: message.role, text: message.text }));
         setItems([...(persistedEvents), ...(data.events ?? [])].reduce(reduceCodexEvent, history));
+        // A chat reopened (or remounted) mid-turn shows the turn running, so
+        // its queued messages wait for the turn to end.
+        if ((data.thread?.thread?.status ?? data.thread?.status)?.type === "active") setRunState("working");
         const pendingApprovals = pendingApprovalsFromEvents(data.events ?? []);
         setApprovals(pendingApprovals);
         if (pendingApprovals.length) {
@@ -436,6 +439,7 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
       <CodexAssistantThread
         items={items}
         running={sending || runState === "working" || runState === "approval"}
+        loaded={connection !== "loading"}
         approvals={approvals}
         cwd={terminal.cwd}
         draftKey={`codex:${threadId ?? terminal.sourceSessionId ?? workspaceTabId}`}

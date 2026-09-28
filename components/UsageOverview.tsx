@@ -6,7 +6,7 @@ import { notificationOpenWorkspace } from "@/lib/activity-notifications";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
 import { sessionFileConversation } from "@/lib/recent-conversations";
-import { formatActiveTime, formatTokenCount, formatUsageCost, USAGE_PROVIDERS, USAGE_WINDOWS, usageBars, usageLine, usageTokensTitle, type UsageProvider, type UsageReport, type UsageSession, type UsageWindow } from "@/lib/usage-summary";
+import { formatActiveTime, formatTokenCount, formatUsageCost, USAGE_PROVIDERS, USAGE_WINDOWS, usageBars, usageLine, usageTokensTitle, type UsageProvider, type UsageReport, type UsageWindow } from "@/lib/usage-summary";
 
 const PROVIDER_LABELS: Record<UsageProvider, string> = { pi: "Pi", claude: "Claude", codex: "Codex" };
 const WINDOW_LABELS: Record<UsageWindow, string> = { 24: "24h", 168: "7 days", 720: "30 days" };

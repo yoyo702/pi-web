@@ -170,6 +170,9 @@ test("a turn Codex will not steer is reported as no_active_turn", async (t) => {
 test("a fork keeps the turns through the given one, and its own runtime can resume it", async (t) => {
   const { dir, methods, threads } = useFakeRuntime(t, { turns: [{ id: "turn-a", items: [] }, { id: "turn-b", items: [] }, { id: "turn-c", items: [] }] });
   const source = appServer.start({ threadId: ID, cwd: dir });
+  // Keep a viewer attached: this test checks fork ownership, not the idle
+  // timeout (which can elapse while the fork process starts on a busy host).
+  t.after(appServer.subscribe(source, () => {}));
   await source.ready;
   const { thread } = await appServer.fork({ threadId: ID, cwd: dir }, "turn-b");
   assert.notEqual(thread.id, ID);

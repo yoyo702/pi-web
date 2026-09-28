@@ -83,7 +83,7 @@ function afterSeq(req, url, state) {
   const value = Number(seq);
   return runtimeId === state.runtimeId && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
-const STATUS = { invalid_request: 400, invalid_session: 400, invalid_cwd: 400, forbidden_cwd: 403, not_found: 404, session_busy: 409, terminal_owns_session: 409, external_owns_session: 409, external_still_running: 409, approval_expired: 409, no_active_turn: 409, runtime_unavailable: 503, runtime_timeout: 503, rpc_error: 502 };
+const STATUS = { invalid_request: 400, invalid_session: 400, invalid_cwd: 400, forbidden_cwd: 403, not_found: 404, session_busy: 409, agents_running: 409, terminal_owns_session: 409, external_owns_session: 409, external_still_running: 409, approval_expired: 409, no_active_turn: 409, runtime_unavailable: 503, runtime_timeout: 503, rpc_error: 502 };
 function sendError(res, cause) {
   const code = cause?.code;
   const status = STATUS[code] || 500;

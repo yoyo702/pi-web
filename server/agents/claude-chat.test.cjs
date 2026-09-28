@@ -616,6 +616,45 @@ test("/context and /compact show their output live and after a reload", async (t
   assert.equal(history.some((record) => JSON.stringify(record.message ?? "").includes("being continued")), false);
 });
 
+test("a background sub-agent keeps Claude running after its turn and blocks a restart until it finishes", async (t) => {
+  const { cwd, launches } = useFakeClaude(t);
+  const state = chat.open(ID, cwd);
+  const { events, off } = collect(state);
+  await chat.send(state, { text: "background" });
+  await waitFor(() => events.some((event) => event.type === "result"));
+  off();
+  await sleep(IDLE_MS * 3);
+  assert.ok(state.child, "the process outlives the idle timeout while the agent runs");
+  assert.equal(chat.isBusySession(ID), true);
+  assert.equal(chat.runtimeForSession(ID).state, "running", "workspace activity includes background work after the turn ends");
+  // A chat opened now learns the agent runs even if its events were dropped.
+  assert.deepEqual(chat.describe(state).agents.map((agent) => [agent.subtype, agent.description]), [["task_started", "Survey"]]);
+  const toolUseId = chat.describe(state).agents[0].tool_use_id;
+  chat.handleRecord(state, { type: "system", subtype: "task_progress", tool_use_id: toolUseId, last_tool_name: "Bash", usage: { tool_uses: 1 } });
+  assert.equal(chat.describe(state).agents[0].description, "Survey", "partial progress retains the task description");
+  assert.equal(chat.describe(state).agents[0].last_tool_name, "Bash");
+  await assert.rejects(chat.send(state, { text: "x", model: "haiku" }), { code: "agents_running" });
+  await waitFor(() => !state.child);
+  assert.equal(chat.isBusySession(ID), false);
+  assert.deepEqual(chat.describe(state).agents, []);
+  assert.equal(launches().length, 1);
+});
+
+test("Stop after the foreground turn ends stops its background sub-agent", async (t) => {
+  const { cwd } = useFakeClaude(t);
+  const state = chat.open(ID, cwd);
+  const { events, off } = collect(state);
+  t.after(off);
+  await chat.send(state, { text: "background" });
+  await waitFor(() => events.some((event) => event.type === "result"));
+  assert.equal(chat.runtimeForSession(ID).state, "running");
+  assert.equal(await chat.interrupt(state), true);
+  assert.equal(state.child, null);
+  assert.equal(chat.isBusySession(ID), false);
+  assert.deepEqual(chat.describe(state).agents, []);
+  assert.ok(events.some((event) => event.type === "pi/stopped"));
+});
+
 test("a sub-agent's steps stream live under its tool call and load from its own transcript", async (t) => {
   const { cwd } = useFakeClaude(t);
   const state = chat.open(ID, cwd);
