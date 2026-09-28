@@ -24,6 +24,9 @@ import { markdownRemarkPlugins, normalizeDisplayMath } from "@/lib/markdown";
 import { useMarkdownRehypePlugins } from "@/hooks/useMarkdownRehypePlugins";
 import { CodeBlock, MermaidBlock } from "./MermaidBlock";
 import { parseUnifiedPatch } from "@/lib/patch";
+import { Star } from "lucide-react";
+import { isFavoriteFile, useFavoriteFiles } from "@/hooks/useFavoriteFiles";
+import { FAVORITE_COLOR } from "./FavoriteButton";
 import type { GitFileDiffResponse } from "@/lib/git-types";
 
 interface Props {
@@ -34,6 +37,8 @@ interface Props {
   onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;
   gitRefreshKey?: number;
   onDirtyChange?: (filePath: string, dirty: boolean) => void;
+  /** Stars or unstars the file; without it the viewer shows no star. */
+  onToggleFavorite?: () => void;
 }
 
 // Textareas normalize CRLF/CR line endings to LF as soon as the DOM's .value
@@ -225,6 +230,24 @@ function getFileApiUrl(
     if (value !== undefined) searchParams.set(key, String(value));
   }
   return `/api/files/${encoded}?${searchParams.toString()}`;
+}
+
+function FavoriteFileButton({ filePath, onToggle }: { filePath: string; onToggle?: () => void }) {
+  const starred = isFavoriteFile(useFavoriteFiles(), filePath);
+  if (!onToggle) return null;
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={starred}
+      title={starred ? "Remove from favorites" : "Add to favorites"}
+      aria-label={starred ? "Remove file from favorites" : "Add file to favorites"}
+      className="file-viewer-icon-button"
+      style={starred ? { color: FAVORITE_COLOR } : undefined}
+    >
+      <Star size={14} aria-hidden="true" fill={starred ? "currentColor" : "none"} />
+    </button>
+  );
 }
 
 function DownloadLink({ filePath, sourceSessionId }: { filePath: string; sourceSessionId?: string | null }) {
@@ -428,7 +451,7 @@ export function DiffView({ patch }: { patch: string }) {
   );
 }
 
-function ImageViewer({ filePath, cwd, sourceSessionId }: Props) {
+function ImageViewer({ filePath, cwd, sourceSessionId, onToggleFavorite }: Props) {
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
@@ -511,6 +534,7 @@ function ImageViewer({ filePath, cwd, sourceSessionId }: Props) {
           />
           {watching ? "live" : "static"}
         </span>
+        <FavoriteFileButton filePath={filePath} onToggle={onToggleFavorite} />
         <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
       </div>
       <div
@@ -561,7 +585,7 @@ function formatDuration(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-function AudioViewer({ filePath, cwd, sourceSessionId }: Props) {
+function AudioViewer({ filePath, cwd, sourceSessionId, onToggleFavorite }: Props) {
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
@@ -644,6 +668,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId }: Props) {
           />
           {watching ? "live" : "static"}
         </span>
+        <FavoriteFileButton filePath={filePath} onToggle={onToggleFavorite} />
         <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
       </div>
       <div
@@ -677,7 +702,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId }: Props) {
   );
 }
 
-function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
+function DocumentViewer({ filePath, cwd, sourceSessionId, onToggleFavorite }: Props) {
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
@@ -761,6 +786,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
         </span>
         <span style={{ marginLeft: "auto" }}>{ext === "docx" ? "docx preview" : "pdf"}</span>
         {size != null && <span>{formatSize(size)}</span>}
+        <FavoriteFileButton filePath={filePath} onToggle={onToggleFavorite} />
         <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
         <span
           title={watching ? "Live sync active" : "Not watching"}
@@ -798,20 +824,20 @@ function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
   );
 }
 
-export function FileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, onDirtyChange }: Props) {
+export function FileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, onDirtyChange, onToggleFavorite }: Props) {
   if (isImagePath(filePath)) {
-    return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} />;
+    return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onToggleFavorite={onToggleFavorite} />;
   }
   if (isAudioPath(filePath)) {
-    return <AudioViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} />;
+    return <AudioViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onToggleFavorite={onToggleFavorite} />;
   }
   if (isDocumentPreviewPath(filePath)) {
-    return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} />;
+    return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onToggleFavorite={onToggleFavorite} />;
   }
-  return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} gitRefreshKey={gitRefreshKey} onDirtyChange={onDirtyChange} />;
+  return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} gitRefreshKey={gitRefreshKey} onDirtyChange={onDirtyChange} onToggleFavorite={onToggleFavorite} />;
 }
 
-function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, onDirtyChange }: Props) {
+function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, onDirtyChange, onToggleFavorite }: Props) {
   const { isDark } = useTheme();
   const [data, setData] = useState<FileData | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
@@ -1181,6 +1207,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
           </span>
           <span className="file-viewer-meta">{formatSize(data.size)}</span>
           <div className="file-viewer-controls">
+            <FavoriteFileButton filePath={filePath} onToggle={onToggleFavorite} />
             <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
           </div>
         </div>
@@ -1330,6 +1357,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
             )}
           </div>
 
+          <FavoriteFileButton filePath={filePath} onToggle={onToggleFavorite} />
           <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
         </div>
       </div>

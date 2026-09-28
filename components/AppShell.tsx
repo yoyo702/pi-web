@@ -32,7 +32,7 @@ import { ActivityCenter } from "./ActivityCenter";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { useTheme } from "@/hooks/useTheme";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { getFileName } from "@/lib/file-paths";
+import { getFileDirectory, getFileName } from "@/lib/file-paths";
 import { randomId } from "@/lib/random-id";
 import { setDraft } from "@/lib/draft-store";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
@@ -48,6 +48,8 @@ import { useMobileOverlayHistory } from "@/hooks/useMobileOverlayHistory";
 import { useProjectWorkspaces } from "@/hooks/useProjectWorkspaces";
 import { archiveProjectWorkspace, restoreArchivedProject, useArchivedProjects } from "@/hooks/useArchivedProjects";
 import { useWorkspaceActivity } from "@/hooks/useWorkspaceActivity";
+import { toggleFavoriteFile } from "@/hooks/useFavoriteFiles";
+import { recordRecentFile } from "@/hooks/useRecentFiles";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { ServerRestartNotice } from "./ServerRestartNotice";
 import { busyChatForTab, type BusyChat } from "@/lib/chat-tab-close";
@@ -746,9 +748,11 @@ export function AppShell() {
   const handleOpenFile = useCallback((filePath: string, fileName: string, sourceSessionId?: string | null) => {
     if (activeFileTabId && activeFileTabId !== fileTabId(filePath) && !confirmDiscardFileTab(activeFileTabId)) return;
     dispatchSide({ type: "openFile", filePath, label: fileName, sourceSessionId });
+    // Files outside the project (e.g. opened from a chat) aren't its recent files.
+    if (activeProjectId && [activeProjectId, activeCwd].some((root) => root && filePath.startsWith(`${root}/`))) recordRecentFile(filePath, activeProjectId);
     // On mobile the file panel is full-screen; close the drawer so it shows.
     if (isMobile) setSidebarOpen(false);
-  }, [activeFileTabId, confirmDiscardFileTab, isMobile]);
+  }, [activeCwd, activeFileTabId, activeProjectId, confirmDiscardFileTab, isMobile]);
 
   const handleRevealFileInExplorer = useCallback((filePath: string) => {
     setExplorerRevealRequest((current) => ({ path: filePath, key: (current?.key ?? 0) + 1 }));
@@ -1259,6 +1263,42 @@ export function AppShell() {
     });
   }, [activateProjectWorkspace, activeCwd, activeProjectId, openActivityCenter]);
 
+  // A file picked in the quick switcher from another project opens once that
+  // project is active and its side panels are loaded.
+  const [fileOpenIntent, setFileOpenIntent] = useState<{ path: string; token: number | null } | null>(null);
+  const handleOpenProjectFile = useCallback((workspace: ProjectWorkspace, filePath: string) => {
+    if (workspace.id === activeProjectId) {
+      handleOpenFile(filePath, getFileName(filePath));
+      return;
+    }
+    setFileOpenIntent({ path: filePath, token: null });
+    let activated = false;
+    void activateProjectWorkspace(workspace, ({ token }) => {
+      activated = true;
+      setFileOpenIntent((current) => current?.path === filePath ? { ...current, token } : current);
+    }).finally(() => {
+      if (!activated) setFileOpenIntent((current) => current?.path === filePath && current.token === null ? null : current);
+    });
+  }, [activateProjectWorkspace, activeProjectId, handleOpenFile]);
+  useEffect(() => {
+    const intent = fileOpenIntent;
+    if (!intent || intent.token === null) return;
+    // The user moved to another project before it could open.
+    if (intent.token !== projectSwitchTokenRef.current) {
+      setFileOpenIntent(null);
+      return;
+    }
+    if (!activeProjectId || sideHydratedProject !== activeProjectId) return;
+    setFileOpenIntent(null);
+    handleOpenFile(intent.path, getFileName(intent.path));
+  }, [activeProjectId, fileOpenIntent, handleOpenFile, sideHydratedProject]);
+  const fileOpenIntentPath = fileOpenIntent?.path ?? null;
+  useEffect(() => {
+    if (fileOpenIntentPath === null) return;
+    const timer = setTimeout(() => setFileOpenIntent((current) => current?.path === fileOpenIntentPath ? null : current), 10_000);
+    return () => clearTimeout(timer);
+  }, [fileOpenIntentPath]);
+
   // An intent that cannot run soon (e.g. the terminal list never loads) is
   // dropped rather than popping a tab open much later.
   const activityOpenIntentSeq = activityOpenIntent?.seq ?? null;
@@ -1371,6 +1411,8 @@ export function AppShell() {
     forkClaudeChat: handleForkClaudeChat,
     closeTab: (tabId) => (fileTabs.some((tab) => tab.id === tabId) ? handleCloseFileTab(tabId) : handleCloseWorkspaceTab(tabId)),
     revealInExplorer: handleRevealFileInExplorer,
+    // A file outside the project is starred with its own folder as its project.
+    toggleFavoriteFile: (filePath) => void toggleFavoriteFile(filePath, activeProjectId && [activeProjectId, activeCwd].some((root) => root && filePath.startsWith(`${root}/`)) ? activeProjectId : getFileDirectory(filePath)),
   };
   const workspaceActionsRef = useRef(latestWorkspaceActions);
   workspaceActionsRef.current = latestWorkspaceActions;
@@ -1385,6 +1427,7 @@ export function AppShell() {
     forkClaudeChat: (target) => workspaceActionsRef.current.forkClaudeChat(target),
     closeTab: (tabId) => workspaceActionsRef.current.closeTab(tabId),
     revealInExplorer: (filePath) => workspaceActionsRef.current.revealInExplorer(filePath),
+    toggleFavoriteFile: (filePath) => workspaceActionsRef.current.toggleFavoriteFile(filePath),
   }), []);
 
   const handleViewFullHistory = useCallback(() => {
@@ -1605,6 +1648,7 @@ export function AppShell() {
         activeCwd={activeCwd}
         onSelectSession={handleSelectSession}
         onOpenConversation={handleOpenActivityItem}
+        onOpenFile={handleOpenProjectFile}
       />
 
       {/* Left sidebar */}
