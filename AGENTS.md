@@ -109,6 +109,7 @@ lib/
   git-repositories.ts discovers nested Git repositories within an allowed workspace
   git-overview.ts     cross-project Git overview: one `git --no-optional-locks status --porcelain=v2 --branch` per project, 4 at a time
   git-overview-summary.ts GitOverviewEntry type, row badges and attention order (client-safe)
+  task-template-variables.ts `{{project}}` `{{cwd}}` `{{branch}}` `{{file}}` `{{date}}` in template names/prompts: find, expand, missing-value messages
   git-repository-selection.ts selectGitRepository(): pick the repository Git Review shows for a project (localStorage + window event)
   tool-presets.ts     PRESET_NONE/DEFAULT/FULL + getPresetFromTools()
   types.ts            shared TypeScript types
@@ -160,6 +161,7 @@ components/
   TabBar.tsx          shared tab strip for center and right-panel tabs (close/lock/context menu)
   agents/
     TaskTemplateDialog.tsx New/Edit task template dialog; shared Claude/Codex terminal permission choices (`permissionOptions`) used by NewAgentDialog and AgentsPanel
+    TaskTemplateBatchDialog.tsx "Run in projects…": starts an all-workspaces template in chosen rail projects; task-template-run.ts `runTaskTemplate(template, cwds)` fills variables per folder (branch via POST /api/git/overview, file from recent files) and POSTs /api/terminals one by one
     use-dialog-escape.ts Escape closes the top dialog (capture phase, so the dialog underneath stays open)
   workspace/
     tab-views.tsx     view renderers for each tab kind

@@ -13,6 +13,8 @@ import { markNotificationsRead } from "@/lib/activity-notifications";
 import type { ActivityNotification } from "@/lib/workspace-status-store";
 import type { ClaudeChatTarget, ClaudeForkTarget, CodexChatTarget } from "@/components/workspace/WorkspaceActions";
 import { permissionLabel, permissionOptions, TASK_TEMPLATES_CHANGED_EVENT, TaskTemplateDialog, type TaskTemplate } from "./TaskTemplateDialog";
+import { TaskTemplateBatchDialog } from "./TaskTemplateBatchDialog";
+import { runTaskTemplate } from "./task-template-run";
 import { useDialogEscape } from "./use-dialog-escape";
 import { ConfirmDialog, dialogButtonStyle, dialogOverlayStyle, dialogStyle } from "./ConfirmDialog";
 import { dangerousPermissionWarning } from "@/lib/chat-permissions";
@@ -114,6 +116,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
   const [templateError, setTemplateError] = useState<string | null>(null);
   const [templateBusyId, setTemplateBusyId] = useState<string | null>(null);
   const [templateEditor, setTemplateEditor] = useState<{ template?: TaskTemplate } | null>(null);
+  const [templateBatch, setTemplateBatch] = useState<TaskTemplate | null>(null);
   const sessionRequestRef = useRef(0);
   const lastCatalogSignatureRef = useRef<{ terminals: string | null; codexRuntimes: string | null }>({ terminals: null, codexRuntimes: null });
   const seenNotificationsRef = useRef<Set<string> | null>(null);
@@ -643,15 +646,10 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     setTemplateBusyId(template.id);
     setTemplateError(null);
     try {
-      const response = await fetch("/api/terminals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: template.provider, cwd, permissionMode: template.permissionMode, launchMode: "new", noAltScreen: template.provider === "codex", model: template.model ?? undefined, initialPrompt: template.initialPrompt ?? undefined, webSearch: template.webSearch, title: template.name }),
-      });
-      const data = await response.json() as { terminal?: TerminalSession; error?: string };
-      if (!response.ok || !data.terminal) throw new Error(data.error || "Unable to start template");
-      setTerminals((current) => current.some((item) => item.id === data.terminal!.id) ? current : [...current, data.terminal!]);
-      onOpenTerminal?.(data.terminal, template.name);
+      const [result] = await runTaskTemplate(template, [cwd]);
+      if ("error" in result) throw new Error(result.error);
+      setTerminals((current) => current.some((item) => item.id === result.terminal.id) ? current : [...current, result.terminal]);
+      onOpenTerminal?.(result.terminal, result.title);
     } catch (cause) {
       setTemplateError(cause instanceof Error ? cause.message : "Unable to start template");
     } finally {
@@ -733,6 +731,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
             <span style={timeStyle}>{templateBusyId === template.id ? "starting" : "run"}</span>
           </button>
           <ActionMenu label={`Manage ${template.name}`}>
+            {!template.cwd && <MenuButton onClick={() => setTemplateBatch(template)}>Run in projects…</MenuButton>}
             <MenuButton onClick={() => setTemplateEditor({ template })}>Edit…</MenuButton>
             <MenuButton danger onClick={() => setPendingAction({ kind: "template", action: "delete", template })}>Delete…</MenuButton>
           </ActionMenu>
@@ -898,6 +897,12 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
       onStart={() => void startClaudeSession()}
     />}
     {templateEditor && <TaskTemplateDialog cwd={cwd} template={templateEditor.template} onClose={() => setTemplateEditor(null)} />}
+    {templateBatch && <TaskTemplateBatchDialog cwd={cwd} template={templateBatch} onClose={() => setTemplateBatch(null)}
+      onStarted={(terminal, title, folder) => {
+        if (folder !== cwd) return;
+        setTerminals((current) => current.some((item) => item.id === terminal.id) ? current : [...current, terminal]);
+        onOpenTerminal?.(terminal, title);
+      }} />}
     {pendingAction && <AgentActionDialog action={pendingAction} renameValue={renameValue} busy={Boolean(busyId)} onRenameChange={setRenameValue} onCancel={() => setPendingAction(null)} onConfirm={confirmPendingAction} />}
     {taskNotices.length > 0 && createPortal(<div aria-live="polite" style={taskNoticesStackStyle}>{taskNotices.map((notice) => <div key={notice.terminal.id} role="status" style={taskNoticeStyle}>
       <button type="button" onClick={() => { void markNotificationsRead({ ids: [notice.notificationId] }); onOpenTerminal?.(notice.terminal, notice.terminal.title); setTaskNotices((current) => current.filter((item) => item.terminal.id !== notice.terminal.id)); }} style={taskNoticeMainStyle}><strong>{notice.title}</strong><span>{notice.summary}</span></button>
