@@ -561,9 +561,11 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const [uploadSummary, setUploadSummary] = useState<UploadSummary | null>(null);
   const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
   const [query, setQuery] = useState("");
-  const [search, setSearch] = useState<{ loading: boolean; error: string; results: SearchEntry[] }>({ loading: false, error: "", results: [] });
+  // indexed: files found so far while a large project is still being indexed; canceled: stopped from the Cancel button.
+  const [search, setSearch] = useState<{ loading: boolean; error: string; results: SearchEntry[]; indexed?: number; canceled?: boolean }>({ loading: false, error: "", results: [] });
   const [searchMode, setSearchMode] = useState<"name" | "content">("name");
-  const [contentSearch, setContentSearch] = useState<{ loading: boolean; error: string; results: ContentSearchEntry[] }>({ loading: false, error: "", results: [] });
+  const [contentSearch, setContentSearch] = useState<{ loading: boolean; error: string; results: ContentSearchEntry[]; canceled?: boolean }>({ loading: false, error: "", results: [] });
+  const cancelSearchRef = useRef<(() => void) | null>(null);
   const [searchActiveIndex, setSearchActiveIndex] = useState(0);
   const searchResultRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [showHidden, setShowHidden] = useState(false);
@@ -680,29 +682,47 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     if (searchMode !== "name") return;
     const trimmed = query.trim();
     if (!trimmed) { setSearch({ loading: false, error: "", results: [] }); return; }
+    // A new query replaces a canceled one at once, not after the debounce.
+    setSearch((current) => current.canceled ? { ...current, canceled: false } : current);
     const controller = new AbortController();
+    let progressTimer: number | undefined;
+    // Canceling the request also stops the server's listing once nobody else waits for it.
+    cancelSearchRef.current = () => { controller.abort(); setSearch({ loading: false, error: "", results: [], canceled: true }); };
     const timer = window.setTimeout(() => {
-      setSearch((current) => ({ ...current, loading: true, error: "" }));
-      const searchParams = new URLSearchParams({ cwd, q: trimmed });
+      setSearch((current) => ({ ...current, loading: true, error: "", indexed: undefined, canceled: false }));
+      const searchParams = new URLSearchParams({ cwd });
       if (showHidden) searchParams.set("includeIgnored", "1");
+      // A large project takes a while to index the first time; show how far it got.
+      const progressParams = new URLSearchParams(searchParams);
+      progressParams.set("progress", "1");
+      progressTimer = window.setInterval(() => {
+        void fetch(`/api/file-index?${progressParams}`, { signal: controller.signal })
+          .then((response) => response.ok ? response.json() as Promise<{ indexing?: boolean; files?: number }> : null)
+          .then((data) => { if (data?.indexing && !controller.signal.aborted) setSearch((current) => current.loading ? { ...current, indexed: data.files ?? 0 } : current); })
+          .catch(() => {});
+      }, 500);
+      searchParams.set("q", trimmed);
       void fetch(`/api/file-index?${searchParams}`, { signal: controller.signal })
         .then(async (response) => {
           const data = await response.json() as { matches?: SearchEntry[]; error?: string };
           if (!response.ok) throw new Error(data.error || `Search failed (HTTP ${response.status})`);
           setSearch({ loading: false, error: "", results: (data.matches ?? []).filter((entry) => showHidden || !isHiddenSearchPath(entry.path)) });
         })
-        .catch((cause) => { if (!controller.signal.aborted) setSearch({ loading: false, error: cause instanceof Error ? cause.message : String(cause), results: [] }); });
+        .catch((cause) => { if (!controller.signal.aborted) setSearch({ loading: false, error: cause instanceof Error ? cause.message : String(cause), results: [] }); })
+        .finally(() => window.clearInterval(progressTimer));
     }, 180);
-    return () => { controller.abort(); window.clearTimeout(timer); };
+    return () => { controller.abort(); window.clearTimeout(timer); window.clearInterval(progressTimer); };
   }, [cwd, query, searchMode, showHidden]);
 
   useEffect(() => {
     if (searchMode !== "content") return;
     const trimmed = query.trim();
     if (!trimmed) { setContentSearch({ loading: false, error: "", results: [] }); return; }
+    setContentSearch((current) => current.canceled ? { ...current, canceled: false } : current);
     const controller = new AbortController();
+    cancelSearchRef.current = () => { controller.abort(); setContentSearch({ loading: false, error: "", results: [], canceled: true }); };
     const timer = window.setTimeout(() => {
-      setContentSearch((current) => ({ ...current, loading: true, error: "" }));
+      setContentSearch((current) => ({ ...current, loading: true, error: "", canceled: false }));
       void fetch(`/api/file-index?${new URLSearchParams({ cwd, contentQuery: trimmed })}`, { signal: controller.signal })
         .then(async (response) => {
           const data = await response.json() as { matches?: ContentSearchEntry[]; error?: string };
@@ -1121,8 +1141,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     }}>
       <input ref={uploadInputRef} type="file" multiple hidden onChange={handleUploadInput} />
       <input ref={folderUploadInputRef} type="file" multiple hidden onChange={handleFolderUploadInput} {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)} />
-      <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "5px 6px", borderBottom: "1px solid var(--border)" }}>
-        <label style={{ minWidth: 0, height: 27, flex: 1, display: "flex", alignItems: "center", gap: 5, padding: "0 7px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)", color: "var(--text-dim)" }}>
+      {/* Wraps in a narrow Explorer so the search box never shrinks to nothing. */}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, padding: "5px 6px", borderBottom: "1px solid var(--border)" }}>
+        <label style={{ minWidth: 0, height: 27, flex: "1 1 120px", display: "flex", alignItems: "center", gap: 5, padding: "0 7px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)", color: "var(--text-dim)" }}>
           <Search size={13} aria-hidden="true" />
           <input value={query} onChange={(event) => { setQuery(event.target.value); setSearchActiveIndex(0); }} onKeyDown={handleSearchKeyDown} placeholder="Search files" aria-label="Search files" role="combobox" aria-autocomplete="list" aria-expanded={Boolean(query.trim())} aria-controls={searchMode === "name" ? "explorer-search-results" : undefined} aria-activedescendant={searchMode === "name" && query.trim() && search.results[searchActiveIndex] ? `explorer-search-result-${searchActiveIndex}` : undefined} style={{ width: "100%", minWidth: 0, border: 0, outline: 0, background: "transparent", color: "var(--text)", font: "11px/1.2 inherit" }} />
           {query && <button type="button" onClick={() => setQuery("")} aria-label="Clear file search" title="Clear" style={toolbarButtonStyle}><X size={12} /></button>}
@@ -1147,9 +1168,10 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       {mutationError && <div role="alert" style={{ padding: "5px 8px", color: "#f87171", fontSize: 10, overflowWrap: "anywhere" }}>{mutationError}</div>}
 
       {query.trim() && searchMode === "name" && <div id="explorer-search-results" role="listbox" aria-label="File search results" style={{ maxHeight: 220, overflowY: "auto", padding: 4, borderBottom: "1px solid var(--border)" }}>
-        {search.loading && <div style={emptyStyle}>Searching…</div>}
+        {search.loading && <SearchPending label={search.indexed !== undefined ? `Indexing files… ${search.indexed.toLocaleString("en-US")} found` : "Searching…"} onCancel={() => cancelSearchRef.current?.()} />}
+        {search.canceled && <div style={emptyStyle}>Search canceled</div>}
         {!search.loading && search.error && <div style={{ ...emptyStyle, color: "#f87171" }}>{search.error}</div>}
-        {!search.loading && !search.error && search.results.length === 0 && <div style={emptyStyle}>No matching files</div>}
+        {!search.loading && !search.canceled && !search.error && search.results.length === 0 && <div style={emptyStyle}>No matching files</div>}
         {search.results.map((entry, index) => {
           const absolutePath = normalizeFilePathSlashes(joinFilePath(cwd, entry.path));
           const status = gitStatusByPath.get(absolutePath);
@@ -1164,9 +1186,10 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       </div>}
       {query.trim() && searchMode === "content" && (
         <div role="listbox" aria-label="File content search results" style={{ maxHeight: 260, overflowY: "auto", padding: 4, borderBottom: "1px solid var(--border)" }}>
-          {contentSearch.loading && <div style={emptyStyle}>Searching…</div>}
+          {contentSearch.loading && <SearchPending label="Searching…" onCancel={() => cancelSearchRef.current?.()} />}
+          {contentSearch.canceled && <div style={emptyStyle}>Search canceled</div>}
           {!contentSearch.loading && contentSearch.error && <div style={{ ...emptyStyle, color: "#f87171" }}>{contentSearch.error}</div>}
-          {!contentSearch.loading && !contentSearch.error && contentSearch.results.length === 0 && <div style={emptyStyle}>No matching content</div>}
+          {!contentSearch.loading && !contentSearch.canceled && !contentSearch.error && contentSearch.results.length === 0 && <div style={emptyStyle}>No matching content</div>}
           {contentSearch.results.map((match, index) => (
             <button
               key={`${match.path}:${match.line}:${index}`}
@@ -1423,6 +1446,16 @@ const toolbarButtonActiveStyle: React.CSSProperties = { background: "var(--bg-se
 const editBarStyle: React.CSSProperties = { display: "flex", alignItems: "center", gap: 4, padding: "5px 6px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)" };
 const editInputStyle: React.CSSProperties = { minWidth: 0, height: 27, flex: 1, padding: "0 7px", border: "1px solid var(--accent)", borderRadius: 5, outline: 0, background: "var(--bg)", color: "var(--text)", font: "11px/1.2 inherit" };
 const emptyStyle: React.CSSProperties = { padding: "8px", color: "var(--text-dim)", fontSize: 11 };
+
+/** A search still running, with a way to stop it (large projects can take a while to index). */
+function SearchPending({ label, onCancel }: { label: string; onCancel: () => void }) {
+  return (
+    <div role="status" style={{ ...emptyStyle, display: "flex", alignItems: "center", gap: 8 }}>
+      <span style={{ flex: 1, minWidth: 0 }}>{label}</span>
+      <button type="button" onClick={onCancel} style={{ border: "1px solid var(--border)", borderRadius: 4, background: "transparent", color: "var(--text-muted)", font: "inherit", padding: "1px 7px", cursor: "pointer" }}>Cancel</button>
+    </div>
+  );
+}
 const searchResultStyle: React.CSSProperties = { width: "100%", height: 26, display: "flex", alignItems: "center", gap: 6, padding: "0 7px", border: 0, borderRadius: 4, background: "transparent", color: "var(--text)", cursor: "pointer", font: "11px/1.2 inherit", textAlign: "left" };
 const searchResultActiveStyle: React.CSSProperties = { background: "var(--bg-selected)", color: "var(--accent)" };
 const contextMenuStyle: React.CSSProperties = { position: "fixed", zIndex: 1000, width: 190, display: "grid", gap: 2, padding: 5, border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 12px 32px rgba(0,0,0,.24)" };
