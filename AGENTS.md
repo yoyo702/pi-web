@@ -93,6 +93,7 @@ lib/
   draft-store.ts       local draft persistence helpers
   file-access.ts       allowed file roots for /api/files and worktrees
   file-paths.ts        client/server path encoding helpers
+  explorer-drop.ts     Explorer drag and drop: drag data type, target folder for a drop (null when it would do nothing)
   markdown.ts          shared markdown helpers
   npx.ts               npx runner used by skill install
   pi-types.ts          local structural types for pi SDK objects
@@ -148,7 +149,7 @@ components/
   ModelsConfig.tsx    models.json editor (standalone or embedded in Settings)
   PluginsConfig.tsx   package plugin manager (standalone or embedded in Settings)
   SkillsConfig.tsx    loaded/search/installable skills (standalone or embedded in Settings)
-  FileExplorer.tsx    file tree inside sidebar
+  FileExplorer.tsx    file tree inside sidebar (drag rows onto folders to move, Alt/Ctrl copies; POST /api/workspace-files move/copy)
   FileIcons.tsx       file icon helpers
   FileViewer.tsx      file content in a tab
   TabBar.tsx          shared tab strip for center and right-panel tabs (close/lock/context menu)

@@ -49,9 +49,25 @@ function requireRealParentInsideWorkspace(cwd: string, target: string) {
   if (!isWithin(realRoot, realParent)) throw new RequestError("Symlink escapes the workspace", 403);
 }
 
+/**
+ * rename(2) silently replaces an existing file; refuse unless the target is
+ * the source itself under another case (a case-only rename on a
+ * case-insensitive disk). A hard link to the source is a different name, so
+ * it is refused too.
+ */
+function requireFreeTarget(source: string, target: string) {
+  let existing: fs.Stats;
+  try { existing = fs.lstatSync(target); } catch { return; }
+  const current = fs.lstatSync(source);
+  const sameEntry = existing.ino === current.ino && existing.dev === current.dev && source.toLowerCase() === target.toLowerCase();
+  if (!sameEntry) throw new RequestError("A file with that name already exists", 409);
+}
+
 function invalidateFileIndex(cwd: string) {
   const shared = globalThis as typeof globalThis & { __piFileIndexCache?: Map<string, unknown> };
-  shared.__piFileIndexCache?.delete(cwd);
+  // Keyed "<cwd>\0default" and "<cwd>\0all" (with ignored files).
+  shared.__piFileIndexCache?.delete(`${cwd}\0default`);
+  shared.__piFileIndexCache?.delete(`${cwd}\0all`);
 }
 
 /** Map filesystem error codes to user-facing statuses before the shared handler. */
@@ -99,7 +115,10 @@ export async function POST(request: NextRequest) {
       if (!fs.statSync(destinationDir).isDirectory()) throw new RequestError("Destination is not a folder");
       const target = workspacePath(cwd, path.posix.join(destinationRelative, path.basename(sourceRelative)), allowedRoots);
       requireRealParentInsideWorkspace(cwd, target);
+      if (target === source) throw body.action === "move" ? new RequestError("It is already in that folder") : new RequestError("A file with that name already exists", 409);
       if (stat.isDirectory() && isWithin(source, target)) throw new RequestError("A folder cannot be placed inside itself");
+      // Also for copies: copying a folder onto an existing one would merge them.
+      requireFreeTarget(source, target);
       if (body.action === "copy") fs.cpSync(source, target, { recursive: stat.isDirectory(), errorOnExist: true, force: false, dereference: false });
       else fs.renameSync(source, target);
       invalidateFileIndex(cwd);
@@ -108,6 +127,7 @@ export async function POST(request: NextRequest) {
     if (body.action === "rename") {
       const target = workspacePath(cwd, path.posix.join(path.posix.dirname(sourceRelative), entryName(body.name)), allowedRoots);
       requireRealParentInsideWorkspace(cwd, target);
+      requireFreeTarget(source, target);
       fs.renameSync(source, target);
       invalidateFileIndex(cwd);
       return NextResponse.json({ path: path.relative(cwd, target).replace(/\\/g, "/") });

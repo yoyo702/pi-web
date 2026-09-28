@@ -18,6 +18,7 @@ import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { useCoarsePointer } from "@/hooks/useIsMobile";
 import { forgetFavoriteFiles, isFavoriteFile, renameFavoriteFiles, useFavoriteFiles } from "@/hooks/useFavoriteFiles";
 import { forgetRecentFiles, renameRecentFiles } from "@/hooks/useRecentFiles";
+import { EXPLORER_DRAG_TYPE, explorerDropFolder } from "@/lib/explorer-drop";
 
 interface FileEntry {
   name: string;
@@ -210,6 +211,16 @@ function HighlightedPath({ path, query }: { path: string; query: string }) {
   return <>{path.slice(0, index)}<mark style={{ padding: 0, borderRadius: 2, background: "color-mix(in srgb, var(--accent) 22%, transparent)", color: "inherit" }}>{path.slice(index, index + trimmed.length)}</mark>{path.slice(index + trimmed.length)}</>;
 }
 
+/** Dragging Explorer entries onto folders (move; Alt or Ctrl copies). */
+interface ExplorerDrag {
+  /** Workspace-relative folder under the pointer that accepts the drop ("" is the root). */
+  folder: string | null;
+  start: (node: FileNode, event: React.DragEvent) => void;
+  over: (node: FileNode | null, event: React.DragEvent) => void;
+  drop: (node: FileNode | null, event: React.DragEvent) => void;
+  end: () => void;
+}
+
 function TreeNode({
   node,
   depth,
@@ -227,6 +238,7 @@ function TreeNode({
   onSelect,
   onContextMenu,
   isCoarsePointer,
+  drag,
 }: {
   node: FileNode;
   depth: number;
@@ -244,6 +256,7 @@ function TreeNode({
   onSelect: (node: FileNode) => void;
   onContextMenu: (node: FileNode, event: React.MouseEvent) => void;
   isCoarsePointer: boolean;
+  drag: ExplorerDrag;
 }) {
   const open = expandedPaths.has(node.fullPath);
   const highlighted = highlightedPaths.has(node.fullPath);
@@ -256,6 +269,7 @@ function TreeNode({
   const [loaded, setLoaded] = useState(node.loaded ?? false);
   const [loading, setLoading] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const dropTarget = node.isDir && drag.folder !== null && drag.folder === getRelativeFilePath(normalizedPath, cwd);
 
   const loadChildren = useCallback(async (force = false) => {
     if (loaded && !force) return;
@@ -308,6 +322,12 @@ function TreeNode({
         onContextMenu={(event) => onContextMenu(node, event)}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        draggable={!isCoarsePointer}
+        onDragStart={(event) => drag.start(node, event)}
+        onDragOver={(event) => drag.over(node, event)}
+        onDrop={(event) => drag.drop(node, event)}
+        onDragEnd={drag.end}
+        data-drop-target={dropTarget ? "1" : undefined}
         style={{
           position: "relative",
           display: "flex",
@@ -317,7 +337,8 @@ function TreeNode({
           paddingRight: 8,
           height: 24,
           cursor: "pointer",
-          background: selectedPath === node.fullPath ? "var(--bg-selected)" : hovered ? "var(--bg-hover)" : "transparent",
+          background: dropTarget ? "color-mix(in srgb, var(--accent) 16%, transparent)" : selectedPath === node.fullPath ? "var(--bg-selected)" : hovered ? "var(--bg-hover)" : "transparent",
+          boxShadow: dropTarget ? "inset 0 0 0 1px var(--accent)" : undefined,
           borderRadius: 4,
           userSelect: "none",
         }}
@@ -467,7 +488,8 @@ function TreeNode({
         )}
       </div>
       {node.isDir && open && (
-        <div>
+        // Child rows handle their own drags; what reaches here (the "empty" line) belongs to this folder.
+        <div onDragOver={(event) => drag.over(node, event)} onDrop={(event) => drag.drop(node, event)}>
           {children.map((child) => (
             <TreeNode
               key={child.fullPath}
@@ -487,6 +509,7 @@ function TreeNode({
               onSelect={onSelect}
               onContextMenu={onContextMenu}
               isCoarsePointer={isCoarsePointer}
+              drag={drag}
             />
           ))}
           {children.length === 0 && loaded && (
@@ -586,6 +609,11 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const relativeNodePath = useCallback((node: FileNode | null) => node ? getRelativeFilePath(node.fullPath, cwd) : "", [cwd]);
 
   const refreshTree = useCallback(() => setTreeRefreshKey((key) => key + 1), []);
+
+  // Open folders stay open when they (or a folder around them) move.
+  const moveExpandedPaths = useCallback((from: string, to: string) => {
+    setExpandedPaths((current) => new Set([...current].map((item) => item === from || item.startsWith(`${from}/`) ? `${to}${item.slice(from.length)}` : item)));
+  }, []);
 
   const revealSearchResult = useCallback((entry: SearchEntry) => {
     const parts = entry.path.split("/").filter(Boolean);
@@ -707,7 +735,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       if (action === "rename" && node && data.path) {
         const nextPath = joinFilePath(cwd, data.path);
         onPathRenamed?.(node.fullPath, nextPath, node.isDir);
-        if (node.isDir) setExpandedPaths((current) => new Set([...current].map((item) => item === node.fullPath || item.startsWith(`${node.fullPath}/`) ? `${nextPath}${item.slice(node.fullPath.length)}` : item)));
+        if (node.isDir) moveExpandedPaths(node.fullPath, nextPath);
       }
       setPendingMutation(null);
       setSelectedNode(null);
@@ -715,7 +743,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       if (action === "create-file" && data.path) onOpenFile(joinFilePath(cwd, data.path), data.path.split("/").pop() || data.path);
     } catch (cause) { setMutationError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setMutationBusy(false); }
-  }, [cwd, mutationBusy, mutationName, onOpenFile, onPathRenamed, pendingMutation, refreshTree, relativeNodePath]);
+  }, [cwd, moveExpandedPaths, mutationBusy, mutationName, onOpenFile, onPathRenamed, pendingMutation, refreshTree, relativeNodePath]);
 
   const confirmDelete = useCallback(async () => {
     if (!deleteNode || mutationBusy) return;
@@ -743,20 +771,37 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     setContextMenu(null);
   }, [cwd]);
 
-  const pasteInto = useCallback(async (node: FileNode | null) => {
-    if (!fileClipboard || mutationBusy) return;
-    const destination = node?.isDir ? relativeNodePath(node) : node ? getRelativeFilePath(getFileDirectory(node.fullPath), cwd) : "";
+  /** Copies or moves an entry into a workspace-relative folder ("" for the root); false when it failed. */
+  const transfer = useCallback(async (source: FileNode, mode: "copy" | "move", destination: string) => {
+    if (mutationBusy) return false;
     setMutationBusy(true); setMutationError(null); setContextMenu(null);
     try {
-      const response = await fetch("/api/workspace-files", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: fileClipboard.mode, cwd, path: relativeNodePath(fileClipboard.node), destination }) });
+      const response = await fetch("/api/workspace-files", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: mode, cwd, path: relativeNodePath(source), destination }) });
       const data = await response.json() as { path?: string; error?: string };
-      if (!response.ok) throw new Error(data.error || "Unable to paste item");
-      if (fileClipboard.mode === "move" && data.path) onPathRenamed?.(fileClipboard.node.fullPath, joinFilePath(cwd, data.path), fileClipboard.node.isDir);
-      if (fileClipboard.mode === "move") setFileClipboard(null);
+      if (!response.ok) throw new Error(data.error || (mode === "move" ? "Unable to move item" : "Unable to copy item"));
+      if (mode === "move" && data.path) {
+        const nextPath = joinFilePath(cwd, data.path);
+        onPathRenamed?.(source.fullPath, nextPath, source.isDir);
+        if (source.isDir) moveExpandedPaths(source.fullPath, nextPath);
+        const moved = normalizeFilePathSlashes(source.fullPath);
+        setSelectedNode((current) => {
+          const selected = current && normalizeFilePathSlashes(current.fullPath);
+          return selected === moved || selected?.startsWith(`${moved}/`) ? null : current;
+        });
+      }
       refreshTree();
-    } catch (cause) { setMutationError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setMutationBusy(false); }
-  }, [cwd, fileClipboard, mutationBusy, onPathRenamed, refreshTree, relativeNodePath]);
+      return true;
+    } catch (cause) {
+      setMutationError(cause instanceof Error ? cause.message : String(cause));
+      return false;
+    } finally { setMutationBusy(false); }
+  }, [cwd, moveExpandedPaths, mutationBusy, onPathRenamed, refreshTree, relativeNodePath]);
+
+  const pasteInto = useCallback(async (node: FileNode | null) => {
+    if (!fileClipboard) return;
+    const destination = node?.isDir ? relativeNodePath(node) : node ? getRelativeFilePath(getFileDirectory(node.fullPath), cwd) : "";
+    if (await transfer(fileClipboard.node, fileClipboard.mode, destination) && fileClipboard.mode === "move") setFileClipboard(null);
+  }, [cwd, fileClipboard, relativeNodePath, transfer]);
 
   const gitStatusByPath = useMemo(() => new Map(
     gitFiles.map((status) => [normalizeFilePathSlashes(status.filePath), status]),
@@ -785,6 +830,60 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       return next;
     });
   }, []);
+
+  const dragSourceRef = useRef<FileNode | null>(null);
+  const dragExpandRef = useRef<{ path: string; timer: number } | null>(null);
+  const [dropFolder, setDropFolder] = useState<string | null>(null);
+  const cancelDragExpand = useCallback(() => {
+    if (dragExpandRef.current) window.clearTimeout(dragExpandRef.current.timer);
+    dragExpandRef.current = null;
+  }, []);
+  useEffect(() => cancelDragExpand, [cancelDragExpand]);
+
+  const drag = useMemo<ExplorerDrag>(() => {
+    // Only drags started in this Explorer; files from other apps are not accepted here.
+    const folderFor = (node: FileNode | null, event: React.DragEvent) => {
+      const source = dragSourceRef.current;
+      if (!source || !event.dataTransfer.types.includes(EXPLORER_DRAG_TYPE)) return null;
+      return explorerDropFolder({ path: source.fullPath, isDir: source.isDir }, node && { path: node.fullPath, isDir: node.isDir }, cwd);
+    };
+    const copying = (event: React.DragEvent) => event.altKey || event.ctrlKey;
+    const end = () => { dragSourceRef.current = null; setDropFolder(null); cancelDragExpand(); };
+    return {
+      folder: dropFolder,
+      start(node, event) {
+        dragSourceRef.current = node;
+        event.dataTransfer.effectAllowed = "copyMove";
+        event.dataTransfer.setData(EXPLORER_DRAG_TYPE, node.fullPath);
+        event.dataTransfer.setData("text/plain", getRelativeFilePath(node.fullPath, cwd));
+      },
+      over(node, event) {
+        if (!dragSourceRef.current) return;
+        event.stopPropagation();
+        const folder = folderFor(node, event);
+        setDropFolder(folder);
+        if (folder === null) { cancelDragExpand(); return; }
+        event.preventDefault();
+        event.dataTransfer.dropEffect = copying(event) ? "copy" : "move";
+        // Resting on a closed folder opens it, to reach the folders inside.
+        if (!node?.isDir || expandedPaths.has(node.fullPath)) { cancelDragExpand(); return; }
+        if (dragExpandRef.current?.path === node.fullPath) return;
+        cancelDragExpand();
+        const path = node.fullPath;
+        dragExpandRef.current = { path, timer: window.setTimeout(() => { dragExpandRef.current = null; handleToggleExpanded(path, true); }, 600) };
+      },
+      drop(node, event) {
+        const source = dragSourceRef.current;
+        const folder = folderFor(node, event);
+        if (!source || folder === null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        end();
+        void transfer(source, copying(event) ? "copy" : "move", folder);
+      },
+      end,
+    };
+  }, [cancelDragExpand, cwd, dropFolder, expandedPaths, handleToggleExpanded, transfer]);
 
   const applyUploadResult = useCallback((data: UploadResponse) => {
     const uploaded = data.uploaded ?? [];
@@ -1208,7 +1307,11 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
 
       {!query.trim() && <ExplorerShortcuts cwd={cwd} onOpenFile={onOpenFile} />}
 
-      <div ref={treeRef} role="tree" aria-label="Workspace files" style={{ padding: "2px 4px" }} onKeyDown={(event) => {
+      <div ref={treeRef} role="tree" aria-label="Workspace files" data-drop-target={dropFolder === "" ? "1" : undefined}
+        onDragOver={(event) => drag.over(null, event)}
+        onDrop={(event) => drag.drop(null, event)}
+        onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setDropFolder(null); cancelDragExpand(); } }}
+        style={{ padding: "2px 4px 24px", borderRadius: 4, boxShadow: dropFolder === "" ? "inset 0 0 0 1px var(--accent)" : undefined }} onKeyDown={(event) => {
         if (!(event.target instanceof Element)) return;
         const row = event.target.closest<HTMLElement>("[data-explorer-row]");
         if (!row) return;
@@ -1280,6 +1383,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
                 setContextMenu({ node, x: event.clientX, y: event.clientY });
               }}
               isCoarsePointer={isCoarsePointer}
+              drag={drag}
             />
           ))
         )}
