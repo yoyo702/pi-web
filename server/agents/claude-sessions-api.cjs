@@ -5,6 +5,7 @@ const catalog = require("./claude-sessions.cjs");
 const terminalApi = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
 const claudeChat = require("./claude-chat-runtime.cjs");
+const externalClaude = require("./claude-external.cjs");
 const projectRoot = require("./project-root.cjs");
 const { readBody } = require("../http-body.cjs");
 
@@ -73,12 +74,16 @@ async function handle(req, res, url) {
     const cwd = requireCwd(body.cwd);
     if (action === "rename") return json(res, 200, { session: withRuntime(catalog.rename(id, cwd, body.name)) });
     if (action === "archive" || action === "unarchive") return json(res, 200, { session: withRuntime(catalog.setArchived(id, cwd, action === "archive")) });
-    // Checked and removed in one synchronous step, so no terminal can start
-    // on this session in between. Rename/archive above skip this check:
+    // Recheck local writers after the asynchronous external-process probe.
+    // Rename/archive above skip this check:
     // they only touch the sidecar overlay, never Claude's own session file,
     // so they're safe even while a terminal or Claude Chat is writing it.
     const session = catalog.requireSession(id, cwd);
     assertNotBusy(session, cwd);
+    if ((await externalClaude.processesForSession(id)).length) {
+      throw Object.assign(new Error("This session is open in Claude on this computer. Close it before deleting the session."), { code: "session_busy" });
+    }
+    assertNotBusy(catalog.requireSession(id, cwd), cwd);
     return json(res, 200, { session: withRuntime(catalog.remove(id, cwd)) });
   } catch (cause) {
     const code = cause?.code;

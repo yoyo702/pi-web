@@ -1,3 +1,5 @@
+import { readChatStorage, writeChatStorage } from "./chat-storage";
+
 export interface ChatDraftImage {
   data: string;
   mimeType: string;
@@ -8,7 +10,7 @@ export interface ChatDraft {
   images: ChatDraftImage[];
 }
 
-const drafts = new Map<string, ChatDraft>();
+
 
 function cloneDraft(draft: ChatDraft): ChatDraft {
   return {
@@ -22,18 +24,19 @@ function isEmptyDraft(draft: ChatDraft): boolean {
 }
 
 export function getDraft(key: string): ChatDraft | null {
-  const draft = drafts.get(key);
+  const draft = readChatStorage<ChatDraft>(`draft:${key}`);
+  if (draft && (typeof draft.value !== "string" || !Array.isArray(draft.images))) return null;
   return draft ? cloneDraft(draft) : null;
 }
 
 export function setDraft(key: string, draft: ChatDraft): void {
   if (isEmptyDraft(draft)) {
-    drafts.delete(key);
+    writeChatStorage(`draft:${key}`, undefined);
     return;
   }
-  drafts.set(key, cloneDraft(draft));
+  writeChatStorage(`draft:${key}`, cloneDraft(draft));
 }
 
 export function clearDraft(key: string): void {
-  drafts.delete(key);
+  writeChatStorage(`draft:${key}`, undefined);
 }

@@ -7,7 +7,7 @@ import { MessageView } from "../../MessageView";
 import { useCoarsePointer } from "@/hooks/useIsMobile";
 import { formatRunDuration } from "@/lib/run-duration";
 
-export type ClaudeAgentProgress = { description?: string; lastTool?: string; status?: string; toolUses?: number; durationMs?: number };
+export type ClaudeAgentProgress = { updatedAt?: number; description?: string; lastTool?: string; status?: string; toolUses?: number; durationMs?: number };
 export type ClaudeAgentSources = { sessionId: string | null; cwd: string; live: Map<string, ClaudeRecord[]>; progress: Map<string, ClaudeAgentProgress>; onOpenFile?: (path: string) => void };
 export const ClaudeAgentContext = createContext<ClaudeAgentSources>({ sessionId: null, cwd: "", live: new Map(), progress: new Map() });
 

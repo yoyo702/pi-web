@@ -1,3 +1,4 @@
+import { readChatStorage, writeChatStorage } from "./chat-storage";
 import type { ChatDraftImage } from "./draft-store";
 
 export interface QueuedChatMessage {
@@ -19,12 +20,16 @@ export interface ChatQueue {
 
 export const EMPTY_CHAT_QUEUE: Readonly<ChatQueue> = Object.freeze({ items: [], failed: false });
 
-// Module memory like the draft store: queued messages outlive the chat
-// component (tab and project switches) but not a page reload.
+// Recovered queues always pause, even if their session is still running.
+// The stable memory snapshot also coordinates mounted views in this page.
 const queues = new Map<string, ChatQueue>();
 const listeners = new Set<() => void>();
 
 export function getChatQueue(key: string): ChatQueue {
+  if (!queues.has(key)) {
+    const saved = readChatStorage<ChatQueue>(`queue:${key}`);
+    if (saved && Array.isArray(saved.items) && saved.items.length) queues.set(key, { ...saved, paused: true });
+  }
   return queues.get(key) ?? EMPTY_CHAT_QUEUE;
 }
 
@@ -32,6 +37,7 @@ export function updateChatQueue(key: string, update: (queue: ChatQueue) => ChatQ
   const next = update(getChatQueue(key));
   if (next.items.length === 0) queues.delete(key);
   else queues.set(key, next);
+  writeChatStorage(`queue:${key}`, next.items.length ? next : undefined);
   notify();
 }
 
@@ -47,10 +53,12 @@ function notify(): void {
  */
 export function moveChatQueue(from: string, to: string): boolean {
   if (from === to) return false;
-  const queue = queues.get(from);
-  if (!queue || queues.has(to)) return false;
+  const queue = getChatQueue(from);
+  if (!queue.items.length || getChatQueue(to).items.length) return false;
   queues.delete(from);
   queues.set(to, queue);
+  writeChatStorage(`queue:${to}`, queue);
+  writeChatStorage(`queue:${from}`, undefined);
   if (sendingKeys.delete(from)) {
     sendingKeys.add(to);
     movedSends.set(from, to);

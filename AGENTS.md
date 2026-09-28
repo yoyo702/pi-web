@@ -91,7 +91,8 @@ server/
 lib/
   access-links.ts      classifies and formats LAN/Tailscale addresses
   agent-client.ts      typed fetch helper for /api/agent commands
-  draft-store.ts       local draft persistence helpers
+  draft-store.ts       draft snapshots, persisted through chat-storage.ts (IndexedDB text + images)
+  chat-storage.ts      browser-local recovery for drafts and chat queues; AppShell waits for hydration, recovered queues pause
   file-access.ts       allowed file roots for /api/files and worktrees
   file-paths.ts        client/server path encoding helpers
   file-index-listing.ts file listing behind /api/file-index (streamed git ls-files, async walk fallback); one shared, cancelable build per project with progress (?progress=1)
@@ -264,6 +265,7 @@ Provider/API errors (e.g. a 400) do **not** reject `AgentSession.prompt()`. pi's
   - The process starts on the first send, not on open, and stops 30 s after the last viewer leaves while idle (`idleMs`, tests shorten it). Background sub-agents keep the process alive after their foreground turn ends; `runtime.agents` retains their latest progress even after event eviction, and the workspace runtime stays `running` until they finish. A model/permission restart is refused with `agents_running` while they run. An explicit interrupt with only background work left stops the process and emits `pi/stopped`. A send whose model or permission mode differs from the process restarts it; compare against `launchModel` (the alias we passed), not `model` (the full name Claude reports), or every send restarts.
   - Only one sender at a time: a send while running, or while a send restarts the process (`starting`, also counted by `isBusy` so idle shutdown waits), is 409 `session_busy`, so the client queues (`canSteer={false}`).
   - Keep the `child.stdin` `error` listener (also in `codex-app-server.cjs`): an EPIPE from a process that just exited is otherwise an uncaught error that takes the server down.
+  - Claude Chat reconciles snapshots on its pushed runtime changes, visibility/online, and a visible active-only 15 s fallback (10 s request timeout). Snapshot responses are ignored if newer SSE or local mutations arrived; history pages already loaded are retained. `runtime.lastEventSeq` bounds replay after a snapshot. Background task events carry `updatedAt`/`background`; 5 min quiet shows a notice and an explicit Stop, never auto-kills.
   - The event buffer keeps 2000 events. A client resuming (`after`) from before the dropped ones gets `pi/reset` and reloads the snapshot; so does a client whose known `runtimeId` differs from `pi/connected`. The panel's `running` follows events only, never a successful POST, or it can outlive the turn's `result`.
   - Ownership: a `resume` terminal of the session makes send 409 `terminal_owns_session` (`claim` stops it); creating a `resume` terminal stops an idle chat process and refuses a busy one. Terminals of unknown sessions (`new`/`fork`, `/resume` inside them) and folders reached through symlinks (no realpath) are not detected.
   - Images: the API takes Codex-style data URLs and the runtime writes `image` blocks (base64 `source`) before the text; events sent to browsers carry only `{type:"image"}` so the event buffer and SSE replays never hold image data. Each image is capped at 5,000,000 base64 characters (the API's 5 MB limit): an oversized image saved in a session fails every later `--resume`.
