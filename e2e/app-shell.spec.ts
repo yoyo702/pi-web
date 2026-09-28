@@ -1993,6 +1993,39 @@ test("opens a Claude session in Claude Chat, answers permissions and stops a ter
     const action = new URL(route.request().url()).pathname.split("/").at(-1) ?? "";
     if (action === "events") return route.fallback();
     actions.push({ action, body: route.request().postDataJSON() as Record<string, unknown> });
+test("steps through every earlier message with the arrow keys in Claude Chat", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
+  const id = "88888888-8888-4888-8888-888888888888";
+  await fakeCodexStreams(page);
+  await mockClaudeWorkspace(page, [{ id, title: "History", firstMessage: "first", cwd: "/tmp/pi-web-e2e", gitBranch: null, createdAt: null, updatedAt: "2026-08-03T00:00:00.000Z", size: 2048, runtime: null }]);
+  await page.route(`**/api/claude/chat/${id}?*`, async (route) => route.fulfill({ json: {
+    session: { id, title: "History" },
+    history: ["first", "second", "third"].map((text) => ({ type: "user", uuid: `h-${text}`, message: { role: "user", content: text } })),
+    cursor: null, events: [], runtime: null, terminal: null, external: [],
+  } }));
+  await page.route(`**/api/claude/chat/${id}/*`, async (route) => new URL(route.request().url()).pathname.endsWith("/events") ? route.fallback() : route.fulfill({ json: {} }));
+
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
+  await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
+  await page.getByText("History", { exact: true }).click();
+  const input = page.locator("section").filter({ hasText: "Claude Chat · History" }).locator("textarea");
+  await input.click();
+  for (const text of ["third", "second", "first", "first"]) {
+    await input.press("ArrowUp");
+    await expect(input).toHaveValue(text);
+  }
+  await input.press("ArrowDown");
+  await expect(input).toHaveValue("second");
+  // Once edited, the arrows move the caret again instead of replacing the text.
+  await input.pressSequentially("!");
+  await input.press("ArrowUp");
+  await expect(input).toHaveValue("second!");
+  await input.fill("");
+  await input.press("ArrowDown");
+  await expect(input).toHaveValue("");
+});
+
     if (action === "claim") terminalOwns = false;
     return route.fulfill({ status: action === "send" ? 202 : 200, json: { ok: true } });
   });
