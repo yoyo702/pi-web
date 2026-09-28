@@ -6,6 +6,7 @@ const workspaceStatus = require("../workspace-status.cjs");
 const requests = require("./codex-requests.cjs");
 const notifications = require("../notifications.cjs");
 const { attachProjectRoot } = require("./project-root.cjs");
+const { createSubAgents } = require("./codex-subagents.cjs");
 const sessions = new Map();
 const modelCatalogCache = global.__piWebCodexModelCatalogCache || new Map();
 global.__piWebCodexModelCatalogCache = modelCatalogCache;
@@ -44,18 +45,24 @@ async function stopAndWait(threadId) {
   });
   return true;
 }
-// A turn or approval keeps the runtime alive without a viewer, so closing the
-// tab (or a phone locking) does not interrupt it; the idle timer restarts
-// when the turn ends.
+// A turn, approval or running sub-agent keeps the runtime alive without a
+// viewer, so closing the tab (or a phone locking) does not interrupt it; the
+// idle timer restarts when they end.
 function isBusy(state) { return Boolean(state.activeTurnId || state.incoming?.size); }
-function shouldStayUp(state) { return state.listeners.size > 0 || isBusy(state); }
+function shouldStayUp(state) { return state.listeners.size > 0 || isBusy(state) || Boolean(state.agents?.running()); }
+// Created on first use: the thread id of a new chat is known only after thread/start.
+function subAgentsOf(state) { if (!state.agents) state.agents = createSubAgents(state.threadId); return state.agents; }
 function scheduleIdleShutdown(state) {
   cancelIdleShutdown(state);
-  if (shouldStayUp(state)) return;
+  if (state.listeners.size > 0 || isBusy(state)) return;
+  // Running sub-agents hold it up until they have been silent too long (a crashed one sends nothing more).
+  const delay = Math.max(runtimeOptions.idleMs, (state.agents?.quietAt() ?? 0) - Date.now());
   state.idleTimer = setTimeout(() => {
     state.idleTimer = null;
-    if (!shouldStayUp(state) && sessions.get(state.threadId) === state) stop(state.threadId);
-  }, runtimeOptions.idleMs);
+    if (sessions.get(state.threadId) !== state) return;
+    if (!shouldStayUp(state)) stop(state.threadId);
+    else if (!state.listeners.size && !isBusy(state)) scheduleIdleShutdown(state);
+  }, delay);
   state.idleTimer.unref?.();
 }
 // Sessions being archived or deleted; no runtime may start for them meanwhile.
@@ -92,15 +99,42 @@ function handleProtocolMessage(state, message) {
     state.child?.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `pi-web does not support ${message.method}` } })}\n`);
     message = { method: "codex/unsupportedRequest", params: { method: message.method } };
   }
+  const isRequest = message.id != null && Boolean(message.method);
+  if (state.threadId) {
+    const agents = subAgentsOf(state);
+    const agentsChanged = agents.observe(message);
+    if (agentsChanged) workspaceStatus.notify("codex_runtimes");
+    // A sub-agent's own events do not belong to the parent's turn or chat;
+    // its approval requests (and their resolution) do, since only this chat can answer them.
+    if (!isRequest && message.method !== "serverRequest/resolved" && (agents.isChild(message.params?.threadId) || agents.isChild(message.params?.thread?.id))) {
+      if (agentsChanged && !state.idleTimer) scheduleIdleShutdown(state);
+      return;
+    }
+  }
   recordNotification(state, message);
-  if (message.method === "turn/started") { state.activeTurnId = message.params?.turn?.id || message.params?.turnId || state.activeTurnId; cancelIdleShutdown(state); }
-  // Approvals left open when a turn ends can no longer be answered.
-  if (message.method === "turn/completed") { state.activeTurnId = null; state.incoming.clear(); }
+  if (message.method === "turn/started") {
+    state.activeTurnId = message.params?.turn?.id || message.params?.turnId || state.activeTurnId;
+    cancelIdleShutdown(state);
+    if (state.agents?.pruneFinished()) workspaceStatus.notify("codex_runtimes");
+  }
+  // Approvals left open when a turn ends can no longer be answered, except
+  // those of sub-agents still running: the chat drops every card at the end
+  // of the turn, so they are sent again after it.
+  let stillOpen = [];
+  if (message.method === "turn/completed") {
+    stillOpen = [...state.incoming.values()].filter((request) => state.agents?.isChild(request.params?.threadId));
+    state.activeTurnId = null;
+    state.incoming.clear();
+  }
   if (message.method === "serverRequest/resolved" && message.params?.requestId != null) state.incoming.delete(String(message.params.requestId));
   if (message.id != null && message.method) state.incoming.set(String(message.id), message);
   const changed = (message.method === "turn/started" || message.method === "turn/completed" || message.method === "serverRequest/resolved" || (message.id != null && message.method));
   if (changed) workspaceStatus.notify("codex_runtimes");
   if ((message.method === "turn/completed" || message.method === "serverRequest/resolved") && !state.idleTimer) scheduleIdleShutdown(state);
+  broadcast(state, message);
+  for (const request of stillOpen) { state.incoming.set(String(request.id), request); broadcast(state, request); }
+}
+function broadcast(state, message) {
   const event = { ...message, piSeq: state.nextEventSeq++, piRuntime: state.runtimeId };
   state.events.push(event);
   if (state.events.length > 2_000) state.events.splice(0, state.events.length - 2_000);
@@ -261,6 +295,7 @@ function listRuntimes() {
     settings: state.settings ?? null,
     projectRoot: state.projectRoot,
     ...runtimeForSession(threadId),
+    agents: state.agents?.list() ?? [],
   }));
 }
 async function readModels(cwd) {

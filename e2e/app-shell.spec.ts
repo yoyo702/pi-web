@@ -1042,6 +1042,33 @@ test("lists what runs in projects not open in the rail, counts it everywhere, an
   if (!testInfo.project.name.startsWith("mobile")) await expect(page.getByRole("navigation", { name: "Project workspaces" }).getByTitle("/tmp/pi-web-act-closed")).toHaveAttribute("aria-current", "page");
 });
 
+test("lists a Codex chat's sub-agents under it, keeps the chat working while they run and flags a stalled one", async ({ page }) => {
+  const now = Date.now();
+  await fakeCodexStreams(page);
+  await mockActivityWorkspaces(page);
+  await mockStatusStream(page, [
+    { type: "running", runningSessionIds: [] },
+    { type: "terminals", terminals: [], limits: { running: 20, records: 100 } },
+    { type: "codex_runtimes", runtimes: [{ threadId: "open-codex", cwd: "/tmp/pi-web-act-b", state: "idle", agents: [
+      { id: "child-1", name: "Mendel", status: "running", task: "Audit the tests", activity: "Running npm test", startedAt: now - 60_000, updatedAt: now - 10_000 },
+      { id: "child-2", name: "Kepler", status: "running", startedAt: now - 9 * 60_000, updatedAt: now - 7 * 60_000 },
+      { id: "child-3", name: "Noether", status: "completed", activity: "All green", startedAt: now - 5 * 60_000, updatedAt: now - 3 * 60_000 },
+    ] }] },
+    { type: "claude_runtimes", runtimes: [] },
+  ]);
+  await page.goto("/");
+  const toolbarButton = page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" });
+  await expect(toolbarButton).toContainText("1");
+  await toolbarButton.click();
+  const center = page.getByRole("dialog", { name: "Workspace activity" });
+  await expect(center.getByTestId("activity-overview")).toHaveText("1 working");
+  const agents = center.getByRole("group", { name: / sub-agents$/ });
+  await expect(agents.getByTestId("sub-agent")).toHaveCount(3);
+  await expect(agents.getByRole("button", { name: /^Mendel · Running · 1m$/ })).toContainText("Running npm test");
+  await expect(agents.getByRole("button", { name: /^Kepler · No activity for 7m · 9m$/ })).toBeVisible();
+  await expect(agents.getByRole("button", { name: "Noether · Done · 2m" })).toContainText("All green");
+});
+
 test("the quick switcher finds a conversation of any project and opens it", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "desktop keyboard shortcut test");
   const id = "99999999-9999-4999-8999-999999999999";
@@ -1838,6 +1865,15 @@ test("shows Codex chat retries, turn failures, the terminal conflict prompt, que
   // A request Codex Chat cannot show is reported, not left hanging.
   await emit({ method: "codex/unsupportedRequest", params: { method: "item/tool/call" }, piSeq: 6, piRuntime: "run1" });
   await expect(chat.getByText("Codex asked for item/tool/call, which Codex Chat does not support; it was declined.")).toBeVisible();
+  // Sub-agent calls show what was started and waited on, with each agent's state and result.
+  await emit({ method: "item/completed", params: { item: { type: "collabAgentToolCall", id: "spawn-1", tool: "spawnAgent", status: "completed", senderThreadId: id, receiverThreadIds: ["child-1"], prompt: "Audit the tests", agentsStates: { "child-1": { status: "pendingInit", message: null } } } }, piSeq: 7, piRuntime: "run1" });
+  await emit({ method: "item/completed", params: { item: { type: "subAgentActivity", id: "act-1", kind: "started", agentThreadId: "child-1", agentPath: "/root/audit" } }, piSeq: 8, piRuntime: "run1" });
+  await emit({ method: "item/completed", params: { item: { type: "collabAgentToolCall", id: "wait-1", tool: "wait", status: "completed", senderThreadId: id, receiverThreadIds: ["child-1"], prompt: null, agentsStates: { "child-1": { status: "completed", message: "All green" } } } }, piSeq: 9, piRuntime: "run1" });
+  const started = chat.getByRole("region", { name: "Started a sub-agent" });
+  await expect(started).toContainText("Audit the tests");
+  await expect(started).toContainText("auditStarting");
+  await expect(chat.getByRole("region", { name: "Waited for sub-agents" })).toContainText("auditDoneAll green");
+
 
   // While running, Enter steers the current turn; a turn that already ended queues the message.
   const running = chat.getByPlaceholder("Add to this turn, or queue for the next…");
@@ -1849,7 +1885,7 @@ test("shows Codex chat retries, turn failures, the terminal conflict prompt, que
   await running.fill("then summarize");
   await running.press("Enter");
   await expect(chat.getByText("1 queued")).toBeVisible();
-  await emit({ method: "turn/completed", params: { turn: { id: "turn-2", status: "completed", error: null } }, piSeq: 7, piRuntime: "run1" });
+  await emit({ method: "turn/completed", params: { turn: { id: "turn-2", status: "completed", error: null } }, piSeq: 10, piRuntime: "run1" });
   await expect.poll(() => sent.length).toBe(3);
   expect(sent[2]).toMatchObject({ text: "then summarize", terminals: "ignore" });
 

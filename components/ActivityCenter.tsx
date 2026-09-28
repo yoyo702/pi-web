@@ -6,6 +6,7 @@ import { Bell, Bot, TerminalSquare, X } from "lucide-react";
 import { RecentConversations } from "./RecentConversations";
 import { RecentNotifications } from "./RecentNotifications";
 import { PushNotificationsToggle } from "./PushNotificationsToggle";
+import { SubAgentList } from "./SubAgentList";
 import { getProductStatus, type ProductStatusId } from "@/lib/product-status";
 import { activityCenterSections, activityCounts, activitySummary, type ActivitySection } from "@/lib/activity-center";
 import { notificationOpenWorkspace } from "@/lib/activity-notifications";
@@ -43,7 +44,14 @@ function WorkspaceSection({ section, current, onSelectWorkspace, onOpen }: { sec
       {activity.state !== "idle" && <span style={{ color, fontSize: 10 }}>{label}</span>}
     </button>
     {activity.items.length > 0 && <div role="group" aria-label={`${workspace.label} activity items`} style={{ display: "grid", gap: 1, paddingLeft: 22 }}>
-      {activity.items.map((item) => <ActivityItemButton key={item.key} item={item} onOpen={() => onOpen(workspace, activityTarget(item))} />)}
+      {activity.items.map((item) => {
+        const open = () => onOpen(workspace, activityTarget(item));
+        const agents = item.kind === "codex" ? item.runtime.agents ?? [] : [];
+        return <div key={item.key} style={{ display: "grid", gap: 1 }}>
+          <ActivityItemButton item={item} onOpen={open} />
+          <SubAgentList agents={agents} owner={item.label} onOpen={open} />
+        </div>;
+      })}
     </div>}
   </div>;
 }

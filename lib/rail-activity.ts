@@ -2,6 +2,7 @@ import type { TerminalSession } from "./agents/terminal";
 import type { ProjectWorkspace } from "./project-workspaces";
 import type { SessionInfo } from "./types";
 import type { ClaudeRuntimeStatus, CodexRuntimeStatus } from "./workspace-status-store";
+import { runningSubAgents } from "./sub-agents";
 
 /**
  * Per-item activity shown by the project rail. Everything here is derived from
@@ -132,7 +133,8 @@ export function computeRailActivity(input: RailActivityInput): RailActivityResul
     running.set(key, { key, kind: "pi", id, label: sessionActivityLabel(session), state: "working", cwd: session.projectRoot || session.cwd, session });
   }
   for (const runtime of codexRuntimes) {
-    if (runtime.state === "idle") continue;
+    // Sub-agents can keep working after the turn that spawned them ended.
+    if (runtime.state === "idle" && !runningSubAgents(runtime.agents)) continue;
     const key = `codex:${runtime.threadId}`;
     running.set(key, { key, kind: "codex", id: runtime.threadId, label: codexActivityLabel(runtime.threadId), state: runtime.state === "approval" ? "approval" : "working", cwd: runtime.cwd, runtime });
   }
