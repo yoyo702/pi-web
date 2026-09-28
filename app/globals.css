@@ -1469,6 +1469,7 @@ span.linenumber {
 .codex-aui-command-hint{color:var(--text-dim)}
 .codex-aui-commands small{overflow:hidden;color:var(--text-dim);font-size:11px;text-overflow:ellipsis;white-space:nowrap}
 .codex-aui-commands button:hover,.codex-aui-commands button.is-active{background:var(--bg-selected)}
+.codex-aui-history button{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-size:12.5px;line-height:1.45;white-space:pre-wrap}
 .codex-aui-attach{display:flex;align-items:center;justify-content:center;gap:4px;height:32px;padding:0 10px;border:0;border-radius:9px;color:var(--text-muted);cursor:pointer;font-size:12px;line-height:1}
 .codex-aui-attach svg{flex:none}
 .codex-aui-attach:hover{background:var(--bg-hover);color:var(--text)}

@@ -2135,6 +2135,23 @@ test("steps through every earlier message with the arrow keys in Claude Chat", a
   await input.fill("");
   await input.press("ArrowDown");
   await expect(input).toHaveValue("");
+  // The "Input history" button (for touch screens) lists them newest first; ↑/↓ continue from the pick.
+  const chat = page.locator("section").filter({ hasText: "Claude Chat · History" });
+  await chat.getByRole("button", { name: "Input history" }).click();
+  const menu = chat.getByRole("listbox", { name: "Input history" });
+  await expect(menu.getByRole("option")).toHaveText(["third", "second", "first"]);
+  await menu.getByRole("option", { name: "second" }).click();
+  await expect(menu).toBeHidden();
+  await expect(input).toHaveValue("second");
+  await expect(input).toBeFocused();
+  await input.press("ArrowUp");
+  await expect(input).toHaveValue("first");
+  // Esc in the input only closes the list.
+  await chat.getByRole("button", { name: "Input history" }).click();
+  await expect(menu).toBeVisible();
+  await input.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(input).toHaveValue("first");
 });
 
     if (action === "claim") terminalOwns = false;
