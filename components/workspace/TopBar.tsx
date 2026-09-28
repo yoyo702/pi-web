@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BranchNavigator } from "../BranchNavigator";
+import { SessionFileCheck } from "./SessionFileCheck";
 import type { SessionCopyField, AutoNameStatus, ContextUsage } from "@/hooks/useSessionMeta";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { SessionInfo, SessionTreeNode } from "@/lib/types";
@@ -549,6 +550,7 @@ export function TopBar({
                       Send a message or run /session to load session info
                     </div>
                   )}
+                  {selectedSession && <SessionFileCheck key={selectedSession.id} sessionId={selectedSession.id} />}
                 </div>
               )}
             </div>

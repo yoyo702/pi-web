@@ -100,6 +100,8 @@ lib/
   pi-types.ts          local structural types for pi SDK objects
   rpc-manager.ts      AgentSessionWrapper + registry + startRpcSession
   session-reader.ts   SessionManager wrappers + path cache + buildSessionContext adapter
+  session-diagnosis.ts pure check of session JSONL (torn/malformed lines, duplicates, broken parent links) + repaired content
+  session-file-repair.ts backup (.bak) + atomic rewrite of a damaged session file; refuses if the file changed meanwhile
   session-file-cache.ts incremental parsed-entry cache for read-only session loads
   session-snapshot-cache.ts bounded recent-session memory + IndexedDB cache
   session-background-sync.ts reduces background events into cached snapshots
@@ -164,6 +166,7 @@ components/
     SidePanel.tsx     renders the active right-panel tab or the "No file open" placeholder
     WorkspaceActions.tsx useWorkspaceActions hook for opening tabs
     TopBar.tsx        Pi session top bar (history, auto-name, branches, system prompt, stats)
+    SessionFileCheck.tsx Session info → check/repair the session file (GET/POST /api/sessions/[id]/diagnose)
 
 hooks/
   useAgentSession.ts  messages + streaming + SSE + fork/navigate/reconciliation logic
