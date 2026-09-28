@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Clock3, Eye, EyeOff } from "lucide-react";
 import { RECENT_PROJECTS_STORAGE_KEY, parseRecentProjects, type RecentProject } from "@/lib/project-workspaces";
+import { useArchivedProjects } from "@/hooks/useArchivedProjects";
 
 const SHOW_HIDDEN_STORAGE_KEY = "pi-web:directory-picker-show-hidden";
 
@@ -55,7 +56,9 @@ export function DirectoryPicker({ onCancel, onSelect, busy = false, error }: Pro
   const [loading, setLoading] = useState(true);
   const [showHidden, setShowHidden] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
+  const [storedRecentProjects, setRecentProjects] = useState<RecentProject[]>([]);
+  const archivedProjects = useArchivedProjects();
+  const recentProjects = storedRecentProjects.filter((project) => !archivedProjects.some((archived) => archived.path === project.path));
   const [selectionBusy, setSelectionBusy] = useState(false);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const showHiddenRef = useRef(false);

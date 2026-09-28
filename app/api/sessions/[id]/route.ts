@@ -16,6 +16,7 @@ import { withoutNonConversationEntries } from "@/lib/session-tree";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
 import { invalidateSessionFileCache, openSessionForRead } from "@/lib/session-file-cache";
+import { setPiSessionArchived } from "@/lib/pi-web-archive";
 
 // BranchNavigator still traverses recursively, so keep the response tree shallow.
 const MAX_PROJECTED_TREE_DEPTH = 200;
@@ -194,21 +195,26 @@ export async function GET(
   }
 }
 
-// PATCH /api/sessions/[id]  body: { name: string }
+// PATCH /api/sessions/[id]  body: { name: string } or { archived: boolean }
 export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
   try {
-    const { name } = await req.json() as { name?: string };
-    if (typeof name !== "string") {
-      return NextResponse.json({ error: "name is required" }, { status: 400 });
+    const { name, archived } = await req.json() as { name?: string; archived?: boolean };
+    if (typeof name !== "string" && typeof archived !== "boolean") {
+      return NextResponse.json({ error: "name or archived is required" }, { status: 400 });
     }
     const filePath = await resolveSessionPath(id);
     if (!filePath) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
+    if (typeof archived === "boolean") {
+      // Archive state lives in pi-web's archive file; the session file is untouched.
+      setPiSessionArchived(id, archived);
+    }
+    if (typeof name !== "string") return NextResponse.json({ ok: true });
     const sm = SessionManager.open(filePath);
     sm.appendSessionInfo(name.trim());
     invalidateSessionListCache();
@@ -279,6 +285,7 @@ export async function DELETE(
 
     getRpcSession(id)?.destroy();
     unlinkSync(filePath);
+    setPiSessionArchived(id, false);
     invalidateSessionFileCache(filePath);
     invalidateSessionPathCache(id);
     invalidateSessionListCache();

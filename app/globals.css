@@ -1242,7 +1242,7 @@ span.linenumber {
   .project-mobile-row > button:first-child { min-width: 0; min-height: 42px; flex: 1; display: flex; align-items: center; gap: 9px; padding: 5px 8px; border: 0; background: transparent; color: var(--text); text-align: left; font: 12px/1 inherit; }
   .project-mobile-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .project-mobile-git-status { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; color: var(--status-git-changes); font-size: 9px; white-space: nowrap; }
-  .project-mobile-row > button:last-child { width: 36px; height: 36px; display: grid; place-items: center; border: 0; background: transparent; color: var(--text-dim); }
+  .project-mobile-row > button:last-child, .project-mobile-row > .project-mobile-archive { width: 36px; height: 36px; display: grid; place-items: center; border: 0; background: transparent; color: var(--text-dim); }
   .project-mobile-add { width: 100%; min-height: 38px; display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 5px; border: 1px dashed var(--border); border-radius: 7px; background: transparent; color: var(--text-muted); font: 11px/1 inherit; }
   .chat-stats-center {
     display: none !important;

@@ -8,6 +8,7 @@ import { notificationAge, notificationOpenWorkspace } from "@/lib/activity-notif
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
 import { conversationState, hideConversation, isHiddenConversation, loadRecentConversations, RECENT_CONVERSATION_LIMIT, type ConversationKind, type HiddenConversations, type RecentConversation } from "@/lib/recent-conversations";
+import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
 
 const KIND_LABELS: Record<ConversationKind, string> = { pi: "Pi", claude: "Claude", codex: "Codex" };
 const STATE_STATUS = { working: "running", approval: "approval" } as const;
@@ -65,7 +66,7 @@ export function RecentConversations({ workspaces, onOpen }: {
   useEffect(() => {
     if (!loadRequested) return;
     const controller = new AbortController();
-    void loadRecentConversations({ signal: controller.signal, hidden, limit: RECENT_CONVERSATION_LIMIT + SPARE_ROWS }).then((result) => {
+    void loadArchivedProjects().then(() => loadRecentConversations({ signal: controller.signal, hidden, limit: RECENT_CONVERSATION_LIMIT + SPARE_ROWS, archivedProjects: archivedProjectPaths() })).then((result) => {
       if (controller.signal.aborted) return;
       setConversations(result.conversations);
       setFailed(result.failed);

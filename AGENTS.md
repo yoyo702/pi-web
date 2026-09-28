@@ -42,7 +42,7 @@ Browser                Next.js Server              AgentSession (in-process)
 ```
 app/api/
   sessions/route.ts               GET  list all sessions
-  sessions/[id]/route.ts          GET/PATCH/DELETE session; GET supports paged context
+  sessions/[id]/route.ts          GET/PATCH/DELETE session; GET supports paged context; PATCH {name?, archived?}
   sessions/[id]/context/route.ts  GET ?leafId=&limit=&beforeEntryId= — paged branch context
   sessions/[id]/meta/route.ts     GET cheap stat() probe { modified, size }
   sessions/[id]/export/route.ts   GET exported HTML for a session
@@ -55,6 +55,7 @@ app/api/
   auth/login/[provider]/route.ts  GET OAuth/device-code SSE | POST manual code
   auth/logout/[provider]/route.ts POST OAuth logout
   auth/providers/route.ts         GET OAuth provider list
+  archive/projects/route.ts       GET archived projects | PATCH {path, cwd, label, archived:true} / {path, archived:false}
   cwd/validate/route.ts           POST validate/select a cwd
   default-cwd/route.ts            POST create ~/pi-cwd-YYYYMMDD
   files/[...path]/route.ts        GET file contents for viewer
@@ -105,6 +106,7 @@ lib/
   activity-center.ts  activity center sections (current workspace first), summaries, totals, new-notification diffing
   sub-agents.ts       RuntimeSubAgent (codex_runtimes `agents`), stall rule (5 min without events), durations and status labels
   recent-conversations.ts newest Pi/Claude/Codex conversations for the activity center and quick switcher (merge, match, live state, loading)
+  pi-web-archive.ts   archived Pi session ids and projects (~/.pi-web/archive.json, 0600, PI_WEB_ARCHIVE_FILE; tests and e2e always set it); Pi's session files are never touched
   push-support.ts     whether this browser can use Web Push and why not (insecure origin, iOS Home Screen); VAPID key helpers
   worktree.ts         project/worktree resolution and git worktree operations
   workspace/
@@ -158,6 +160,7 @@ hooks/
   useMobileOverlayHistory.ts mobile back-button history for overlays
   usePanelResize.ts   drag-resizable panel widths + persistence
   useProjectWorkspaces.ts project rail workspace list + active project (localStorage)
+  useArchivedProjects.ts shared client store of archived projects (server archive, optimistic changes)
   useSessionMeta.ts   top-bar session stats, context usage, copy feedback, auto-name
   useTheme.ts         theme state
 ```
@@ -276,6 +279,7 @@ Provider/API errors (e.g. a 400) do **not** reject `AgentSession.prompt()`. pi's
 ### File access allow-list
 - The allow-list is a UX scope, not an isolation boundary: an authenticated user already has the server user's full access through terminals and agents. Do not rely on it to protect data, and do not add friction (e.g. refusing `/` or `$HOME`) in its name without a matching boundary on terminals and agents.
 - `/api/files` is intentionally not a general filesystem browser. Allowed roots come from session cwds, their resolved project roots, `~/pi-cwd-*`, and roots explicitly added with `allowFileRoot()`.
+- Archiving is pi-web state only (`lib/pi-web-archive.ts`): archived Pi sessions get `archived: true` in `GET /api/sessions` and stay out of the Active list, Recent conversations and the quick switcher; archived projects (keyed by project root) leave the rail, recent projects and project search results, their conversations leave the recent lists, and the activity center keeps only their running/approval items. Any explicit activation of a project (`recordProjectWorkspace`, `activateProjectWorkspace`) restores it. Deleting a Pi session drops its archive entry.
 - Explicit roots are persisted in `~/.pi-web/allowed-roots.json`, not only held in `globalThis`: Next.js route handlers can execute in separate workers, and restored workspaces must remain authorized across workers and server restarts.
 - Claude/Codex terminals carry `activity` (`working` / `waiting` / `approval`, null when unknown) in the terminal snapshot; see the PRD section "Terminal 活动状态". Claude gets it from hooks passed with `--settings` (never edit the user's `~/.claude` settings); Codex from its OSC 0/2 window title (spinner = working, "Action Required" = approval). Do not use Codex `-c notify=…`: it replaces the user's own `notify` setting. Codex title parsing must survive sequences split across PTY chunks (`titleTail`). Tests use a fake node-pty and fake `claude`/`codex` scripts (`server/agents/terminal-activity.test.cjs`); `claude-sessions.test.cjs` strips the leading `--settings` pair from spawn args. The hook token is in the environment of everything Claude runs, so treat hook detail as untrusted text (it is capped at 300 chars and only affects that terminal). Count "busy" terminals with `terminalIsBusy` (lib/rail-activity.ts), not `state === "running"`, wherever the count means work in progress.
 - Terminal/Codex authorization (`server/agents/terminal-api.cjs` `authorizedCwd`) caches the realpath'd granted roots: keyed on the grants file's mtime/size/inode (revocations apply as soon as the file changes) plus a 5 s TTL for the `~/pi-cwd-*` scan and realpath results. A cached miss is rechecked uncached before denying, so fresh grants work immediately. Do not go back to realpathing every root per request — roots on a sleeping external drive stall the whole server.

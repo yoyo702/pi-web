@@ -11,6 +11,7 @@ import {
   type ProjectWorkspace,
 } from "@/lib/project-workspaces";
 import type { SessionInfo } from "@/lib/types";
+import { archivedProjectPaths, loadArchivedProjects } from "./useArchivedProjects";
 
 function sortPinnedFirst(workspaces: ProjectWorkspace[]): ProjectWorkspace[] {
   return workspaces.sort((left, right) => Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)));
@@ -40,13 +41,15 @@ export function useProjectWorkspaces() {
 
     // A different protocol/host is a new browser origin, so its localStorage
     // starts empty even though it talks to the same TianForge server. Seed the
-    // rail from durable Pi sessions instead of presenting an empty product.
+    // rail from durable Pi sessions instead of presenting an empty product,
+    // leaving out archived sessions and projects.
     const controller = new AbortController();
-    void fetch("/api/sessions", { cache: "no-store", signal: controller.signal })
-      .then(async (response) => {
+    void Promise.all([fetch("/api/sessions", { cache: "no-store", signal: controller.signal }), loadArchivedProjects()])
+      .then(async ([response]) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json() as { sessions?: SessionInfo[] };
-        const recovered = recoverProjectWorkspaceSnapshot(data.sessions ?? []);
+        const archived = archivedProjectPaths();
+        const recovered = recoverProjectWorkspaceSnapshot((data.sessions ?? []).filter((session) => !session.archived && !archived.has(session.projectRoot || session.cwd)));
         setProjectWorkspaces(recovered.workspaces);
         setActiveProjectId(recovered.activeId);
         setPersistenceEnabled(true);

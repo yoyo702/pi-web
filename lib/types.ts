@@ -300,6 +300,8 @@ export interface SessionInfo {
   projectRoot?: string;
   /** Branch name when cwd is a linked git worktree (not the main checkout) */
   worktreeBranch?: string;
+  /** Hidden by pi-web's archive overlay; Pi's session file is unchanged. */
+  archived?: boolean;
 }
 
 export interface SessionContext {
