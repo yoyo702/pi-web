@@ -2,7 +2,7 @@ import { createReadStream } from "fs";
 import { readdir, stat } from "fs/promises";
 import { basename, dirname, join } from "path";
 import { createInterface } from "readline";
-import { emptyUsageTokens, USAGE_PROVIDERS, type UsageProvider, type UsageReport, type UsageSession, type UsageTokens, type UsageTotals } from "./usage-summary";
+import { emptyUsageTokens, USAGE_PROVIDERS, type UsageProvider, type UsageHour, type UsageReport, type UsageSession, type UsageTokens, type UsageTotals, usageTokenTotal } from "./usage-summary";
 
 /** Gaps between two records longer than this are idle time, not run time. */
 export const USAGE_IDLE_GAP_MS = 5 * 60_000;
@@ -211,11 +211,15 @@ function addTo(totals: UsageTotals, session: Pick<UsageSession, "activeMs" | "to
 export function summarizeUsage(files: FileUsage[], since: number, projectRootOf: (cwd: string) => string): UsageReport {
   const firstHour = Math.floor(since / HOUR_MS);
   const sessions = new Map<string, UsageSession>();
+  const hours = new Map<number, UsageHour>();
   for (const file of files) {
     let activeMs = 0, cost = 0;
     const tokens = emptyUsageTokens();
     for (const [key, bucket] of file.hours) {
       if (key < firstHour) continue;
+      let hour = hours.get(key);
+      if (!hour) hours.set(key, hour = { hour: key * HOUR_MS, activeMs: 0, tokens: 0, cost: 0 });
+      hour.activeMs += bucket.activeMs; hour.cost += bucket.cost; hour.tokens += usageTokenTotal(bucket);
       activeMs += bucket.activeMs; cost += bucket.cost;
       tokens.input += bucket.input; tokens.output += bucket.output; tokens.cacheRead += bucket.cacheRead; tokens.cacheWrite += bucket.cacheWrite;
     }
@@ -246,14 +250,14 @@ export function summarizeUsage(files: FileUsage[], since: number, projectRootOf:
     if (!project) projects.set(session.projectRoot, project = { projectRoot: session.projectRoot, cwd: session.cwd, ...emptyTotals() });
     addTo(project, session);
   }
-  const byTokens = <T extends { tokens: UsageTokens }>(a: T, b: T) => tokenTotal(b.tokens) - tokenTotal(a.tokens);
+  const byTokens = <T extends { tokens: UsageTokens }>(a: T, b: T) => usageTokenTotal(b.tokens) - usageTokenTotal(a.tokens);
   return {
     since,
     totals,
     providers,
     projects: [...projects.values()].sort(byTokens),
     sessions: [...sessions.values()].filter((session) => session.cwd).sort(byTokens).slice(0, TOP_SESSIONS),
+    hours: [...hours.values()].filter((hour) => hour.activeMs || hour.tokens).sort((a, b) => a.hour - b.hour),
   };
 }
 
-const tokenTotal = (tokens: UsageTokens) => tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;
