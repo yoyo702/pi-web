@@ -1229,6 +1229,10 @@ span.linenumber {
 .project-rail-context button.is-danger { color: #f87171; }
 .project-rail-context-separator { height: 1px; margin: 3px 4px; background: var(--border); }
 .project-mobile-switcher { display: none; }
+.project-tabs { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); }
+.project-tabs button { min-width: 0; flex: 1; min-height: 28px; display: flex; align-items: center; justify-content: center; gap: 5px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted); cursor: pointer; font: 11px/1 inherit; }
+.project-tabs button[aria-selected="true"] { background: var(--bg-selected); color: var(--text); font-weight: 600; }
+.project-tabs small { color: var(--text-dim); font-size: 10px; font-weight: 400; }
 
 /* Mobile sidebar: slide in/out as overlay */
 @media (max-width: 640px) {
@@ -1242,7 +1246,12 @@ span.linenumber {
   .project-mobile-row > button:first-child { min-width: 0; min-height: 42px; flex: 1; display: flex; align-items: center; gap: 9px; padding: 5px 8px; border: 0; background: transparent; color: var(--text); text-align: left; font: 12px/1 inherit; }
   .project-mobile-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .project-mobile-git-status { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; color: var(--status-git-changes); font-size: 9px; white-space: nowrap; }
-  .project-mobile-row > button:last-child, .project-mobile-row > .project-mobile-archive { width: 36px; height: 36px; display: grid; place-items: center; border: 0; background: transparent; color: var(--text-dim); }
+  .project-mobile-tabs { margin-bottom: 5px; }
+  .project-mobile-tabs button { min-height: 32px; }
+  .project-mobile-row > button + button { width: 36px; height: 36px; display: grid; place-items: center; border: 0; background: transparent; color: var(--text-dim); }
+  .project-mobile-row > button.is-favorite { color: #eab308; }
+  .project-mobile-restore { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; color: var(--text-dim); font-size: 10px; }
+  .project-mobile-empty { padding: 14px 8px; color: var(--text-dim); font-size: 11px; text-align: center; }
   .project-mobile-add { width: 100%; min-height: 38px; display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 5px; border: 1px dashed var(--border); border-radius: 7px; background: transparent; color: var(--text-muted); font: 11px/1 inherit; }
   .chat-stats-center {
     display: none !important;

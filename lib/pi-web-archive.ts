@@ -4,10 +4,11 @@ import { dirname, join } from "path";
 import { badRequest } from "./http-error";
 
 /**
- * pi-web's archive: Pi sessions and project workspaces the user put away.
- * Archiving only hides them in pi-web; Pi's session files are never moved or
- * rewritten, so the state lives in `~/.pi-web/archive.json` (like
- * `claude-session-meta.json`) and is shared by every browser and device.
+ * pi-web's archive: Pi sessions and project workspaces the user put away, and
+ * the conversations and projects they starred. All of it only changes what pi-web shows; Pi's,
+ * Claude's and Codex's session files are never moved or rewritten, so the
+ * state lives in `~/.pi-web/archive.json` (like `claude-session-meta.json`)
+ * and is shared by every browser and device.
  */
 export interface ArchivedProject {
   /** The project root, the workspace's id. */
@@ -17,9 +18,32 @@ export interface ArchivedProject {
   archivedAt: number;
 }
 
+/** A starred project, listed under Favorites in project search even while closed. */
+export interface FavoriteProject {
+  /** The project root, the workspace's id. */
+  path: string;
+  cwd: string;
+  label: string;
+  favoritedAt: number;
+}
+
+export type FavoriteKind = "pi" | "claude" | "codex";
+
+/** A starred conversation, with enough of it to list and open it before its source loads. */
+export interface FavoriteConversation {
+  kind: FavoriteKind;
+  id: string;
+  title: string;
+  cwd: string;
+  projectRoot?: string;
+  favoritedAt: number;
+}
+
 interface ArchiveFile {
   piSessions: string[];
   projects: ArchivedProject[];
+  favorites: FavoriteConversation[];
+  favoriteProjects: FavoriteProject[];
 }
 
 const MAX_TEXT = 4096;
@@ -35,6 +59,19 @@ function isProject(value: unknown): value is ArchivedProject {
   return Boolean(item) && text(item!.path) && text(item!.cwd) && text(item!.label) && typeof item!.archivedAt === "number";
 }
 
+function isFavoriteProject(value: unknown): value is FavoriteProject {
+  const item = value as Partial<FavoriteProject> | null;
+  return Boolean(item) && text(item!.path) && text(item!.cwd) && text(item!.label) && typeof item!.favoritedAt === "number";
+}
+
+const FAVORITE_KINDS: readonly string[] = ["pi", "claude", "codex"];
+
+function isFavorite(value: unknown): value is FavoriteConversation {
+  const item = value as Partial<FavoriteConversation> | null;
+  return Boolean(item) && FAVORITE_KINDS.includes(item!.kind as string) && text(item!.id) && typeof item!.title === "string" && item!.title.length <= MAX_TEXT && text(item!.cwd)
+    && (item!.projectRoot === undefined || text(item!.projectRoot)) && typeof item!.favoritedAt === "number";
+}
+
 /** The stored archive, or null when the file is missing or unreadable. */
 function read(): ArchiveFile | null {
   try {
@@ -43,6 +80,8 @@ function read(): ArchiveFile | null {
     return {
       piSessions: Array.isArray(parsed.piSessions) ? parsed.piSessions.filter(text) : [],
       projects: Array.isArray(parsed.projects) ? parsed.projects.filter(isProject) : [],
+      favorites: Array.isArray(parsed.favorites) ? parsed.favorites.filter(isFavorite) : [],
+      favoriteProjects: Array.isArray(parsed.favoriteProjects) ? parsed.favoriteProjects.filter(isFavoriteProject) : [],
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
@@ -71,7 +110,7 @@ function save(archive: ArchiveFile, verified: boolean): void {
 
 function update(change: (archive: ArchiveFile) => boolean): void {
   const stored = read();
-  const archive = stored ?? { piSessions: [], projects: [] };
+  const archive = stored ?? { piSessions: [], projects: [], favorites: [], favoriteProjects: [] };
   if (change(archive)) save(archive, stored !== null);
 }
 
@@ -105,6 +144,53 @@ export function restoreProject(path: string): void {
     const others = archive.projects.filter((candidate) => candidate.path !== path);
     if (others.length === archive.projects.length) return false;
     archive.projects = others;
+    return true;
+  });
+}
+
+export function favoriteConversations(): FavoriteConversation[] {
+  return (read()?.favorites ?? []).sort((a, b) => b.favoritedAt - a.favoritedAt);
+}
+
+/** Stars a conversation, refreshing the stored title and folder when it is already starred. */
+export function addFavoriteConversation(conversation: Omit<FavoriteConversation, "favoritedAt">, now = Date.now()): void {
+  const candidate = { kind: conversation.kind, id: conversation.id, title: conversation.title, cwd: conversation.cwd, ...(conversation.projectRoot ? { projectRoot: conversation.projectRoot } : {}), favoritedAt: now };
+  if (!isFavorite(candidate)) throw badRequest("kind, id, title and cwd are required");
+  update((archive) => {
+    const known = archive.favorites.find((favorite) => favorite.kind === candidate.kind && favorite.id === candidate.id);
+    archive.favorites = [...archive.favorites.filter((favorite) => favorite !== known), { ...candidate, favoritedAt: known?.favoritedAt ?? now }];
+    return true;
+  });
+}
+
+export function removeFavoriteConversation(kind: string, id: string): void {
+  update((archive) => {
+    const others = archive.favorites.filter((favorite) => favorite.kind !== kind || favorite.id !== id);
+    if (others.length === archive.favorites.length) return false;
+    archive.favorites = others;
+    return true;
+  });
+}
+
+export function favoriteProjects(): FavoriteProject[] {
+  return (read()?.favoriteProjects ?? []).sort((a, b) => b.favoritedAt - a.favoritedAt);
+}
+
+/** Stars a project, refreshing its folder and name when it is already starred. */
+export function addFavoriteProject(project: Omit<FavoriteProject, "favoritedAt">, now = Date.now()): void {
+  if (!text(project.path) || !text(project.cwd) || !text(project.label)) throw badRequest("path, cwd and label are required");
+  update((archive) => {
+    const known = archive.favoriteProjects.find((candidate) => candidate.path === project.path);
+    archive.favoriteProjects = [...archive.favoriteProjects.filter((candidate) => candidate !== known), { path: project.path, cwd: project.cwd, label: project.label, favoritedAt: known?.favoritedAt ?? now }];
+    return true;
+  });
+}
+
+export function removeFavoriteProject(path: string): void {
+  update((archive) => {
+    const others = archive.favoriteProjects.filter((candidate) => candidate.path !== path);
+    if (others.length === archive.favoriteProjects.length) return false;
+    archive.favoriteProjects = others;
     return true;
   });
 }

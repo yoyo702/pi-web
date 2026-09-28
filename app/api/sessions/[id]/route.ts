@@ -16,7 +16,7 @@ import { withoutNonConversationEntries } from "@/lib/session-tree";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
 import { invalidateSessionFileCache, openSessionForRead } from "@/lib/session-file-cache";
-import { setPiSessionArchived } from "@/lib/pi-web-archive";
+import { removeFavoriteConversation, setPiSessionArchived } from "@/lib/pi-web-archive";
 
 // BranchNavigator still traverses recursively, so keep the response tree shallow.
 const MAX_PROJECTED_TREE_DEPTH = 200;
@@ -286,6 +286,7 @@ export async function DELETE(
     getRpcSession(id)?.destroy();
     unlinkSync(filePath);
     setPiSessionArchived(id, false);
+    removeFavoriteConversation("pi", id);
     invalidateSessionFileCache(filePath);
     invalidateSessionPathCache(id);
     invalidateSessionListCache();

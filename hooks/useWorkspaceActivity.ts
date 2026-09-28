@@ -39,6 +39,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
   const [activityById, setActivityById] = useState<Record<string, WorkspaceActivity>>({});
   const [closedProjects, setClosedProjects] = useState<ClosedProjectActivity[]>([]);
   const [tick, setTick] = useState(0);
+  const latestRef = useRef<{ runningByCwd: Record<string, number>; activityById: Record<string, WorkspaceActivity>; closedProjects: ClosedProjectActivity[] }>({ runningByCwd: {}, activityById: {}, closedProjects: [] });
   const previousRunningRef = useRef<Map<string, RailActivityItem> | null>(null);
   const completedRef = useRef<Map<string, RailCompletedEntry>>(new Map());
   const sessionsByIdRef = useRef<Map<string, SessionInfo>>(new Map());
@@ -86,10 +87,12 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
         // lookup was throttled) gets another lookup once the throttle lapses.
         if (runningSessionIds.some((id) => !sessionsByIdRef.current.has(id))) nextExpiry = Math.min(nextExpiry, sessionRootsFetchedAtRef.current + SESSION_LOOKUP_THROTTLE_MS);
         if (cancelled) return;
-        // Unchanged results keep their identity: AppShell renders on each change.
-        setRunningByCwd((current) => sameJson(current, counts) ? current : counts);
-        setActivityById((current) => sameJson(current, activities) ? current : activities);
-        setClosedProjects((current) => sameJson(current, closed) ? current : closed);
+        // Unchanged results are not set at all: AppShell renders on each change,
+        // and even a no-op update schedules a render while a transition (e.g.
+        // router.replace) is pending, which re-runs this effect without end.
+        if (!sameJson(latestRef.current.runningByCwd, counts)) setRunningByCwd(latestRef.current.runningByCwd = counts);
+        if (!sameJson(latestRef.current.activityById, activities)) setActivityById(latestRef.current.activityById = activities);
+        if (!sameJson(latestRef.current.closedProjects, closed)) setClosedProjects(latestRef.current.closedProjects = closed);
         if (Number.isFinite(nextExpiry)) expiryTimer = setTimeout(() => { if (!cancelled) setTick((current) => current + 1); }, Math.max(0, nextExpiry - now));
       } catch { /* status badges are best effort */ }
     };
