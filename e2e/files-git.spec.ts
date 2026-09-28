@@ -1,8 +1,16 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+/**
+ * The project has loaded (and restored its remembered right panel). The
+ * panel toggle works earlier, but the restore would undo that click.
+ */
+async function projectLoaded(page: Page) {
+  await expect(page.getByRole("button", { name: "Copy project path: /tmp/pi-web-e2e" })).toBeAttached();
+}
 
 function encodedPathFor(...parts: string[]): string {
   return join(...parts).split("/").map(encodeURIComponent).join("/");
@@ -354,7 +362,7 @@ for (const pushed of [false, true]) test(`Amend recommits with a new message and
   });
 
   await page.goto("/");
-  await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeVisible();
+  await projectLoaded(page);
   await page.getByRole("button", { name: "Show file panel" }).click();
   await page.getByRole("button", { name: "Open Git Review" }).click();
   await page.getByRole("checkbox", { name: "Amend previous commit" }).check();
@@ -418,6 +426,7 @@ test("the commit message draft is saved per repository in localStorage and resto
   await page.route("**/api/git/status?*", async (route) => route.fulfill({ json: { isGitRepository: true, repositoryRoot: repo, branch: "main", remotes: [], files: [] } }));
 
   await page.goto("/");
+  await projectLoaded(page);
   await page.getByRole("button", { name: "Show file panel" }).click();
   await page.getByRole("button", { name: "Open Git Review" }).click();
   const commitBox = page.getByPlaceholder("Commit message (⌘/Ctrl+Enter)");
@@ -425,6 +434,7 @@ test("the commit message draft is saved per repository in localStorage and resto
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), draftKey)).toBe("wip: draft message survives a reload");
 
   await page.reload();
+  await projectLoaded(page);
   // The workspace already remembers the right panel's open state and active
   // tab per project (see docs/prd/workspace-explorer.md), so after a reload
   // the panel may reopen straight to Git Review on its own. Only drive the
