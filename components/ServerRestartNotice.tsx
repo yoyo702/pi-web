@@ -26,7 +26,7 @@ export function ServerRestartNotice() {
   const name = changed[0].split("/").at(-1);
   const more = changed.length > 1 ? ` +${changed.length - 1} more` : "";
   return (
-    <div role="status" aria-live="polite" data-testid="server-restart-notice" title={changed.join("\n")} style={{ position: "fixed", top: 10, left: "50%", transform: "translateX(-50%)", zIndex: 1400, maxWidth: "min(520px,calc(100vw - 28px))", minHeight: 36, display: "flex", alignItems: "center", gap: 10, padding: "6px 7px 6px 13px", border: "1px solid var(--border)", borderRadius: 9, background: "var(--bg-panel)", color: "var(--text)", boxShadow: "0 16px 44px rgba(0,0,0,.36)", fontSize: 12 }}>
+    <div role="status" aria-live="polite" data-testid="server-restart-notice" title={changed.join("\n")} style={{ flexShrink: 0, minHeight: 36, display: "flex", alignItems: "center", gap: 10, padding: "6px 42px 6px 13px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text)", fontSize: 12 }}>
       <span style={{ minWidth: 0, flex: 1, overflowWrap: "anywhere" }}>Server code changed ({name}{more}). Restart the pi-web server to apply it.</span>
       <button type="button" aria-label="Dismiss restart notice" onClick={dismiss} style={{ width: 26, height: 26, display: "grid", placeItems: "center", padding: 0, border: 0, borderRadius: 5, background: "transparent", color: "var(--text-dim)", cursor: "pointer" }}><X size={13} /></button>
     </div>

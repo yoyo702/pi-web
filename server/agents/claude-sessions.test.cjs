@@ -15,6 +15,7 @@ const terminalManager = require("./terminal-manager.cjs");
 const api = require("./claude-sessions-api.cjs");
 const meta = require("./claude-session-meta.cjs");
 const projectRoot = require("./project-root.cjs");
+const externalClaude = require("./claude-external.cjs");
 
 const IDS = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"];
 
@@ -251,6 +252,25 @@ test("the API refuses to delete a session resumed in a terminal", async (t) => {
   const response = await request("POST", `/api/claude/sessions/${IDS[0]}/delete`, { cwd: "/work/app" });
   assert.equal(response.status, 409);
   assert.equal(fs.existsSync(path.join(dir, `${IDS[0]}.jsonl`)), true);
+});
+
+test("delete refuses an outside Claude writer and rechecks local writers after probing", async (t) => {
+  const { dir, write } = apiSetup(t);
+  write(IDS[0], [user("Open")]);
+  let external = true;
+  let local = false;
+  stub(t, externalClaude, "processesForSession", async () => {
+    if (external) return [{ pid: 123 }];
+    local = true;
+    return [];
+  });
+  stub(t, terminalManager, "runtimeForSession", () => local ? { owner: "terminal" } : null);
+  const response = await request("POST", `/api/claude/sessions/${IDS[0]}/delete`, { cwd: "/work/app" });
+  assert.equal(response.status, 409);
+  assert.match(response.body.error, /Claude on this computer/);
+  external = false;
+  assert.equal((await request("POST", `/api/claude/sessions/${IDS[0]}/delete`, { cwd: "/work/app" })).status, 409);
+  assert.ok(fs.existsSync(path.join(dir, `${IDS[0]}.jsonl`)));
 });
 
 test("rename: renames a session and the API returns it in subsequent listings", async (t) => {

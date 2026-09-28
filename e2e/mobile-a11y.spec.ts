@@ -61,7 +61,7 @@ test.describe("mobile accessibility and touch reachability", () => {
     await expect(row.getByRole("button", { name: "File actions" })).toHaveCount(0);
   });
 
-  test("expired pairing QR shows Expired — Refresh instead of a dead code", async ({ page }) => {
+  test("expired pairing QR shows Expired — Refresh instead of a dead code", async ({ page, isMobile }) => {
     const workspace = makeWorkspace("qr-expiry");
     let pairCalls = 0;
     await page.route("**/api/access", (route) => route.fulfill({ json: {
@@ -92,7 +92,8 @@ test.describe("mobile accessibility and touch reachability", () => {
     // default (AppShell forces sidebarOpen=false once isMobile resolves), so
     // open it via the bottom nav first and wait out its slide-in transition.
     const mobileNav = page.getByRole("navigation", { name: "Mobile navigation" });
-    if (await mobileNav.isVisible()) {
+    if (isMobile) {
+      await expect(mobileNav).toBeVisible();
       await mobileNav.getByRole("button", { name: "Agents" }).click();
       await page.waitForTimeout(500);
     }
@@ -111,7 +112,7 @@ test.describe("mobile accessibility and touch reachability", () => {
     await expect(page.getByRole("button", { name: "Expired — Refresh" })).toHaveCount(0);
   });
 
-  test("pairing QR re-checks expiry when the tab becomes visible again", async ({ page }) => {
+  test("pairing QR re-checks expiry when the tab becomes visible again", async ({ page, isMobile }) => {
     // Regression test for the throttled-background-tab case: the dialog's expiry
     // switch relies on a single setTimeout, which a backgrounded/throttled tab
     // can delay well past the real expiresAt. Freeze the clock so we can move
@@ -136,7 +137,8 @@ test.describe("mobile accessibility and touch reachability", () => {
     await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [], runningSessionIds: [] } }));
     await page.goto("/");
     const mobileNav = page.getByRole("navigation", { name: "Mobile navigation" });
-    if (await mobileNav.isVisible()) {
+    if (isMobile) {
+      await expect(mobileNav).toBeVisible();
       await mobileNav.getByRole("button", { name: "Agents" }).click();
       await page.waitForTimeout(500);
     }

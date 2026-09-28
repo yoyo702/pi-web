@@ -265,7 +265,7 @@ function handleRecord(state, record) {
     } else if (TASK_EVENTS.has(record.subtype) && typeof record.tool_use_id === "string") {
       const usage = record.usage ?? {};
       const progress = {
-        type: "system", subtype: record.subtype, tool_use_id: record.tool_use_id,
+        type: "system", subtype: record.subtype, tool_use_id: record.tool_use_id, updatedAt: Date.now(), background: state.backgroundCalls.has(record.tool_use_id),
         description: typeof record.description === "string" ? record.description.slice(0, 300) : undefined,
         last_tool_name: typeof record.last_tool_name === "string" ? record.last_tool_name : undefined,
         status: typeof record.status === "string" ? record.status : undefined,
@@ -575,7 +575,7 @@ function listRuntimes() {
   return [...sessions.values()].filter((state) => state.child).map((state) => ({ sessionId: state.sessionId, cwd: state.cwd, title: state.title || null, ...runtimeForSession(state.sessionId), model: state.launchModel || null, permissionMode: state.permissionMode || null, projectRoot: state.projectRoot }));
 }
 function describe(state) {
-  return { runtimeId: state.runtimeId, running: state.running, compacting: state.compacting, model: state.model, launchModel: state.launchModel, permissionMode: state.permissionMode, process: Boolean(state.child), requests: pendingRequests(state), agents: [...state.tasks.values()] };
+  return { lastEventSeq: state.nextEventSeq - 1, runtimeId: state.runtimeId, running: state.running, compacting: state.compacting, model: state.model, launchModel: state.launchModel, permissionMode: state.permissionMode, process: Boolean(state.child), requests: pendingRequests(state), agents: [...state.tasks.values()] };
 }
 
 module.exports = { configure, catalogFor, open, get, send, setPermissionMode, interrupt, respond, stopAndWait, shutdownRuntimes, subscribe, runtimeForSession, isBusySession, listRuntimes, describe, handleRecord };

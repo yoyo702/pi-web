@@ -87,6 +87,8 @@ test("shares workspace authorization across the proxy, Files, Git, and terminals
 });
 
 test("loads the TianForge workspace shell without authentication on loopback", async ({ page }) => {
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [], runningSessionIds: [] } }));
+  await mockConversationCatalogs(page);
   await page.goto("/");
   await expect(page).toHaveTitle(/TianForge pi/);
   await expect(page.getByText("Pi", { exact: true }).first()).toBeVisible();
@@ -1107,6 +1109,12 @@ test("says when the server runs older code than is on disk, until dismissed", as
   await page.goto("/");
   const notice = page.getByTestId("server-restart-notice");
   await expect(notice).toContainText("Server code changed (claude-sessions-api.cjs +1 more). Restart the pi-web server to apply it.");
+  const noticeBox = await notice.boundingBox();
+  const workspaceBox = await page.locator(".center-workspace").boundingBox();
+  expect(workspaceBox!.y).toBeGreaterThanOrEqual(noticeBox!.y + noticeBox!.height);
+  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await expect(page.getByRole("dialog", { name: "Workspace activity" })).toBeVisible();
+  await page.keyboard.press("Escape");
   await notice.getByRole("button", { name: "Dismiss restart notice" }).click();
   await expect(notice).toHaveCount(0);
   // Stays dismissed in this tab for the same files.
@@ -2432,7 +2440,7 @@ test("a background Claude sub-agent reopened after its events were dropped shows
       { type: "user", uuid: "h3", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_bg", content: "Async agent launched successfully." }] } },
     ],
     cursor: null, events: [], terminal: null,
-    runtime: { runtimeId: "r1", running: false, model: null, permissionMode: "default", process: true, requests: [], agents: [{ type: "system", subtype: "task_progress", tool_use_id: "toolu_bg", last_tool_name: "Grep", usage: { tool_uses: 4 } }] },
+    runtime: { runtimeId: "r1", running: false, model: null, permissionMode: "default", process: true, requests: [], agents: [{ type: "system", subtype: "task_progress", tool_use_id: "toolu_bg", updatedAt: Date.now() - 360_000, last_tool_name: "Grep", usage: { tool_uses: 4 } }] },
   } }));
   await page.route(`**/api/claude/chat/${id}/agents/*`, async (route) => route.fulfill({ json: { truncated: false, records: [] } }));
 
@@ -2442,6 +2450,11 @@ test("a background Claude sub-agent reopened after its events were dropped shows
   await page.getByText("Survey", { exact: true }).click();
   const chat = page.locator("section").filter({ hasText: "Claude Chat · Survey" });
   await expect(chat.getByRole("button", { name: /Agent steps.*Running Grep · 4 tool uses/ })).toBeVisible();
+  await expect(chat.getByRole("status", { name: "Background agents" })).toContainText("No activity for 6m");
+  let stopped = false;
+  await page.route(`**/api/claude/chat/${id}/interrupt`, async (route) => { stopped = true; await route.fulfill({ json: { result: true } }); });
+  await chat.getByRole("button", { name: "Stop background work" }).click();
+  await expect.poll(() => stopped).toBe(true);
 
   await expect.poll(() => page.evaluate(() => (window as unknown as { __codexStreams?: unknown[] }).__codexStreams?.length ?? 0)).toBeGreaterThan(0);
   await emitCodexEvent(page, { type: "pi/connected", sessionId: id, runtimeId: "r1" });
@@ -2819,4 +2832,111 @@ test("shows optional pre-commit checks in Git Review", async ({ page }, testInfo
   await page.getByTitle("Refresh local Git status").click();
   await expect(checks.getByText("Staged changes changed since this review.")).toBeVisible();
   await expect(toggle).toContainText("2 notes");
+});
+
+test("Claude drafts and image queues survive reload, and recovered queues wait for Retry", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
+  const id = "71717171-7171-4171-8171-717171717171";
+  await fakeCodexStreams(page);
+  await mockClaudeWorkspace(page, [{ id, title: "Recovery", cwd: "/tmp/pi-web-e2e", updatedAt: "2026-08-03T00:00:00Z" }]);
+  let running = true;
+  const sent: Record<string, unknown>[] = [];
+  await page.route(`**/api/claude/chat/${id}?*`, (route) => route.fulfill({ json: {
+    session: { id, title: "Recovery" }, history: [], cursor: null, events: [],
+    runtime: { runtimeId: "recover", running, requests: [], agents: [], process: true, lastEventSeq: 0 },
+  } }));
+  await page.route(`**/api/claude/chat/${id}/send`, (route) => { sent.push(route.request().postDataJSON()); return route.fulfill({ json: { ok: true } }); });
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
+  await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
+  await page.getByText("Recovery", { exact: true }).click();
+  const chat = page.locator("section").filter({ hasText: "Claude Chat · Recovery" });
+  const input = chat.locator("textarea");
+  await input.fill("queued with image");
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=";
+  await chat.locator('input[type="file"]').setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await expect(chat.locator(".codex-aui-images img")).toHaveCount(1);
+  await chat.getByRole("button", { name: "Queue", exact: true }).click();
+  await input.fill("draft after queue");
+  await chat.locator('input[type="file"]').setInputFiles({ name: "draft.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  // Wait for both IndexedDB writes, not an arbitrary delay before reload.
+  await expect.poll(() => page.evaluate(async (id) => {
+    const db = await new Promise<IDBDatabase>((resolve) => { const req = indexedDB.open("pi-web-unsent", 1); req.onsuccess = () => resolve(req.result); });
+    const read = (key: string) => new Promise<unknown>((resolve) => { const req = db.transaction("messages").objectStore("messages").get(key); req.onsuccess = () => resolve(req.result); });
+    const draft = await read(`draft:claude:${id}`) as { value?: string; images?: unknown[] };
+    const queue = await read(`queue:claude:${id}`) as { items?: { images: unknown[] }[] };
+    db.close();
+    return [draft?.value, draft?.images?.length, queue?.items?.[0]?.images.length];
+  }, id)).toEqual(["draft after queue", 1, 1]);
+  await page.reload();
+  await expect(input).toHaveValue("draft after queue");
+  await expect(chat.locator(".codex-aui-queue")).toContainText("paused");
+  await expect(chat.locator(".codex-aui-images img")).toHaveCount(1);
+  expect(sent).toEqual([]);
+  running = false;
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __codexStreams?: unknown[] }).__codexStreams?.length ?? 0)).toBeGreaterThan(0);
+  await emitCodexEvent(page, { type: "result", piSeq: 1 });
+  await expect(chat.locator(".codex-aui-activity")).toHaveCount(0);
+  await expect(chat.locator(".codex-aui-queue")).toContainText("paused");
+  expect(sent).toEqual([]);
+  await chat.locator(".codex-aui-queue").getByRole("button", { name: "Retry" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({ text: "queued with image", images: [`data:image/png;base64,${png}`] });
+  await expect(chat.locator(".codex-aui-queue")).toHaveCount(0);
+  await expect(input).toHaveValue("draft after queue");
+});
+
+test("Claude reconciles missed completion and approvals on reconnect and ignores stale snapshots", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
+  const id = "72727272-7272-4272-8272-727272727272";
+  await fakeCodexStreams(page);
+  await mockClaudeWorkspace(page, [{ id, title: "Reconcile", cwd: "/tmp/pi-web-e2e", updatedAt: "2026-08-03T00:00:00Z" }]);
+  let running = true;
+  let firstRead = true;
+  let requests: Record<string, unknown>[] = [];
+  let hold: (() => void) | null = null;
+  let block = false;
+  await page.route(`**/api/claude/chat/${id}?*`, async (route) => {
+    if (firstRead) { await route.fulfill({ status: 503, json: { error: "Temporarily offline" } }); return; }
+    const snapshot = { session: { id, title: "Reconcile" }, history: [], cursor: null, events: [], runtime: { runtimeId: "sync", running, requests, agents: [], process: true, lastEventSeq: 0 } };
+    if (block) await new Promise<void>((resolve) => { hold = resolve; });
+    await route.fulfill({ json: snapshot });
+  });
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
+  await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
+  await page.getByText("Reconcile", { exact: true }).click();
+  const chat = page.locator("section").filter({ hasText: "Claude Chat · Reconcile" });
+  await expect(chat.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  firstRead = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(chat.locator(".codex-aui-activity")).toBeVisible();
+  await expect(chat.getByText("Temporarily offline", { exact: true })).toHaveCount(0);
+  requests = [{ request_id: "missed-approval", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "npm test" } } }];
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(chat.getByRole("button", { name: "Allow", exact: true })).toBeVisible();
+  requests = [];
+  running = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(chat.locator(".codex-aui-activity")).toHaveCount(0);
+  // A slow idle response must not override a newer streamed turn.
+  block = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(() => Boolean(hold)).toBe(true);
+  await emitCodexEvent(page, { type: "user", uuid: "new-turn", message: { role: "user", content: "new turn" }, piSeq: 1 });
+  await expect(chat.locator(".codex-aui-activity")).toBeVisible();
+  const response = page.waitForResponse((response) => response.url().includes(`/api/claude/chat/${id}?`));
+  hold!();
+  await response;
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  block = false;
+  await expect(chat.locator(".codex-aui-activity")).toBeVisible();
+});
+
+test("unavailable draft storage reports the limitation and still opens the workspace", async ({ page }) => {
+  await mockActivityWorkspaces(page);
+  await page.addInitScript(() => { Object.defineProperty(window, "indexedDB", { value: { open() { throw new DOMException("Denied", "SecurityError"); } } }); });
+  await page.goto("/");
+  await expect(page.locator(".center-workspace")).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Unsent messages could not be saved" })).toBeVisible();
 });

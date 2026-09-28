@@ -51,6 +51,7 @@ import { useWorkspaceActivity } from "@/hooks/useWorkspaceActivity";
 import { toggleFavoriteFile } from "@/hooks/useFavoriteFiles";
 import { recordRecentFile } from "@/hooks/useRecentFiles";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
+import { useChatStorage } from "@/hooks/useChatStorage";
 import { ServerRestartNotice } from "./ServerRestartNotice";
 import { busyChatForTab, type BusyChat } from "@/lib/chat-tab-close";
 import { claudeReopenSettings, codexReopenSettings } from "@/lib/chat-reopen";
@@ -88,6 +89,7 @@ async function fetchFreshSessionInfo(cached: SessionInfo): Promise<SessionInfo> 
 }
 
 export function AppShell() {
+  const chatStorage = useChatStorage();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [initialNavigation] = useState(() => getInitialNavigation(searchParams));
@@ -1542,6 +1544,8 @@ export function AppShell() {
     </>
   );
 
+  if (!chatStorage.ready) return <div role="status">Loading saved messages…</div>;
+
   return (
     <WorkspaceActionsProvider value={workspaceActions}>
     <style>{`
@@ -1615,12 +1619,16 @@ export function AppShell() {
         }
       }
     `}</style>
+    <div style={{ height: "100dvh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+    <ServerRestartNotice />
+    {chatStorage.error && <div role="alert" style={{ flexShrink: 0, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text)" }}>{chatStorage.error}</div>}
     <div
       ref={layoutRootRef}
       className={isResizing ? "layout-resizing" : undefined}
       style={{
         display: "flex",
-        height: "100dvh",
+        flex: 1,
+        minHeight: 0,
         overflow: "hidden",
         background: "var(--bg)",
         ...layoutStyle,
@@ -1985,6 +1993,7 @@ export function AppShell() {
         </div>
       </div>
     </div>
+    </div>
     {isMobile && !rightPanelFullscreen && <nav className="mobile-main-nav" aria-label="Mobile navigation">
       <button type="button" aria-pressed={!sidebarOpen && !rightPanelOpen} onClick={() => { setSidebarOpen(false); setRightPanelOpen(false); }}><PanelsTopLeft size={18} /><small>Workspace</small></button>
       <button type="button" aria-pressed={sidebarOpen && mobileSidebarModule === "agents"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("agents"); setRightPanelOpen(false); setSidebarOpen(true); }}><Bot size={18} /><small>Agents</small></button>
@@ -2031,7 +2040,6 @@ export function AppShell() {
       onModelsChanged={() => setModelsRefreshKey((key) => key + 1)}
       onPluginsReloaded={() => setSessionKey((key) => key + 1)}
     />}
-    <ServerRestartNotice />
     {discardedDraftNotice && <div role="status" aria-live="polite" data-testid="discarded-draft-notice" style={{ position: "fixed", right: 14, bottom: 14, zIndex: 1400, maxWidth: "min(420px,calc(100vw - 28px))", minHeight: 44, display: "flex", alignItems: "center", gap: 10, padding: "8px 9px 8px 13px", border: "1px solid var(--border)", borderRadius: 9, background: "var(--bg-panel)", color: "var(--text)", boxShadow: "0 16px 44px rgba(0,0,0,.36)", fontSize: 12 }}><span style={{ minWidth: 0, flex: 1, overflowWrap: "anywhere" }}>{discardedDraftNotice}</span><button type="button" aria-label="Dismiss notice" onClick={() => setDiscardedDraftNotice(null)} style={{ width: 28, height: 28, display: "grid", placeItems: "center", padding: 0, border: 0, borderRadius: 5, background: "transparent", color: "var(--text-dim)", cursor: "pointer" }}><X size={13} /></button></div>}
     </WorkspaceActionsProvider>
   );
