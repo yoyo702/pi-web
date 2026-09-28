@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, FolderOpen, FolderPlus, GitBranch, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
@@ -15,6 +15,8 @@ import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { useArchivedProjects } from "@/hooks/useArchivedProjects";
 import { toggleFavoriteProject, useFavoriteProjects } from "@/hooks/useFavoriteProjects";
 import { FAVORITE_COLOR } from "./FavoriteButton";
+import { FavoriteGroupButton, FavoriteGroupHeading } from "./FavoriteGroups";
+import { groupFavorites } from "@/lib/favorite-groups";
 
 interface ProjectStatus {
   branch: string | null;
@@ -143,7 +145,8 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
   }, [hideMobileSwitcher]);
   useEffect(() => {
     if (!mobileOpen) return;
-    const close = (event: PointerEvent) => { if (!mobileRef.current?.contains(event.target as Node)) setMobileOpen(false); };
+    // A favorite's group menu floats outside the switcher.
+    const close = (event: PointerEvent) => { if (!mobileRef.current?.contains(event.target as Node) && !(event.target as Element).closest?.("[data-favorite-group-menu]")) setMobileOpen(false); };
     const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileOpen(false); };
     document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", closeOnEscape);
@@ -240,9 +243,11 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
   const archivedWorkspaces = archivedProjects
     .filter((project) => !workspaces.some((workspace) => workspace.id === project.path))
     .map((project): ProjectWorkspace => ({ id: project.path, projectRoot: project.path, cwd: project.cwd, label: project.label, sessionId: null, lastActive: project.archivedAt }));
-  // Starred projects, newest first, open or not; a closed one reopens when chosen.
+  // Starred projects, open or not (a closed one reopens when chosen): those in
+  // no group first, then each group by name, newest first within each.
   const favoriteIds = new Set(favoriteProjects.map((project) => project.path));
-  const favoriteWorkspaces = favoriteProjects.map((project): ProjectWorkspace => workspaces.find((workspace) => workspace.id === project.path)
+  const favoriteGroupById = new Map(favoriteProjects.map((project) => [project.path, project.group]));
+  const favoriteWorkspaces = groupFavorites(favoriteProjects, (project) => project.group).flatMap((section) => section.items).map((project): ProjectWorkspace => workspaces.find((workspace) => workspace.id === project.path)
     ?? { id: project.path, projectRoot: project.path, cwd: project.cwd, label: project.label, sessionId: null, lastActive: project.favoritedAt });
   const isOpen = (workspace: ProjectWorkspace) => workspaces.some((candidate) => candidate.id === workspace.id);
   const tabCounts: Record<ProjectTab, number> = { all: workspaces.length, favorites: favoriteWorkspaces.length, archived: archivedWorkspaces.length };
@@ -259,6 +264,15 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
     const starred = favoriteIds.has(workspace.id);
     return <button type="button" className={props.className} aria-pressed={starred} aria-label={`${starred ? "Remove" : "Add"} ${workspace.label} ${starred ? "from" : "to"} favorites`} title={starred ? "Remove from favorites" : "Add to favorites"} onClick={() => void toggleFavoriteProject(workspace)} style={props.style}><Star size={props.size} fill={starred ? "currentColor" : "none"} /></button>;
   };
+  // In Favorites, a group's heading goes above its first project.
+  const groupHeading = (list: ProjectWorkspace[], index: number, style: CSSProperties) => {
+    const group = favoriteGroupById.get(list[index].id);
+    if (!group || favoriteGroupById.get(list[index - 1]?.id) === group) return null;
+    return <FavoriteGroupHeading key={`group:${group}`} group={group} count={list.filter((workspace) => favoriteGroupById.get(workspace.id) === group).length} style={style} />;
+  };
+  const groupButton = (workspace: ProjectWorkspace, style?: CSSProperties) => favoriteIds.has(workspace.id)
+    ? <FavoriteGroupButton target={{ type: "project", path: workspace.id }} name={workspace.label} group={favoriteGroupById.get(workspace.id)} size={13} style={style} />
+    : null;
   const emptyTabTexts: Record<ProjectTab, string> = { all: "No projects", favorites: "No favorite projects", archived: "No archived projects" };
   const emptyTabText = normalizedProjectQuery ? "No matching projects" : emptyTabTexts[projectTab];
   const openActivityItem = (workspace: ProjectWorkspace, item: RailActivityItem) => {
@@ -329,10 +343,11 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
             if (projectTab === "archived") return <div key={workspace.id} style={{ display: "flex", borderRadius: 7, background: selected ? "var(--bg-selected)" : "transparent" }}><button type="button" role="option" aria-selected={selected} title="Restore and open" onMouseEnter={() => setProjectSearchIndex(index)} onClick={() => chooseSearchedProject(workspace)} style={rowStyle}><span className="project-rail-icon" style={{ opacity: .6 }}>{initials(workspace.label)}</span>{copy}<span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text-dim)", fontSize: 10 }}><ArchiveRestore size={11} />Restore</span></button></div>;
             const status = statusById[workspace.id];
             const activity = activityById[workspace.id];
-            return <div key={workspace.id} style={{ display: "flex", alignItems: "center", borderRadius: 7, background: selected ? "var(--bg-selected)" : "transparent" }} onMouseEnter={() => setProjectSearchIndex(index)}>
+            return <Fragment key={workspace.id}>{projectTab === "favorites" && groupHeading(searchResults, index, { padding: "8px 9px 3px" })}<div style={{ display: "flex", alignItems: "center", borderRadius: 7, background: selected ? "var(--bg-selected)" : "transparent" }} onMouseEnter={() => setProjectSearchIndex(index)}>
               <button type="button" role="option" aria-selected={selected} onClick={() => chooseSearchedProject(workspace)} style={rowStyle}><span className="project-rail-icon" style={isOpen(workspace) ? undefined : { opacity: .6 }}>{initials(workspace.label)}</span>{copy}<span style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text-dim)", fontSize: 10 }}>{!isOpen(workspace) && <span>Closed</span>}{status?.branch && <span style={{ display: "flex", alignItems: "center", gap: 3 }}><GitBranch size={11} />{status.branch}</span>}{status?.changedFiles ? <span style={{ color: getProductStatus("git-changes").color }}>{status.changedFiles} Git changes</span> : null}{activity && activity.state !== "idle" && <span style={{ display: "flex", alignItems: "center", gap: 4, color: activityDefinition(activity.state).color }}><Activity size={11} />{activityDefinition(activity.state).label}</span>}</span></button>
+              {groupButton(workspace, { width: 30, height: 30, borderRadius: 6 })}
               {favoriteButton(workspace, { size: 13, style: { flexShrink: 0, width: 30, height: 30, marginRight: 4, display: "grid", placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: favoriteIds.has(workspace.id) ? FAVORITE_COLOR : "var(--text-dim)", cursor: "pointer" } })}
-            </div>;
+            </div></Fragment>;
           })}
           {searchResults.length === 0 && <div style={{ padding: 24, color: "var(--text-dim)", fontSize: 12, textAlign: "center" }}>{emptyTabText}</div>}
         </div>
@@ -361,14 +376,15 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
           ? archivedWorkspaces.map((workspace) => <div key={workspace.id} className="project-mobile-row">
             <button type="button" role="menuitem" title="Restore and open" onClick={() => { setMobileOpen(false); onRestore(workspace); }}><span className="project-rail-icon" style={{ opacity: .6 }}>{initials(workspace.label)}</span><span className="project-mobile-label">{workspace.label}</span><span className="project-mobile-restore"><ArchiveRestore size={11} />Restore</span></button>
           </div>)
-          : tabWorkspaces(mobileTab).map((workspace) => <div key={workspace.id} className={`project-mobile-row${workspace.id === activeId ? " is-active" : ""}`}>
+          : tabWorkspaces(mobileTab).map((workspace, index, list) => <Fragment key={workspace.id}>{mobileTab === "favorites" && groupHeading(list, index, { padding: "8px 10px 2px" })}<div className={`project-mobile-row${workspace.id === activeId ? " is-active" : ""}`}>
             <button type="button" role="menuitem" onClick={() => { setMobileOpen(false); if (isOpen(workspace)) onSelect(workspace); else onRestore(workspace); }}><span className="project-rail-icon" style={isOpen(workspace) ? undefined : { opacity: .6 }}>{initials(workspace.label)}</span><span className="project-mobile-label">{workspace.label}</span>{statusById[workspace.id]?.changedFiles ? <span className="project-mobile-git-status"><ProductStatusDot status="git-changes" size={6} />{statusById[workspace.id].changedFiles} Git changes</span> : null}{(runningByCwd[workspace.cwd] ?? 0) > 0 && <span className="project-rail-badge">{runningByCwd[workspace.cwd]}</span>}</button>
+            {mobileTab === "favorites" && groupButton(workspace)}
             {favoriteButton(workspace, { size: 13, className: favoriteIds.has(workspace.id) ? "is-favorite" : undefined })}
             {isOpen(workspace) && <>
               <button type="button" aria-label={`Archive ${workspace.label}`} onClick={() => archiveWorkspace(workspace)}><Archive size={13} /></button>
               <button type="button" aria-label={`Close ${workspace.label}`} onClick={() => closeWorkspace(workspace)}><X size={13} /></button>
             </>}
-          </div>)}
+          </div></Fragment>)}
         {tabCounts[mobileTab] === 0 && <div className="project-mobile-empty">{emptyTabTexts[mobileTab]}</div>}
         <button type="button" className="project-mobile-add" onClick={() => { setMobileOpen(false); setPickerOpen(true); }}><FolderPlus size={14} />Open project</button>
       </div>}

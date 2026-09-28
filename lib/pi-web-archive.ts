@@ -2,11 +2,12 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 import { badRequest } from "./http-error";
+import { FAVORITE_GROUP_MAX, normalizeFavoriteGroup } from "./favorite-groups";
 import { removeFilePaths, renameFilePaths } from "./recent-files";
 
 /**
  * pi-web's archive: Pi sessions and project workspaces the user put away, and
- * the conversations, projects and files they starred. All of it only changes what pi-web shows; Pi's,
+ * the conversations, projects and files they starred (optionally in named groups). All of it only changes what pi-web shows; Pi's,
  * Claude's and Codex's session files are never moved or rewritten, so the
  * state lives in `~/.pi-web/archive.json` (like `claude-session-meta.json`)
  * and is shared by every browser and device.
@@ -26,6 +27,7 @@ export interface FavoriteProject {
   cwd: string;
   label: string;
   favoritedAt: number;
+  group?: string;
 }
 
 /** A starred file, listed in the Explorer and the quick switcher. */
@@ -35,6 +37,7 @@ export interface FavoriteFile {
   /** The root of the project it was starred in. */
   projectRoot: string;
   favoritedAt: number;
+  group?: string;
 }
 
 export type FavoriteKind = "pi" | "claude" | "codex";
@@ -47,6 +50,7 @@ export interface FavoriteConversation {
   cwd: string;
   projectRoot?: string;
   favoritedAt: number;
+  group?: string;
 }
 
 interface ArchiveFile {
@@ -64,6 +68,9 @@ function file(): string {
 }
 
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= MAX_TEXT;
+const optionalGroup = (value: unknown) => value === undefined || (typeof value === "string" && value.length > 0 && value.length <= FAVORITE_GROUP_MAX);
+/** The item's group, to keep when it is starred again. */
+const withGroup = (known: { group?: string } | undefined) => known?.group ? { group: known.group } : {};
 
 function isProject(value: unknown): value is ArchivedProject {
   const item = value as Partial<ArchivedProject> | null;
@@ -72,12 +79,12 @@ function isProject(value: unknown): value is ArchivedProject {
 
 function isFavoriteProject(value: unknown): value is FavoriteProject {
   const item = value as Partial<FavoriteProject> | null;
-  return Boolean(item) && text(item!.path) && text(item!.cwd) && text(item!.label) && typeof item!.favoritedAt === "number";
+  return Boolean(item) && text(item!.path) && text(item!.cwd) && text(item!.label) && typeof item!.favoritedAt === "number" && optionalGroup(item!.group);
 }
 
 function isFavoriteFile(value: unknown): value is FavoriteFile {
   const item = value as Partial<FavoriteFile> | null;
-  return Boolean(item) && text(item!.path) && text(item!.projectRoot) && typeof item!.favoritedAt === "number";
+  return Boolean(item) && text(item!.path) && text(item!.projectRoot) && typeof item!.favoritedAt === "number" && optionalGroup(item!.group);
 }
 
 const FAVORITE_KINDS: readonly string[] = ["pi", "claude", "codex"];
@@ -85,7 +92,7 @@ const FAVORITE_KINDS: readonly string[] = ["pi", "claude", "codex"];
 function isFavorite(value: unknown): value is FavoriteConversation {
   const item = value as Partial<FavoriteConversation> | null;
   return Boolean(item) && FAVORITE_KINDS.includes(item!.kind as string) && text(item!.id) && typeof item!.title === "string" && item!.title.length <= MAX_TEXT && text(item!.cwd)
-    && (item!.projectRoot === undefined || text(item!.projectRoot)) && typeof item!.favoritedAt === "number";
+    && (item!.projectRoot === undefined || text(item!.projectRoot)) && typeof item!.favoritedAt === "number" && optionalGroup(item!.group);
 }
 
 /** The stored archive, or null when the file is missing or unreadable. */
@@ -175,7 +182,7 @@ export function addFavoriteConversation(conversation: Omit<FavoriteConversation,
   if (!isFavorite(candidate)) throw badRequest("kind, id, title and cwd are required");
   update((archive) => {
     const known = archive.favorites.find((favorite) => favorite.kind === candidate.kind && favorite.id === candidate.id);
-    archive.favorites = [...archive.favorites.filter((favorite) => favorite !== known), { ...candidate, favoritedAt: known?.favoritedAt ?? now }];
+    archive.favorites = [...archive.favorites.filter((favorite) => favorite !== known), { ...candidate, favoritedAt: known?.favoritedAt ?? now, ...withGroup(known) }];
     return true;
   });
 }
@@ -198,7 +205,7 @@ export function addFavoriteProject(project: Omit<FavoriteProject, "favoritedAt">
   if (!text(project.path) || !text(project.cwd) || !text(project.label)) throw badRequest("path, cwd and label are required");
   update((archive) => {
     const known = archive.favoriteProjects.find((candidate) => candidate.path === project.path);
-    archive.favoriteProjects = [...archive.favoriteProjects.filter((candidate) => candidate !== known), { path: project.path, cwd: project.cwd, label: project.label, favoritedAt: known?.favoritedAt ?? now }];
+    archive.favoriteProjects = [...archive.favoriteProjects.filter((candidate) => candidate !== known), { path: project.path, cwd: project.cwd, label: project.label, favoritedAt: known?.favoritedAt ?? now, ...withGroup(known) }];
     return true;
   });
 }
@@ -222,7 +229,7 @@ export function addFavoriteFile(file: Omit<FavoriteFile, "favoritedAt">, now = D
   update((archive) => {
     const known = archive.favoriteFiles.find((candidate) => candidate.path === file.path);
     if (known?.projectRoot === file.projectRoot) return false;
-    archive.favoriteFiles = [...archive.favoriteFiles.filter((candidate) => candidate !== known), { path: file.path, projectRoot: file.projectRoot, favoritedAt: known?.favoritedAt ?? now }];
+    archive.favoriteFiles = [...archive.favoriteFiles.filter((candidate) => candidate !== known), { path: file.path, projectRoot: file.projectRoot, favoritedAt: known?.favoritedAt ?? now, ...withGroup(known) }];
     return true;
   });
 }
@@ -245,5 +252,54 @@ export function renameFavoriteFiles(from: string, to: string): void {
     if (renamed === archive.favoriteFiles) return false;
     archive.favoriteFiles = renamed;
     return true;
+  });
+}
+
+/** A starred conversation, project or file, to put in a group. */
+export type FavoriteTarget =
+  | { type: "conversation"; kind: string; id: string }
+  | { type: "project"; path: string }
+  | { type: "file"; path: string };
+
+function regroup<T extends { group?: string }>(item: T, group: string | undefined): T {
+  const next = { ...item };
+  if (group) next.group = group;
+  else delete next.group;
+  return next;
+}
+
+/** Puts a starred item in a group, or in none; an item that isn't starred is left alone. */
+export function setFavoriteGroup(target: FavoriteTarget, name: unknown): void {
+  const group = normalizeFavoriteGroup(name);
+  update((archive) => {
+    let changed = false;
+    const apply = <T extends { group?: string }>(items: T[], matches: (item: T) => boolean) => items.map((item) => {
+      if (!matches(item) || item.group === group) return item;
+      changed = true;
+      return regroup(item, group);
+    });
+    if (target.type === "conversation") archive.favorites = apply(archive.favorites, (item) => item.kind === target.kind && item.id === target.id);
+    else if (target.type === "project") archive.favoriteProjects = apply(archive.favoriteProjects, (item) => item.path === target.path);
+    else archive.favoriteFiles = apply(archive.favoriteFiles, (item) => item.path === target.path);
+    return changed;
+  });
+}
+
+/** Renames a group across every kind of favorite, merging into an existing one; no new name ungroups its items. */
+export function renameFavoriteGroup(from: string, name: unknown): void {
+  const source = normalizeFavoriteGroup(from);
+  if (!source) throw badRequest("from is required");
+  const group = normalizeFavoriteGroup(name);
+  update((archive) => {
+    let changed = false;
+    const apply = <T extends { group?: string }>(items: T[]) => items.map((item) => {
+      if (item.group !== source || source === group) return item;
+      changed = true;
+      return regroup(item, group);
+    });
+    archive.favorites = apply(archive.favorites);
+    archive.favoriteProjects = apply(archive.favoriteProjects);
+    archive.favoriteFiles = apply(archive.favoriteFiles);
+    return changed;
   });
 }
