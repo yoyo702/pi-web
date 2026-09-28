@@ -1,0 +1,134 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { notificationOpenWorkspace } from "@/lib/activity-notifications";
+import type { ProjectWorkspace } from "@/lib/project-workspaces";
+import type { ActivityTarget } from "@/lib/rail-activity";
+import { USAGE_PROVIDERS, USAGE_WINDOWS, usageLine, usageTokensTitle, type UsageProvider, type UsageReport, type UsageSession, type UsageWindow } from "@/lib/usage-summary";
+
+const PROVIDER_LABELS: Record<UsageProvider, string> = { pi: "Pi", claude: "Claude", codex: "Codex" };
+const WINDOW_LABELS: Record<UsageWindow, string> = { 24: "24h", 168: "7 days", 720: "30 days" };
+const COLLAPSED_STORAGE_KEY = "pi-web:usage-collapsed";
+const WINDOW_STORAGE_KEY = "pi-web:usage-window";
+const PROJECT_ROWS = 8;
+const SESSION_ROWS = 5;
+const COST_NOTE = "Cost as recorded by Pi; Claude and Codex session files record tokens only";
+
+function readCollapsed() {
+  try { return localStorage.getItem(COLLAPSED_STORAGE_KEY) !== "0"; } catch { return true; /* storage can be unavailable */ }
+}
+
+function readWindow(): UsageWindow {
+  try {
+    const stored = Number(localStorage.getItem(WINDOW_STORAGE_KEY));
+    return USAGE_WINDOWS.find((hours) => hours === stored) ?? 24;
+  } catch { return 24; /* storage can be unavailable */ }
+}
+
+function sessionTarget(session: UsageSession): ActivityTarget {
+  const title = session.title ?? "Untitled session";
+  if (session.provider === "pi") {
+    // Enough to open the session; the opener refreshes it from the session list.
+    return { kind: "pi", id: session.id, session: { path: session.path, id: session.id, cwd: session.cwd, created: "", modified: "", messageCount: 0, firstMessage: title, ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}) } };
+  }
+  if (session.provider === "claude") return { kind: "claude", id: session.id, cwd: session.cwd, title };
+  return { kind: "codex", id: session.id, cwd: session.cwd };
+}
+
+const rowStyle = { minWidth: 0, width: "100%", minHeight: 32, display: "flex", alignItems: "center", gap: 8, padding: "4px 7px", border: 0, borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", font: "11px/1.3 inherit" } as const;
+const ellipsis = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
+const subheading = { padding: "6px 7px 2px", color: "var(--text-dim)", fontSize: 10 } as const;
+
+/**
+ * Run time (records less than five minutes apart), tokens and Pi's recorded
+ * cost of Pi, Claude and Codex sessions in the last 24 hours, 7 or 30 days:
+ * in total, per CLI, per project and for the heaviest sessions. Collapsed by
+ * default (remembered on this device) so opening the activity center does
+ * not read session files until asked.
+ */
+export function UsageOverview({ workspaces, onSelectWorkspace, onOpen }: {
+  workspaces: ProjectWorkspace[];
+  onSelectWorkspace: (workspace: ProjectWorkspace) => void;
+  onOpen: (workspace: ProjectWorkspace, target: ActivityTarget) => void;
+}) {
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [hours, setHours] = useState(readWindow);
+  const [report, setReport] = useState<{ hours: UsageWindow; data: UsageReport } | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (collapsed) return;
+    const controller = new AbortController();
+    setFailed(false);
+    fetch(`/api/usage?hours=${hours}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        setReport({ hours, data: await response.json() as UsageReport });
+      })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [collapsed, hours]);
+
+  const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* storage can be unavailable */ } };
+  const toggle = () => { setCollapsed(!collapsed); remember(COLLAPSED_STORAGE_KEY, collapsed ? "0" : "1"); };
+  const choose = (next: UsageWindow) => { setHours(next); remember(WINDOW_STORAGE_KEY, String(next)); };
+  const data = !failed && report?.hours === hours ? report.data : null;
+
+  return <section aria-label="Usage" aria-busy={!collapsed && !data && !failed} style={{ display: "grid", gap: 1 }}>
+    <header style={{ display: "flex", alignItems: "center", gap: 4, padding: "4px 3px 2px" }}>
+      <button type="button" aria-expanded={!collapsed} onClick={toggle} style={{ flex: 1, display: "flex", alignItems: "center", gap: 4, padding: 4, border: 0, borderRadius: 5, background: "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", font: "inherit" }}>
+        {collapsed ? <ChevronRight size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+        <strong style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: ".04em" }}>Usage</strong>
+      </button>
+      {!collapsed && <div role="group" aria-label="Usage period" style={{ display: "flex", gap: 2 }}>
+        {USAGE_WINDOWS.map((option) => <button key={option} type="button" aria-pressed={hours === option} onClick={() => choose(option)}
+          style={{ padding: "2px 6px", border: 0, borderRadius: 4, background: hours === option ? "var(--bg-hover)" : "transparent", color: hours === option ? "var(--text)" : "var(--text-dim)", cursor: "pointer", font: "10px inherit" }}>
+          {WINDOW_LABELS[option]}
+        </button>)}
+      </div>}
+    </header>
+    {!collapsed && <>
+      {failed && <div role="alert" style={{ padding: "4px 7px", color: "var(--status-failed)", fontSize: 11 }}>Could not read usage</div>}
+      {!data && !failed && <div style={{ padding: "6px 7px", color: "var(--text-dim)", fontSize: 11 }}>Reading session files…</div>}
+      {data && data.totals.sessions === 0 && <div style={{ padding: "6px 7px", color: "var(--text-dim)", fontSize: 11 }}>No sessions in this period</div>}
+      {data && data.totals.sessions > 0 && <>
+        <div data-testid="usage-total" title={`${usageTokensTitle(data.totals.tokens)}\nRun time counts records less than 5 minutes apart. The period starts on the hour. ${COST_NOTE}.`} style={{ padding: "2px 7px", color: "var(--text)", fontSize: 12 }}>
+          {usageLine(data.totals)} <small style={{ color: "var(--text-dim)" }}>· {data.totals.sessions} {data.totals.sessions === 1 ? "session" : "sessions"}</small>
+        </div>
+        <ul aria-label="Usage by CLI" style={{ display: "grid", gap: 1, margin: 0, padding: "0 7px 2px", listStyle: "none", color: "var(--text-muted)", fontSize: 10 }}>
+          {USAGE_PROVIDERS.filter((provider) => data.providers[provider].sessions > 0).map((provider) => <li key={provider} title={usageTokensTitle(data.providers[provider].tokens)}>
+            {PROVIDER_LABELS[provider]}: {usageLine(data.providers[provider])}
+          </li>)}
+        </ul>
+        {data.projects.length > 0 && <div role="group" aria-label="Usage by project" style={{ display: "grid", gap: 1 }}>
+          <div style={subheading}>Projects</div>
+          {data.projects.slice(0, PROJECT_ROWS).map((project) => {
+            const { workspace, closed } = notificationOpenWorkspace({ cwd: project.cwd, projectRoot: project.projectRoot }, workspaces);
+            return <button key={project.projectRoot} type="button" onClick={() => onSelectWorkspace(workspace)}
+              aria-label={`${workspace.label} · ${usageLine(project)}`}
+              title={`${project.projectRoot}\n${usageTokensTitle(project.tokens)}${closed ? "\nThis project is closed. Opening it reopens it." : ""}`} style={rowStyle}>
+              <span style={{ ...ellipsis, flex: 1 }}>{workspace.label}</span>
+              <small style={{ flexShrink: 0, color: "var(--text-dim)", fontSize: 10 }}>{usageLine(project)}</small>
+            </button>;
+          })}
+        </div>}
+        {data.sessions.length > 0 && <div role="group" aria-label="Sessions with the most tokens" style={{ display: "grid", gap: 1 }}>
+          <div style={subheading}>Sessions with the most tokens</div>
+          {data.sessions.slice(0, SESSION_ROWS).map((session) => {
+            const { workspace } = notificationOpenWorkspace({ cwd: session.cwd, projectRoot: session.projectRoot }, workspaces);
+            const title = session.title ?? "Untitled session";
+            return <button key={`${session.provider}:${session.id}`} type="button" onClick={() => onOpen(workspace, sessionTarget(session))}
+              aria-label={`${title} · ${PROVIDER_LABELS[session.provider]} · ${workspace.label} · ${usageLine(session)}`}
+              title={`${title}\n${session.cwd}\n${usageTokensTitle(session.tokens)}`} style={rowStyle}>
+              <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 2 }}>
+                <span style={ellipsis}>{title}</span>
+                <small style={{ ...ellipsis, color: "var(--text-dim)", fontSize: 10 }}>{[workspace.label, PROVIDER_LABELS[session.provider], usageLine(session)].join(" · ")}</small>
+              </span>
+            </button>;
+          })}
+        </div>}
+      </>}
+    </>}
+  </section>;
+}

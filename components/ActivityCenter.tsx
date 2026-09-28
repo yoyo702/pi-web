@@ -5,6 +5,7 @@ import type { CSSProperties } from "react";
 import { Bell, Bot, TerminalSquare, X } from "lucide-react";
 import { GitOverview } from "./GitOverview";
 import { RecentConversations } from "./RecentConversations";
+import { UsageOverview } from "./UsageOverview";
 import { RecentNotifications } from "./RecentNotifications";
 import { PushNotificationsToggle } from "./PushNotificationsToggle";
 import { SubAgentList } from "./SubAgentList";
@@ -111,6 +112,7 @@ export function ActivityCenter({ workspaces, activeId, activityById, closedProje
         <GitOverview workspaces={workspaces} onOpenGit={(workspace) => { onClose(); onOpenGit(workspace); }} />
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentConversations workspaces={workspaces} onOpen={open} /></div>
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentNotifications workspaces={workspaces} onOpen={open} /></div>
+        <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><UsageOverview workspaces={workspaces} onSelectWorkspace={selectWorkspace} onOpen={open} /></div>
       </div>
       <PushNotificationsToggle />
     </section>
