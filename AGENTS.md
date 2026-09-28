@@ -93,6 +93,7 @@ lib/
   draft-store.ts       local draft persistence helpers
   file-access.ts       allowed file roots for /api/files and worktrees
   file-paths.ts        client/server path encoding helpers
+  file-index-listing.ts file listing behind /api/file-index (streamed git ls-files, async walk fallback); one shared, cancelable build per project with progress (?progress=1)
   explorer-drop.ts     Explorer drag and drop: drag data type, target folder for a drop (null when it would do nothing)
   markdown.ts          shared markdown helpers
   npx.ts               npx runner used by skill install

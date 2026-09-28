@@ -1,8 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { execFile } from "child_process";
-import { promisify } from "util";
 import fs from "fs";
-import path from "path";
 import {
   getAllowedFileRoots,
   isExistingFilePathAllowed,
@@ -12,30 +9,13 @@ import {
 import { buildEntriesFromFiles, filterFileEntries, type FileIndexEntry } from "@/lib/file-fuzzy";
 import { searchFileContent } from "@/lib/file-content-search";
 import { errorResponse } from "@/lib/http-error";
-import { isDefaultIgnoredName } from "@/lib/file-ignore";
+import { createSharedTasks, listWithGit, listWithWalk, type FileListing } from "@/lib/file-index-listing";
 
-const execFileAsync = promisify(execFile);
-
-// The shared default ignore filter (lib/file-ignore) is only used for the
-// non-git readdir fallback. The Explorer can explicitly include these names
-// when its visibility toggle is enabled. `.git` and `node_modules` remain
-// excluded from recursive indexing to keep that opt-in search bounded.
 /** Cap on the plain (no-query) response used as the client-side index */
 const MAX_FILES = 5000;
-/** Hard caps on the full in-memory listing that ?q= searches against */
-const GIT_HARD_CAP = 200_000;
-const WALK_HARD_CAP = 50_000;
-const MAX_WALK_DEPTH = 8;
 const MAX_QUERY_LENGTH = 500;
 const CACHE_TTL_MS = 10_000;
 const CACHE_MAX_ENTRIES = 20;
-
-interface FileListing {
-  /** Full listing up to the hard cap (not the client cap) */
-  files: string[];
-  /** True when even the hard cap was exceeded */
-  hardTruncated: boolean;
-}
 
 interface CacheEntry {
   listing: FileListing;
@@ -44,15 +24,12 @@ interface CacheEntry {
   expiresAt: number;
 }
 
-function isMacMetadataPath(filePath: string): boolean {
-  return filePath.split(/[\\/]/).some((part) => part.startsWith("._"));
-}
-
-// Per-cwd cache on globalThis so it survives Next.js hot-reload; the @ menu
-// re-requests on every open and searches on every keystroke, so listings must
-// not be recomputed within a short window.
+// Per-cwd cache and running listings on globalThis so they survive Next.js
+// hot-reload; the @ menu re-requests on every open and searches on every
+// keystroke, so listings must not be recomputed within a short window.
 declare global {
   var __piFileIndexCache: Map<string, CacheEntry> | undefined;
+  var __piFileIndexBuilds: ReturnType<typeof createSharedTasks<FileListing>> | undefined;
 }
 
 function getIndexCache(): Map<string, CacheEntry> {
@@ -60,60 +37,17 @@ function getIndexCache(): Map<string, CacheEntry> {
   return globalThis.__piFileIndexCache;
 }
 
-async function listWithGit(cwd: string): Promise<FileListing | null> {
-  try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["-C", cwd, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-      { timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" } },
-    );
-    const all = stdout.split("\0").filter((filePath) => filePath && !isMacMetadataPath(filePath));
-    if (all.length > GIT_HARD_CAP) {
-      return { files: all.slice(0, GIT_HARD_CAP), hardTruncated: true };
-    }
-    return { files: all, hardTruncated: false };
-  } catch {
-    // Not a git repo (or git unavailable) — caller falls back to readdir walk.
-    return null;
-  }
-}
-
-function listWithWalk(cwd: string, includeIgnored = false): FileListing {
-  const files: string[] = [];
-  // BFS so shallow files win when the cap truncates the listing.
-  const queue: Array<{ abs: string; rel: string; depth: number }> = [{ abs: cwd, rel: "", depth: 0 }];
-  while (queue.length > 0) {
-    const { abs, rel, depth } = queue.shift()!;
-    let dirents: fs.Dirent[];
-    try {
-      dirents = fs.readdirSync(abs, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const d of dirents) {
-      if (d.name.startsWith("._")) continue;
-      const alwaysIgnored = d.name === ".git" || d.name === "node_modules";
-      const defaultIgnored = isDefaultIgnoredName(d.name);
-      if (alwaysIgnored || (!includeIgnored && defaultIgnored)) continue;
-      const childRel = rel ? `${rel}/${d.name}` : d.name;
-      if (d.isDirectory()) {
-        if (depth + 1 <= MAX_WALK_DEPTH) {
-          queue.push({ abs: path.join(abs, d.name), rel: childRel, depth: depth + 1 });
-        }
-      } else if (d.isFile()) {
-        if (files.length >= WALK_HARD_CAP) {
-          return { files, hardTruncated: true };
-        }
-        files.push(childRel);
-      }
-    }
-  }
-  return { files, hardTruncated: false };
+function getIndexBuilds() {
+  globalThis.__piFileIndexBuilds ??= createSharedTasks<FileListing>();
+  return globalThis.__piFileIndexBuilds;
 }
 
 // GET /api/file-index?cwd=/abs/path[&q=query][&includeIgnored=1]
 // Without q: { files: string[] (relative to cwd, capped at MAX_FILES),
 // truncated: boolean } — the client-side index for local filtering.
+// With progress=1: { indexing: boolean, files: number } for a listing still
+// being built (for "Indexing… N files"); the listing stops once every request
+// waiting for it is canceled.
 // With q: { matches: { path, isDir }[] } — ranked against the FULL listing so
 // repos larger than MAX_FILES still find deep files (cap applied after
 // matching, like the TUI passing the query to fd).
@@ -151,16 +85,23 @@ export async function GET(req: NextRequest) {
     }
 
     const cache = getIndexCache();
-    const now = Date.now();
     const cacheKey = `${cwd}\0${includeIgnored ? "all" : "default"}`;
+    if (req.nextUrl.searchParams.get("progress") === "1") {
+      const files = getIndexBuilds().progress(cacheKey);
+      return NextResponse.json({ indexing: files !== null, files: files ?? 0 });
+    }
     let cached = cache.get(cacheKey);
-    if (!cached || cached.expiresAt <= now) {
+    if (!cached || cached.expiresAt <= Date.now()) {
       // Git's exclude rules intentionally hide generated output. When the user
       // opts in, walk the tree instead so ignored output such as dist is
       // searchable too (while still excluding .git and node_modules).
-      const listing = includeIgnored
-        ? listWithWalk(cwd, true)
-        : (await listWithGit(cwd)) ?? listWithWalk(cwd);
+      const listing = await getIndexBuilds().run(cacheKey, async (signal, report) => {
+        const options = { signal, onProgress: report };
+        return includeIgnored
+          ? listWithWalk(cwd, true, options)
+          : (await listWithGit(cwd, options)) ?? listWithWalk(cwd, false, options);
+      }, req.signal);
+      const now = Date.now();
       for (const [key, entry] of cache) {
         if (entry.expiresAt <= now) cache.delete(key);
       }
@@ -180,6 +121,8 @@ export async function GET(req: NextRequest) {
       truncated: hardTruncated || files.length > MAX_FILES,
     });
   } catch (error) {
+    // The browser canceled the search; nobody reads this answer, and it is not a server failure.
+    if (req.signal.aborted) return new NextResponse(null, { status: 499 });
     return errorResponse(error);
   }
 }
