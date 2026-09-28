@@ -14,6 +14,7 @@ function runtimeFor(id) { return terminalManager.runtimeForSession(id) ?? claude
 function withRuntime(session) {
   const result = { ...session, runtime: runtimeFor(session.id) };
   delete result.path;
+  delete result.modifiedAt;
   return result;
 }
 
@@ -40,7 +41,7 @@ function assertNotBusy(session, cwd) {
   if (claudeChat.runtimeForSession(session.id) || claudeChat.isBusySession(session.id)) {
     throw Object.assign(new Error("This Claude session is open in Claude Chat. Close the chat first."), { code: "session_busy" });
   }
-  const writer = terminalManager.listTerminals(cwd).find((terminal) => terminal.provider === "claude" && terminal.state === "running" && terminal.createdAt <= session.updatedAt);
+  const writer = terminalManager.listTerminals(cwd).find((terminal) => terminal.provider === "claude" && terminal.state === "running" && terminal.createdAt <= session.modifiedAt);
   if (writer) throw Object.assign(new Error("A running Claude terminal in this workspace may be writing this session. Stop it first."), { code: "session_busy" });
 }
 

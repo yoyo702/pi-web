@@ -42,7 +42,8 @@ function claudeHome(t, cwd = "/work/app") {
   };
   return { home, dir, cwd, write };
 }
-const user = (content, extra = {}) => ({ type: "user", cwd: "/work/app", gitBranch: "main", timestamp: "2026-09-01T00:00:00.000Z", message: { role: "user", content }, ...extra });
+// No timestamp by default: those sessions are dated by their file.
+const user = (content, extra = {}) => ({ type: "user", cwd: "/work/app", gitBranch: "main", message: { role: "user", content }, ...extra });
 
 test("lists the folder's sessions newest first with prompt, title and size", (t) => {
   const { dir, write } = claudeHome(t);
@@ -162,6 +163,28 @@ test("lists the newest sessions of every folder", (t) => {
   assert.deepEqual(catalog.listRecentSessions({ limit: 1 }).sessions.map((session) => session.title), ["In other"]);
 });
 
+test("dates a session by its last message, not by later mode records", (t) => {
+  const { write } = claudeHome(t);
+  write(IDS[0], [user("Recent talk", { timestamp: "2026-08-31T12:00:00Z" })]);
+  // The newest file: a Claude left open rewrote its mode record today.
+  write(IDS[1], [
+    user("Old talk", { timestamp: "2026-08-30T00:00:00Z" }),
+    { type: "assistant", timestamp: "2026-08-30T00:01:00Z", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } },
+    { type: "system", subtype: "away_summary", timestamp: "2026-08-30T00:05:00Z", content: "Summary" },
+    { type: "mode", mode: "normal" },
+  ]);
+  write(IDS[2], [user("Undated")]);
+  const recent = catalog.listRecentSessions().sessions;
+  assert.deepEqual(recent.map((session) => [session.title, session.updatedAt]), [
+    ["Undated", "2026-09-01T00:03:00.000Z"],
+    ["Recent talk", "2026-08-31T12:00:00.000Z"],
+    ["Old talk", "2026-08-30T00:01:00.000Z"],
+  ]);
+  // A newer file with an older last message does not take a place in a short list.
+  assert.deepEqual(catalog.listRecentSessions({ limit: 2 }).sessions.map((session) => session.title), ["Undated", "Recent talk"]);
+  assert.deepEqual(catalog.listSessions({ cwd: "/work/app" }).sessions.map((session) => session.title), ["Undated", "Recent talk", "Old talk"]);
+});
+
 async function request(method, pathname, body) {
   const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
   Object.assign(req, { method, headers: {} });
@@ -206,7 +229,8 @@ test("the API deletes an idle session and refuses one a terminal may write", asy
     ],
   });
   write(IDS[0], [user("Old")]); // 00:01, before the running terminal started
-  write(IDS[1], [user("Recent")]); // 00:02, possibly written by it
+  // 00:02, possibly written by it: a file written after the terminal started, even without a new message.
+  write(IDS[1], [user("Recent", { timestamp: "2026-08-01T00:00:00Z" })]);
 
   const busy = await request("POST", `/api/claude/sessions/${IDS[1]}/delete`, { cwd: "/work/app" });
   assert.equal(busy.status, 409);

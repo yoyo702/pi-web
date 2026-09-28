@@ -143,6 +143,7 @@ function sessionSummary(detail) {
 function readSessionSummary(detail) {
   const messages = readRecentMessages(detail, 2 * 1024 * 1024, 2);
   let model = null;
+  let lastActivityAt = null;
   if (detail?.path) {
     try {
       const stat = fs.statSync(detail.path);
@@ -155,12 +156,15 @@ function readSessionSummary(detail) {
         try {
           const record = JSON.parse(line);
           if (record.type === "turn_context" && typeof record.payload?.model === "string") model = record.payload.model;
+          // Model output and tool calls; settings events move the mtime without a turn.
+          if (record.type === "response_item" && typeof record.timestamp === "string" && !Number.isNaN(Date.parse(record.timestamp))) lastActivityAt = record.timestamp;
         } catch { /* skip partial and unrelated records */ }
       }
     } catch { /* model remains unknown */ }
   }
   return {
     model,
+    lastActivityAt: lastActivityAt && new Date(lastActivityAt).toISOString(),
     lastUserMessage: [...messages].reverse().find((message) => message.role === "user")?.text.slice(0, 180) || null,
     lastAssistantMessage: [...messages].reverse().find((message) => message.role === "assistant")?.text.slice(0, 180) || null,
   };
@@ -192,8 +196,8 @@ function withSummary(session) {
   if (summaryCache.size > 2000) summaryCache.clear();
   let detail = null;
   if (session.path) try { const stat = fs.statSync(session.path); detail = { path: session.path, size: stat.size, updatedAtMs: stat.mtimeMs }; } catch { /* file moved or removed */ }
-  const summary = detail ? sessionSummary(detail) : { model: null, lastUserMessage: null, lastAssistantMessage: null };
-  return { ...session, ...summary, model: session.model || summary.model };
+  const { lastActivityAt, ...summary } = detail ? sessionSummary(detail) : { model: null, lastUserMessage: null, lastAssistantMessage: null };
+  return { ...session, ...summary, model: session.model || summary.model, updatedAt: lastActivityAt || session.updatedAt };
 }
 
 // Used only while the app-server is unavailable: every interactive session
@@ -255,7 +259,9 @@ async function listSessions({ cwd, query, archived = false, cursor, limit = 50 }
     }
   }
   const seen = new Set();
-  const sessions = threads.filter((thread) => typeof thread?.id === "string" && !seen.has(thread.id) && seen.add(thread.id)).map((thread) => withSummary(fromThread(thread)));
+  const sessions = threads.filter((thread) => typeof thread?.id === "string" && !seen.has(thread.id) && seen.add(thread.id)).map((thread) => withSummary(fromThread(thread)))
+    // The app-server orders by file time; show a page by its last turn.
+    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   return { sessions, nextCursor: page.nextCursor };
 }
 let warnedFallback = false;
