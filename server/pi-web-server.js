@@ -128,7 +128,7 @@ async function handleAuthRequest(req, res, url) {
       res.end();
       return;
     }
-    const session = auth.redeemPairingToken(url.searchParams.get("token"));
+    const session = auth.redeemPairingToken(url.searchParams.get("token"), auth.requestMeta(req, "pair"));
     if (!session) return writePairingErrorPage(res, "This sign-in QR code has expired or was already used. Generate a new one from your computer.");
     res.writeHead(303, { Location: "/", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Set-Cookie": auth.cookieValue(session.token, session.expiresAt, url.protocol === "https:") });
     res.end();
@@ -166,7 +166,7 @@ async function handleAuthRequest(req, res, url) {
       return writeLoginPage(res, 401, "Invalid password.");
     }
     auth.clearFailures(key);
-    const { token, expiresAt } = auth.createSession();
+    const { token, expiresAt } = auth.createSession(auth.requestMeta(req, "password"));
     res.writeHead(303, { Location: "/", "Cache-Control": "no-store", "Set-Cookie": auth.cookieValue(token, expiresAt, url.protocol === "https:") });
     res.end();
     return;
@@ -192,7 +192,7 @@ async function handleAuthRequest(req, res, url) {
       return writeJson(res, 401, { error: "invalid password" });
     }
     auth.clearFailures(key);
-    const { token, expiresAt } = auth.createSession();
+    const { token, expiresAt } = auth.createSession(auth.requestMeta(req, "password"));
     return writeJson(res, 200, { authenticated: true, passwordRequired: true }, { "Set-Cookie": auth.cookieValue(token, expiresAt, url.protocol === "https:") });
   }
   writeJson(res, 405, { error: "method not allowed" });
@@ -286,6 +286,10 @@ function handleRequest(req, res) {
   const claudeChatApi = require("./agents/claude-chat-api.cjs");
   if (claudeChatApi.isPath(url.pathname)) {
     return claudeChatApi.handle(req, res, url);
+  }
+  const authDevicesApi = require("./auth-devices-api.cjs");
+  if (authDevicesApi.isPath(url.pathname)) {
+    return authDevicesApi.handle(req, res, url);
   }
   const notificationsApi = require("./notifications-api.cjs");
   if (notificationsApi.isPath(url.pathname)) {
