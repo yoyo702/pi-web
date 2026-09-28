@@ -121,7 +121,7 @@ lib/
   favorite-groups.ts  favorite group names: normalize, shared name list, ungrouped-first sections
   recent-files.ts     recently opened files (this browser, localStorage) and path rename/removal helpers shared with starred files
   recent-conversations.ts newest Pi/Claude/Codex conversations for the activity center and quick switcher (merge, match, live state, loading)
-  usage-stats.ts      GET /api/usage: run time, tokens and Pi cost from Pi/Claude/Codex session files, hourly buckets cached per file (size+mtime)
+  usage-stats.ts      GET /api/usage: run time, tokens and Pi cost from Pi/Claude/Codex session files, hourly buckets cached per file (size+mtime), appended lines read on their own
   usage-summary.ts    UsageReport types and token/cost/time formatting (client-safe)
   pi-web-archive.ts   archived Pi session ids and projects, starred conversations, projects and files (~/.pi-web/archive.json, 0600, PI_WEB_ARCHIVE_FILE; tests and e2e always set it); Pi's session files are never touched
   push-support.ts     whether this browser can use Web Push and why not (insecure origin, iOS Home Screen); VAPID key helpers
