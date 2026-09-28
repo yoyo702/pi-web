@@ -1331,7 +1331,8 @@ test("opens the target of a clicked system notification", async ({ page }) => {
   // The service worker opens a new window at /?notification=<id> when none is open.
   await page.goto("/?notification=push-1");
   await expect(page.locator('.center-workspace [role="tab"][data-tab-id="terminal:act-terminal-c"]')).toHaveAttribute("aria-selected", "true");
-  await expect.poll(() => readRequests).toEqual([{ ids: ["push-1"] }]);
+  // Opening it marks it read; being looked at may mark it again.
+  await expect.poll(() => [...new Set(readRequests.map((request) => JSON.stringify(request)))]).toEqual([JSON.stringify({ ids: ["push-1"] })]);
   await expect(page).toHaveURL(/\/$/);
 
   // In an open window the service worker sends a message instead; it also
@@ -1865,6 +1866,7 @@ test("shows Codex chat retries, turn failures, the terminal conflict prompt, que
   // A request Codex Chat cannot show is reported, not left hanging.
   await emit({ method: "codex/unsupportedRequest", params: { method: "item/tool/call" }, piSeq: 6, piRuntime: "run1" });
   await expect(chat.getByText("Codex asked for item/tool/call, which Codex Chat does not support; it was declined.")).toBeVisible();
+
   // Sub-agent calls show what was started and waited on, with each agent's state and result.
   await emit({ method: "item/completed", params: { item: { type: "collabAgentToolCall", id: "spawn-1", tool: "spawnAgent", status: "completed", senderThreadId: id, receiverThreadIds: ["child-1"], prompt: "Audit the tests", agentsStates: { "child-1": { status: "pendingInit", message: null } } } }, piSeq: 7, piRuntime: "run1" });
   await emit({ method: "item/completed", params: { item: { type: "subAgentActivity", id: "act-1", kind: "started", agentThreadId: "child-1", agentPath: "/root/audit" } }, piSeq: 8, piRuntime: "run1" });
@@ -1873,7 +1875,6 @@ test("shows Codex chat retries, turn failures, the terminal conflict prompt, que
   await expect(started).toContainText("Audit the tests");
   await expect(started).toContainText("auditStarting");
   await expect(chat.getByRole("region", { name: "Waited for sub-agents" })).toContainText("auditDoneAll green");
-
 
   // While running, Enter steers the current turn; a turn that already ended queues the message.
   const running = chat.getByPlaceholder("Add to this turn, or queue for the next…");
@@ -1955,6 +1956,63 @@ test("starts a new Codex chat whose first message creates the session", async ({
   await page.getByRole("button", { name: "Resume in Chat" }).click();
   await expect(page.getByRole("tab", { name: /fix the flaky test/ })).toHaveCount(1);
   await expect(page.getByRole("tab", { name: /Codex Chat/ })).toHaveCount(0);
+});
+
+test("a message queued in a Codex chat that reopens while its turn runs is sent after the turn", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
+  const id = "45454545-4545-4545-8545-454545454545";
+  await fakeCodexStreams(page);
+  await page.route("**/api/sessions", async (route) => route.fulfill({ json: { sessions: [{
+    id: "pi-session", path: "/tmp/pi-web-e2e/session.jsonl", cwd: "/tmp/pi-web-e2e", projectRoot: "/tmp/pi-web-e2e",
+    created: "2026-08-03T00:00:00.000Z", modified: "2026-08-03T00:00:00.000Z", messageCount: 1, firstMessage: "test",
+  }], runningSessionIds: [] } }));
+  await page.route("**/api/cwd/validate", async (route) => route.fulfill({ json: { success: true, cwd: "/tmp/pi-web-e2e" } }));
+  await page.route("**/api/terminals?*", async (route) => route.fulfill({ json: { cwd: "/tmp/pi-web-e2e", terminals: [], stats: null } }));
+  await mockStatusStream(page, [
+    { type: "running", runningSessionIds: [] },
+    { type: "terminals", terminals: [], limits: { running: 20, records: 100 } },
+    { type: "codex_runtimes", runtimes: [] },
+  ]);
+  await page.route("**/api/project-scripts?*", async (route) => route.fulfill({ json: { scripts: [], runner: "npm" } }));
+  await page.route("**/api/codex/models?*", async (route) => route.fulfill({ json: { result: { data: [] } } }));
+  await page.route("**/api/codex/sessions?*", async (route) => route.fulfill({ json: { sessions: [{
+    id, name: "Queue work", cwd: "/tmp/pi-web-e2e", updatedAt: "2026-08-03T00:00:00.000Z", lastUserMessage: "Queue work", archived: false, runtime: null,
+  }], nextCursor: null } }));
+  const sent: string[] = [];
+  await page.route(`**/api/codex/chat/${id}*`, async (route) => {
+    if (route.request().method() === "POST") { sent.push((route.request().postDataJSON() as { text: string }).text); return route.fulfill({ json: { turn: { turn: { id: "turn-2" } } } }); }
+    // The turn is still running when the chat loads.
+    return route.fulfill({ json: { thread: { thread: { id, turns: [{ id: "turn-1", status: "inProgress", items: [] }], status: { type: "active", activeFlags: [] } } }, history: [], events: [] } });
+  });
+
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
+  const codexGroup = page.locator("button[aria-expanded]").filter({ hasText: "Codex" }).last();
+  if (await codexGroup.getAttribute("aria-expanded") !== "true") await codexGroup.click();
+  const open = async () => {
+    const manage = page.getByRole("button", { name: "Manage Queue work", exact: true });
+    await manage.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await manage.click();
+    await page.getByRole("menuitem", { name: "Open in Chat…" }).click();
+    await page.getByRole("button", { name: "Resume in Chat" }).click();
+  };
+  await open();
+  const chat = page.locator("section").filter({ hasText: "Codex Chat" });
+  await expect(chat.locator(".codex-aui-activity")).toBeVisible();
+  const composer = chat.getByRole("textbox").last();
+  await composer.fill("then update the changelog");
+  await chat.getByRole("button", { name: "Queue", exact: true }).click();
+  await expect(chat.locator(".codex-aui-queue")).toContainText("1 queued · sends after this reply");
+
+  await page.locator("[data-tab-id^=\"codex-chat:\"]").click({ button: "middle" });
+  await expect(chat).toHaveCount(0);
+  await open();
+  await expect(chat.locator(".codex-aui-queue")).toContainText("1 queued · sends after this reply");
+  expect(sent).toEqual([]);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __codexStreams?: unknown[] }).__codexStreams?.length ?? 0)).toBeGreaterThan(1);
+  await emitCodexEvent(page, { method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+  await expect.poll(() => sent).toEqual(["then update the changelog"]);
 });
 
 test("shows Codex file diffs and task lists, and forks a chat from a message into a new tab", async ({ page }, testInfo) => {
@@ -2046,6 +2104,56 @@ async function mockClaudeWorkspace(page: Page, sessions: Array<Record<string, un
   await page.route("**/api/claude/chat/commands?*", async (route) => route.fulfill({ json: { commands } }));
 }
 
+test("steps through every earlier message with the arrow keys in Claude Chat", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
+  const id = "88888888-8888-4888-8888-888888888888";
+  await fakeCodexStreams(page);
+  await mockClaudeWorkspace(page, [{ id, title: "History", firstMessage: "first", cwd: "/tmp/pi-web-e2e", gitBranch: null, createdAt: null, updatedAt: "2026-08-03T00:00:00.000Z", size: 2048, runtime: null }]);
+  await page.route(`**/api/claude/chat/${id}?*`, async (route) => route.fulfill({ json: {
+    session: { id, title: "History" },
+    history: ["first", "second", "third"].map((text) => ({ type: "user", uuid: `h-${text}`, message: { role: "user", content: text } })),
+    cursor: null, events: [], runtime: null, terminal: null, external: [],
+  } }));
+  await page.route(`**/api/claude/chat/${id}/*`, async (route) => new URL(route.request().url()).pathname.endsWith("/events") ? route.fallback() : route.fulfill({ json: {} }));
+
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
+  await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
+  await page.getByText("History", { exact: true }).click();
+  const input = page.locator("section").filter({ hasText: "Claude Chat · History" }).locator("textarea");
+  await input.click();
+  for (const text of ["third", "second", "first", "first"]) {
+    await input.press("ArrowUp");
+    await expect(input).toHaveValue(text);
+  }
+  await input.press("ArrowDown");
+  await expect(input).toHaveValue("second");
+  // Once edited, the arrows move the caret again instead of replacing the text.
+  await input.pressSequentially("!");
+  await input.press("ArrowUp");
+  await expect(input).toHaveValue("second!");
+  await input.fill("");
+  await input.press("ArrowDown");
+  await expect(input).toHaveValue("");
+  // The "Input history" button (for touch screens) lists them newest first; ↑/↓ continue from the pick.
+  const chat = page.locator("section").filter({ hasText: "Claude Chat · History" });
+  await chat.getByRole("button", { name: "Input history" }).click();
+  const menu = chat.getByRole("listbox", { name: "Input history" });
+  await expect(menu.getByRole("option")).toHaveText(["third", "second", "first"]);
+  await menu.getByRole("option", { name: "second" }).click();
+  await expect(menu).toBeHidden();
+  await expect(input).toHaveValue("second");
+  await expect(input).toBeFocused();
+  await input.press("ArrowUp");
+  await expect(input).toHaveValue("first");
+  // Esc in the input only closes the list.
+  await chat.getByRole("button", { name: "Input history" }).click();
+  await expect(menu).toBeVisible();
+  await input.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(input).toHaveValue("first");
+});
+
 test("warns when Claude on this computer has the session open and closes it on request", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
   const id = "66666666-6666-4666-8666-666666666666";
@@ -2104,56 +2212,6 @@ test("opens a Claude session in Claude Chat, answers permissions and stops a ter
     const action = new URL(route.request().url()).pathname.split("/").at(-1) ?? "";
     if (action === "events") return route.fallback();
     actions.push({ action, body: route.request().postDataJSON() as Record<string, unknown> });
-test("steps through every earlier message with the arrow keys in Claude Chat", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
-  const id = "88888888-8888-4888-8888-888888888888";
-  await fakeCodexStreams(page);
-  await mockClaudeWorkspace(page, [{ id, title: "History", firstMessage: "first", cwd: "/tmp/pi-web-e2e", gitBranch: null, createdAt: null, updatedAt: "2026-08-03T00:00:00.000Z", size: 2048, runtime: null }]);
-  await page.route(`**/api/claude/chat/${id}?*`, async (route) => route.fulfill({ json: {
-    session: { id, title: "History" },
-    history: ["first", "second", "third"].map((text) => ({ type: "user", uuid: `h-${text}`, message: { role: "user", content: text } })),
-    cursor: null, events: [], runtime: null, terminal: null, external: [],
-  } }));
-  await page.route(`**/api/claude/chat/${id}/*`, async (route) => new URL(route.request().url()).pathname.endsWith("/events") ? route.fallback() : route.fulfill({ json: {} }));
-
-  await page.goto("/");
-  await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
-  await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
-  await page.getByText("History", { exact: true }).click();
-  const input = page.locator("section").filter({ hasText: "Claude Chat · History" }).locator("textarea");
-  await input.click();
-  for (const text of ["third", "second", "first", "first"]) {
-    await input.press("ArrowUp");
-    await expect(input).toHaveValue(text);
-  }
-  await input.press("ArrowDown");
-  await expect(input).toHaveValue("second");
-  // Once edited, the arrows move the caret again instead of replacing the text.
-  await input.pressSequentially("!");
-  await input.press("ArrowUp");
-  await expect(input).toHaveValue("second!");
-  await input.fill("");
-  await input.press("ArrowDown");
-  await expect(input).toHaveValue("");
-  // The "Input history" button (for touch screens) lists them newest first; ↑/↓ continue from the pick.
-  const chat = page.locator("section").filter({ hasText: "Claude Chat · History" });
-  await chat.getByRole("button", { name: "Input history" }).click();
-  const menu = chat.getByRole("listbox", { name: "Input history" });
-  await expect(menu.getByRole("option")).toHaveText(["third", "second", "first"]);
-  await menu.getByRole("option", { name: "second" }).click();
-  await expect(menu).toBeHidden();
-  await expect(input).toHaveValue("second");
-  await expect(input).toBeFocused();
-  await input.press("ArrowUp");
-  await expect(input).toHaveValue("first");
-  // Esc in the input only closes the list.
-  await chat.getByRole("button", { name: "Input history" }).click();
-  await expect(menu).toBeVisible();
-  await input.press("Escape");
-  await expect(menu).toBeHidden();
-  await expect(input).toHaveValue("first");
-});
-
     if (action === "claim") terminalOwns = false;
     return route.fulfill({ status: action === "send" ? 202 : 200, json: { ok: true } });
   });
@@ -2359,6 +2417,38 @@ test("Claude Chat lists Claude's slash commands and shows a sub-agent's steps un
   await emit({ type: "system", subtype: "task_notification", tool_use_id: "toolu_live", status: "completed", usage: { tool_uses: 3, duration_ms: 70_000 }, piSeq: 9, piRuntime: "r1" });
   await expect(steps.getByRole("button", { name: /Agent steps.*Done · 3 tool uses · 1m 10s/ })).toBeVisible();
   await expect(steps.locator(".claude-agent-steps-pulse")).toHaveCount(0);
+});
+
+test("a background Claude sub-agent reopened after its events were dropped shows running, and stopped when Claude stops", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
+  const id = "98989898-9898-4898-8898-989898989898";
+  await fakeCodexStreams(page);
+  await mockClaudeWorkspace(page, [{ id, title: "Survey", firstMessage: "Survey", cwd: "/tmp/pi-web-e2e", gitBranch: null, createdAt: null, updatedAt: "2026-08-03T00:00:00.000Z", size: 2048, runtime: null }]);
+  await page.route(`**/api/claude/chat/${id}?*`, async (route) => route.fulfill({ json: {
+    session: { id, title: "Survey" },
+    history: [
+      { type: "user", uuid: "h1", message: { role: "user", content: "Survey" } },
+      { type: "assistant", uuid: "h2", piBlockIndex: 0, message: { id: "m0", role: "assistant", content: [{ type: "tool_use", id: "toolu_bg", name: "Agent", input: { description: "Survey", prompt: "Survey the repo", run_in_background: true } }] } },
+      { type: "user", uuid: "h3", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_bg", content: "Async agent launched successfully." }] } },
+    ],
+    cursor: null, events: [], terminal: null,
+    runtime: { runtimeId: "r1", running: false, model: null, permissionMode: "default", process: true, requests: [], agents: [{ type: "system", subtype: "task_progress", tool_use_id: "toolu_bg", last_tool_name: "Grep", usage: { tool_uses: 4 } }] },
+  } }));
+  await page.route(`**/api/claude/chat/${id}/agents/*`, async (route) => route.fulfill({ json: { truncated: false, records: [] } }));
+
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
+  await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
+  await page.getByText("Survey", { exact: true }).click();
+  const chat = page.locator("section").filter({ hasText: "Claude Chat · Survey" });
+  await expect(chat.getByRole("button", { name: /Agent steps.*Running Grep · 4 tool uses/ })).toBeVisible();
+
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __codexStreams?: unknown[] }).__codexStreams?.length ?? 0)).toBeGreaterThan(0);
+  await emitCodexEvent(page, { type: "pi/connected", sessionId: id, runtimeId: "r1" });
+  await emitCodexEvent(page, { type: "pi/stopped", piSeq: 1, piRuntime: "r1" });
+  const steps = chat.locator(".claude-agent-steps");
+  await expect(steps).toHaveAttribute("data-state", "failed");
+  await expect(steps.getByRole("button", { name: /Agent steps.*4 tool uses · stopped/ })).toBeVisible();
 });
 
 test("starts a new Claude chat whose first message creates the session", async ({ page }, testInfo) => {

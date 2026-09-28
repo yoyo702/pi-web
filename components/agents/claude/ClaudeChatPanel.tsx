@@ -16,7 +16,7 @@ import { CLAUDE_CHAT_PERMISSION_OPTIONS } from "@/lib/chat-permissions";
 import { CLAUDE_MODEL_OPTIONS, claudeModelLabel, claudeModelMenuLabel, type ClaudeModelOption } from "@/lib/agents/claude-models";
 
 type ClaudeEvent = ClaudeRecord & { piRuntime?: string; runtimeId?: string; request_id?: string; request?: ClaudePermissionRequest["request"]; requestId?: string; permissionMode?: string; model?: string; interrupted?: boolean; error?: string; code?: string; compacting?: boolean; commands?: SlashCommand[]; models?: ClaudeModelOption[]; defaultModel?: string | null; tool_use_id?: string; description?: string; last_tool_name?: string; status?: string; usage?: { tool_uses?: number; duration_ms?: number } };
-type Runtime = { runtimeId: string; running: boolean; compacting?: boolean; model: string | null; permissionMode: string | null; process: boolean; requests: ClaudePermissionRequest[] };
+type Runtime = { runtimeId: string; running: boolean; compacting?: boolean; model: string | null; permissionMode: string | null; process: boolean; requests: ClaudePermissionRequest[]; agents?: ClaudeEvent[] };
 type ChatRead = { session?: { id: string; title: string | null; created?: boolean }; history?: ClaudeRecord[]; cursor?: number | null; events?: ClaudeEvent[]; runtime?: Runtime | null; terminal?: { terminalId: string } | null; external?: ExternalClaude[] };
 type ApiError = { error?: string; code?: string; external?: ExternalClaude[] };
 // A `claude` outside pi-web (a terminal on this computer) with the session open.
@@ -55,6 +55,8 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
   const [history, setHistory] = useState<ClaudeRecord[]>([]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [events, setEvents] = useState<ClaudeEvent[]>([]);
+  // The latest progress of background agents still running when the chat loaded.
+  const [runtimeAgents, setRuntimeAgents] = useState<ClaudeEvent[]>([]);
   const [pending, setPending] = useState<ClaudeRecord[]>([]);
   const [requests, setRequests] = useState<ClaudePermissionRequest[]>([]);
   const [running, setRunning] = useState(false);
@@ -202,6 +204,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
         setCursor(data.cursor ?? null);
         const initial = data.events ?? [];
         setEvents(initial);
+        setRuntimeAgents(data.runtime?.agents ?? []);
         runtimeIdRef.current = data.runtime?.runtimeId ?? "";
         lastSeqRef.current = Math.max(0, ...initial.map((event) => event.piSeq ?? 0));
         setRunning(Boolean(data.runtime?.running));
@@ -222,8 +225,11 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
   }, [events, history, pending]);
 
   // Sub-agent records and progress streamed in this runtime, by Agent tool
-  // call. Streamed deltas leave both unchanged, so open steps don't re-render.
-  const agentEvents = useMemo(() => events.filter((event) => event.parentToolUseId || event.type === "system" && event.tool_use_id && event.subtype?.startsWith("task_")), [events]);
+  // call (starting from the background agents' progress, whose events may be
+  // dropped from a long runtime's buffer). An agent still running when the
+  // process ends was stopped with it. Streamed deltas leave both unchanged,
+  // so open steps don't re-render.
+  const agentEvents = useMemo(() => [...runtimeAgents, ...events.filter((event) => event.parentToolUseId || event.type === "pi/closed" || event.type === "pi/stopped" || event.type === "system" && event.tool_use_id && event.subtype?.startsWith("task_"))], [events, runtimeAgents]);
   const agentEventsRef = useRef(agentEvents);
   const stableAgentEvents = agentEvents.length === agentEventsRef.current.length && agentEvents.every((event, index) => event === agentEventsRef.current[index]) ? agentEventsRef.current : agentEvents;
   useEffect(() => { agentEventsRef.current = stableAgentEvents; }, [stableAgentEvents]);
@@ -234,6 +240,8 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
       if (event.parentToolUseId) {
         const records = live.get(event.parentToolUseId);
         if (records) records.push(event); else live.set(event.parentToolUseId, [event]);
+      } else if (event.type === "pi/closed" || event.type === "pi/stopped") {
+        for (const [id, state] of progress) if (!state.status || state.status === "running") progress.set(id, { ...state, status: "stopped" });
       } else if (event.tool_use_id) {
         const previous = progress.get(event.tool_use_id);
         progress.set(event.tool_use_id, { description: event.description ?? previous?.description, lastTool: event.last_tool_name ?? previous?.lastTool, status: event.status ?? previous?.status, toolUses: event.usage?.tool_uses ?? previous?.toolUses, durationMs: event.usage?.duration_ms ?? previous?.durationMs });

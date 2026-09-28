@@ -106,6 +106,8 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onCloseTabs
   const rightIds = contextTabIndex >= 0 ? closeableIds(tabs.slice(contextTabIndex + 1)) : [];
   const otherIds = contextTab ? closeableIds(tabs.filter((tab) => tab.id !== contextTab.id)) : [];
   const allIds = closeableIds(tabs);
+  // Tabs that can never close (the Pi tab) have nothing to lock.
+  const canToggleLock = onToggleTabLocked && contextTab?.closable !== false;
 
   const runMenuAction = (action: () => void) => {
     setContextMenu(null);
@@ -312,8 +314,8 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onCloseTabs
           {contextTab.kind === "file" && contextTab.filePath && onRevealFile && menuItem("Reveal in File Explorer", false, () => onRevealFile(contextTab.filePath))}
           {contextTab.kind === "file" && contextTab.filePath && menuItem(copiedFilePath === contextTab.filePath ? "File Path Copied" : "Copy File Path", false, () => { void copyFilePath(contextTab.filePath); }, false)}
           {contextTab.kind === "file" && contextTab.filePath && <div role="separator" style={{ height: 1, margin: "4px 3px", background: "var(--border)" }} />}
-          {onToggleTabLocked && menuItem(contextTab.locked ? "Unlock Tab" : "Lock Tab", false, () => onToggleTabLocked(contextTab.id))}
-          {onToggleTabLocked && <div role="separator" style={{ height: 1, margin: "4px 3px", background: "var(--border)" }} />}
+          {canToggleLock && menuItem(contextTab.locked ? "Unlock Tab" : "Lock Tab", false, () => onToggleTabLocked(contextTab.id))}
+          {canToggleLock && <div role="separator" style={{ height: 1, margin: "4px 3px", background: "var(--border)" }} />}
           {menuItem("Close Tab", !isTabClosable(contextTab), () => onCloseTabs([contextTab.id]))}
           {menuItem("Close Tabs to the Left", leftIds.length === 0, () => onCloseTabs(leftIds))}
           {menuItem("Close Tabs to the Right", rightIds.length === 0, () => onCloseTabs(rightIds))}

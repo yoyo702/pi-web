@@ -817,6 +817,83 @@ test("Cmd/Ctrl+Shift+T reopens a whole Close All batch at once", async ({ page }
   await expect(tabB).toBeVisible();
 });
 
+test("a locked workspace tab survives close actions until it is unlocked", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop tab bar context menu test");
+  const cwd = "/tmp/pi-web-nav-lock";
+  const terminal = (id: string, title: string, pid: number) => ({
+    id, title, provider: "shell", state: "exited", exitCode: 0, cwd,
+    pid, permissionMode: "confirm", launchMode: "new", noAltScreen: false, cols: 80, rows: 24,
+    createdAt: "2026-08-03T00:00:00.000Z", endedAt: "2026-08-03T00:01:00.000Z", signal: null, bufferBytes: 0, bufferTruncated: false, history: [],
+  });
+  const terminalA = terminal("t-lock-a", "Keep A", 421);
+  const terminalB = terminal("t-lock-b", "Loose B", 422);
+  await page.addInitScript(({ cwd, idA, idB }) => {
+    if (sessionStorage.getItem("seeded")) return;
+    sessionStorage.setItem("seeded", "1");
+    localStorage.setItem("pi-web:project-workspaces:v1", JSON.stringify({
+      activeId: cwd,
+      workspaces: [{ id: cwd, projectRoot: cwd, cwd, label: "nav-lock", sessionId: null, lastActive: 0 }],
+    }));
+    localStorage.setItem(`pi-web:workspace-tabs:${encodeURIComponent(cwd)}`, JSON.stringify({
+      tabs: [
+        { id: `terminal:${idA}`, label: "Keep A", kind: "terminal", terminalId: idA, cwd, status: "ended" },
+        { id: `terminal:${idB}`, label: "Loose B", kind: "terminal", terminalId: idB, cwd, status: "ended" },
+      ],
+      activeId: `terminal:${idA}`,
+      split: null,
+    }));
+  }, { cwd, idA: terminalA.id, idB: terminalB.id });
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [], runningSessionIds: [] } }));
+  await page.route("**/api/cwd/validate", (route) => route.fulfill({ json: { success: true, cwd } }));
+  await page.route("**/api/git/status?*", (route) => route.fulfill({ json: { isGitRepository: false, files: [] } }));
+  await page.route("**/api/worktrees?*", (route) => route.fulfill({ json: { projectRoot: cwd, isGit: false, isTopLevel: true, worktrees: [] } }));
+  await page.route("**/api/terminals**", (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== "/api/terminals") return route.fulfill({ status: 404, json: { error: "not found" } });
+    return route.fulfill({ json: {
+      cwd: url.searchParams.get("cwd") ?? "",
+      terminals: [terminalA, terminalB],
+      stats: { workspace: { running: 0, records: 2, bufferBytes: 0 }, global: { running: 0, records: 2, bufferBytes: 0 }, limits: { running: 20, records: 100 } },
+    } });
+  });
+  await mockStatusStream(page, [{ type: "terminals", terminals: [terminalA, terminalB], limits: { running: 20, records: 100 } }]);
+
+  await page.goto("/");
+  const workspaceTabs = page.locator(".center-workspace").getByRole("tablist", { name: "Workspace tabs" });
+  const tabA = workspaceTabs.getByRole("tab", { name: "Keep A" });
+  const tabB = workspaceTabs.getByRole("tab", { name: "Loose B" });
+  await expect(tabA).toBeVisible();
+
+  // The Pi tab never closes, so it offers nothing to lock.
+  await workspaceTabs.getByRole("tab").first().click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Close All Tabs" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Lock Tab" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await tabA.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Lock Tab" }).click();
+  await expect(tabA).toHaveAttribute("data-locked", "true");
+  await expect(tabA.getByRole("button", { name: "Close Keep A" })).toHaveCount(0);
+  await tabA.focus();
+  await page.keyboard.press("Delete");
+  await tabA.click({ button: "middle" });
+  await expect(tabA).toBeVisible();
+
+  await tabA.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close All Tabs" }).click();
+  await expect(tabB).toBeHidden();
+  await expect(tabA).toBeVisible();
+
+  // The lock is saved with the tab and restored on reload.
+  await page.reload();
+  await expect(tabA).toHaveAttribute("data-locked", "true");
+
+  await tabA.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Unlock Tab" }).click();
+  await tabA.getByRole("button", { name: "Close Keep A" }).click();
+  await expect(tabA).toBeHidden();
+});
+
 test("renaming and archiving a Claude session updates the Agents panel", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
   await mockStatusStream(page);

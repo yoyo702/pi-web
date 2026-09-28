@@ -1,5 +1,7 @@
 # Mobile, Performance, and Accessibility Follow-ups Implementation Plan
 
+> **实现状态（2026-09-29 核对）：9/9 项功能已落地。** 主要提交：`216a47b`。最新收尾与验收记录见 [优化验收记录](2026-09-29-audit-verification.md)。下方步骤复选框保留原始实施方案，不代表当前待办，也不据此声称逐项执行过历史 red/green 或单独提交步骤。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fix nine product-audit findings: three mobile/touch usability gaps (Explorer actions, Git panel layout, QR code expiry), a message-list performance and correctness pair (re-render cost, unstable React keys), two accessibility gaps (hover-only buttons, unreachable branch tree), a proxy-deployment security bug (login rate limiting keyed on the wrong address behind a reverse proxy), and a deferred cross-worktree activity-tracking gap (`projectRoot` not attached to terminal/Codex/Claude records, so worktree activity is invisible to the close-project warning, tab title, and notification routing).

@@ -7,7 +7,7 @@
 // interrupts and a `result` per turn. Transcripts go to
 // $CLAUDE_CONFIG_DIR/projects/<encoded cwd>/<session>.jsonl.
 // The prompt picks the scenario: "write" asks for permission, "long" runs
-// until interrupted, "crash" exits mid-turn, "switch" moves to a new session, "delegate" runs a sub-agent,
+// until interrupted, "crash" exits mid-turn, "switch" moves to a new session, "delegate" runs a sub-agent, "background" one in the background,
 // "/context" and "/compact" run those commands; anything else answers at
 // once, counting the prompt's images. `--fork-session` copies the `--resume`
 // transcript (through `--resume-session-at`) to the `--session-id` one.
@@ -113,6 +113,16 @@ function delegate() {
   assistantBlock(message(), 0, { type: "text", text: "The agent found a.txt." });
   finish();
 }
+// A background sub-agent: its tool call returns at once and the turn ends;
+// the agent finishes 400 ms later.
+function background() {
+  const toolUseId = `toolu_${crypto.randomUUID().slice(0, 8)}`;
+  assistantBlock(message(), 0, { type: "tool_use", id: toolUseId, name: "Agent", input: { description: "Survey", prompt: "Survey the repo", run_in_background: true } });
+  out({ type: "system", subtype: "task_started", task_id: "abg", tool_use_id: toolUseId, description: "Survey" });
+  toolResult(toolUseId, [{ type: "text", text: "Async agent launched successfully." }]);
+  finish();
+  setTimeout(() => out({ type: "system", subtype: "task_notification", task_id: "abg", tool_use_id: toolUseId, status: "completed", summary: "Surveyed", usage: { tool_uses: 2, duration_ms: 400 } }), 400);
+}
 // Local commands: Claude sends their output as a synthetic assistant message
 // and saves it as a `system` record with the same uuid.
 function localCommand(text) {
@@ -145,6 +155,7 @@ function turn(text) {
   out({ type: "system", subtype: "init", model, permissionMode, cwd: process.cwd(), terminal_slash_commands: ["doctor"] });
   if (/^\/(context|compact)\b/.test(text)) { localCommand(text); return; }
   if (text.includes("delegate")) { delegate(); return; }
+  if (text.includes("background")) { background(); return; }
   if (text.includes("crash")) { process.stderr.write(`boom in ${process.cwd()}\n`); process.exit(1); }
   if (text.includes("long")) { message(); return; }
   if (text.includes("write")) {

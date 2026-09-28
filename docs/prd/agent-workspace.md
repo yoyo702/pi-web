@@ -113,7 +113,7 @@ TianForge pi 不应把 Codex、Claude 和 Terminal 做成与产品割裂的测�
   - 子代理自己的事件不进入聊天，也不影响这一轮的状态（不会把父会话误判为这一轮结束或开始）；子代理的审批和提问照常显示在聊天里，可以回复；父会话这一轮结束时，还在运行的子代理未回复的审批和提问保留并重新显示（父会话自己的仍按一轮结束作废）。
   - 有子代理在运行时运行时不关闭（与进行中的一轮相同），全部结束后再开始空闲计时；某个子代理超过 30 分钟没有任何事件（例如已崩溃）时不再阻止关闭。
 - 运行中插话：Codex 在跑时，Enter 或 “Steer” 把消息加入当前这一轮（`POST /api/codex/chat/:id/steer`，app-server `turn/steer`）；“Queue” 排到下一轮，斜杠命令在运行中总是排队。这一轮刚结束或不能插话（review、compact）时返回 409 `no_active_turn`，消息自动排队，这一轮结束后按普通消息发送。插话不会启动运行时，只作用于本聊天已在运行的一轮；请求失败时消息放回输入框。
-- 排队的消息（Codex、Claude 共用同一套输入框组件）存在页面内存里，按标签页保存，切换项目或标签、聊天组件被卸载后仍在，但刷新页面会丢失（避免自动重发陈旧的排队消息）。队列栏显示 “n queued · sends after this reply” 和每条排队消息的内容（单行截断，悬停看全文，附图时注明图片数），每条可单独用 × 移除，Clear 清空全部。这一轮结束后自动发送排队的第一条；发送失败时显示 “n queued · sending failed” 并给出 Retry 按钮，不会静默卡住，也不会丢弃队列。新聊天的第一条消息还在创建会话时排队的消息，在聊天拿到会话 id 后跟着转过去，不会丢失。聊天组件重新挂载时（例如关掉聊天后再打开），如果队列里还有消息而聊天没有正在跑的一轮，队列显示为 “n queued · paused”，不会自动发送可能已经陈旧的消息，点 Retry 才发送，点 Clear 清空；每次挂载只判断一次。Claude Chat 在加载完会话、知道这一轮是否还在跑之后才判断，加载期间队列也不发送：一轮进行中重新挂载（重新打开标签，开发环境下 Fast Refresh 重挂组件）时，队列保持 “sends after this reply”，这一轮结束后照常自动发送，不会被误判为陈旧而暂停。
+- 排队的消息（Codex、Claude 共用同一套输入框组件）存在页面内存里，按标签页保存，切换项目或标签、聊天组件被卸载后仍在，但刷新页面会丢失（避免自动重发陈旧的排队消息）。队列栏显示 “n queued · sends after this reply” 和每条排队消息的内容（单行截断，悬停看全文，附图时注明图片数），每条可单独用 × 移除，Clear 清空全部。这一轮结束后自动发送排队的第一条；发送失败时显示 “n queued · sending failed” 并给出 Retry 按钮，不会静默卡住，也不会丢弃队列。新聊天的第一条消息还在创建会话时排队的消息，在聊天拿到会话 id 后跟着转过去，不会丢失。聊天组件重新挂载时（例如关掉聊天后再打开），如果队列里还有消息而聊天没有正在跑的一轮，队列显示为 “n queued · paused”，不会自动发送可能已经陈旧的消息，点 Retry 才发送，点 Clear 清空；每次挂载只判断一次。Codex Chat 和 Claude Chat 都在加载完会话、知道这一轮是否还在跑之后才判断（Codex 看 `thread/read` 的会话状态 `active`，重新打开时直接显示为运行中），加载期间队列也不发送：一轮进行中重新挂载（重新打开标签，开发环境下 Fast Refresh 重挂组件）时，队列保持 “sends after this reply”，这一轮结束后照常自动发送，不会被误判为陈旧而暂停。
 - 文件改动显示为差异：新增文件全部为 “+” 行，删除文件全部为 “-” 行，修改显示 Codex 给出的 hunk（重命名时目标为新路径）；默认折叠，点开文件行查看。
 - 任务列表：`turn/plan/updated` 显示为 “Tasks” 卡片（“n/m done”，○ 待做 / ◐ 进行中 / ● 完成），每轮一张，更新时移到最新位置。Codex 不把计划更新写入会话文件，所以只在运行时事件里可见（实时或重放缓冲）；运行时关闭后重新打开，任务列表不再显示。
 - Fork（都在新标签打开，原聊天不变）：
@@ -130,10 +130,10 @@ TianForge pi 不应把 Codex、Claude 和 Terminal 做成与产品割裂的测�
 
 - 每个会话一个 `claude --print --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --allow-dangerously-skip-permissions` 进程（`server/agents/claude-chat-runtime.cjs`，接口 `claude-chat-api.cjs`），所有浏览器共用。
   - 打开聊天只读会话文件，不启动进程；第一条消息才启动（已有会话用 `--resume <id>`，新聊天用 `--session-id <新 id>`，Fork 见下）。
-  - 没有页面在看、也没有进行中的一轮和未决审批时，30 秒后关闭进程；一轮进行中或有审批时一直保留。因此发起一轮后关掉页面，这一轮会跑完。关闭运行中或等待审批的 Claude 聊天标签时与 Codex 聊天相同，先确认 Keep running / Stop and close。
+  - 没有页面在看、也没有进行中的一轮、未决审批和仍在运行的后台子代理时，30 秒后关闭进程；一轮进行中、有审批或后台子代理（`run_in_background` 的 Agent 调用，一轮结束后还在跑，收到它的 `task_notification` 才算结束）运行时一直保留。因此发起一轮后关掉页面，这一轮和它启动的后台子代理会跑完。后台子代理运行期间，需要重启进程的更改（换模型或权限模式后发送）返回 409 `agents_running`（“A background agent is still running. Change the model or permission mode when it finishes.”），会话也按运行中处理：创建 `resume` 终端、Fork、删除返回 409 `session_busy`。关闭运行中或等待审批的 Claude 聊天标签时与 Codex 聊天相同，先确认 Keep running / Stop and close。
   - `--permission-prompt-tool stdio` 让权限请求走 `control_request can_use_tool`，由浏览器回答；不加这个参数，权限请求会被自动拒绝。`--allow-dangerously-skip-permissions` 只是允许之后切到 `bypassPermissions`，不会直接开启它。
 - 接口（所有 POST 请求体都带 `cwd`；cwd 须是已授权目录，会话须属于该目录）：
-  - `GET /api/claude/chat/:id?cwd=&before=`：返回 `{session, history, cursor, events, runtime, terminal}`。`history` 是会话文件末尾约 512 KiB 的记录（带 `before` 时取更早的一页，只返回 `history`/`cursor`；`cursor` 为 null 表示已到文件开头）。一行超过窗口时窗口扩大；超过 32 MiB 的行跳过。`events` 是运行时缓冲的事件（最多 2000 条），`runtime` 包含 `runtimeId`、是否运行、模型、权限模式、未决请求。`terminal` 非空表示有 `resume` 终端正在写该会话。
+  - `GET /api/claude/chat/:id?cwd=&before=`：返回 `{session, history, cursor, events, runtime, terminal}`。`history` 是会话文件末尾约 512 KiB 的记录（带 `before` 时取更早的一页，只返回 `history`/`cursor`；`cursor` 为 null 表示已到文件开头）。一行超过窗口时窗口扩大；超过 32 MiB 的行跳过。`events` 是运行时缓冲的事件（最多 2000 条），`runtime` 包含 `runtimeId`、是否运行、模型、权限模式、未决请求和仍在运行的后台子代理（`agents`，每个是它最近的 `task_*` 事件）。`terminal` 非空表示有 `resume` 终端正在写该会话。
   - `GET /api/claude/chat/:id/events?cwd=&after=runtimeId:seq`：SSE。先发 `pi/connected {sessionId, runtimeId}`，事件 id 为 `runtimeId:seq`；`after` 属于当前运行时时只重放之后的事件，否则从头重放；`after` 之后的事件已被挤出缓冲时改发 `pi/reset`（无事件 id），前端重新读取快照（`GET /api/claude/chat/:id`）后再订阅。前端已知的 `runtimeId` 与 `pi/connected` 不同（运行时闲置关闭后被重建）时同样重新读取快照。服务端拒绝事件流（如会话不属于该目录）时，聊天与 Codex 一样再请求一次事件地址读出原因，显示 “Claude chat disconnected: <原因>” 与 “Reconnect”。
   - `POST /api/claude/chat`：新聊天的第一条消息，`{cwd, text, images?, uuid, model, permissionMode, fork?}`，返回 201 `{sessionId}`。带 `fork: {sessionId, at?}` 时新会话是 `sessionId` 的副本（见 Fork）。
   - 消息体（这里和 `/send`）：`text` 与 `images` 至少有一个；`images` 最多 5 张，每张是 `data:image/(png|jpeg|webp|gif);base64,...`（与 Codex 相同），base64 部分不超过 5,000,000 字符（约 3.75 MB 原图），请求体上限 26 MiB。原因：Anthropic API 拒绝超过 5 MB 的 base64 图片，而 Claude 已把图片写进会话，之后每次 `--resume` 都会重发并再次失败。聊天输入框只附加不超过 3.75 MB 的图片，更大的跳过并提示。服务端把图片转成 `{type:"image", source:{type:"base64", media_type, data}}` 内容块放在文字前发给 Claude；推给浏览器的 `user` 事件里图片只剩 `{type:"image"}`（与历史记录的裁剪一致），显示为 “[Image]”。只发图片时会话标题为 “Image”。
@@ -146,7 +146,7 @@ TianForge pi 不应把 Codex、Claude 和 Terminal 做成与产品割裂的测�
   - 发送时浏览器生成消息 uuid，先显示为待发送，收到同一 uuid 的记录后替换，不重复显示。
   - Claude 在跑时不能插话：输入框提示 “Queue a message for the next turn…”，消息排队，这一轮结束后发送。
   - 运行中输入框上方的活动行说明当前步骤和耗时，便于判断是否卡住：“Running <完整命令>”（Bash）、“<工具名> <文件/模式/描述>”（其他工具）、“Preparing <工具名>”（工具输入还在生成，如写大文件）、“Writing a reply”、“Thinking”，否则 “Working”；后接这一轮已用时间，超过 10 秒没有收到 Claude 的任何事件时再加 “last update <时长> ago”（Bash 运行中不输出过程内容，只能看到耗时）。步骤文字过长时单行截断，耗时部分始终显示在后面不被截掉；点击活动行展开完整内容（保留换行、自动折行，超过 30% 视口高度时可滚动），再点一次收起（Codex Chat 的活动行同样可展开）。压缩对话时显示 “Compacting the conversation…”。服务端对进行中的会话再次发送返回 409 `session_busy`。
-  - Esc 或停止按钮中断这一轮（`interrupt` 控制请求）；Claude 以 `result` 结束这一轮，进程保留。有对话框（如 Settings）或下拉/右键菜单打开时，Esc 只关闭它，不中断这一轮。
+  - Esc 或停止按钮中断这一轮（`interrupt` 控制请求）；Claude 以 `result` 结束这一轮，进程保留。主回合已结束、只有后台子代理运行时，关闭标签确认框的 Stop 停止整个 Claude 进程，广播 `pi/stopped` 并清除后台任务。有对话框（如 Settings）或下拉/右键菜单打开时，Esc 只关闭它，不中断这一轮。
   - 模型：菜单列出 Claude 在 `initialize` 答复里给出的模型（和 Claude 自己的 `/model` 菜单一致，例如 Opus (1M context)、Sonnet、Haiku），每项显示名称和它当前对应的具体模型 ID（如 `Haiku · claude-haiku-4-5-20251001`）；未拿到列表前用 Fable / Opus / Sonnet / Haiku 别名。也可以在菜单底部输入任意模型 ID（字母、数字、`._:/-`，可带 `[1m]` 这类后缀）。标题栏显示所选模型和 Claude 实际回报的版本；未选模型时显示默认模型的具体 ID。权限模式：Ask before edits（`default`）/ Accept edits / Plan mode / Bypass permissions。权限模式在运行中也能改：Claude 进程在运行时（包括回合进行中）立即切换（`POST /api/claude/chat/:id/permission-mode {cwd, permissionMode}` 向进程发 `set_permission_mode` 控制请求，返回 `{applied}`；提示 “Permission mode changed to …”）；没有进程或 Claude 拒绝时（进程不是以 Bypass 启动时切到 Bypass 会被拒绝，pi-web 不给每个进程加 `--allow-dangerously-skip-permissions`），提示 “… · applies to the next message”，按下面的规则在下一条消息时生效。模型和没能立即切换的权限模式作用于下一条消息：与运行中进程的启动参数不同时，服务端先停止进程再用新参数启动（比较的是启动时请求的模型别名 `launchModel`，不是 Claude 回报的完整模型名，所以同一模型不会每次重启）。选 Bypass permissions 前同样先确认（“Switch to Bypass permissions?”，说明 Claude 在此聊天中跳过权限确认）。
   - “Allow for session” 可能让 Claude 切换权限模式（如接受编辑），`system` 记录回报新模式后，界面和标签配置随之更新。
   - 工具显示：Bash 显示为命令和输出；Edit / MultiEdit / Write 显示为差异；其他工具显示名称、输入和结果。
@@ -160,15 +160,15 @@ TianForge pi 不应把 Codex、Claude 和 Terminal 做成与产品割裂的测�
   - `/clear`（及 `/reset`、`/new`）被拒绝（400 “/clear would move this chat to a new Claude session. Start a new chat instead.”）：Claude 执行它会换一个新会话 id，聊天就跟丢了会话。要清空请新开聊天。
   - `/context` 等本地命令：Claude 实时发来一条合成的 `assistant` 消息（`model: "<synthetic>"`），会话文件里存成同一 uuid 的 `system/local_command` 记录；历史读取把它转换成同样的 `assistant` 记录（`message.id` 取 uuid），所以实时和重新加载显示一致。
   - `/compact`（以及自动压缩）：压缩期间输入框上方显示 “Compacting the conversation…”，完成后在该位置显示提示 “Conversation compacted”（来自 `compact_boundary`）；Claude 随后回放的 “Compacted” 命令输出不再单独显示，摘要内容不显示。
-  - 子代理：Agent（旧版 Task）工具调用下有 “Agent steps” 折叠行，显示子代理状态：运行中带闪烁圆点和 “Running <最近的工具>”，之后是工具调用次数和已运行时长（来自 `task_progress`）；结束后显示 “Done”，失败或被停止时显示状态（红色）。后台子代理（`run_in_background`）的工具调用会立即返回，是否仍在运行以 `task_*` 事件为准（收到 `task_notification` 才算结束）；没有 task 事件时（如重新打开的历史会话）以工具调用是否完成为准。展开时读取子代理步骤接口，与本次运行中实时收到的子代理记录按 uuid 合并；展开期间子代理每多用一次工具（后台子代理的记录不会实时推送）、以及结束时都再读取一次。显示子代理的文字、命令、工具调用（嵌套的 Agent 调用可以继续展开），不显示它的提示词（就是工具输入）。没有保存也没有实时记录时显示 “Steps are not available for this agent.”。主对话里不显示子代理记录。
+  - 子代理：Agent（旧版 Task）工具调用下有 “Agent steps” 折叠行，显示子代理状态：运行中带闪烁圆点和 “Running <最近的工具>”，之后是工具调用次数和已运行时长（来自 `task_progress`）；结束后显示 “Done”，失败或被停止时显示状态（红色）。后台子代理（`run_in_background`）的工具调用会立即返回，是否仍在运行以 `task_*` 事件为准（收到 `task_notification` 才算结束）。运行时的 `runtime.agents` 列出仍在运行的后台子代理的最新进度，重新打开聊天时先用它，这样长会话的事件缓冲丢掉了早期事件也能看出还在运行；Claude 进程停止或退出（`pi/stopped`、`pi/closed`）时，尚未结束的子代理显示为 “stopped”（红色），因为它们随进程一起结束。没有 task 事件时（如重新打开的历史会话）以工具调用是否完成为准。展开时读取子代理步骤接口，与本次运行中实时收到的子代理记录按 uuid 合并；展开期间子代理每多用一次工具（后台子代理的记录不会实时推送）、以及结束时都再读取一次。显示子代理的文字、命令、工具调用（嵌套的 Agent 调用可以继续展开），不显示它的提示词（就是工具输入）。没有保存也没有实时记录时显示 “Steps are not available for this agent.”。主对话里不显示子代理记录。
 - 权限卡片（`control_request can_use_tool`）：
   - 普通工具：显示命令 / 差异 / 输入 JSON、文件路径和原因；按钮 Allow、Allow for session（仅当 Claude 给出建议规则时，同时应用这些规则）、Deny。
   - `ExitPlanMode`：显示计划，按钮 “Approve plan” / “Keep planning”。
   - `AskUserQuestion`（“Claude has a question”）：每个问题选项或填写 “Other answer”，全部回答后 Submit，答案按问题文本放进 `updatedInput.answers`（多选用 “, ” 连接）；Skip 为拒绝。
   - Claude 取消请求（`control_cancel_request`）或请求已不存在时，卡片消失；回答已过期的请求返回 409 `approval_expired`。
 - 入口：Agents 面板 Claude 分组中点击会话，或菜单 “Open in Chat”；分组的聊天按钮（“New Claude chat”）打开空白聊天，第一条消息创建会话，标签名改为第一条消息（前 60 字）。项目栏、活动中心和通知中的 Claude/Codex 聊天条目打开对应标签；没有标签时新开的标签沿用运行时当前的模型和权限（Codex 为模型、推理、服务等级和审批策略），运行时已结束时用新聊天的默认值（Codex `untrusted`，Claude `default`）。
-- 状态：运行时状态通过工作区状态 SSE 的 `claude_runtimes` 推送（`idle` / `running` / `approval`），并带进程启动时的模型别名 `model`（默认模型为 null）和当前权限模式 `permissionMode`（Claude 回报权限模式变化时也推送），用于项目栏活动、通知（kind `claude`）和 Agents 面板的状态点。
-- 接口错误码：400 参数错误（含不支持的模型、权限模式），403 目录未授权，404 会话不存在；409 `session_busy`、`terminal_owns_session`、`external_owns_session`、`external_still_running`、`approval_expired`、`no_active_turn`；503 进程不可用或控制请求超时（10 秒）；其余 500。
+- 状态：运行时状态通过工作区状态 SSE 的 `claude_runtimes` 推送（`idle` / `running` / `approval`）；主回合结束后仍有后台子代理时保持 `running`，任务结束时重新推送，并带进程启动时的模型别名 `model`（默认模型为 null）和当前权限模式 `permissionMode`（Claude 回报权限模式变化时也推送），用于项目栏活动、通知（kind `claude`）和 Agents 面板的状态点。
+- 接口错误码：400 参数错误（含不支持的模型、权限模式），403 目录未授权，404 会话不存在；409 `session_busy`、`agents_running`、`terminal_owns_session`、`external_owns_session`、`external_still_running`、`approval_expired`、`no_active_turn`；503 进程不可用或控制请求超时（10 秒）；其余 500。
 
 ## 任务模板
 
@@ -221,7 +221,7 @@ TianForge pi 不应把 Codex、Claude 和 Terminal 做成与产品割裂的测�
     - iPhone / iPad：需 iOS 16.4 以上，并把 TianForge 添加到主屏幕、从主屏幕打开。
     - 浏览器已拒绝通知权限：提示到站点设置里允许。
   - 退出登录不会取消订阅（目前没有退出登录的界面）；推送内容只含标题、项目名和详情（失败原因、审批内容、Claude 终端最后回复的前 300 字）。
-- 暂未实现：正在查看的标签不会自动标为已读。
+- 正在查看的标签自动标为已读：窗口在前台且有焦点时，当前项目活动标签对应的聊天、终端（含终端方式的 Codex 聊天）或 Pi 会话（Pi 标签上选中的会话）的未读通知，在到达时、切换到该标签时、窗口重新获得焦点时标为已读（`unreadNotificationsForTab`）。手机上侧栏盖住标签时不算在看。
 
 ## 状态模型
 

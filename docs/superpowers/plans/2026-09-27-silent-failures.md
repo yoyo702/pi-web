@@ -1,5 +1,7 @@
 # Silent Failures Implementation Plan
 
+> **实现状态（2026-09-29 核对）：9/9 项功能已落地。** 主要提交：`cc7eeb0`。最新收尾与验收记录见 [优化验收记录](2026-09-29-audit-verification.md)。下方步骤复选框保留原始实施方案，不代表当前待办，也不据此声称逐项执行过历史 red/green 或单独提交步骤。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fix nine user-facing problems where TianForge either fails silently (console.error only, nothing on screen) or performs a destructive/optimistic action with no confirmation and no rollback.

@@ -1,5 +1,7 @@
 # Background Approval Entry Points Implementation Plan
 
+> **实现状态（2026-09-29 核对）：6/6 项功能已落地。** 主要提交：`19f04d8`。最新收尾与验收记录见 [优化验收记录](2026-09-29-audit-verification.md)。下方步骤复选框保留原始实施方案，不代表当前待办，也不据此声称逐项执行过历史 red/green 或单独提交步骤。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make work that runs in the background (Codex/Claude chats, terminals, Pi sessions) reachable and safe. A notification always opens its target, closing a project or a chat tab says what is still running, the browser tab title shows what is waiting, dangerous chat permissions are confirmed, and a chat reopened from a notification keeps its model and permission.

@@ -1,5 +1,7 @@
 # P0 Reliability Fixes Implementation Plan
 
+> **实现状态（2026-09-29 核对）：8/8 项功能已落地。** 主要提交：`6fde61d、03bcb24、2130c47、3b00d7f`。最新收尾与验收记录见 [优化验收记录](2026-09-29-audit-verification.md)。下方步骤复选框保留原始实施方案，不代表当前待办，也不据此声称逐项执行过历史 red/green 或单独提交步骤。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fix eight user-facing problems where TianForge loses data, destroys work, or fails without telling the user.

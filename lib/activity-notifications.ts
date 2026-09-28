@@ -1,5 +1,6 @@
 import { projectLabel, type ProjectWorkspace } from "./project-workspaces";
 import type { ActivityTarget } from "./rail-activity";
+import type { CenterTab } from "./workspace/tabs";
 import type { ActivityNotification } from "./workspace-status-store";
 
 /** The workspace a notification belongs to: its cwd first, then its project root. */
@@ -35,6 +36,19 @@ export function notificationTarget(notification: ActivityNotification): Activity
   }
   if (notification.kind === "claude") return { kind: "claude", id: notification.targetId, cwd: notification.cwd, title: notification.title };
   return { kind: notification.kind, id: notification.targetId, cwd: notification.cwd };
+}
+
+/**
+ * The unread notifications about what a tab shows: its chat, terminal (also a
+ * terminal-backed Codex chat) or, on the Pi tab, the selected Pi session.
+ */
+export function unreadNotificationsForTab(notifications: ActivityNotification[], tab: CenterTab, piSessionId: string | null): string[] {
+  const shows = (notification: ActivityNotification) => {
+    if (notification.kind === "pi") return tab.kind === "pi" && notification.targetId === piSessionId;
+    if (notification.kind === "terminal") return (tab.kind === "terminal" || tab.kind === "codex-chat") && notification.targetId === tab.terminalId;
+    return tab.kind === `${notification.kind}-chat` && notification.targetId === (tab as { sourceSessionId?: string | null }).sourceSessionId;
+  };
+  return notifications.filter((notification) => !notification.read && shows(notification)).map((notification) => notification.id);
 }
 
 const KIND_LABEL: Record<ActivityNotification["kind"], string> = { pi: "Pi session", terminal: "Terminal", codex: "Codex chat", claude: "Claude chat" };

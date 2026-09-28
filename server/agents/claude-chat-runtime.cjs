@@ -12,7 +12,7 @@ const { isValidModel } = require("./launch-options.cjs");
 // One entry per session with a Claude Chat open or a Claude process running.
 // The process starts on the first message, not when the chat opens: reading
 // the transcript needs no process. It stays up while a viewer is connected
-// or a turn runs, and stops `idleMs` after both end.
+// or a turn or background sub-agent runs, and stops `idleMs` after all end.
 const sessions = new Map();
 const PROTOCOL_ARGS = [
   "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -143,13 +143,15 @@ async function catalogFor(cwd) {
 }
 // `starting` covers a send that is still restarting the process.
 function isBusy(state) { return Boolean(state.running || state.starting || state.incoming.size); }
+// A background sub-agent outlives its turn: stopping the process ends it.
+function inUse(state) { return Boolean(state.listeners.size || isBusy(state) || state.tasks.size); }
 function cancelIdleShutdown(state) { if (state.idleTimer) { clearTimeout(state.idleTimer); state.idleTimer = null; } }
 function scheduleIdleShutdown(state) {
   cancelIdleShutdown(state);
-  if (state.listeners.size || isBusy(state)) return;
+  if (inUse(state)) return;
   state.idleTimer = setTimeout(() => {
     state.idleTimer = null;
-    if (state.listeners.size || isBusy(state) || sessions.get(state.sessionId) !== state) return;
+    if (inUse(state) || sessions.get(state.sessionId) !== state) return;
     sessions.delete(state.sessionId);
     if (state.child) killChild(state);
     workspaceStatus.notify("claude_runtimes");
@@ -187,6 +189,9 @@ function open(sessionId, cwd, { title = "", fork = null } = {}) {
     runtimeId: crypto.randomUUID().slice(0, 8),
     child: null, buffer: "", stderrTail: "", launchModel: "", model: null, permissionMode: null,
     running: false, interrupting: false, compacting: false, blockIndex: 0,
+    // Agent tool calls run in the background, and the latest progress of
+    // those started and not finished (a foreground sub-agent ends with its turn).
+    backgroundCalls: new Set(), tasks: new Map(),
     incoming: new Map(), controls: new Map(), nextControlId: 1,
     nextEventSeq: 1, droppedThrough: 0, events: [], listeners: new Set(), idleTimer: null,
   };
@@ -259,13 +264,24 @@ function handleRecord(state, record) {
       if (compact) emit(state, compact);
     } else if (TASK_EVENTS.has(record.subtype) && typeof record.tool_use_id === "string") {
       const usage = record.usage ?? {};
-      emit(state, {
+      const progress = {
         type: "system", subtype: record.subtype, tool_use_id: record.tool_use_id,
         description: typeof record.description === "string" ? record.description.slice(0, 300) : undefined,
         last_tool_name: typeof record.last_tool_name === "string" ? record.last_tool_name : undefined,
         status: typeof record.status === "string" ? record.status : undefined,
         usage: { tool_uses: usage.tool_uses, duration_ms: usage.duration_ms },
-      });
+      };
+      if (record.subtype === "task_notification") { state.tasks.delete(record.tool_use_id); state.backgroundCalls.delete(record.tool_use_id); scheduleIdleShutdown(state); }
+      else if (state.backgroundCalls.has(record.tool_use_id)) {
+        const previous = state.tasks.get(record.tool_use_id);
+        // Progress events can omit fields supplied by task_started. Keep the
+        // complete latest snapshot for viewers opening after buffer eviction.
+        const defined = (value) => Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
+        state.tasks.set(record.tool_use_id, { ...previous, ...defined(progress), usage: { ...previous?.usage, ...defined(progress.usage) } });
+        cancelIdleShutdown(state);
+      }
+      workspaceStatus.notify("claude_runtimes");
+      emit(state, progress);
     }
     return;
   }
@@ -285,6 +301,9 @@ function handleRecord(state, record) {
     // the transcript file keeps the same index as `apiBlockIndex`. Synthetic
     // messages (command output) and sub-agent messages are not streamed.
     if (type === "assistant" && compact.piBlockIndex === undefined && !compact.parentToolUseId) compact.piBlockIndex = state.blockIndex;
+    if (type === "assistant" && Array.isArray(record.message?.content)) {
+      for (const block of record.message.content) if (block?.type === "tool_use" && block.input?.run_in_background === true && typeof block.id === "string") state.backgroundCalls.add(block.id);
+    }
     emit(state, compact);
     return;
   }
@@ -317,6 +336,8 @@ function finishTurn(state, result) {
 function onExit(state, child, error) {
   if (state.child !== child) return;
   state.child = null;
+  state.tasks.clear();
+  state.backgroundCalls.clear();
   for (const pending of state.controls.values()) { clearTimeout(pending.timer); pending.reject(fail("runtime_unavailable", "Claude exited")); }
   state.controls.clear();
   state.compacting = false;
@@ -411,7 +432,10 @@ async function send(state, { text = "", images = [], uuid, model = "", permissio
   state.starting = true;
   try {
     // Compare the mode with the live one: "Allow for session" can switch it.
-    if (state.child && (state.launchModel !== model || state.permissionMode !== permissionMode)) await stopProcess(state);
+    if (state.child && (state.launchModel !== model || state.permissionMode !== permissionMode)) {
+      if (state.tasks.size) throw fail("agents_running", "A background agent is still running. Change the model or permission mode when it finishes.");
+      await stopProcess(state);
+    }
     // The server may have shut the runtimes down while the old process exited.
     if (sessions.get(state.sessionId) !== state) throw fail("runtime_unavailable", "Claude chat was closed");
     if (!state.child) spawnChild(state, { model, permissionMode });
@@ -462,6 +486,11 @@ async function setPermissionMode(state, permissionMode) {
 
 /** Stops the running turn; Claude ends it with a `result` and keeps the process. */
 async function interrupt(state) {
+  // After the foreground turn ended there is no turn to interrupt. An
+  // explicit Stop from the close-tab dialog must still stop background work.
+  if (!state.running && state.child && state.tasks.size) {
+    return stopAndWait(state.sessionId);
+  }
   if (!state.running || !state.child) throw fail("no_active_turn", "No active turn was found");
   state.interrupting = true;
   return control(state, { subtype: "interrupt" }).catch((error) => { state.interrupting = false; throw error; });
@@ -496,6 +525,8 @@ async function stopProcess(state) {
   state.interrupting = false;
   state.compacting = false;
   state.incoming.clear();
+  state.tasks.clear();
+  state.backgroundCalls.clear();
   workspaceStatus.notify("claude_runtimes");
   if (child.exitCode === null && child.signalCode === null) {
     await new Promise((resolve) => {
@@ -536,15 +567,15 @@ function pendingRequests(state) { return [...state.incoming.values()].map((recor
 function runtimeForSession(sessionId) {
   const state = sessions.get(sessionId);
   if (!state?.child) return null;
-  return { owner: "chat", state: state.incoming.size ? "approval" : state.running ? "running" : "idle", connected: state.listeners.size > 0 };
+  return { owner: "chat", state: state.incoming.size ? "approval" : state.running || state.tasks.size ? "running" : "idle", connected: state.listeners.size > 0 };
 }
-function isBusySession(sessionId) { const state = sessions.get(sessionId); return Boolean(state && isBusy(state)); }
+function isBusySession(sessionId) { const state = sessions.get(sessionId); return Boolean(state && (isBusy(state) || state.tasks.size)); }
 function listRuntimes() {
   // model: the alias the process was launched with (null = default), so a chat reopened without its tab keeps it.
   return [...sessions.values()].filter((state) => state.child).map((state) => ({ sessionId: state.sessionId, cwd: state.cwd, title: state.title || null, ...runtimeForSession(state.sessionId), model: state.launchModel || null, permissionMode: state.permissionMode || null, projectRoot: state.projectRoot }));
 }
 function describe(state) {
-  return { runtimeId: state.runtimeId, running: state.running, compacting: state.compacting, model: state.model, launchModel: state.launchModel, permissionMode: state.permissionMode, process: Boolean(state.child), requests: pendingRequests(state) };
+  return { runtimeId: state.runtimeId, running: state.running, compacting: state.compacting, model: state.model, launchModel: state.launchModel, permissionMode: state.permissionMode, process: Boolean(state.child), requests: pendingRequests(state), agents: [...state.tasks.values()] };
 }
 
 module.exports = { configure, catalogFor, open, get, send, setPermissionMode, interrupt, respond, stopAndWait, shutdownRuntimes, subscribe, runtimeForSession, isBusySession, listRuntimes, describe, handleRecord };
