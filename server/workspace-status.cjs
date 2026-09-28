@@ -1,8 +1,8 @@
 "use strict";
 
 /**
- * Process-wide bus for workspace run status (terminals, Codex runtimes) and
- * activity notifications.
+ * Process-wide bus for workspace run status (terminals, Codex runtimes),
+ * activity notifications and server code changed since the start.
  * Next route handlers and the custom server can load separate copies of a
  * module, so all state lives on `global`. Owners register a snapshot provider
  * and call notify() when state changes; the running-status SSE forwards the
@@ -15,6 +15,7 @@ const EMPTY = {
   codex_runtimes: () => ({ runtimes: [] }),
   claude_runtimes: () => ({ runtimes: [] }),
   notifications: () => ({ notifications: [], unread: 0 }),
+  server_code: () => ({ changed: [] }),
 };
 
 function freshState() {

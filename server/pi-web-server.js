@@ -352,6 +352,7 @@ app.prepare().then(() => {
   server.listen(port, hostname, () => {
     const authStatus = auth.configured() ? "password authentication enabled" : "no password configured (loopback only)";
     console.log(`Ready on ${tls ? "https" : "http"}://${hostname}:${port} (${authStatus})`);
+    require("./server-code.cjs").start(root);
     if (!isLoopback && !tls) {
       console.warn("WARNING: TianForge pi is reachable from the network over plain HTTP. The password and session cookie can be read by anyone on the same network. Use `npm run dev:https`, set PI_WEB_HTTPS_CERT/PI_WEB_HTTPS_KEY, or bind to 127.0.0.1 behind Tailscale Serve.");
     }

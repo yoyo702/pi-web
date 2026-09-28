@@ -9,8 +9,8 @@ type WorkspaceStatusBus = {
 
 // GET /api/agent/running/events - SSE stream of running ids plus the bounded,
 // completion-level events used to keep unmounted session snapshots warm, plus
-// terminal, Codex runtime and activity notification snapshots from the
-// workspace-status bus.
+// terminal, Codex runtime, activity notification and server code snapshots
+// from the workspace-status bus.
 export async function GET(req: Request) {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const workspaceStatus = require("@/server/workspace-status.cjs") as WorkspaceStatusBus;
@@ -79,7 +79,7 @@ export async function GET(req: Request) {
       encode({ type: "running", runningSessionIds: getRunningRpcSessionIds() });
       // A failing provider skips its kind; it must not fail the whole stream
       // (and leak the subscriptions above, whose cleanup is installed below).
-      for (const kind of ["terminals", "codex_runtimes", "claude_runtimes", "notifications"]) {
+      for (const kind of ["terminals", "codex_runtimes", "claude_runtimes", "notifications", "server_code"]) {
         try {
           sendSnapshot(workspaceStatus.snapshot(kind));
         } catch (error) {

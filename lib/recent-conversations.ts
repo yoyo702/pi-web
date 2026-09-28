@@ -96,6 +96,20 @@ export function mergeRecentConversations(lists: RecentConversation[][], limit = 
   return [...byKey.values()].filter((conversation) => !isHiddenConversation(conversation, hidden)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
 }
 
+/**
+ * The quick switcher's conversations: with no query the active project's (all
+ * of them without one), otherwise those of any project whose title or project
+ * folder name contains the query. Newest first.
+ */
+export function matchConversations(conversations: RecentConversation[], query: string, active: { cwd: string | null; projectRoot: string | null }, limit = RECENT_CONVERSATION_LIMIT): RecentConversation[] {
+  const needle = query.trim().toLowerCase();
+  const folderName = (conversation: RecentConversation) => (conversation.projectRoot ?? conversation.cwd).split("/").filter(Boolean).at(-1) ?? "";
+  const matches = needle
+    ? conversations.filter((conversation) => `${conversation.title}\n${folderName(conversation)}`.toLowerCase().includes(needle))
+    : active.cwd ? conversations.filter((conversation) => conversation.cwd === active.cwd || (active.projectRoot !== null && (conversation.projectRoot ?? conversation.cwd) === active.projectRoot)) : conversations;
+  return [...matches].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
+}
+
 /** "working" or "approval" while the conversation runs, from the live status stream; null otherwise. */
 export function conversationState(conversation: RecentConversation, snapshot: Pick<WorkspaceStatusSnapshot, "runningSessionIds" | "codexRuntimes" | "claudeRuntimes">): "working" | "approval" | null {
   const fromRuntime = (state: string | undefined) => state === "approval" ? "approval" : state === "running" ? "working" : null;
@@ -114,9 +128,11 @@ async function getJson<T>(fetchImpl: typeof fetch, url: string, signal?: AbortSi
 
 /**
  * The newest conversations of every kind and project, leaving out removed
- * ones. A source that fails is left out and named in `failed`.
+ * ones: `limit` in all, or with `perKind` `limit` of each kind (so many of
+ * one kind can't crowd out the others). A source that fails is left out and
+ * named in `failed`.
  */
-export async function loadRecentConversations(options: { fetchImpl?: typeof fetch; signal?: AbortSignal; limit?: number; hidden?: HiddenConversations } = {}): Promise<{ conversations: RecentConversation[]; failed: ConversationKind[] }> {
+export async function loadRecentConversations(options: { fetchImpl?: typeof fetch; signal?: AbortSignal; limit?: number; hidden?: HiddenConversations; perKind?: boolean } = {}): Promise<{ conversations: RecentConversation[]; failed: ConversationKind[] }> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const limit = options.limit ?? RECENT_CONVERSATION_LIMIT;
   const hidden = options.hidden ?? {};
@@ -130,5 +146,8 @@ export async function loadRecentConversations(options: { fetchImpl?: typeof fetc
   const settled = await Promise.allSettled(sources.map(([, promise]) => promise));
   const failed = sources.flatMap(([kind], index) => settled[index].status === "rejected" ? [kind] : []);
   const lists = settled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-  return { conversations: mergeRecentConversations(lists, limit, hidden), failed };
+  const conversations = options.perKind
+    ? mergeRecentConversations(lists.map((list) => mergeRecentConversations([list], limit, hidden)), Infinity)
+    : mergeRecentConversations(lists, limit, hidden);
+  return { conversations, failed };
 }

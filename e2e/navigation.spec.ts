@@ -8,6 +8,12 @@ async function mockStatusStream(page: Page, frames: Array<Record<string, unknown
   }));
 }
 
+// The quick switcher searches the Codex and Claude lists too; never the real catalogs.
+async function mockConversationCatalogs(page: Page) {
+  await page.route("**/api/codex/sessions?*", (route) => route.fulfill({ json: { sessions: [], nextCursor: null } }));
+  await page.route("**/api/claude/sessions?*", (route) => route.fulfill({ json: { sessions: [], nextCursor: null } }));
+}
+
 // Dispatches one native HTML5 drag event per call (its own page.evaluate
 // round trip) rather than firing dragstart/dragover/drop back-to-back inside
 // a single evaluate: React 18 batches the setState calls TabBar.tsx's drag
@@ -116,6 +122,7 @@ test("Cmd/Ctrl+, does nothing while another modal is open", async ({ page }) => 
 
 test("Cmd/Ctrl+K opens the quick switcher and jumps to an open tab", async ({ page }) => {
   await mockStatusStream(page);
+  await mockConversationCatalogs(page);
   await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [], runningSessionIds: [] } }));
   await page.goto("/");
   // Wait for hydration (the window keydown listener attaches in a useEffect,
@@ -136,6 +143,7 @@ test("Cmd/Ctrl+K opens the quick switcher and jumps to an open tab", async ({ pa
 
 test("Escape closes the quick switcher without closing anything underneath", async ({ page }) => {
   await mockStatusStream(page);
+  await mockConversationCatalogs(page);
   await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [], runningSessionIds: [] } }));
   await page.goto("/");
   await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeVisible();
@@ -147,6 +155,7 @@ test("Escape closes the quick switcher without closing anything underneath", asy
 
 test("quick switcher traps Tab focus and restores focus to the trigger on close", async ({ page }) => {
   await mockStatusStream(page);
+  await mockConversationCatalogs(page);
   await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: SESSIONS, runningSessionIds: [] } }));
   await page.goto("/");
   const search = page.getByRole("searchbox", { name: "Search Pi sessions" });
@@ -193,6 +202,7 @@ test("Quick switcher ignores Enter and Escape while an IME composition is in pro
   // the dialog — both are recognizable via isComposing or the legacy
   // keyCode 229 some browsers still report.
   await mockStatusStream(page);
+  await mockConversationCatalogs(page);
   await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [], runningSessionIds: [] } }));
   await page.goto("/");
   await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeVisible();
@@ -222,6 +232,7 @@ test("Ctrl+K inside a terminal does not open the quick switcher, but Meta+K stil
   // but only for Ctrl; Meta+K (macOS) keeps opening the switcher everywhere,
   // including from inside a terminal.
   await mockStatusStream(page);
+  await mockConversationCatalogs(page);
   await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [], runningSessionIds: [] } }));
   await page.goto("/");
   await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeVisible();
