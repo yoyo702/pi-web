@@ -26,7 +26,7 @@ TianForge pi 会暴露本机项目文件、Session 和 Terminal。局域网访�
 - 所有 HTTP 请求和 WebSocket 升级都校验 `Host`，只接受本机名称、本机网卡地址和 `PI_WEB_ALLOWED_HOSTS`（默认 `*.ts.net`），其他返回 421，防御 DNS rebinding。
 - 密码和内部 Terminal 令牌启动后即从 `process.env` 移除，Agent 的 bash 工具和子进程读不到；会话 Cookie 使用由密码派生的独立签名密钥。
 - 登出记录（仅存 Token 哈希，权限 0600）持久化到 `~/.pi-web/revoked-sessions.json`，服务重启后已登出的 Cookie 仍然无效。
-- Settings → Devices 列出已登录的设备（浏览器与系统名称、最近活动时间、地址、密码或二维码登录方式），标出当前设备；可单独登出某台设备，或“Sign out all other devices”一次登出其他全部设备（当前浏览器换发新 Cookie 保持登录）。设备记录只存 Token 哈希，持久化到 `~/.pi-web/auth-devices.json`（权限 0600，可用 `PI_WEB_AUTH_DEVICES_FILE` 覆盖），重启后登出依然有效；最近活动时间最多每分钟写一次。未设置密码时该页说明无登录可管理。已经打开的 Terminal WebSocket 和聊天事件流只在建立连接时检查登录，登出后要到断开重连才失效；iPadOS Safari 默认上报 Mac 的 User-Agent，所以 iPad 通常显示为 “Safari on macOS”。
+- Settings → Devices 列出已登录的设备（浏览器与系统名称、最近活动时间、地址、密码或二维码登录方式），标出当前设备；可单独登出某台设备，或“Sign out all other devices”一次登出其他全部设备（当前浏览器换发新 Cookie 保持登录）。设备记录只存 Token 哈希，持久化到 `~/.pi-web/auth-devices.json`（权限 0600，可用 `PI_WEB_AUTH_DEVICES_FILE` 覆盖），重启后登出依然有效；最近活动时间最多每分钟写一次。未设置密码时该页说明无登录可管理。登出时该设备已经打开的 Terminal WebSocket、终端请求和事件流会立即断开（“Sign out all other devices”保留当前浏览器的连接）；iPadOS Safari 默认上报 Mac 的 User-Agent，所以 iPad 通常显示为 “Safari on macOS”。
 - 登录限流默认按直连的 Socket 地址计数；仅当运维显式设置 `PI_WEB_TRUST_PROXY=1` 且直连对端是 loopback 地址时，才改为按 `X-Forwarded-For` 最右侧一跳计数（假设本地只有一个会追加而非替换该请求头的可信反向代理，客户端伪造的左侧条目会被忽略）；认证前的请求体有大小上限。
 - 未登录时只开放 `/_next/static/`；绑定到非本机地址且未启用 TLS 时启动日志给出警告。
 - `/api/models-config` 返回前隐藏 API Key；工作区文件和会话导出页以 CSP sandbox 返回，恶意 SVG/HTML 无法在应用源内执行脚本。
@@ -54,6 +54,7 @@ TianForge pi 会暴露本机项目文件、Session 和 Terminal。局域网访�
 - 密码不会出现在 GET 请求、URL 或服务日志中。
 - 伪造 `Host` 的请求返回 421；服务重启后已登出的 Cookie 返回 401。
 - 在 Devices 中登出的设备下一次请求即返回 401，即使其会话仍在服务端缓存中。
+- 登出设备时，它正在打开的事件流和 Terminal WebSocket 立即断开；登出其他设备不会断开当前浏览器的连接。
 - HMR 失败不会造成生产模式问题；开发模式下页面可正常 Hydration。
 
 ## Tailscale Serve 排障记录
