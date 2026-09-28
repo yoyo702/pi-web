@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import type { CSSProperties } from "react";
 import { Bell, Bot, TerminalSquare, X } from "lucide-react";
+import { GitOverview } from "./GitOverview";
 import { RecentConversations } from "./RecentConversations";
 import { RecentNotifications } from "./RecentNotifications";
 import { PushNotificationsToggle } from "./PushNotificationsToggle";
@@ -60,11 +61,12 @@ function WorkspaceSection({ section, current, onSelectWorkspace, onOpen }: { sec
  * The activity center, opened from the rail bell and the toolbar activity
  * button: what runs, waits, failed or just finished across every project,
  * then the current workspace, the other workspaces and the projects not open
- * in the rail with something to show, the newest conversations, the server's
+ * in the rail with something to show, the Git state of the open projects,
+ * the newest conversations, the server's
  * recent notifications, and the "Notify this device" switch. A bottom sheet
  * on phones.
  */
-export function ActivityCenter({ workspaces, activeId, activityById, closedProjects, onClose, onSelectWorkspace, onOpen }: {
+export function ActivityCenter({ workspaces, activeId, activityById, closedProjects, onClose, onSelectWorkspace, onOpen, onOpenGit }: {
   workspaces: ProjectWorkspace[];
   activeId: string | null;
   activityById: Record<string, WorkspaceActivity>;
@@ -73,6 +75,8 @@ export function ActivityCenter({ workspaces, activeId, activityById, closedProje
   onSelectWorkspace: (workspace: ProjectWorkspace) => void;
   /** Opens an item or notification (session, terminal, Codex or Claude chat), switching workspace first when needed. */
   onOpen: (workspace: ProjectWorkspace, target: ActivityTarget) => void;
+  /** Opens Git Review in a project, switching to it first when needed. */
+  onOpenGit: (workspace: ProjectWorkspace) => void;
 }) {
   const { current, others } = activityCenterSections(workspaces, activeId, activityById);
   const overview = activitySummary(activityCounts(activityById, closedProjects));
@@ -104,6 +108,7 @@ export function ActivityCenter({ workspaces, activeId, activityById, closedProje
           {closedSections.map((section) => <WorkspaceSection key={section.workspace.id} section={section} current={false} onSelectWorkspace={selectWorkspace} onOpen={open} />)}
         </div>}
         {!current && others.length === 0 && closedSections.length === 0 && <div style={{ padding: 30, textAlign: "center", color: "var(--text-dim)", fontSize: 12 }}>No active, failed, or recently completed tasks</div>}
+        <GitOverview workspaces={workspaces} onOpenGit={(workspace) => { onClose(); onOpenGit(workspace); }} />
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentConversations workspaces={workspaces} onOpen={open} /></div>
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentNotifications workspaces={workspaces} onOpen={open} /></div>
       </div>
