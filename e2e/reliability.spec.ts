@@ -5,6 +5,41 @@ function assertPostedTypes(agentPosts: Array<Record<string, unknown>>, expected:
   expect(agentPosts.map((post) => post.type)).toEqual(expected);
 }
 
+test("Pi submits a prompt while its event stream is still connecting", async ({ page }) => {
+  const { agentPosts } = await mockRunningSession(page, undefined, { busy: false });
+  let releaseStream = () => {};
+  const streamGate = new Promise<void>((resolve) => { releaseStream = resolve; });
+  let streamRequested = false;
+  await page.route(`**/api/agent/${session.id}/events`, async (route) => {
+    streamRequested = true;
+    await streamGate;
+    await route.fulfill({
+      headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+      body: `data: ${JSON.stringify({ type: "connected", sessionId: session.id })}\n\n`,
+    });
+  });
+
+  try {
+    const input = page.getByPlaceholder("Message… Type / for commands, @ for files");
+    await input.fill("Run this in the background");
+    await input.press("Enter");
+    await expect.poll(() => streamRequested, { timeout: 3_000 }).toBe(true);
+    await expect.poll(() => agentPosts.some((post) => post.type === "prompt"), { timeout: 3_000 }).toBe(true);
+  } finally {
+    releaseStream();
+  }
+});
+
+test("an idle Pi question is visible and answerable on a newly opened device", async ({ page }) => {
+  const request = { type: "extension_ui_request", id: "question-1", method: "confirm", title: "Continue?", message: "Approve this step" };
+  const { agentPosts } = await mockRunningSession(page, undefined, { busy: false, pendingUiRequests: [request] });
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Approve this step");
+  await dialog.getByRole("button", { name: "Confirm" }).click();
+  await expect.poll(() => agentPosts.find((post) => post.type === "extension_ui_response"))
+    .toMatchObject({ id: "question-1", confirmed: true });
+});
+
 test("Esc closes Settings without stopping the running agent", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "the project rail Settings button is desktop-only");
   const { agentPosts } = await mockRunningSession(page);

@@ -1,0 +1,9 @@
+.git
+node_modules
+.next*
+.certs
+.env*
+*.pem
+test-results
+playwright-report
+*.tsbuildinfo

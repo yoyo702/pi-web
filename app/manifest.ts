@@ -1,10 +1,14 @@
 import type { MetadataRoute } from "next";
+import { headers } from "next/headers";
+import { getInstanceBranding } from "@/lib/instance-branding";
 
-export default function manifest(): MetadataRoute.Manifest {
+export default async function manifest(): Promise<MetadataRoute.Manifest> {
+  await headers();
+  const branding = getInstanceBranding();
   return {
     id: "/",
-    name: "TianForge pi",
-    short_name: "TianForge",
+    name: branding.title,
+    short_name: branding.shortName,
     description: "A browser workspace built on the pi coding agent",
     start_url: "/",
     scope: "/",
@@ -14,13 +18,13 @@ export default function manifest(): MetadataRoute.Manifest {
     theme_color: "#1a1a1a",
     icons: [
       {
-        src: "/icon-192.png",
+        src: `/instance-icon/192.png${branding.iconSuffix}`,
         sizes: "192x192",
         type: "image/png",
         purpose: "any",
       },
       {
-        src: "/icon-512.png",
+        src: `/instance-icon/512.png${branding.iconSuffix}`,
         sizes: "512x512",
         type: "image/png",
         purpose: "any",

@@ -1,7 +1,7 @@
 import fs from "fs";
 import { NextResponse } from "next/server";
 import { getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed, isWindowsAbsolutePath } from "@/lib/file-access";
-import { GIT_OVERVIEW_MAX_PROJECTS, getGitOverview, type GitOverviewEntry } from "@/lib/git-overview";
+import { GIT_OVERVIEW_MAX_PROJECTS, getGitOverview, getRailGitOverview, type GitOverviewEntry } from "@/lib/git-overview";
 import { errorResponse } from "@/lib/http-error";
 
 // A folder that is gone or outside the allowed roots has no Git state to show, like one that is not a repository.
@@ -26,7 +26,10 @@ export async function POST(req: Request) {
       }
       return isExistingFilePathAllowed(cwd, allowedRoots);
     });
-    const overview = await getGitOverview(cwds.filter((_, index) => readable[index]));
+    const params = new URL(req.url).searchParams;
+    // Accept the earlier rail URL for tabs that have not reloaded yet.
+    const read = params.get("coalesce") === "rail" || params.get("cache") === "rail" ? getRailGitOverview : getGitOverview;
+    const overview = await read(cwds.filter((_, index) => readable[index]));
     let next = 0;
     return NextResponse.json({ repositories: cwds.map((cwd, index) => readable[index] ? overview[next++] : unavailable(cwd)) });
   } catch (error) {

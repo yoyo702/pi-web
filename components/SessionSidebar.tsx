@@ -50,6 +50,8 @@ interface Props {
   onCodexSessionChanged?: (change: { id: string; action: "rename" | "archive" | "unarchive" | "delete"; name?: string }) => void;
   activeAgent?: ActiveAgent;
   /** Shows this session or terminal in the Agents list. */
+  piRevealRequest?: { id: string; key: number } | null;
+  onPiRevealHandled?: () => void;
   agentRevealRequest?: AgentRevealRequest | null;
   onAgentRevealHandled?: () => void;
   requestedModule?: "sessions" | "agents" | "explorer";
@@ -338,7 +340,7 @@ function TianForgeTitle({ onOpenSettings }: { onOpenSettings?: () => void }) {
   </div>;
 }
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, agentRevealRequest, onAgentRevealHandled, requestedModule, explorerRevealKey, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, explorerRevealKey, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
   const actions = useWorkspaceActions();
   const openExplorerFile = useCallback((path: string) => actions.openFile(path), [actions]);
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
@@ -788,6 +790,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           title: "Checking worktrees for this directory.",
         }
       : null);
+
+  useEffect(() => {
+    if (!piRevealRequest) return;
+    const target = allSessions.find((session) => session.id === piRevealRequest.id);
+    if (!target) return;
+    selectSidebarMode("sessions");
+    setSessionsExpanded(true);
+    setSessionSearch("");
+    setShowArchivedSessions(Boolean(target.archived));
+  }, [piRevealRequest, allSessions, selectSidebarMode]);
 
   // Build parent-child tree within the filtered set
   const sessionTree = useMemo(() => buildSessionTree(filteredSessions), [filteredSessions]);
@@ -1344,6 +1356,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             key={node.session.id}
             node={node}
             selectedSessionId={selectedSessionId}
+            revealRequest={piRevealRequest}
+            onRevealHandled={onPiRevealHandled}
             runningSessionIds={runningSessionIds}
             unreadSessionIds={unreadSessionIds}
             onSelectSession={handleSelectSessionFromList}
@@ -1356,6 +1370,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           <SessionItem
             key={session.id}
             session={session}
+            revealKey={piRevealRequest?.id === session.id ? piRevealRequest.key : undefined}
+            onRevealHandled={onPiRevealHandled}
             isSelected={session.id === selectedSessionId}
             isRunning={runningSessionIds.has(session.id)}
             isUnread={unreadSessionIds.has(session.id)}
@@ -1535,6 +1551,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
 const SessionTreeItem = memo(function SessionTreeItem({
   node,
+  revealRequest,
+  onRevealHandled,
   selectedSessionId,
   runningSessionIds,
   unreadSessionIds,
@@ -1544,6 +1562,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
   depth,
 }: {
   node: SessionTreeNode;
+  revealRequest?: { id: string; key: number } | null;
+  onRevealHandled?: () => void;
   selectedSessionId: string | null;
   runningSessionIds: Set<string>;
   unreadSessionIds: Set<string>;
@@ -1553,6 +1573,15 @@ const SessionTreeItem = memo(function SessionTreeItem({
   depth: number;
 }) {
   const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    if (!revealRequest) return;
+    const pending = [...node.children];
+    while (pending.length) {
+      const child = pending.pop()!;
+      if (child.session.id === revealRequest.id) { setCollapsed(false); return; }
+      pending.push(...child.children);
+    }
+  }, [node, revealRequest]);
   const hasChildren = node.children.length > 0;
   const toggleCollapsed = useCallback(() => setCollapsed((value) => !value), []);
 
@@ -1572,6 +1601,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
         )}
         <SessionItem
           session={node.session}
+          revealKey={revealRequest?.id === node.session.id ? revealRequest.key : undefined}
+          onRevealHandled={onRevealHandled}
           isSelected={node.session.id === selectedSessionId}
           isRunning={runningSessionIds.has(node.session.id)}
           isUnread={unreadSessionIds.has(node.session.id)}
@@ -1590,6 +1621,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
             <SessionTreeItem
               key={child.session.id}
               node={child}
+              revealRequest={revealRequest}
+              onRevealHandled={onRevealHandled}
               selectedSessionId={selectedSessionId}
               runningSessionIds={runningSessionIds}
               unreadSessionIds={unreadSessionIds}
@@ -1724,8 +1757,12 @@ const SessionItem = memo(function SessionItem({
   collapsed = false,
   onToggleCollapse,
   listOrigin,
+  revealKey,
+  onRevealHandled,
 }: {
   session: SessionInfo;
+  revealKey?: number;
+  onRevealHandled?: () => void;
   isSelected: boolean;
   isRunning?: boolean;
   isUnread?: boolean;
@@ -1738,6 +1775,16 @@ const SessionItem = memo(function SessionItem({
   onToggleCollapse?: () => void;
   listOrigin?: { isFork: boolean; label: string; title: string };
 }) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (revealKey === undefined) return;
+    const frame = requestAnimationFrame(() => {
+      rowRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      rowRef.current?.focus({ preventScroll: true });
+      onRevealHandled?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [revealKey, onRevealHandled]);
   const [hovered, setHovered] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
@@ -1835,6 +1882,10 @@ const SessionItem = memo(function SessionItem({
 
   return (
     <div
+      aria-current={isSelected ? "true" : undefined}
+      data-pi-session-id={session.id}
+      ref={rowRef}
+      tabIndex={-1}
       onClick={confirmDelete || renaming ? undefined : () => onSelect(session)}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => { setHovered(false); }}
@@ -1847,10 +1898,10 @@ const SessionItem = memo(function SessionItem({
         cursor: confirmDelete || renaming ? "default" : "pointer",
         background: confirmDelete
           ? "rgba(239,68,68,0.06)"
-          : isSelected ? "var(--bg-selected)" : hovered ? "var(--bg-hover)" : "transparent",
+          : isSelected ? "rgba(59, 130, 246, 0.12)" : hovered ? "var(--bg-hover)" : "transparent",
         borderLeft: confirmDelete
-          ? "2px solid #ef4444"
-          : isSelected ? "2px solid var(--accent)" : "2px solid transparent",
+          ? "3px solid #ef4444"
+          : isSelected ? "3px solid var(--accent)" : "3px solid transparent",
         transition: "background 0.1s",
         opacity: deleting ? 0.5 : 1,
         gap: 6,
@@ -1944,7 +1995,7 @@ const SessionItem = memo(function SessionItem({
                 gap: 5,
                 minWidth: 0,
                 fontSize: 12,
-                fontWeight: isSelected ? 500 : 400,
+                fontWeight: isSelected ? 600 : 400,
                 lineHeight: 1.4,
                 color: "var(--text)",
               }}
@@ -1954,6 +2005,7 @@ const SessionItem = memo(function SessionItem({
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
                 {title}
               </span>
+              {isSelected && <svg role="img" aria-label="Current session" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginLeft: "auto" }}><path d="m5 12 4 4L19 6" /></svg>}
             </div>
             {actionError ? (
               <div role="alert" title={actionError} style={{ marginTop: 2, color: "#f87171", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{actionError}</div>

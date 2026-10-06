@@ -217,6 +217,7 @@ hooks/
 After forking, an idle source wrapper is destroyed so the next request reloads it cleanly. A wrapper that is still running is kept alive — destroying it would abort the running prompt — and its idle timer disposes it once the run finishes.
 
 ### Two kinds of branching — don't confuse them
+- The composer's **Fork** button sends `fork_current`: copy the active branch **including its current leaf/latest reply** via `lib/session-fork.ts`, then open the independent session with an empty composer. It refuses while the source is running. Message-level `fork` retains its existing before-the-selected-message behavior.
 - **Fork** (Fork button on user message): creates a new independent `.jsonl` file. Shown as a child in the sidebar tree via `parentSession` header field.
 - **In-session branch** (Continue button / BranchNavigator): calls `navigate_tree` within the same file. Multiple entries share the same `parentId`. Switching between them calls `/api/sessions/[id]/context?leafId=`.
 

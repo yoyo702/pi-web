@@ -7,7 +7,7 @@ import { ProductStatusDot } from "./ProductStatus";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { ActivityItemButton, activityDefinition } from "./ActivityCenter";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
-import type { GitStatusResponse } from "@/lib/git-types";
+import { GIT_OVERVIEW_MAX_PROJECTS, type GitOverviewEntry } from "@/lib/git-overview-summary";
 import { getProductStatus } from "@/lib/product-status";
 import { activityTarget, type ActivityTarget, type ClosedProjectActivity, type RailActivityItem, type WorkspaceActivity } from "@/lib/rail-activity";
 import { activitySummary, activityTotals, workspaceCloseWarning } from "@/lib/activity-center";
@@ -25,6 +25,7 @@ interface ProjectStatus {
 
 interface Props {
   workspaces: ProjectWorkspace[];
+  gitRefreshKey?: number;
   activeId: string | null;
   onSelect: (workspace: ProjectWorkspace) => void;
   onAdd: (path: string) => void | Promise<void>;
@@ -70,7 +71,7 @@ function initials(label: string): string {
 
 const contextMenuButtonStyle: CSSProperties = { minHeight: 32, display: "flex", alignItems: "center", gap: 9, padding: "0 9px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer", font: "12px/1.2 inherit", textAlign: "left" };
 
-export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false }: Props) {
+export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false }: Props) {
   const unreadCount = useWorkspaceStatusSelector((snapshot) => snapshot.unreadNotifications);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerBusy, setPickerBusy] = useState(false);
@@ -156,31 +157,52 @@ export function ProjectRail({ workspaces, activeId, onSelect, onAdd, onClose, on
   useEffect(() => { if (activityMenuOpen) onActivityListOpen(); }, [activityMenuOpen, onActivityListOpen]);
   useEffect(() => {
     let cancelled = false;
+    let refreshing = false;
     const refresh = async () => {
-      const entries = await Promise.all(workspaces.map(async (workspace) => {
-        try {
-          // The rail is restored from browser storage before the active project
-          // finishes mounting. Re-establish each saved workspace grant before
-          // asking protected Git routes for badges, and repeat on the low-rate
-          // poll so a backend restart heals without user interaction.
-          const authorization = await fetch("/api/cwd/validate", {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        // Saved projects need their grants restored after a server restart.
+        const authorized = await Promise.all(workspaces.map(async (workspace) => {
+          try {
+            const response = await fetch("/api/cwd/validate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ cwd: workspace.cwd }),
+            });
+            return response.ok ? workspace : null;
+          } catch { return null; }
+        }));
+        const entries: [string, ProjectStatus][] = [];
+        const granted = authorized.filter((workspace): workspace is ProjectWorkspace => workspace !== null);
+        for (let offset = 0; offset < granted.length; offset += GIT_OVERVIEW_MAX_PROJECTS) {
+          if (cancelled) return;
+          const batch = granted.slice(offset, offset + GIT_OVERVIEW_MAX_PROJECTS);
+          const response = await fetch("/api/git/overview?coalesce=rail", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ cwd: workspace.cwd }),
+            body: JSON.stringify({ cwds: batch.map((workspace) => workspace.cwd) }),
+            cache: "no-store",
           });
-          if (!authorization.ok) return null;
-          const response = await fetch(`/api/git/status?${new URLSearchParams({ cwd: workspace.cwd })}`, { cache: "no-store" });
-          if (!response.ok) return null;
-          const status = await response.json() as GitStatusResponse;
-          return [workspace.id, { branch: status.branch, changedFiles: status.files?.length ?? 0 }] as const;
-        } catch { return null; }
-      }));
-      if (!cancelled) setStatusById(Object.fromEntries(entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null)));
+          if (!response.ok) continue;
+          const data = await response.json() as { repositories?: GitOverviewEntry[] };
+          batch.forEach((workspace, index) => {
+            const status = data.repositories?.[index];
+            if (status?.isGitRepository && !status.error) entries.push([workspace.id, {
+              branch: status.branch,
+              changedFiles: status.changed + status.untracked,
+            }]);
+          });
+        }
+        if (!cancelled) setStatusById(Object.fromEntries(entries));
+      } catch { /* Keep the previous badges until the next refresh. */ }
+      finally { refreshing = false; }
     };
     void refresh();
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 20_000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [workspaces]);
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaces, gitRefreshKey]);
   useEffect(() => {
     if (!contextMenu) return;
     const close = (event?: PointerEvent) => {

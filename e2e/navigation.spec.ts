@@ -1,5 +1,66 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mockRunningSession } from "./support/mock-running-session";
+import { mockRunningSession, session as piSession } from "./support/mock-running-session";
+
+test("Pi identifies the message destination and moves the current marker when switching sessions", async ({ page, isMobile }, testInfo) => {
+  await mockStatusStream(page);
+  const { agentPosts } = await mockRunningSession(page, undefined, { busy: false });
+  const other = { ...piSession, id: "other-session", parentSessionId: piSession.id, name: "Second conversation", path: "/tmp/pi-web-reliability/other.jsonl" };
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [piSession, other], runningSessionIds: [] } }));
+  await page.route(`**/api/sessions/${other.id}?*`, (route) => route.fulfill({ json: {
+    sessionId: other.id, filePath: other.path, info: other, leafId: "tip", tree: [],
+    context: { messages: [{ role: "user", content: "Second conversation", timestamp: 1 }], entryIds: ["tip"], thinkingLevel: "medium", model: { provider: "openai-codex", modelId: "gpt-5.6-sol" } },
+  } }));
+  await page.route(`**/api/sessions/${other.id}/state`, (route) => route.fulfill({ json: { running: false } }));
+  await page.route(`**/api/agent/${other.id}/events`, (route) => route.fulfill({ headers: { "Content-Type": "text/event-stream" }, body: `data: ${JSON.stringify({ type: "connected", sessionId: other.id })}\n\n` }));
+  const sent: Record<string, unknown>[] = [];
+  await page.route(`**/api/agent/${other.id}`, (route) => {
+    if (route.request().method() === "POST") sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { success: true, running: true, state: { isStreaming: false, isPromptRunning: false }, data: [] } });
+  });
+  await page.reload();
+  const destination = page.getByRole("group", { name: "Message destination" });
+  await expect(destination).toContainText("Start the task");
+  await expect(destination).toContainText("#reliabil");
+  if (isMobile) await page.getByRole("button", { name: "Dismiss install tip" }).click();
+  if (isMobile) await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
+  const firstRow = page.locator(`[data-pi-session-id="${piSession.id}"]`);
+  const secondRow = page.locator(`[data-pi-session-id="${other.id}"]`);
+  await expect(firstRow).toHaveAttribute("aria-current", "true");
+  await expect(firstRow.getByRole("img", { name: "Current session" })).toBeVisible();
+  await secondRow.click();
+  await expect(destination).toBeVisible();
+  await expect(destination).toContainText("Second conversation");
+  await expect(destination).toContainText("#other-se");
+  await expect(destination.getByRole("button")).toHaveAttribute("title", new RegExp(other.cwd));
+  if (isMobile) await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
+  await expect(secondRow).toHaveAttribute("aria-current", "true");
+  await expect(firstRow).not.toHaveAttribute("aria-current", "true");
+  await page.getByRole("button", { name: "Tree view", exact: true }).click();
+  await firstRow.getByTitle("Collapse forks").click();
+  await expect(secondRow).toHaveCount(0);
+  const closeSidebar = () => isMobile
+    ? page.getByRole("button", { name: "Workspace", exact: true }).click()
+    : page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
+  await closeSidebar();
+  await page.getByRole("button", { name: "Locate current session in list" }).click();
+  await expect(secondRow).toBeVisible();
+  await expect(secondRow).toBeFocused();
+  const search = page.getByRole("searchbox", { name: "Search Pi sessions" });
+  await search.fill("no matching session");
+  await closeSidebar();
+  await page.getByRole("button", { name: "Locate current session in list" }).click();
+  await expect(search).toHaveValue("");
+  await expect(secondRow).toBeVisible();
+  await expect(secondRow).toBeFocused();
+  await page.screenshot({ path: testInfo.outputPath("session-list.png"), animations: "disabled" });
+  if (isMobile) await secondRow.click();
+  const input = page.getByPlaceholder("Message… Type / for commands, @ for files");
+  await input.fill("Send to the identified conversation");
+  await page.screenshot({ path: testInfo.outputPath("session-footer.png"), animations: "disabled" });
+  await input.press("Enter");
+  await expect.poll(() => sent.filter((body) => body.type === "prompt").length).toBe(1);
+  expect(agentPosts.filter((body) => body.type === "prompt")).toHaveLength(0);
+});
 
 async function mockStatusStream(page: Page, frames: Array<Record<string, unknown>> = []) {
   await page.route("**/api/agent/running/events", (route) => route.fulfill({
@@ -1107,4 +1168,37 @@ test("restarting an unavailable fork terminal does not resume the parent session
 
   await expect.poll(() => lastLaunch?.launchMode).toBe("new");
   expect(lastLaunch?.sourceSessionId).toBeUndefined();
+});
+
+test("composer Fork opens an independent session including the latest reply", async ({ page, isMobile }) => {
+  await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
+  const fork = { ...piSession, id: "fork-current-session", path: "/tmp/pi-web-reliability/fork.jsonl", parentSessionId: piSession.id };
+  const { agentPosts } = await mockRunningSession(page, (body) => body.type === "fork_current"
+    ? { status: 200, json: { success: true, data: { newSessionId: fork.id, cancelled: false } } } : null, { busy: false });
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [piSession, fork], runningSessionIds: [] } }));
+  await page.route(`**/api/sessions/${fork.id}?*`, (route) => route.fulfill({ json: {
+    sessionId: fork.id, filePath: fork.path, info: fork, leafId: "tip", tree: [],
+    context: { messages: [{ role: "user", content: "Start the task", timestamp: 1 }, { role: "assistant", content: [{ type: "text", text: "Working on it" }], stopReason: "stop", timestamp: 2 }], entryIds: ["user-1", "tip"], thinkingLevel: "medium", model: { provider: "openai-codex", modelId: "gpt-5.6-sol" } },
+  } }));
+  await page.route(`**/api/sessions/${fork.id}/state`, (route) => route.fulfill({ json: { running: false } }));
+  await page.route(`**/api/agent/${fork.id}`, (route) => route.fulfill({ json: { success: true, running: false, data: [] } }));
+  if (isMobile) await page.getByRole("button", { name: "More controls", exact: true }).click();
+  await page.getByRole("button", { name: "Fork from current conversation" }).click();
+  await expect(page).toHaveURL(new RegExp(`session=${fork.id}`));
+  await expect(page.getByText("Working on it", { exact: true })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Message destination" })).toContainText("#fork-cur");
+  expect(agentPosts.filter(body => body.type === "fork_current")).toEqual([{ type: "fork_current", leafId: "tip" }]);
+  expect(agentPosts.some(body => body.type === "prompt" || body.type === "fork")).toBe(false);
+});
+
+test("composer Fork is disabled during generation and reports failures without leaving the source", async ({ page, isMobile }) => {
+  await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
+  await mockRunningSession(page);
+  if (isMobile) await page.getByRole("button", { name: "More controls", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Fork from current conversation" })).toBeDisabled();
+  await mockRunningSession(page, (body) => body.type === "fork_current" ? { status: 500, json: { error: "disk full" } } : null, { busy: false });
+  if (isMobile) await page.getByRole("button", { name: "More controls", exact: true }).click();
+  await page.getByRole("button", { name: "Fork from current conversation" }).click();
+  await expect(page.getByText("Could not create a new session: disk full")).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`session=${piSession.id}`));
 });

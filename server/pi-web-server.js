@@ -255,7 +255,8 @@ function handleRequest(req, res) {
     || url.pathname === "/sw.js"
     || url.pathname === "/icon-192.png"
     || url.pathname === "/icon-512.png"
-    || url.pathname === "/apple-touch-icon.png";
+    || url.pathname === "/apple-touch-icon.png"
+    || /^\/instance-icon\/(180|192|512)\.png$/.test(url.pathname);
   const session = auth.getSessionFromRequest(req);
 
   if (auth.configured() && !publicPath && !session) {

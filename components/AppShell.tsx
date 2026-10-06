@@ -123,6 +123,7 @@ export function AppShell() {
   const [mobileSidebarModule, setMobileSidebarModule] = useState<"sessions" | "agents" | "explorer">("sessions");
   const [mobileExplorerRevealKey, setMobileExplorerRevealKey] = useState(0);
   const [explorerRevealRequest, setExplorerRevealRequest] = useState<{ path: string; key: number } | null>(null);
+  const [piRevealRequest, setPiRevealRequest] = useState<{ id: string; key: number } | null>(null);
   const [agentRevealRequest, setAgentRevealRequest] = useState<AgentRevealRequest | null>(null);
   // On mobile the sidebar is an overlay drawer; hide it by default so the chat
   // is visible on load. Runs once the breakpoint resolves after hydration.
@@ -768,6 +769,18 @@ export function AppShell() {
       setRightPanelOpen(false);
     }
   }, [isMobile, prepareMobileOverlayHistory, setRightPanelOpen]);
+
+  const clearPiRevealRequest = useCallback(() => setPiRevealRequest(null), []);
+  const handleRevealPiSession = useCallback(() => {
+    if (!selectedSession) return;
+    setPiRevealRequest({ id: selectedSession.id, key: Date.now() });
+    setSidebarOpen(true);
+    if (isMobile) {
+      prepareMobileOverlayHistory();
+      setMobileSidebarModule("sessions");
+      setRightPanelOpen(false);
+    }
+  }, [selectedSession, isMobile, prepareMobileOverlayHistory, setRightPanelOpen]);
 
   const clearAgentRevealRequest = useCallback(() => setAgentRevealRequest(null), []);
   const handleRevealAgent = useCallback((tab: Tab) => {
@@ -1512,7 +1525,7 @@ export function AppShell() {
   const sidebarContent = (
     <>
       <SessionSidebar
-        selectedSessionId={selectedSession?.id ?? null}
+        selectedSessionId={activeWorkspaceTabId === "pi" ? selectedSession?.id ?? null : null}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         initialSessionId={initialSessionId}
@@ -1533,6 +1546,8 @@ export function AppShell() {
         onAgentTerminalRemoved={handleAgentTerminalRemoved}
         onCodexSessionChanged={handleCodexSessionChanged}
         activeAgent={activeAgent}
+        piRevealRequest={piRevealRequest}
+        onPiRevealHandled={clearPiRevealRequest}
         agentRevealRequest={agentRevealRequest}
         onAgentRevealHandled={clearAgentRevealRequest}
         requestedModule={isMobile ? mobileSidebarModule : undefined}
@@ -1651,6 +1666,7 @@ export function AppShell() {
 
       <ProjectRail
         workspaces={projectWorkspaces}
+        gitRefreshKey={explorerRefreshKey}
         activeId={activeProjectId}
         onSelect={(workspace) => void activateProjectWorkspace(workspace)}
         onAdd={(path) => void handleAddProjectWorkspace(path)}
@@ -1801,6 +1817,7 @@ export function AppShell() {
               newSessionCwd={effectiveNewSessionCwd}
               onAgentEnd={handleAgentEnd}
               onSessionCreated={handleSessionCreated}
+              onRevealSession={handleRevealPiSession}
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
