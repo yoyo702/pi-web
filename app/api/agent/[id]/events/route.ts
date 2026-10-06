@@ -80,6 +80,12 @@ export async function GET(
         clearUpdateTimer();
         encode(event);
       });
+      // Reconcile dialogs even when the request was answered during SSE
+      // reconnect, before this listener could receive its close event.
+      // A dev hot reload may retain a wrapper created by the old module.
+      if (typeof session.getPendingUiRequests === "function") {
+        encode({ type: "extension_ui_state", requests: session.getPendingUiRequests() });
+      }
 
       // Heartbeat every 30s to prevent server/proxy timeout (Next.js default ~120-150s)
       const heartbeat = setInterval(() => {

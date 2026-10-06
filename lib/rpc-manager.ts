@@ -1,5 +1,6 @@
 import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager } from "@earendil-works/pi-coding-agent";
 import { writeUnflushedSession } from "./session-write";
+import { forkCurrentSession } from "./session-fork";
 import { normalizeModelCompat } from "./model-compat";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
@@ -436,6 +437,10 @@ export class AgentSessionWrapper {
     };
   }
 
+  getPendingUiRequests(): AgentEvent[] {
+    return Array.from(this.pendingUiRequests.values());
+  }
+
   /**
    * Run `cb` once this wrapper is destroyed (immediately if it already is).
    * Returns an unsubscribe function.
@@ -544,6 +549,7 @@ export class AgentSessionWrapper {
           thinkingLevel: this.inner.agent.state?.thinkingLevel ?? "off",
           extensionStatuses: this.getExtensionStatuses(),
           extensionWidgets: this.getExtensionWidgets(),
+          pendingExtensionUiRequests: this.getPendingUiRequests(),
         };
       }
 
@@ -559,6 +565,16 @@ export class AgentSessionWrapper {
         invalidateModelsCache();
         invalidateSessionListCache();
         return { id: model.id, provider: model.provider };
+      }
+
+      case "fork_current": {
+        if (this.isRunning()) throw conflict("Wait for the current turn to finish before forking");
+        if (command.leafId !== undefined && command.leafId !== null && typeof command.leafId !== "string") throw badRequest("leafId must be a string");
+        const { newSessionId, newSessionFile } = forkCurrentSession(this.inner.sessionManager, command.leafId as string | null | undefined);
+        cacheSessionPath(newSessionId, newSessionFile);
+        invalidateSessionListCache();
+        this.destroy();
+        return { cancelled: false, newSessionId };
       }
 
       case "fork": {
@@ -985,6 +1001,7 @@ export class AgentSessionWrapper {
         signal?.removeEventListener("abort", onAbort);
         this.pendingUiRequests.delete(id);
         this.pendingUiResponses.delete(id);
+        this.emit({ type: "extension_ui_closed", id });
       };
       const settle = (value: T) => {
         cleanup();

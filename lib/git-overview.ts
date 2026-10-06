@@ -8,6 +8,24 @@ const CONCURRENCY = 4;
 const NESTED_CONCURRENCY = 2;
 const STATUS_ARGS = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"];
 
+declare global {
+  var __piRailGitOverviewInflight: Map<string, Promise<GitOverviewEntry>> | undefined;
+  var __piGitOverviewSlots: { active: number; waiting: Array<() => void> } | undefined;
+}
+
+/** Cap Git status subprocesses across requests and browser tabs, not just within one request. */
+async function withOverviewSlot<T>(read: () => Promise<T>): Promise<T> {
+  const slots = globalThis.__piGitOverviewSlots ??= { active: 0, waiting: [] };
+  if (slots.active >= CONCURRENCY) await new Promise<void>((resolve) => slots.waiting.push(resolve));
+  else slots.active += 1;
+  try { return await read(); }
+  finally {
+    const next = slots.waiting.shift();
+    if (next) next(); // Transfer this slot directly to the next waiter.
+    else slots.active -= 1;
+  }
+}
+
 /** Parses `git status --porcelain=v2 --branch -z`. */
 export function parseGitOverviewStatus(output: string): Omit<GitOverviewEntry, "cwd" | "isGitRepository" | "error"> {
   const entry = { branch: null as string | null, upstream: null as string | null, ahead: null as number | null, behind: null as number | null, changed: 0, untracked: 0, conflicted: 0 };
@@ -40,13 +58,16 @@ export function parseGitOverviewStatus(output: string): Omit<GitOverviewEntry, "
   return entry;
 }
 
-async function overviewOf(cwd: string, { nested = true } = {}): Promise<GitOverviewEntry> {
+async function overviewOf(cwd: string, { nested = true, scoped = false } = {}): Promise<GitOverviewEntry> {
+  // Rail badges count files in this workspace, including individual untracked
+  // files. The full overview retains its repository-wide summary.
+  const args = scoped ? ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--", "."] : STATUS_ARGS;
   try {
     // --no-optional-locks: a background read must not take index.lock from an agent running git.
-    const output = await runGit(["--no-optional-locks", ...STATUS_ARGS], { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+    const output = await withOverviewSlot(() => runGit(["--no-optional-locks", ...args], { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }));
     return { cwd, isGitRepository: true, ...parseGitOverviewStatus(output) };
   } catch (error) {
-    const message = gitFailureMessage(error, STATUS_ARGS, GIT_TIMEOUT_MS);
+    const message = gitFailureMessage(error, args, GIT_TIMEOUT_MS);
     const empty = { cwd, branch: null, upstream: null, ahead: null, behind: null, changed: 0, untracked: 0, conflicted: 0 };
     if (/not a git repository/i.test(message)) {
       if (!nested) return { ...empty, isGitRepository: false };
@@ -79,4 +100,20 @@ async function mapLimited<T, R>(items: T[], read: (item: T) => Promise<R>, limit
  */
 export function getGitOverview(cwds: string[]): Promise<GitOverviewEntry[]> {
   return mapLimited(cwds, (cwd) => overviewOf(cwd));
+}
+
+/** Share only overlapping rail reads. Every subsequent refresh gets fresh Git state. */
+export function getRailGitOverview(cwds: string[]): Promise<GitOverviewEntry[]> {
+  const inflight = globalThis.__piRailGitOverviewInflight ??= new Map();
+  return mapLimited(cwds, (cwd) => {
+    const pending = inflight.get(cwd);
+    if (pending) return pending;
+    const value = overviewOf(cwd, { nested: false, scoped: true });
+    inflight.set(cwd, value);
+    void value.then(
+      () => { if (inflight.get(cwd) === value) inflight.delete(cwd); },
+      () => { if (inflight.get(cwd) === value) inflight.delete(cwd); },
+    );
+    return value;
+  });
 }

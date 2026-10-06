@@ -1,8 +1,9 @@
 import { stat } from "fs/promises";
 import { resolve } from "path";
-import { createAgentSessionServices, getAgentDir, type SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionServices, getAgentDir, ModelRuntime, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import { loadModelsWithCache, withModelRuntimeError, type ModelsData } from "@/lib/models-cache";
+import { invalidateModelsCache, loadModelsWithCache, withModelRuntimeError, type ModelsData } from "@/lib/models-cache";
+import { refreshModelCatalogIfDue } from "@/lib/model-catalog-refresh";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { normalizeModelCompat } from "@/lib/model-compat";
 
@@ -105,6 +106,17 @@ export async function GET(req: Request) {
   }
 
   try {
+    await refreshModelCatalogIfDue(async () => {
+      const signal = AbortSignal.timeout(15_000);
+      const runtime = await ModelRuntime.create({ signal, refreshOnCreate: false });
+      const result = await runtime.refresh({
+        allowNetwork: true,
+        force: true,
+        signal,
+      });
+      invalidateModelsCache();
+      return !result.aborted && result.errors.size === 0;
+    });
     return Response.json(await loadModelsWithCache(cwd, () => loadModels(cwd)));
   } catch {
     return Response.json(EMPTY_MODELS);

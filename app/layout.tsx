@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import { Noto_Sans_Mono } from "next/font/google";
+import { getInstanceBranding } from "@/lib/instance-branding";
 import "./globals.css";
 import { AgentationDevTools } from "@/components/AgentationDevTools";
 import { AuthExpiryGuard } from "@/components/AuthExpiryGuard";
@@ -12,23 +14,27 @@ const notoSansMono = Noto_Sans_Mono({
   display: "swap",
 });
 
-export const metadata: Metadata = {
-  title: "TianForge pi",
-  description: "TianForge, a browser workspace built on the pi coding agent",
-  applicationName: "TianForge pi",
-  manifest: "/manifest.webmanifest",
-  formatDetection: {
-    telephone: false,
-  },
-  appleWebApp: {
-    capable: true,
-    title: "TianForge pi",
-    statusBarStyle: "black-translucent",
-  },
-  icons: {
-    apple: "/apple-touch-icon.png",
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  await headers();
+  const branding = getInstanceBranding();
+  return {
+    title: branding.title,
+    description: "TianForge, a browser workspace built on the pi coding agent",
+    applicationName: branding.title,
+    manifest: "/manifest.webmanifest",
+    formatDetection: {
+      telephone: false,
+    },
+    appleWebApp: {
+      capable: true,
+      title: branding.appleTitle,
+      statusBarStyle: "black-translucent",
+    },
+    icons: {
+      apple: `/instance-icon/180.png${branding.iconSuffix}`,
+    },
+  };
+}
 
 export const viewport: Viewport = {
   width: "device-width",

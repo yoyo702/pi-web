@@ -31,6 +31,8 @@ interface ModelOption {
 interface Props {
   onSend: (message: string, images?: AttachedImage[]) => void;
   onAbort: () => void;
+  onForkCurrent?: () => void;
+  isForking?: boolean;
   onSteer?: (message: string, images?: AttachedImage[]) => Promise<string | null>;
   onFollowUp?: (message: string, images?: AttachedImage[]) => Promise<string | null>;
   onPromptWithStreamingBehavior?: (message: string, behavior: "steer" | "followUp", images?: AttachedImage[]) => Promise<string | null>;
@@ -249,6 +251,7 @@ export function ModelErrorBanner({ error }: { error?: string | null }) {
 // the input's props do not change during a stream.
 export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
   onSend, onAbort, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, onModelChange,
+  onForkCurrent, isForking,
   onCompact, onAbortCompaction, isCompacting, compactError, compactResult, toolPreset, onToolPresetChange,
   thinkingLevel, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
   retryInfo, queuedMessages, inputHistory = [], onRecallQueue,
@@ -2085,6 +2088,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   </div>
                 )}
               </div>
+            )}
+
+            {onForkCurrent && (
+              <button type="button" onClick={onForkCurrent} disabled={isStreaming || isCompacting || isForking}
+                aria-label="Fork from current conversation" title="Create a new branch including the latest reply"
+                style={{ display: "flex", alignItems: "center", gap: 5, height: 32, padding: isMobile ? "0 6px" : "8px 12px", background: "none", border: 0, borderRadius: 9, color: "var(--text-muted)", fontSize: 12, cursor: isStreaming || isCompacting || isForking ? "not-allowed" : "pointer", opacity: isStreaming || isCompacting || isForking ? 0.5 : 1 }}>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="5" r="2" /><path d="M6 7v10M18 7a12 12 0 0 1-12 12" /></svg>
+                <span>{isForking ? "Forking…" : "Fork"}</span>
+              </button>
             )}
 
             {!isStreaming && onCompact && (

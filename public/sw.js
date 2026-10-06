@@ -15,8 +15,8 @@ self.addEventListener("push", (event) => {
     body: data.body || "",
     tag: data.tag || undefined,
     renotify: Boolean(data.tag),
-    icon: "/icon-192.png",
-    badge: "/icon-192.png",
+    icon: "/instance-icon/192.png",
+    badge: "/instance-icon/192.png",
     data: { id: data.id || null },
   }));
 });

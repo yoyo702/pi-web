@@ -26,6 +26,7 @@ export async function mockRunningSession(
     /** Whether the agent is mid-turn (true, the default) or idle. Fork and the
      * reasoning-level control are only rendered while the agent is idle. */
     busy?: boolean;
+    pendingUiRequests?: unknown[];
     messages?: unknown[];
     entryIds?: string[];
     /** Intercepts /context requests before the default handler below; return
@@ -44,7 +45,8 @@ export async function mockRunningSession(
   const agentPosts: Array<Record<string, unknown>> = [];
   await page.route(`**/api/sessions/${session.id}/state`, (route) => route.fulfill({ json: {
     running: true,
-    state: { isStreaming: busy, isPromptRunning: busy, isBashRunning: false, isCompacting: false },
+    state: { isStreaming: busy, isPromptRunning: busy, isBashRunning: false, isCompacting: false,
+      pendingExtensionUiRequests: sessionOverrides?.pendingUiRequests ?? [] },
   } }));
   await page.route(`**/api/sessions/${session.id}?*`, (route) => route.fulfill({ json: {
     sessionId: session.id,

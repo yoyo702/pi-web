@@ -1,6 +1,7 @@
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { NextResponse } from "next/server";
 import { invalidateModelsCache } from "@/lib/models-cache";
+import { requestModelCatalogRefresh } from "@/lib/model-catalog-refresh";
 import { errorResponse } from "@/lib/http-error";
 
 export const dynamic = "force-dynamic";
@@ -43,6 +44,7 @@ export async function POST(req: Request, { params }: Params) {
       },
     });
     invalidateModelsCache();
+    requestModelCatalogRefresh();
     return NextResponse.json({ success: true });
   } catch (error) {
     return errorResponse(error);

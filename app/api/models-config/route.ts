@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { chmodSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { dirname } from "path";
 import { invalidateModelsCache } from "@/lib/models-cache";
+import { requestModelCatalogRefresh } from "@/lib/model-catalog-refresh";
 import { normalizeModelCompat } from "@/lib/model-compat";
 import { getModelsPath, readModelsJson } from "@/lib/models-config-file";
 import { redactModelsConfig, restoreModelsConfigSecrets } from "@/lib/models-config-secrets";
@@ -37,6 +38,7 @@ export async function PUT(req: Request) {
     }
     writeModelsJson(body);
     invalidateModelsCache();
+    requestModelCatalogRefresh();
     return NextResponse.json({ success: true });
   } catch (error) {
     return errorResponse(error);

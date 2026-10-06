@@ -91,6 +91,7 @@ type AgentStateResponse = {
   isCompacting?: boolean;
   extensionStatuses?: ExtensionStatusItem[];
   extensionWidgets?: ExtensionWidgetItem[];
+  pendingExtensionUiRequests?: ExtensionUiRequest[];
   queuedMessages?: { steering?: string[]; followUp?: string[] } | null;
 };
 
@@ -213,29 +214,12 @@ const AGENT_STATE_RECONCILE_MS = 15_000;
 // triggers a full reload when the file actually changed.
 const IDLE_SESSION_POLL_MS = 15_000;
 const BASH_STATE_RECONCILE_MS = 1_000;
-const EVENT_STREAM_CONNECT_TIMEOUT_MS = 5_000;
 const DESKTOP_CONTEXT_PAGE_SIZE = 80;
 const MOBILE_CONTEXT_PAGE_SIZE = 40;
 const MAX_NOTICES = 5;
 const NOTICE_VISIBLE_MS = 5000;
 const NOTICE_EXIT_ANIMATION_MS = 180;
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Space", "Spacebar"]);
-
-type EventStreamConnectionStatus = "connected" | "timeout" | "closed";
-
-type EventStreamConnectionResult = {
-  status: EventStreamConnectionStatus;
-  source: EventSource;
-};
-
-class EventStreamConnectionError extends Error {
-  constructor(public readonly status: Exclude<EventStreamConnectionStatus, "connected">) {
-    super(status === "timeout"
-      ? "Timed out connecting to the agent event stream. Please try again."
-      : "Failed to connect to the agent event stream. Please try again.");
-    this.name = "EventStreamConnectionError";
-  }
-}
 
 function createNoticeId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -406,6 +390,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [pendingBash, setPendingBash] = useState<{ command: string; excludeFromContext: boolean } | null>(null);
   const [modelNames, setModelNames] = useState<Record<string, string>>({});
   const [modelList, setModelList] = useState<ModelEntry[]>([]);
+  const lastModelsLoadedAtRef = useRef(0);
   const [modelError, setModelError] = useState<string | null>(null);
   const [modelThinkingLevels, setModelThinkingLevels] = useState<Record<string, string[]>>({});
   const [modelThinkingLevelMaps, setModelThinkingLevelMaps] = useState<Record<string, Record<string, string | null>>>({});
@@ -428,6 +413,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [noticeState, dispatchNotice] = useReducer(noticeReducer, { visible: [], pending: [] });
   const [sessionStatsOverride, setSessionStatsOverride] = useState<SessionStatsInfo | null>(null);
   const [extensionDialog, setExtensionDialog] = useState<ExtensionUiDialogRequest | null>(null);
+  const uiEventVersionRef = useRef(0);
   const [extensionCustomUi, setExtensionCustomUi] = useState<ExtensionUiCustomRequest | null>(null);
   const [extensionStatuses, setExtensionStatuses] = useState<ExtensionStatusItem[]>([]);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
@@ -441,6 +427,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [loadOlderFailed, setLoadOlderFailed] = useState(false);
 
   const eventSourceRef = useRef<EventSource | null>(null);
+  const eventSourceSessionIdRef = useRef<string | null>(null);
+  const eventReconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionIdRef = useRef<string | null>(session?.id ?? null);
   const agentRunningRef = useRef(initialSnapshot?.agentRunning ?? false);
   const bashRunningRef = useRef(false);
@@ -578,6 +566,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { preferStoredLeaf?: boolean }) => {
     let messagesLoaded = false;
+    const uiVersionAtStart = uiEventVersionRef.current;
     try {
       if (showLoading) setLoading(true);
       // Determine whether this session is actively advancing before choosing
@@ -648,6 +637,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (liveState.thinkingLevel !== undefined) setThinkingLevel((liveState.thinkingLevel as ThinkingLevelOption) ?? "auto");
         if (liveState.extensionStatuses !== undefined) setExtensionStatuses(liveState.extensionStatuses ?? []);
         if (liveState.extensionWidgets !== undefined) setExtensionWidgets(liveState.extensionWidgets ?? []);
+        if (liveState.pendingExtensionUiRequests !== undefined && uiEventVersionRef.current === uiVersionAtStart) {
+          const dialogs = liveState.pendingExtensionUiRequests.filter((request): request is ExtensionUiDialogRequest =>
+            request.method === "select" || request.method === "confirm" || request.method === "input" || request.method === "editor");
+          setExtensionDialog(dialogs.pop() ?? null);
+          setExtensionCustomUi(liveState.pendingExtensionUiRequests.filter((request): request is ExtensionUiCustomRequest => request.method === "custom" && !request.closed).pop() ?? null);
+        }
         if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
       } else if (agentState && !agentState.running) {
         setQueuedMessages({ steering: [], followUp: [] });
@@ -835,68 +830,62 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [ensureNewSession]);
 
-  const connectEvents = useCallback((sid: string): Promise<EventStreamConnectionResult> => {
+  const connectEvents = useCallback((sid: string) => {
+    if (eventReconnectTimerRef.current) {
+      clearTimeout(eventReconnectTimerRef.current);
+      eventReconnectTimerRef.current = null;
+    }
+    if (eventSourceRef.current && eventSourceSessionIdRef.current === sid
+      && eventSourceRef.current.readyState !== EventSource.CLOSED) return;
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
       eventSourceRef.current = null;
     }
     const es = new EventSource(`/api/agent/${encodeURIComponent(sid)}/events`);
     eventSourceRef.current = es;
+    eventSourceSessionIdRef.current = sid;
 
-    return new Promise((resolve) => {
-      let settled = false;
-      const settle = (status: EventStreamConnectionStatus) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        resolve({ status, source: es });
-      };
-      const timeout = setTimeout(() => settle("timeout"), EVENT_STREAM_CONNECT_TIMEOUT_MS);
-
-      es.onmessage = (e) => {
-        try {
-          const event = JSON.parse(e.data) as AgentEvent;
-          if (event.type === "session_closed") {
-            // The server released this idle session. Close instead of letting
-            // EventSource auto-reconnect (which would restart it immediately);
-            // the next prompt reconnects via ensureEventsConnected.
-            es.close();
-            if (eventSourceRef.current === es) eventSourceRef.current = null;
-            settle("closed");
-            return;
-          }
-          if (event.type === "connected") settle("connected");
-          handleAgentEventRef.current?.(event);
-        } catch {
-          // ignore
-        }
-      };
-      es.onerror = () => {
-        if (es.readyState === EventSource.CLOSED) {
-          // Fatal error (404/500/content-type mismatch): browser won't
-          // auto-reconnect. Settle the Promise and manually reconnect for
-          // already-running sessions.
-          settle("closed");
-          if (eventSourceRef.current === es && agentRunningRef.current) {
+    es.onmessage = (e) => {
+      if (eventSourceRef.current !== es) return;
+      try {
+        const event = JSON.parse(e.data) as AgentEvent;
+        if (event.type === "session_closed") {
+          // The server released this idle session. Close instead of letting
+          // EventSource auto-reconnect (which would restart it immediately).
+          es.close();
+          uiEventVersionRef.current += 1;
+          setExtensionDialog(null);
+          setExtensionCustomUi(null);
+          if (eventSourceRef.current === es) {
             eventSourceRef.current = null;
-            setTimeout(() => {
-              if (agentRunningRef.current) void connectEvents(sid);
-            }, 1000);
+            eventSourceSessionIdRef.current = null;
           }
+          return;
         }
-        // Recoverable errors (CONNECTING): let EventSource auto-reconnect.
-        // The timeout above resolves only to let callers decide whether this
-        // connection must be ready before they continue.
-      };
-    });
+        handleAgentEventRef.current?.(event);
+      } catch {
+        // ignore
+      }
+    };
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) {
+        // A failed stream must not delay or cancel a prompt already accepted
+        // by the server. Reconcile from disk while retrying the stream.
+        if (eventSourceRef.current === es && agentRunningRef.current) {
+          eventSourceRef.current = null;
+          eventSourceSessionIdRef.current = null;
+          eventReconnectTimerRef.current = setTimeout(() => {
+            eventReconnectTimerRef.current = null;
+            if (sessionIdRef.current === sid && agentRunningRef.current) connectEvents(sid);
+          }, 1000);
+        }
+      }
+      // Recoverable errors (CONNECTING) use EventSource's own retry.
+    };
   }, []);
 
-  const ensureEventsConnected = useCallback(async (sid: string) => {
-    const result = await connectEvents(sid);
-    if (result.status === "connected" || result.source.readyState === EventSource.OPEN) return;
-    if (eventSourceRef.current === result.source) eventSourceRef.current = null;
-    result.source.close();
-    throw new EventStreamConnectionError(result.status);
+  const ensureEventsConnected = useCallback((sid: string) => {
+    connectEvents(sid);
   }, [connectEvents]);
 
   const respondToExtensionUi = useCallback(async (
@@ -904,6 +893,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     response: { value: string } | { confirmed: boolean } | { cancelled: true },
   ) => {
     const sid = sessionIdRef.current;
+    const uiVersion = ++uiEventVersionRef.current;
     setExtensionDialog((current) => current?.id === request.id ? null : current);
     if (!sid) return;
     try {
@@ -914,8 +904,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       });
     } catch (e) {
       console.error("Failed to send extension UI response:", e);
+      if (sessionIdRef.current === sid && uiEventVersionRef.current === uiVersion) setExtensionDialog(request);
+      addNotice({ type: "error", message: e instanceof Error ? `Could not answer: ${e.message}` : "Could not answer the question" });
     }
-  }, []);
+  }, [addNotice]);
 
   const sendExtensionCustomInput = useCallback(async (request: ExtensionUiCustomRequest, data: string) => {
     const sid = sessionIdRef.current;
@@ -1097,7 +1089,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Read the ref on every tick: for brand-new sessions the id is
       // assigned only after ensure_session returns.
       const sid = sessionIdRef.current;
-      if (sid) void reconcileAgentState(sid);
+      if (sid) {
+        if (!eventSourceRef.current || eventSourceRef.current.readyState === EventSource.CLOSED) connectEvents(sid);
+        void reconcileAgentState(sid);
+      }
     };
     const onVisible = () => {
       if (document.visibilityState === "visible") reconcile();
@@ -1110,7 +1105,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", reconcile);
     };
-  }, [agentRunning, reconcileAgentState]);
+  }, [agentRunning, connectEvents, reconcileAgentState]);
 
   // The same session can be edited from the terminal `pi` while it sits idle in
   // the browser. There is no cross-process live channel, so when the tab
@@ -1340,8 +1335,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         break;
       case "extension_ui_request":
+        uiEventVersionRef.current += 1;
         handleExtensionUiRequest(event as ExtensionUiRequest);
         break;
+      case "extension_ui_closed":
+        uiEventVersionRef.current += 1;
+        setExtensionDialog((current) => current?.id === event.id ? null : current);
+        break;
+      case "extension_ui_state": {
+        uiEventVersionRef.current += 1;
+        const requests = Array.isArray(event.requests) ? event.requests as ExtensionUiRequest[] : [];
+        const dialogs = requests.filter((request): request is ExtensionUiDialogRequest =>
+          request.method === "select" || request.method === "confirm" || request.method === "input" || request.method === "editor");
+        setExtensionDialog(dialogs.pop() ?? null);
+        setExtensionCustomUi(requests.filter((request): request is ExtensionUiCustomRequest => request.method === "custom" && !request.closed).pop() ?? null);
+        break;
+      }
     }
   }, [addNotice, finishPromptWithoutStream, handleExtensionUiRequest, loadSession, onAgentEnd]);
   handleAgentEventRef.current = handleAgentEvent;
@@ -1385,6 +1394,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
     try {
       let sentSessionId: string | null = null;
+      let streamWasUnavailable = false;
       if (isNew && newSessionCwd) {
         const selectedModel = newSessionModel;
         const existingSid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
@@ -1398,7 +1408,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               await sendAgentCommand(sid, { type: "set_model", provider: selectedModel.provider, modelId: selectedModel.modelId });
             }
           }
-          await ensureEventsConnected(sid);
+          ensureEventsConnected(sid);
+          streamWasUnavailable = eventSourceRef.current?.readyState !== EventSource.OPEN;
           await sendAgentCommand(sid, {
             type: "prompt",
             message,
@@ -1412,7 +1423,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
       } else if (session) {
         sentSessionId = session.id;
-        await ensureEventsConnected(session.id);
+        ensureEventsConnected(session.id);
+        streamWasUnavailable = eventSourceRef.current?.readyState !== EventSource.OPEN;
         await sendAgentCommand(session.id, {
           type: "prompt",
           message,
@@ -1420,27 +1432,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         });
         rememberActiveLeafId(session.id, null);
       }
-      if (isSlashCommandPrompt && sentSessionId) {
+      if ((isSlashCommandPrompt || streamWasUnavailable) && sentSessionId) {
         void waitForPromptSettlement(sentSessionId, promptRunId);
       }
     } catch (e) {
       console.error("Failed to send message:", e);
-      if (e instanceof EventStreamConnectionError) {
-        const optimisticKey = optimisticUserMessageKeyRef.current;
-        if (optimisticKey) {
-          setMessages((prev) => {
-            const last = prev[prev.length - 1];
-            return last?.role === "user" && userMessageKey(last) === optimisticKey
-              ? prev.slice(0, -1)
-              : prev;
-          });
-        }
-        addNotice({ type: "error", message: e.message });
-        // The prompt never reached the agent, so restore the user's text into
-        // the input instead of losing it. Mirrors the shell-command recovery in
-        // executeBash; insertIfEmpty avoids clobbering anything typed since.
-        if (message) opts.chatInputRef?.current?.insertIfEmpty(message);
+      const optimisticKey = optimisticUserMessageKeyRef.current;
+      if (optimisticKey) {
+        setMessages((prev) => {
+          const last = prev[prev.length - 1];
+          return last?.role === "user" && userMessageKey(last) === optimisticKey
+            ? prev.slice(0, -1)
+            : prev;
+        });
       }
+      addNotice({ type: "error", message: e instanceof Error ? e.message : "Could not send message" });
+      if (message) opts.chatInputRef?.current?.insertIfEmpty(message);
       optimisticUserMessageKeyRef.current = null;
       agentRunningRef.current = false;
       setAgentRunning(false);
@@ -1497,15 +1504,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [addNotice]);
 
-  const handleFork = useCallback(async (entryId: string) => {
+  const forkInFlightRef = useRef(false);
+  const handleFork = useCallback(async (entryId: string, fromCurrent = false) => {
     if (bashRunningRef.current) return;
     const sid = sessionIdRef.current;
-    if (!sid) return;
+    if (!sid || forkInFlightRef.current) return;
+    forkInFlightRef.current = true;
     setForkingEntryId(entryId);
     try {
       const result = await sendAgentCommand<{ cancelled?: boolean; newSessionId?: string }>(sid, {
-        type: "fork",
-        entryId,
+        type: fromCurrent ? "fork_current" : "fork",
+        ...(!fromCurrent ? { entryId } : { leafId: activeLeafIdRef.current }),
       });
       const { cancelled, newSessionId } = result ?? {};
       if (!cancelled && newSessionId) {
@@ -1515,9 +1524,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       console.error("Fork failed:", e);
       addNotice({ type: "error", message: e instanceof Error ? `Could not create a new session: ${e.message}` : "Could not create a new session" });
     } finally {
+      forkInFlightRef.current = false;
       setForkingEntryId(null);
     }
   }, [onSessionForked, addNotice]);
+
+  const handleForkCurrent = useCallback(() => handleFork("current", true), [handleFork]);
 
   // Returns whether the branch switch actually took effect, so callers that
   // chain further actions onto it (e.g. Regenerate's resend) can bail out
@@ -1632,6 +1644,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const res = await fetch(modelsUrl, signal ? { signal } : undefined);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const d = await res.json() as ModelsResponse;
+    lastModelsLoadedAtRef.current = Date.now();
     setModelNames(d.models);
     setModelError(d.modelError ?? null);
     setModelThinkingLevels(d.thinkingLevels ?? {});
@@ -1884,6 +1897,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     let cancelled = false;
     if (session) {
       sessionIdRef.current = session.id;
+      // Keep the selected session subscribed even while idle: extensions can
+      // ask a question outside a model run, and a second device must see it.
+      connectEvents(session.id);
       void (async () => {
         let restoredSnapshot = initialSnapshotRef.current;
         if (!restoredSnapshot) {
@@ -1943,9 +1959,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     return () => {
       cancelled = true;
+      sessionIdRef.current = null;
       bashRecoveryIdRef.current += 1;
+      if (eventReconnectTimerRef.current) clearTimeout(eventReconnectTimerRef.current);
+      eventReconnectTimerRef.current = null;
       eventSourceRef.current?.close();
       eventSourceRef.current = null;
+      eventSourceSessionIdRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2005,6 +2025,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return () => controller.abort();
   }, [loadModels, modelsRefreshKey]);
 
+  // A tab left open should discover new provider models without a page reload.
+  useEffect(() => {
+    const refreshIfVisible = () => {
+      if (document.visibilityState !== "visible" || Date.now() - lastModelsLoadedAtRef.current < 5 * 60_000) return;
+      loadModels().catch(() => {});
+    };
+    const timer = window.setInterval(refreshIfVisible, 5 * 60_000);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    window.addEventListener("focus", refreshIfVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      window.removeEventListener("focus", refreshIfVisible);
+    };
+  }, [loadModels]);
+
   // Compact error auto-dismiss
   useEffect(() => {
     if (!compactError) return;
@@ -2055,7 +2091,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     sessionIdRef, eventSourceRef, messagesEndRef, scrollContainerRef,
     lastUserMsgRef, pendingScrollToUserRef, initialScrollDoneRef,
     // Actions
-    handleSend, handleAbort, handleFork, handleNavigate, handleModelChange,
+    handleSend, handleAbort, handleFork, handleForkCurrent, handleNavigate, handleModelChange,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
     handleRecallQueue,
     handleBuiltinSlashCommand,
