@@ -40,6 +40,90 @@ test("an idle Pi question is visible and answerable on a newly opened device", a
     .toMatchObject({ id: "question-1", confirmed: true });
 });
 
+test("a Pi multi-select question renders separate ordered choices and submits in option order", async ({ page }) => {
+  const request = {
+    type: "extension_ui_request", id: "multi-question", method: "input", placeholder: "1,3",
+    title: "[部署范围] 首期覆盖哪些操作？\n\n1. 注入 (Recommended) — 修改 Shadow 地址。\n2. 全量发布 — 发布 Lua 资源。\n3. 一致性检查 — 只读检查。\n\nEnter the numbers of all that apply, comma-separated.",
+  };
+  const { agentPosts } = await mockRunningSession(page, undefined, { busy: false, pendingUiRequests: [request] });
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("checkbox")).toHaveCount(3);
+  await expect(dialog).not.toContainText("Enter the numbers");
+  await dialog.getByRole("checkbox", { name: /3\. 一致性检查/ }).check();
+  await dialog.getByRole("checkbox", { name: /1\. 注入/ }).check();
+  await dialog.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect.poll(() => agentPosts.find((post) => post.type === "extension_ui_response"))
+    .toMatchObject({ id: "multi-question", value: "1,3" });
+});
+
+test("a Pi question can be collapsed to read the plan without losing selected answers", async ({ page }) => {
+  const request = {
+    type: "extension_ui_request", id: "read-plan-question", method: "input", placeholder: "1,3",
+    title: "[部署范围] 选择？\n\n1. 注入 — 修改地址\n2. 全量发布 — 发布资源\n3. 检查 — 只读检查\n\nEnter numbers",
+  };
+  const { agentPosts } = await mockRunningSession(page, undefined, { pendingUiRequests: [request] });
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("checkbox", { name: /3\. 检查/ }).check();
+  await dialog.getByRole("checkbox", { name: /1\. 注入/ }).check();
+  await dialog.getByRole("button", { name: "View conversation", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const pending = page.getByRole("region", { name: "Pending question" });
+  await expect(pending).toContainText("Waiting for your answer");
+  // The history must receive pointer input instead of being covered by a backdrop.
+  await page.getByText("Working on it", { exact: true }).click();
+  assertPostedTypes(agentPosts.filter((post) => post.type !== "get_tools"), []);
+  await pending.getByRole("button", { name: "Continue answering", exact: true }).click();
+  await expect(dialog.getByRole("checkbox", { name: /1\. 注入/ })).toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: /3\. 检查/ })).toBeChecked();
+  await dialog.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect.poll(() => agentPosts.find((post) => post.type === "extension_ui_response"))
+    .toMatchObject({ id: "read-plan-question", value: "1,3" });
+});
+
+test("Escape collapses a Pi question and preserves its draft without cancelling or aborting", async ({ page }) => {
+  const request = { type: "extension_ui_request", id: "draft-question", method: "input", title: "Your deployment plan?", placeholder: "Describe the plan" };
+  const { agentPosts } = await mockRunningSession(page, undefined, { pendingUiRequests: [request] });
+  const dialog = page.getByRole("dialog");
+  await dialog.getByPlaceholder("Describe the plan").fill("先检查，再发布");
+  await dialog.getByPlaceholder("Describe the plan").press("Escape");
+  await expect(dialog).toHaveCount(0);
+  assertPostedTypes(agentPosts.filter((post) => post.type !== "get_tools"), []);
+  await page.getByRole("button", { name: "Continue answering", exact: true }).click();
+  await expect(dialog.getByPlaceholder("Describe the plan")).toHaveValue("先检查，再发布");
+  await dialog.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect.poll(() => agentPosts.find((post) => post.type === "extension_ui_response"))
+    .toMatchObject({ id: "draft-question", value: "先检查，再发布" });
+});
+
+test("asking a malformed question again cancels its questionnaire and requests regeneration", async ({ page }) => {
+  const request = { type: "extension_ui_request", id: "bad-question", method: "input", placeholder: "1,3", title: "[部署范围] 选择？\n\n1. 注入 — 地址\n2. 一���性检查 — 检查\n\nEnter numbers" };
+  const { agentPosts } = await mockRunningSession(page, undefined, { pendingUiRequests: [request] });
+  await page.getByRole("dialog").getByRole("button", { name: "Ask again", exact: true }).click();
+  await expect.poll(() => agentPosts.filter((post) => post.type === "steer" || post.type === "extension_ui_response"))
+    .toEqual([
+      { type: "steer", message: "这组询问中出现了乱码，请重新生成文字完整、选项顺序清晰的询问，然后再让我选择。不要将本次取消视为任何选项或操作的确认。" },
+      { type: "extension_ui_response", id: "bad-question", cancelled: true },
+    ]);
+});
+
+test("a Pi editor question does not submit or collapse while Chinese IME is composing", async ({ page }) => {
+  const request = { type: "extension_ui_request", id: "editor-question", method: "editor", title: "Edit the plan", prefill: "先检查" };
+  const { agentPosts } = await mockRunningSession(page, undefined, { pendingUiRequests: [request] });
+  const dialog = page.getByRole("dialog", { name: "Edit the plan" });
+  const editor = dialog.getByRole("textbox");
+  await editor.evaluate((element) => {
+    element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }));
+    element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }));
+  });
+  await expect(dialog).toBeVisible();
+  assertPostedTypes(agentPosts.filter((post) => post.type !== "get_tools"), []);
+  await editor.evaluate((element) => element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+  await dialog.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect.poll(() => agentPosts.find((post) => post.type === "extension_ui_response"))
+    .toMatchObject({ id: "editor-question", value: "先检查" });
+});
+
 test("Esc closes Settings without stopping the running agent", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "the project rail Settings button is desktop-only");
   const { agentPosts } = await mockRunningSession(page);

@@ -895,17 +895,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const sid = sessionIdRef.current;
     const uiVersion = ++uiEventVersionRef.current;
     setExtensionDialog((current) => current?.id === request.id ? null : current);
-    if (!sid) return;
+    if (!sid) return "No active session";
     try {
       await sendAgentCommand(sid, {
         type: "extension_ui_response",
         id: request.id,
         ...response,
       });
+      return null;
     } catch (e) {
       console.error("Failed to send extension UI response:", e);
       if (sessionIdRef.current === sid && uiEventVersionRef.current === uiVersion) setExtensionDialog(request);
       addNotice({ type: "error", message: e instanceof Error ? `Could not answer: ${e.message}` : "Could not answer the question" });
+      return e instanceof Error ? e.message : "Could not answer the question";
     }
   }, [addNotice]);
 

@@ -1,7 +1,7 @@
 import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager } from "@earendil-works/pi-coding-agent";
 import { writeUnflushedSession } from "./session-write";
 import { forkCurrentSession } from "./session-fork";
-import { normalizeModelCompat } from "./model-compat";
+import { normalizeConfiguredModelCompat } from "./models-config-file";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
 import { existsSync, statSync, writeFileSync } from "fs";
@@ -16,6 +16,7 @@ import { createHeadlessCustomUiTui, DEFAULT_CUSTOM_UI_COLUMNS } from "./custom-u
 import { terminalTools } from "./agents/terminal-tools";
 import { projectBackgroundSessionEvent } from "./background-session-event";
 import { createBashWatchdogExtension } from "./bash-watchdog";
+import { createQuestionIntegrityExtension } from "./question-integrity";
 import { createEmptySystemPromptExtension } from "./empty-system-prompt";
 import { isModelContextOnlyMessageEvent } from "./model-context-messages";
 import { readActiveToolCommand, readActiveToolOutput } from "./tool-progress";
@@ -90,6 +91,7 @@ type ActiveToolState = {
 };
 
 const CODING_TOOL_NAMES = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+const SESSION_SHUTDOWN_TIMEOUT_MS = 5_000;
 
 const PLAIN_TEXT_THEME: Theme = createPlainTextTheme();
 const CUSTOM_UI_KEYBINDINGS = new TuiKeybindingsManager(TUI_KEYBINDINGS);
@@ -139,6 +141,7 @@ export class AgentSessionWrapper {
   private lastKnownMtimeMs = 0;
   private resourceConfigFingerprint: string;
   private resourceReloadPromise: Promise<void> | null = null;
+  private destroyPromise: Promise<void> | null = null;
 
   constructor(public readonly inner: AgentSessionLike) {
     this.resourceConfigFingerprint = getResourceConfigFingerprint(inner.sessionManager.getCwd(), getAgentDir());
@@ -275,6 +278,7 @@ export class AgentSessionWrapper {
 
   private async performReload(): Promise<void> {
     await this.waitForExtensionsBound();
+    if (!this._alive) throw conflict("Session is closing; reopen it before sending a command");
     this.extensionStatuses.clear();
     this.extensionWidgets.clear();
     await this.inner.reload();
@@ -398,6 +402,7 @@ export class AgentSessionWrapper {
   }
 
   private resetIdleTimer(): void {
+    if (!this._alive) return;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       if (this.isRunning()) {
@@ -455,6 +460,7 @@ export class AgentSessionWrapper {
   }
 
   async send(command: Record<string, unknown>): Promise<unknown> {
+    if (!this._alive) throw conflict("Session is closing; reopen it before sending a command");
     this.resetIdleTimer();
     const type = command.type as string;
     if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
@@ -462,6 +468,7 @@ export class AgentSessionWrapper {
     if (type === "get_commands" || (type === "prompt" && promptText.startsWith("/"))) {
       await this.reloadResourcesIfChanged();
     }
+    if (!this._alive) throw conflict("Session is closing; reopen it before sending a command");
 
     if (type === "prompt" || type === "steer" || type === "follow_up") {
       const imageError = validateAgentImages(command.images);
@@ -477,6 +484,8 @@ export class AgentSessionWrapper {
         // session file while it sat idle here. Reload first so the new prompt
         // attaches to the real tip instead of forking off a stale branch.
         await this.reloadIfChangedExternally();
+        await synchronizeModelCompat(this);
+        if (!this._alive) throw conflict("Session is closing; reopen it before sending a command");
         // Fire and forget — events come via subscribe
         const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
@@ -561,7 +570,7 @@ export class AgentSessionWrapper {
           model = this.inner.modelRuntime.getModel(provider, modelId);
         }
         if (!model) throw notFound(`Model not found: ${provider}/${modelId}`);
-        await this.inner.setModel(normalizeModelCompat(model), { persist: true });
+        await this.inner.setModel(normalizeConfiguredModelCompat(model), { persist: true });
         invalidateModelsCache();
         invalidateSessionListCache();
         return { id: model.id, provider: model.provider };
@@ -573,7 +582,7 @@ export class AgentSessionWrapper {
         const { newSessionId, newSessionFile } = forkCurrentSession(this.inner.sessionManager, command.leafId as string | null | undefined);
         cacheSessionPath(newSessionId, newSessionFile);
         invalidateSessionListCache();
-        this.destroy();
+        await this.destroy();
         return { cancelled: false, newSessionId };
       }
 
@@ -621,7 +630,7 @@ export class AgentSessionWrapper {
         invalidateSessionListCache();
         // Destroying aborts the agent, so keep a still-running source session
         // alive; its idle timer disposes it once the run finishes.
-        if (!this.isRunning()) this.destroy();
+        if (!this.isRunning()) await this.destroy();
         return { cancelled: false, newSessionId };
       }
 
@@ -800,8 +809,8 @@ export class AgentSessionWrapper {
     }
   }
 
-  destroy(): void {
-    if (!this._alive) return;
+  destroy(): Promise<void> {
+    if (this.destroyPromise) return this.destroyPromise;
     this._alive = false;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.unsubscribe?.();
@@ -810,14 +819,20 @@ export class AgentSessionWrapper {
     this.pendingUiResponses.clear();
     this.pendingUiRequests.clear();
     this.activeToolCalls.clear();
-    // dispose() aborts any in-flight prompt/bash/compaction and detaches the
-    // SDK session from its agent. Without it, a destroyed wrapper could keep
-    // streaming and appending to its session file (recreating a deleted file).
+    // Stop foreground work immediately, but keep extension contexts valid
+    // until session_shutdown handlers have cancelled their timers/tasks.
+    let abort: Promise<unknown> = Promise.resolve();
     try {
-      this.inner.dispose();
+      this.inner.abortBash?.();
+      abort = Promise.resolve(this.inner.abort?.());
     } catch (error) {
-      console.error("[rpc-manager] failed to dispose agent session", error);
+      console.error("[rpc-manager] failed to abort agent session", error);
     }
+    const closing = this.disposeAfterExtensionShutdown(abort);
+    this.destroyPromise = closing;
+    const stops = getStopLocks();
+    stops.set(this.sessionId, closing);
+    void closing.then(() => { if (stops.get(this.sessionId) === closing) stops.delete(this.sessionId); });
     // Destroy listeners include open SSE streams, which close so they stop
     // holding this dead wrapper (and its full transcript) in memory.
     this.listeners.length = 0;
@@ -827,6 +842,35 @@ export class AgentSessionWrapper {
       try { listener(); } catch (error) { console.error("[rpc-manager] destroy listener failed", error); }
     }
     notifyRunningChange();
+    return closing;
+  }
+
+  private async disposeAfterExtensionShutdown(abort: Promise<unknown>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
+    try {
+      await Promise.race([
+        (async () => {
+          const settled = await Promise.allSettled([abort, this.extensionBindingPromise, this.resourceReloadPromise]);
+          if (disposed) return;
+          for (const result of settled) {
+            if (result.status === "rejected") console.error("[rpc-manager] session operation failed during shutdown", result.reason);
+          }
+          await this.inner.extensionRunner?.emit?.({ type: "session_shutdown", reason: "quit" });
+        })(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Extension shutdown exceeded 5 seconds")), SESSION_SHUTDOWN_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (error) {
+      console.error("[rpc-manager] failed to shut down session extensions", error);
+    } finally {
+      disposed = true;
+      if (timer) clearTimeout(timer);
+      // Always detach the SDK writer, even when plugin cleanup fails.
+      try { this.inner.dispose(); }
+      catch (error) { console.error("[rpc-manager] failed to dispose agent session", error); }
+    }
   }
 
   private resolveExtensionUiResponse(response: ExtensionUiResponse): void {
@@ -1169,11 +1213,18 @@ export class AgentSessionWrapper {
 declare global {
   var __piSessions: Map<string, AgentSessionWrapper> | undefined;
   var __piStartLocks: Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> | undefined;
+  var __piStopLocks: Map<string, Promise<void>> | undefined;
+  var __piShutdownSessions: (() => Promise<void>) | undefined;
   var __piRunningListeners: Set<(ids: string[]) => void> | undefined;
   var __piSessionEventListeners: Set<(sessionId: string, event: AgentEvent) => void> | undefined;
 }
 
 function getRegistry(): Map<string, AgentSessionWrapper> {
+  // A registry retained by dev HMR can predate the shutdown hook.
+  globalThis.__piShutdownSessions ??= async () => {
+    const closing = [...(globalThis.__piSessions?.values() ?? [])].map((session) => session.destroy());
+    await Promise.all([...closing, ...getStopLocks().values()]);
+  };
   if (!globalThis.__piSessions) {
     globalThis.__piSessions = new Map();
     const cleanup = () => globalThis.__piSessions?.forEach((s) => s.destroy());
@@ -1189,8 +1240,40 @@ function getLocks(): Map<string, Promise<{ session: AgentSessionWrapper; realSes
   return globalThis.__piStartLocks;
 }
 
+function getStopLocks(): Map<string, Promise<void>> {
+  return globalThis.__piStopLocks ??= new Map();
+}
+
+/** A closing wrapper is already absent from the live registry; still wait for its writer. */
+export async function stopRpcSession(sessionId: string): Promise<void> {
+  const session = getRpcSession(sessionId);
+  if (session) await session.destroy();
+  else await getStopLocks().get(sessionId);
+}
+
 export function getRpcSession(sessionId: string): AgentSessionWrapper | undefined {
   return getRegistry().get(sessionId);
+}
+
+declare global {
+  var __piModelCompatSyncLocks: WeakMap<AgentSessionWrapper, Promise<void>> | undefined;
+}
+
+/** Also upgrades idle wrappers retained by dev hot reload; active turns keep their model. */
+export async function synchronizeModelCompat(session: AgentSessionWrapper, config?: Record<string, unknown>): Promise<void> {
+  const locks = globalThis.__piModelCompatSyncLocks ??= new WeakMap();
+  const pending = locks.get(session);
+  if (pending) return pending;
+  const task = (async () => {
+    const current = session.inner.model;
+    if (!current || !session.isAlive() || session.isRunning()) return;
+    const normalized = normalizeConfiguredModelCompat(current, config);
+    const metadata = (model: typeof current) => JSON.stringify([model.contextWindow, model.maxTokens, model.reasoning, model.compat, model.thinkingLevelMap]);
+    if (metadata(normalized) !== metadata(current)) await session.inner.setModel(normalized);
+  })();
+  locks.set(session, task);
+  try { await task; }
+  finally { if (locks.get(session) === task) locks.delete(session); }
 }
 
 /**
@@ -1198,8 +1281,12 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
  * file when none is running. Throws a 404 HttpError if the file is unknown.
  */
 export async function getOrStartRpcSession(sessionId: string): Promise<AgentSessionWrapper> {
+  await getStopLocks().get(sessionId);
   const existing = getRpcSession(sessionId);
-  if (existing?.isAlive()) return existing;
+  if (existing?.isAlive()) {
+    await synchronizeModelCompat(existing);
+    return existing;
+  }
   const filePath = await resolveSessionPath(sessionId);
   if (!filePath) throw notFound("Session not found");
   const cwd = readSessionHeader(filePath)?.cwd ?? process.cwd();
@@ -1288,11 +1375,15 @@ export async function startRpcSession(
   cwd: string,
   toolNames?: string[]
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
+  await getStopLocks().get(sessionId);
   const registry = getRegistry();
   const locks = getLocks();
 
   const existing = registry.get(sessionId);
-  if (existing?.isAlive()) return { session: existing, realSessionId: sessionId };
+  if (existing?.isAlive()) {
+    await synchronizeModelCompat(existing);
+    return { session: existing, realSessionId: sessionId };
+  }
 
   const inflight = locks.get(sessionId);
   if (inflight) return inflight;
@@ -1329,6 +1420,7 @@ export async function startRpcSession(
       resourceLoaderOptions: {
         extensionFactories: [
           createBashWatchdogExtension(),
+          createQuestionIntegrityExtension(),
           createEmptySystemPromptExtension(() => wrapperRef?.forcesEmptySystemPrompt ?? toolNames?.length === 0),
         ],
       },
@@ -1340,7 +1432,7 @@ export async function startRpcSession(
       ...(toolsOption !== undefined ? { tools: toolsOption } : {}),
     });
     if (inner.model) {
-      const model = normalizeModelCompat(inner.model);
+      const model = normalizeConfiguredModelCompat(inner.model);
       if (model !== inner.model) await inner.setModel(model);
     }
 

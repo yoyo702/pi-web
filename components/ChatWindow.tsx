@@ -23,6 +23,7 @@ import {
 import { ProductBrand } from "./ProductBrand";
 import { isComposingKeyEvent } from "@/lib/keyboard";
 import { getSessionDisplayTitle } from "@/lib/session-list";
+import { ExtensionDialog, type ExtensionDialogRequest } from "./ExtensionDialog";
 
 interface Props {
   session: SessionInfo | null;
@@ -346,6 +347,18 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
     }
     respondToExtensionUi(request, response);
   }, [respondToExtensionUi]);
+
+  const handleRetryExtensionQuestion = useCallback(async (request: ExtensionDialogRequest): Promise<string | null> => {
+    const sid = sessionIdRef.current;
+    if (!sid) return "No active session";
+    // Queue the clarification while the tool is still waiting, then cancel
+    // its questionnaire so the remaining questions are not mistaken for answers.
+    const error = await handleSteer("这组询问中出现了乱码，请重新生成文字完整、选项顺序清晰的询问，然后再让我选择。不要将本次取消视为任何选项或操作的确认。");
+    if (error) return error;
+    if (sessionIdRef.current !== sid) return "Session changed; return to the original conversation to ask again";
+    setExtensionSelectReference(null);
+    return await respondToExtensionUi(request, { cancelled: true });
+  }, [handleSteer, respondToExtensionUi, sessionIdRef]);
 
   useEffect(() => () => {
     if (extensionSelectReferenceTimerRef.current) clearTimeout(extensionSelectReferenceTimerRef.current);
@@ -870,12 +883,14 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
 
       {extensionDialog && (
         <ExtensionDialog
+          key={`${session?.id ?? "new"}:${extensionDialog.id}`}
           request={extensionDialog}
           reference={extensionDialog.method === "input"
             && extensionSelectReference
             ? extensionSelectReference
             : undefined}
           onRespond={handleExtensionDialogResponse}
+          onRetryQuestion={agentRunning ? handleRetryExtensionQuestion : undefined}
         />
       )}
 
@@ -1131,213 +1146,6 @@ function NoticeShelf({ notices, floating = false, align = "left" }: { notices: N
           </div>
         );
       })}
-    </div>
-  );
-}
-
-type ExtensionDialogRequest = Extract<ExtensionUiRequest, { method: "select" | "confirm" | "input" | "editor" }>;
-
-function ExtensionDialog({
-  request,
-  reference,
-  onRespond,
-}: {
-  request: ExtensionDialogRequest;
-  reference?: { title: string; options: string[] };
-  onRespond: (request: ExtensionDialogRequest, response: { value: string } | { confirmed: boolean } | { cancelled: true }) => void;
-}) {
-  const [value, setValue] = useState(request.method === "editor" ? request.prefill ?? "" : "");
-  const composingRef = useRef(false);
-  const lastCompositionEndAtRef = useRef(0);
-
-  useEffect(() => {
-    setValue(request.method === "editor" ? request.prefill ?? "" : "");
-  }, [request]);
-
-  const submitValue = () => {
-    if (request.method === "confirm") {
-      onRespond(request, { confirmed: true });
-    } else {
-      onRespond(request, { value });
-    }
-  };
-
-  return (
-    <div
-      style={{
-        position: "absolute",
-        inset: 0,
-        zIndex: 90,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 20,
-        background: "rgba(0,0,0,0.18)",
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        style={{
-          width: "min(560px, 100%)",
-          border: "1px solid var(--border)",
-          borderRadius: 8,
-          background: "var(--bg)",
-          boxShadow: "0 20px 60px rgba(0,0,0,0.28)",
-          overflow: "hidden",
-        }}
-      >
-        <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--border)" }}>
-          <div style={{ color: "var(--text)", fontSize: 14, fontWeight: 650 }}>{request.title}</div>
-          <div style={{ marginTop: 3, color: "var(--text-dim)", fontSize: 11, fontFamily: "var(--font-mono)" }}>extension request</div>
-        </div>
-
-        <div style={{ padding: 14 }}>
-          {request.method === "confirm" && (
-            <div style={{ color: "var(--text-muted)", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{request.message}</div>
-          )}
-          {request.method === "select" && (
-            <div style={{ display: "grid", gap: 8 }}>
-              {request.options.map((option) => (
-                <button
-                  key={option}
-                  onClick={() => onRespond(request, { value: option })}
-                  style={{
-                    width: "100%",
-                    padding: "9px 10px",
-                    borderRadius: 7,
-                    border: "1px solid var(--border)",
-                    background: "var(--bg-panel)",
-                    color: "var(--text)",
-                    cursor: "pointer",
-                    textAlign: "left",
-                    fontSize: 13,
-                  }}
-                >
-                  {option}
-                </button>
-              ))}
-            </div>
-          )}
-          {request.method === "input" && (
-            <div style={{ display: "grid", gap: 10 }}>
-              {reference && (
-                <div style={{ maxHeight: 240, overflow: "auto", padding: 10, border: "1px solid var(--border)", borderRadius: 7, background: "var(--bg-panel)" }}>
-                  <div style={{ marginBottom: 8, color: "var(--text-muted)", fontSize: 12, whiteSpace: "pre-wrap" }}>{reference.title}</div>
-                  <div style={{ display: "grid", gap: 5 }}>
-                    {reference.options.map((option) => (
-                      <div key={option} style={{ color: "var(--text)", fontSize: 12, lineHeight: 1.45 }}>{option}</div>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <input
-                autoFocus
-                value={value}
-                placeholder={request.placeholder}
-                onChange={(e) => setValue(e.target.value)}
-                onCompositionStart={() => { composingRef.current = true; }}
-                onCompositionEnd={() => {
-                  composingRef.current = false;
-                  lastCompositionEndAtRef.current = Date.now();
-                }}
-                onKeyDown={(e) => {
-                  const recentlyComposed = Date.now() - lastCompositionEndAtRef.current < COMPOSITION_END_ENTER_GRACE_MS;
-                  const isComposing = composingRef.current || isComposingKeyEvent(e);
-                  if (e.key === "Enter") {
-                    if (isComposing) return;
-                    e.preventDefault();
-                    if (!recentlyComposed && (e.metaKey || e.ctrlKey)) submitValue();
-                    return;
-                  }
-                  if (e.key === "Escape" && !isComposing) onRespond(request, { cancelled: true });
-                }}
-                style={{
-                  width: "100%",
-                  padding: "9px 10px",
-                  borderRadius: 7,
-                  border: "1px solid var(--border)",
-                  background: "var(--bg-panel)",
-                  color: "var(--text)",
-                  outline: "none",
-                  fontSize: 13,
-                }}
-              />
-              <div style={{ color: "var(--text-dim)", fontSize: 11 }}>Enter confirms IME text · Ctrl/⌘+Enter submits</div>
-            </div>
-          )}
-          {request.method === "editor" && (
-            <textarea
-              autoFocus
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") onRespond(request, { cancelled: true });
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submitValue();
-              }}
-              style={{
-                width: "100%",
-                minHeight: 220,
-                padding: 10,
-                borderRadius: 7,
-                border: "1px solid var(--border)",
-                background: "var(--bg-panel)",
-                color: "var(--text)",
-                outline: "none",
-                resize: "vertical",
-                fontSize: 13,
-                lineHeight: 1.55,
-                fontFamily: "var(--font-mono)",
-              }}
-            />
-          )}
-        </div>
-
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, padding: "10px 14px", borderTop: "1px solid var(--border)", background: "var(--bg-panel)" }}>
-          <button
-            onClick={() => onRespond(request, { cancelled: true })}
-            style={{
-              padding: "6px 10px",
-              borderRadius: 6,
-              border: "1px solid var(--border)",
-              background: "var(--bg)",
-              color: "var(--text-muted)",
-              cursor: "pointer",
-            }}
-          >
-            Cancel
-          </button>
-          {request.method === "confirm" ? (
-            <button
-              onClick={submitValue}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 6,
-                border: "1px solid var(--accent)",
-                background: "var(--accent)",
-                color: "#fff",
-                cursor: "pointer",
-              }}
-            >
-              Confirm
-            </button>
-          ) : request.method !== "select" ? (
-            <button
-              onClick={submitValue}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 6,
-                border: "1px solid var(--accent)",
-                background: "var(--accent)",
-                color: "#fff",
-                cursor: "pointer",
-              }}
-            >
-              Submit
-            </button>
-          ) : null}
-        </div>
-      </div>
     </div>
   );
 }
