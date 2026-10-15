@@ -1,0 +1,23 @@
+services:
+  pi-web:
+    image: pi-web:20261006-2
+    container_name: pi-web
+    restart: unless-stopped
+    network_mode: host
+    user: "1000:1000"
+    env_file:
+      - /home/q9527/.config/pi-web/server.env
+    environment:
+      HOME: /home/q9527
+      PI_WEB_ALLOWED_HOSTS: vmi2984798-dev.taile84c33.ts.net
+      PI_WEB_TRUST_PROXY: "1"
+    volumes:
+      - /home/q9527:/home/q9527
+    tmpfs:
+      - /opt/pi-web/.next/cache:uid=1000,gid=1000,mode=0755,size=256m
+    command: ["node", "server/pi-web-server.js", "start", "-H", "127.0.0.1", "-p", "30141"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
