@@ -1,6 +1,7 @@
 import { completeSimple, type AssistantMessage } from "@earendil-works/pi-ai/compat";
 import { createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { badRequest, HttpError } from "./http-error";
+import { normalizeConfiguredModelCompat } from "./models-config-file";
 
 const MODEL_TIMEOUT_MS = 30_000;
 
@@ -21,8 +22,9 @@ export async function completeWithDefaultModel(cwd: string, input: { prompt: str
   const provider = services.settingsManager.getDefaultProvider();
   const modelId = services.settingsManager.getDefaultModel();
   if (!provider || !modelId) throw badRequest(`Set a default provider and model in Pi settings before ${input.purpose}`);
-  const model = services.modelRuntime.getModel(provider, modelId);
-  if (!model) throw badRequest(`Default model is unavailable: ${provider}/${modelId}`);
+  const configured = services.modelRuntime.getModel(provider, modelId);
+  if (!configured) throw badRequest(`Default model is unavailable: ${provider}/${modelId}`);
+  const model = normalizeConfiguredModelCompat(configured);
   const resolved = await services.modelRuntime.getAuth(model);
   if (!resolved?.auth.apiKey) throw badRequest(`No API key configured for the default model provider: ${provider}`);
 
@@ -33,6 +35,7 @@ export async function completeWithDefaultModel(cwd: string, input: { prompt: str
       messages: [{ role: "user", timestamp: Date.now(), content: input.prompt }],
     }, {
       apiKey: resolved.auth.apiKey,
+      ...(model.reasoning ? { reasoning: "low" as const } : {}),
       headers: resolved.auth.headers,
       maxTokens: input.maxTokens,
       timeoutMs: MODEL_TIMEOUT_MS,

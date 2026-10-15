@@ -13,7 +13,7 @@ import {
 } from "@/lib/session-reader";
 import { sessionPathKey } from "@/lib/session-path";
 import { withoutNonConversationEntries } from "@/lib/session-tree";
-import { getRpcSession } from "@/lib/rpc-manager";
+import { getRpcSession, stopRpcSession } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
 import { invalidateSessionFileCache, openSessionForRead } from "@/lib/session-file-cache";
 import { removeFavoriteConversation, setPiSessionArchived } from "@/lib/pi-web-archive";
@@ -283,7 +283,7 @@ export async function DELETE(
       }
     }
 
-    getRpcSession(id)?.destroy();
+    await stopRpcSession(id);
     unlinkSync(filePath);
     setPiSessionArchived(id, false);
     removeFavoriteConversation("pi", id);

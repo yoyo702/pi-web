@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { resolveSessionPath, invalidateSessionPathCache, invalidateSessionListCache } from "@/lib/session-reader";
-import { getRpcSession } from "@/lib/rpc-manager";
+import { getRpcSession, stopRpcSession } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
 import { invalidateSessionFileCache } from "@/lib/session-file-cache";
 import { checkSessionFile, repairSessionFile, SessionRepairConflict } from "@/lib/session-file-repair";
@@ -35,7 +35,7 @@ export async function POST(
     }
     const result = repairSessionFile(filePath);
     // An idle wrapper holds the old entries in memory; the next prompt reopens the file.
-    getRpcSession(id)?.destroy();
+    await stopRpcSession(id);
     invalidateSessionFileCache(filePath);
     invalidateSessionPathCache(id);
     invalidateSessionListCache();

@@ -5,7 +5,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { invalidateModelsCache, loadModelsWithCache, withModelRuntimeError, type ModelsData } from "@/lib/models-cache";
 import { refreshModelCatalogIfDue } from "@/lib/model-catalog-refresh";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
-import { normalizeModelCompat } from "@/lib/model-compat";
+import { normalizeConfiguredModelCompat, readModelsJson } from "@/lib/models-config-file";
 
 export const dynamic = "force-dynamic";
 
@@ -50,7 +50,8 @@ async function loadModels(cwd: string): Promise<ModelsData> {
 
   const agentDir = getAgentDir();
   const services = await createAgentSessionServices({ cwd, agentDir });
-  const available = (await services.modelRuntime.getAvailable()).map((model) => normalizeModelCompat(model));
+  const config = readModelsJson();
+  const available = (await services.modelRuntime.getAvailable()).map((model) => normalizeConfiguredModelCompat(model, config));
   const modelError = services.modelRuntime.getError();
   const settings: SettingsManager = services.settingsManager;
   const enabledModels = settings.getEnabledModels();

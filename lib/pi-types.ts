@@ -5,6 +5,7 @@ import type {
   SlashCommandInfo,
   Theme,
 } from "@earendil-works/pi-coding-agent";
+import type { ModelCompatDefinition } from "./model-compat";
 
 export interface ContextUsage {
   percent: number | null;
@@ -12,8 +13,7 @@ export interface ContextUsage {
   tokens: number | null;
 }
 
-export interface ModelLike {
-  id: string;
+export interface ModelLike extends ModelCompatDefinition {
   provider: string;
 }
 
@@ -65,6 +65,7 @@ interface ResourceLoaderLike {
 }
 
 interface ExtensionRunnerLike {
+  emit?(event: { type: "session_shutdown"; reason: "quit" }): Promise<unknown>;
   getRegisteredCommands(): Array<{
     invocationName: string;
     description?: string;

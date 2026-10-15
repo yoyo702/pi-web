@@ -374,6 +374,8 @@ app.prepare().then(() => {
 
 async function shutdown() {
   let terminalsStopped = Promise.resolve();
+  let piStopped = Promise.resolve();
+  try { piStopped = global.__piShutdownSessions?.() ?? piStopped; } catch { /* runtime may not have loaded */ }
   try {
     const { shutdownTerminals } = require("./agents/terminal-manager.cjs");
     terminalsStopped = shutdownTerminals();
@@ -392,7 +394,7 @@ async function shutdown() {
   // Wait for stopped terminals' process groups to exit (or be force-killed
   // after their own grace period) so a CLI that ignored SIGTERM doesn't
   // outlive the server itself.
-  try { await terminalsStopped; } catch { /* best effort */ }
+  await Promise.allSettled([terminalsStopped, piStopped]);
   process.exit(0);
 }
 process.once("SIGINT", shutdown);

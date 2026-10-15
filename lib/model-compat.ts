@@ -1,15 +1,27 @@
-/** Requirements of Opus 5.5 also apply when served under a custom provider. */
-export function normalizeModelCompat<T extends {
+export interface ModelCompatDefinition {
   id: string;
   api?: string;
   reasoning?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
   compat?: object;
   thinkingLevelMap?: Record<string, string | null>;
-}>(model: T, providerApi?: string): T {
-  if ((model.api ?? providerApi) !== "anthropic-messages"
-    || !/^claude-opus-5-5(?:-\d{8})?$/.test(model.id)) return model;
-  return {
+}
+
+/** Fill only omitted limits for exact, documented model IDs. Explicit relay caps win. */
+export function normalizeModelCompat<T extends ModelCompatDefinition>(model: T, providerApi?: string): T {
+  const api = model.api ?? providerApi;
+  const claude = api === "anthropic-messages" && /^claude-(?:opus-(?:4-8|5-5)|sonnet-5-5)(?:-\d{8})?$/.test(model.id);
+  const gpt = (api === "openai-responses" || api === "openai-completions") && /^gpt-5\.5(?:-\d{4}-\d{2}-\d{2})?$/.test(model.id);
+  if (!claude && !gpt) return model;
+  const limits = {
     ...model,
+    contextWindow: model.contextWindow ?? (gpt ? 1_050_000 : 1_000_000),
+    maxTokens: model.maxTokens ?? 128_000,
+  };
+  if (!claude) return { ...limits, reasoning: model.reasoning ?? true };
+  return {
+    ...limits,
     reasoning: true,
     compat: { ...model.compat, forceAdaptiveThinking: true, supportsTemperature: false },
     thinkingLevelMap: {
@@ -21,4 +33,16 @@ export function normalizeModelCompat<T extends {
       high: "high",
     },
   };
+}
+
+/** SDK-resolved custom models already contain generic defaults. Consult their raw definition. */
+export function normalizeResolvedModelCompat<T extends ModelCompatDefinition>(model: T, definition?: ModelCompatDefinition, providerApi?: string): T {
+  if (!definition || definition.id !== model.id) return normalizeModelCompat(model);
+  const configured = normalizeModelCompat(definition, providerApi ?? model.api);
+  return normalizeModelCompat({
+    ...model,
+    ...(configured.contextWindow !== undefined ? { contextWindow: configured.contextWindow } : {}),
+    ...(configured.maxTokens !== undefined ? { maxTokens: configured.maxTokens } : {}),
+    ...(configured.reasoning !== undefined ? { reasoning: configured.reasoning } : {}),
+  });
 }

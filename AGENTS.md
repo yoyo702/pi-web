@@ -209,6 +209,7 @@ hooks/
 - `globalThis` survives Next.js hot-reload; plain module-level Map does not
 - Idle timeout: 10 minutes. Concurrent `startRpcSession()` calls share a single start Promise (`globalThis.__piStartLocks`)
 - `destroy()` must call the SDK's `inner.dispose()`: it aborts in-flight prompts/bash/compaction and detaches the agent. Without it a destroyed wrapper keeps streaming and appending to its session file, which recreates a file the user just deleted.
+- `destroy()` first aborts work, then awaits `session_shutdown` while the extension ctx is valid, and finally calls `inner.dispose()` (5 s cleanup deadline). Otherwise plugins retain timers that access invalidated contexts. It returns a shared Promise; deletion, fork disposal and repair await it. `__piStopLocks` blocks reopening a session while cleanup still owns its file. Server shutdown awaits `__piShutdownSessions` alongside terminal cleanup.
 - `onDestroy(cb)` supports multiple listeners, returns an unsubscribe function, and fires immediately if the wrapper is already dead. The registry uses it to drop the entry; `/api/agent/[id]/events` uses it to send `{ type: "session_closed" }` and end the SSE stream. The client closes its `EventSource` on that event instead of letting it auto-reconnect (which would immediately restart the idle session); the next prompt reconnects via `ensureEventsConnected`.
 
 ### Fork creates the branch from a separate SessionManager
@@ -248,6 +249,9 @@ The same `.jsonl` can be edited by the terminal `pi` while it sits idle in the b
 
 ### Failure turns surface as assistant `errorMessage`, not a rejected prompt
 Provider/API errors (e.g. a 400) do **not** reject `AgentSession.prompt()`. pi's `handleRunFailure` emits a normal assistant message with empty content, `stopReason: "error"`, and `errorMessage`, then resolves — so `rpc-manager` emits `prompt_done`, never `prompt_error`. The error lives on the message. `MessageView` renders a red "Request failed" banner (via `formatErrorMessage()`), and both the `blocks.length === 0` null-guard and `ChatWindow`'s group/final-answer split are relaxed so an empty-content error message is never folded away.
+
+### Pending Pi questions can be collapsed
+`ExtensionDialog` keeps its input/checkbox state mounted when **View conversation** (or Escape outside IME composition) replaces the modal with a small **Continue answering** bar. Collapsing is browser UI state only: never send `extension_ui_response`, cancel, or abort for this action. The component is keyed by session id and request id, so a different question starts expanded with a fresh draft.
 
 ### Running state SSE + reconciliation
 - The sidebar listens to `/api/agent/running/events`, backed by `subscribeRunningSessions()` and `subscribeRpcSessionEvents()` in `lib/rpc-manager.ts`, so running badges and inactive-session snapshots update without polling.
