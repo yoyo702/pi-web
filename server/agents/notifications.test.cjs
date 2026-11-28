@@ -34,6 +34,34 @@ function useLog(t, seed) {
 
 const entry = (id, extra = {}) => ({ id, kind: "codex", event: "completed", targetId: `t-${id}`, cwd: "/a", title: id, createdAt: Date.now(), read: false, ...extra });
 
+test("reading a reply hint keeps it pending across restarts; a prompt or explicit dismissal resolves it", (t) => {
+  useLog(t);
+  const first = notifications.add({ kind: "pi", event: "completed", targetId: "a", cwd: "/a", title: "Shadow", detail: "要我继续吗？", replyPending: true });
+  notifications.markRead({ ids: [first.id] });
+  notifications._resetForTests();
+  assert.equal(notifications.list()[0].replyPending, true);
+  const markdown = "1. **要不要 push**？\n2. **要不要重建**，检查 `/version`？";
+  const formatted = notifications.add({ kind: "pi", event: "completed", targetId: "format", detail: markdown, replyPending: true });
+  assert.equal(formatted.detail, markdown, "reply hints must preserve Markdown line breaks");
+  assert.equal(notifications.resolveReplies({ kind: "pi", targetId: "b" }), 0);
+  assert.equal(notifications.resolveReplies({ kind: "pi", targetId: "a" }), 1);
+  notifications._resetForTests();
+  assert.equal(notifications.list().find((entry) => entry.id === first.id).replyPending, false);
+  const second = notifications.add({ kind: "pi", event: "completed", targetId: "a", replyPending: true });
+  notifications.add({ kind: "pi", event: "completed", targetId: "a" });
+  assert.equal(notifications.list().find((n) => n.id === second.id).replyPending, false);
+});
+
+test("the read API only dismisses reply hints when explicit ids request it", async (t) => {
+  useLog(t);
+  const hint = notifications.add({ kind: "pi", event: "completed", targetId: "a", replyPending: true });
+  assert.equal((await call("POST", { all: true })).status, 200);
+  assert.equal(notifications.list()[0].replyPending, true);
+  assert.equal((await call("POST", { all: true, resolveReplies: true })).status, 400);
+  assert.equal((await call("POST", { ids: [hint.id], resolveReplies: true })).status, 200);
+  assert.equal(notifications.list()[0].replyPending, false);
+});
+
 test("add persists entries newest first and pushes a notifications snapshot", (t) => {
   const { saved } = useLog(t);
   const notify = t.mock.method(workspaceStatus, "notify", () => {});

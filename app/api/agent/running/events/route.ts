@@ -1,4 +1,6 @@
 import { getRunningRpcSessionIds, subscribeRpcSessionEvents, subscribeRunningSessions } from "@/lib/rpc-manager";
+import "@/lib/project-catalog";
+import { createBoundedSseWriter, SSE_QUEUE_BYTES } from "@/lib/bounded-sse";
 
 export const dynamic = "force-dynamic";
 
@@ -19,42 +21,32 @@ export async function GET(req: Request) {
   require("@/server/notifications.cjs");
 
   let cleanupStream: (() => void) | null = null;
-  const pendingSnapshots = new Map<string, unknown>();
-  let flushPendingSnapshots: (() => void) | null = null;
+  let writer: ReturnType<typeof createBoundedSseWriter> | null = null;
   const stream = new ReadableStream({
     start(controller) {
       let closed = false;
+      let overflowed = false;
+      writer = createBoundedSseWriter(controller, () => { overflowed = true; cleanupStream?.(); }, { type: "workspace_refresh" });
       const encode = (data: unknown, dropIfBackpressured = false) => {
         if (closed) return;
         // Background events are cache hints. If a browser stops reading, drop
         // them instead of retaining serialized frames indefinitely; reopening
         // the session reconciles from its JSONL file.
         if (dropIfBackpressured && controller.desiredSize !== null && controller.desiredSize <= 0) return;
-        const text = `data: ${JSON.stringify(data)}\n\n`;
-        controller.enqueue(new TextEncoder().encode(text));
+        writer?.send(data);
       };
       // Status snapshots (terminals, codex_runtimes, claude_runtimes, notifications) are
       // coalesced upstream by the bus, so under backpressure we keep only the latest per kind and
       // flush it once the stream drains, instead of dropping it outright.
       const sendSnapshot = (message: { type: string }) => {
-        if (controller.desiredSize !== null && controller.desiredSize <= 0) {
-          pendingSnapshots.set(message.type, message);
-          return;
-        }
-        encode(message);
-      };
-      flushPendingSnapshots = () => {
-        for (const [type, message] of pendingSnapshots) {
-          pendingSnapshots.delete(type);
-          encode(message);
-        }
+        if (!closed) writer?.send(message, message.type);
       };
 
       // Subscribe BEFORE taking the initial snapshot so no state change can slip
       // through the gap between snapshot and subscription.
       const unsubscribe = subscribeRunningSessions((ids) => {
         try {
-          encode({ type: "running", runningSessionIds: ids });
+          sendSnapshot({ type: "running", runningSessionIds: ids } as { type: string });
         } catch {
           // controller already closed
         }
@@ -79,7 +71,7 @@ export async function GET(req: Request) {
       encode({ type: "running", runningSessionIds: getRunningRpcSessionIds() });
       // A failing provider skips its kind; it must not fail the whole stream
       // (and leak the subscriptions above, whose cleanup is installed below).
-      for (const kind of ["terminals", "codex_runtimes", "claude_runtimes", "notifications", "server_code"]) {
+      for (const kind of ["terminals", "codex_runtimes", "claude_runtimes", "notifications", "server_code", "server_memory", "projects"]) {
         try {
           sendSnapshot(workspaceStatus.snapshot(kind));
         } catch (error) {
@@ -90,9 +82,7 @@ export async function GET(req: Request) {
       // Heartbeat to keep the connection alive through proxies/timeouts.
       const heartbeat = setInterval(() => {
         try {
-          if (controller.desiredSize === null || controller.desiredSize > 0) {
-            controller.enqueue(new TextEncoder().encode(":\n\n"));
-          }
+          writer?.heartbeat();
         } catch {
           // controller already closed
         }
@@ -105,20 +95,23 @@ export async function GET(req: Request) {
         unsubscribe();
         unsubscribeSessionEvents();
         unsubscribeStatus();
-        pendingSnapshots.clear();
+        writer?.close();
+        req.signal?.removeEventListener("abort", cleanup);
         try { controller.close(); } catch { /* already closed */ }
       };
       cleanupStream = cleanup;
+      if (overflowed) { cleanup(); return; }
 
       req.signal?.addEventListener("abort", cleanup);
+      if (req.signal?.aborted) cleanup();
     },
     pull() {
-      flushPendingSnapshots?.();
+      writer?.flush();
     },
     cancel() {
       cleanupStream?.();
     },
-  });
+  }, { highWaterMark: SSE_QUEUE_BYTES, size: (chunk: Uint8Array) => chunk.byteLength });
 
   return new Response(stream, {
     headers: {

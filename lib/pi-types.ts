@@ -4,7 +4,12 @@ import type {
   SettingsManager,
   SlashCommandInfo,
   Theme,
+  ExtensionEvent,
+  ModelRuntime,
+  LoadExtensionsResult,
 } from "@earendil-works/pi-coding-agent";
+import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
+import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { ModelCompatDefinition } from "./model-compat";
 
 export interface ContextUsage {
@@ -62,10 +67,12 @@ interface SkillLike {
 
 interface ResourceLoaderLike {
   getSkills(): { skills: SkillLike[] };
+  getExtensions?(): Pick<LoadExtensionsResult, "extensions">;
+  getAgentsFiles?(): { agentsFiles: Array<{ path: string; content: string }> };
 }
 
 interface ExtensionRunnerLike {
-  emit?(event: { type: "session_shutdown"; reason: "quit" }): Promise<unknown>;
+  emit?(event: ExtensionEvent): Promise<unknown>;
   getRegisteredCommands(): Array<{
     invocationName: string;
     description?: string;
@@ -123,13 +130,19 @@ export interface AgentSessionLike {
   readonly autoRetryEnabled: boolean;
   readonly model: ModelLike | undefined;
   readonly modelRuntime: {
+    getProvider?: ModelRuntime["getProvider"];
+    isUsingOAuth?: ModelRuntime["isUsingOAuth"];
+    getRegisteredProviderIds?: ModelRuntime["getRegisteredProviderIds"];
+    registerNativeProvider?: ModelRuntime["registerNativeProvider"];
     getModel: (provider: string, modelId: string) => ModelLike | undefined;
     refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown>;
+    completeSimple?: ModelRuntime["completeSimple"];
+    streamSimple?: ModelRuntime["streamSimple"];
   };
   readonly sessionManager: SessionManager;
   readonly settingsManager: SettingsManager;
   /** agent.state.systemPrompt is read-only since pi-agent-core 0.87 (derived from the transcript). */
-  readonly agent: { state?: { readonly systemPrompt?: string; thinkingLevel?: string } };
+  readonly agent: { state?: { readonly systemPrompt?: string; thinkingLevel?: string }; transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>; onPayload?: SimpleStreamOptions["onPayload"]; streamFunction?: StreamFn };
   /** Effective system prompt for the next run, including changes not yet sent. */
   readonly systemPrompt?: string;
   readonly extensionRunner: ExtensionRunnerLike;

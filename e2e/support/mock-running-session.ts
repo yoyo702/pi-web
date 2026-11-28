@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import type { ContextRecoveryStatus } from "../../lib/context-recovery-status";
 
 // Shared by e2e/reliability.spec.ts and e2e/navigation.spec.ts. Extracted so
 // navigation tests that need a rendered user+assistant pair (e.g. Regenerate)
@@ -23,12 +24,15 @@ export async function mockRunningSession(
     tree?: unknown[];
     leafId?: string;
     page?: { hasMore: boolean; beforeEntryId: string };
-    /** Whether the agent is mid-turn (true, the default) or idle. Fork and the
-     * reasoning-level control are only rendered while the agent is idle. */
+    /** Whether the agent is mid-turn (true, the default) or idle. Fork is
+     * idle-only; the reasoning-level control also works during a run. */
     busy?: boolean;
+    compacting?: boolean;
+    recoveryProgress?: ContextRecoveryStatus | null;
     pendingUiRequests?: unknown[];
     messages?: unknown[];
     entryIds?: string[];
+    detailRespond?: (url: URL) => { status: number; json: unknown } | null;
     /** Intercepts /context requests before the default handler below; return
      * null to fall through. Registering a *second* page.route after this
      * function returns would race the IntersectionObserver's own auto-fired
@@ -45,23 +49,28 @@ export async function mockRunningSession(
   const agentPosts: Array<Record<string, unknown>> = [];
   await page.route(`**/api/sessions/${session.id}/state`, (route) => route.fulfill({ json: {
     running: true,
-    state: { isStreaming: busy, isPromptRunning: busy, isBashRunning: false, isCompacting: false,
+    state: { isStreaming: busy, isPromptRunning: busy, isBashRunning: false, isCompacting: sessionOverrides?.compacting ?? false,
+      contextRecovery: sessionOverrides?.recoveryProgress ?? null,
       pendingExtensionUiRequests: sessionOverrides?.pendingUiRequests ?? [] },
   } }));
-  await page.route(`**/api/sessions/${session.id}?*`, (route) => route.fulfill({ json: {
-    sessionId: session.id,
-    filePath: session.path,
-    info: session,
-    leafId: sessionOverrides?.leafId ?? "tip",
-    tree: sessionOverrides?.tree ?? [],
-    context: {
-      messages,
-      entryIds,
-      thinkingLevel: "medium",
-      model: { provider: "openai-codex", modelId: "gpt-5.6-sol" },
-      ...(sessionOverrides?.page ? { page: sessionOverrides.page } : {}),
-    },
-  } }));
+  await page.route(`**/api/sessions/${session.id}?*`, (route) => {
+    const custom = sessionOverrides?.detailRespond?.(new URL(route.request().url()));
+    if (custom) return route.fulfill({ status: custom.status, json: custom.json });
+    return route.fulfill({ json: {
+      sessionId: session.id,
+      filePath: session.path,
+      info: session,
+      leafId: sessionOverrides?.leafId ?? "tip",
+      tree: sessionOverrides?.tree ?? [],
+      context: {
+        messages,
+        entryIds,
+        thinkingLevel: "medium",
+        model: { provider: "openai-codex", modelId: "gpt-5.6-sol" },
+        ...(sessionOverrides?.page ? { page: sessionOverrides.page } : {}),
+      },
+    } });
+  });
   // Backs handleLeafChange's reload of the target branch (and its rollback
   // reload of the previous branch). Branch "branch-a" gets its own content;
   // everything else falls back to the session's default messages.
@@ -92,7 +101,7 @@ export async function mockRunningSession(
     body: `data: ${JSON.stringify({ type: "connected", sessionId: session.id })}\n\n`,
   }));
   await page.route(`**/api/agent/${session.id}`, async (route) => {
-    if (route.request().method() !== "POST") return route.fulfill({ json: { running: true, state: { isStreaming: busy, isPromptRunning: busy } } });
+    if (route.request().method() !== "POST") return route.fulfill({ json: { running: true, state: { isStreaming: busy, isPromptRunning: busy, isCompacting: sessionOverrides?.compacting ?? false, contextRecovery: sessionOverrides?.recoveryProgress ?? null } } });
     const body = route.request().postDataJSON() as Record<string, unknown>;
     agentPosts.push(body);
     const custom = respond?.(body);

@@ -1,7 +1,7 @@
 import type { TerminalSession } from "./agents/terminal";
 import type { ProjectWorkspace } from "./project-workspaces";
 import type { SessionInfo } from "./types";
-import type { ClaudeRuntimeStatus, CodexRuntimeStatus } from "./workspace-status-store";
+import type { ActivityNotification, ClaudeRuntimeStatus, CodexRuntimeStatus } from "./workspace-status-store";
 import { runningSubAgents } from "./sub-agents";
 
 /**
@@ -20,6 +20,8 @@ interface RailActivityItemBase {
   state: RailActivityState;
   /** Directory used to match the item to a project workspace. */
   cwd: string;
+  /** Waiting for a prose reply, not a tool permission or a running runtime. */
+  replyRequested?: string;
 }
 
 export type RailActivityItem =
@@ -91,6 +93,7 @@ export interface RailActivityInput {
   runningSessionIds: string[];
   codexRuntimes: CodexRuntimeStatus[];
   claudeRuntimes?: ClaudeRuntimeStatus[];
+  notifications?: ActivityNotification[];
   /** Sessions known from the last /api/sessions response. */
   sessionsById: ReadonlyMap<string, SessionInfo>;
   /** `running` from the previous computation; null before the first one. */
@@ -180,6 +183,24 @@ export function computeRailActivity(input: RailActivityInput): RailActivityResul
   for (const [key, entry] of completed) {
     nextExpiry = Math.min(nextExpiry, entry.until);
     if (!endedTerminalKeys.has(key)) items.push(entry.item);
+  }
+  // A read receipt does not answer a question. These hints outlive the short
+  // completed window and also work for a browser opened after the turn ended.
+  const waiting = new Set<string>();
+  for (const notification of input.notifications ?? []) {
+    if (notification.kind !== "pi" || !notification.replyPending) continue;
+    const key = `pi:${notification.targetId}`;
+    if (running.has(key) || waiting.has(key)) continue;
+    waiting.add(key);
+    const session = sessionsById.get(notification.targetId) ?? {
+      id: notification.targetId, path: notification.path ?? "", cwd: notification.cwd,
+      projectRoot: notification.projectRoot, name: notification.title, firstMessage: notification.title,
+      messageCount: 0, created: "", modified: new Date(notification.createdAt).toISOString(),
+    };
+    const index = items.findIndex((item) => item.key === key);
+    if (index !== -1) items.splice(index, 1);
+    items.push({ key, kind: "pi", id: session.id, label: sessionActivityLabel(session), state: "approval",
+      cwd: session.projectRoot || session.cwd, session, replyRequested: notification.detail || "The last reply asks for your input." });
   }
   return { running, completed, items, nextExpiry };
 }

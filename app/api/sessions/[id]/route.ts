@@ -12,11 +12,11 @@ import {
   readSessionHeader,
 } from "@/lib/session-reader";
 import { sessionPathKey } from "@/lib/session-path";
-import { withoutNonConversationEntries } from "@/lib/session-tree";
+import { followSessionLeaf, withoutNonConversationEntries } from "@/lib/session-tree";
 import { getRpcSession, stopRpcSession } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
 import { invalidateSessionFileCache, openSessionForRead } from "@/lib/session-file-cache";
-import { removeFavoriteConversation, setPiSessionArchived } from "@/lib/pi-web-archive";
+import { assignSessionGroup, removeFavoriteConversation, setPiSessionArchived } from "@/lib/pi-web-archive";
 
 // BranchNavigator still traverses recursively, so keep the response tree shallow.
 const MAX_PROJECTED_TREE_DEPTH = 200;
@@ -145,7 +145,7 @@ export async function GET(
     const searchParams = new URL(req.url).searchParams;
     const requestedLeafId = searchParams.get("leafId");
     const leafId = requestedLeafId && (entries as Array<{ id: string }>).some((entry) => entry.id === requestedLeafId)
-      ? requestedLeafId
+      ? searchParams.get("followLeaf") === "1" ? followSessionLeaf(entries, requestedLeafId) : requestedLeafId
       : latestLeafId;
     // System prompt/tool messages and usage records are not conversation turns.
     const tree = projectTreeForResponse(withoutNonConversationEntries(sm.getTree()));
@@ -287,6 +287,7 @@ export async function DELETE(
     unlinkSync(filePath);
     setPiSessionArchived(id, false);
     removeFavoriteConversation("pi", id);
+    assignSessionGroup(id, "", null);
     invalidateSessionFileCache(filePath);
     invalidateSessionPathCache(id);
     invalidateSessionListCache();

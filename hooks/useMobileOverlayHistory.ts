@@ -52,9 +52,23 @@ export function useMobileOverlayHistory({ isMobile, ready, overlayOpen, onBack }
   }, [isMobile, ready, overlayOpen]);
 
   /** Push the history entry before an overlay opens from a non-React path. */
-  return useCallback(() => {
+  const prepare = useCallback(() => {
     if (!isMobile || overlayHistoryRef.current) return;
     window.history.pushState({ ...window.history.state, piWebMobileOverlay: true }, "");
     overlayHistoryRef.current = true;
   }, [isMobile]);
+
+  // Session selection replaces this entry with its destination. Popping the
+  // overlay during that replacement would race the router back to the old URL.
+  const consumeForNavigation = useCallback(() => {
+    if (!isMobile || !overlayHistoryRef.current) return;
+    overlayHistoryRef.current = false;
+    if (window.history.state?.piWebMobileOverlay) {
+      const state = { ...window.history.state };
+      delete state.piWebMobileOverlay;
+      window.history.replaceState(state, "");
+    }
+  }, [isMobile]);
+
+  return { prepare, consumeForNavigation };
 }

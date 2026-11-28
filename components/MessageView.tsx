@@ -3,6 +3,8 @@
 import { memo, useState, useRef, useEffect, useMemo, type FocusEvent } from "react";
 import { MarkdownBody } from "./MarkdownBody";
 import { copyText } from "@/lib/clipboard";
+import { CopyTextButton } from "./CopyTextButton";
+import { FailedRequestButton } from "./FailedRequestButton";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { isEmptyThinkingBlock } from "@/lib/message-display";
 import { parseUnifiedPatch, type SplitDiffCell } from "@/lib/patch";
@@ -589,10 +591,16 @@ function AssistantMessageView({
             lineHeight: 1.5,
             whiteSpace: "pre-wrap",
             wordBreak: "break-word",
+            userSelect: "text",
+            WebkitUserSelect: "text",
             fontFamily: "var(--font-mono)",
           }}
         >
-          <div style={{ fontWeight: 600, marginBottom: 2 }}>Request failed</div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, fontWeight: 600, marginBottom: 4 }}>
+            <span>Request failed</span>
+            <FailedRequestButton sessionId={sessionId} message={message} />
+            <CopyTextButton text={message.errorMessage} label="Copy error" />
+          </div>
           {formatErrorMessage(message.errorMessage)}
         </div>
       )}

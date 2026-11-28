@@ -6,6 +6,7 @@
 //
 // Call sites previously repeated the same 5-line fetch block 13× in
 // hooks/useAgentSession.ts. This helper collapses that down to one line.
+import { reportMemoryRefusal } from "./server-memory";
 
 export async function sendAgentCommand<T = unknown>(
   sessionId: string,
@@ -20,8 +21,11 @@ export async function sendAgentCommand<T = unknown>(
     success?: boolean;
     data?: T;
     error?: string;
+    code?: string;
+    memory?: unknown;
   };
   if (!res.ok || body.error) {
+    reportMemoryRefusal(body);
     throw new Error(body.error ?? `HTTP ${res.status}`);
   }
   return body.data as T;

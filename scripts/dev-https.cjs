@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync, spawn } = require("node:child_process");
+const { serverNodeArgs } = require("../server/node-options.cjs");
 
 const root = path.resolve(__dirname, "..");
 const certDir = path.join(root, ".certs");
@@ -54,5 +55,5 @@ if (!certificateCoversCurrentAddresses()) {
 const password = developmentPassword();
 console.log("TianForge pi LAN addresses:");
 for (const ip of ips) console.log(`  https://${ip}:30141`);
-const child = spawn(process.execPath, ["server/pi-web-server.js", "dev", "-H", "0.0.0.0", "-p", "30141"], { cwd: root, stdio: "inherit", env: { ...process.env, PI_WEB_PASSWORD: password, PI_WEB_HTTPS_CERT: cert, PI_WEB_HTTPS_KEY: key } });
+const child = spawn(process.execPath, [...serverNodeArgs(), "server/pi-web-server.js", "dev", "-H", "0.0.0.0", "-p", "30141"], { cwd: root, stdio: "inherit", env: { ...process.env, PI_WEB_PASSWORD: password, PI_WEB_HTTPS_CERT: cert, PI_WEB_HTTPS_KEY: key } });
 child.on("exit", (code) => process.exit(code ?? 0));

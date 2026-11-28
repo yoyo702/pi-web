@@ -14,6 +14,7 @@ import { isModelContextOnlyMessage } from "./model-context-messages";
 import { sessionPathKey } from "./session-path";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { openSessionForRead } from "./session-file-cache";
+import { traceOperation } from "./memory-attribution";
 
 export { getAgentDir };
 
@@ -111,7 +112,7 @@ export async function listAllSessions(): Promise<SessionInfo[]> {
     return globalThis.__piSessionListPromise;
   }
 
-  const loadPromise = loadAllSessions().then((data) => {
+  const loadPromise = traceOperation("session.list", loadAllSessions).then((data) => {
     // An invalidation may happen while the scan is in flight. Do not let that
     // older result repopulate the cache after a session mutation.
     if ((globalThis.__piSessionListGeneration ?? 0) === generation) {

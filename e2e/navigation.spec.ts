@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./support/test";
 import { mockRunningSession, session as piSession } from "./support/mock-running-session";
 
 test("Pi identifies the message destination and moves the current marker when switching sessions", async ({ page, isMobile }, testInfo) => {
@@ -28,6 +28,7 @@ test("Pi identifies the message destination and moves the current marker when sw
   await expect(firstRow).toHaveAttribute("aria-current", "true");
   await expect(firstRow.getByRole("img", { name: "Current session" })).toBeVisible();
   await secondRow.click();
+  await expect(page).toHaveURL(new RegExp(`session=${other.id}`));
   await expect(destination).toBeVisible();
   await expect(destination).toContainText("Second conversation");
   await expect(destination).toContainText("#other-se");

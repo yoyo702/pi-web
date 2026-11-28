@@ -199,7 +199,7 @@ function message(entry) {
   const project = path.basename(entry.projectRoot || entry.cwd || "") || entry.cwd;
   return {
     id: entry.id,
-    title: `${KIND_LABEL[entry.kind] ?? entry.kind} ${EVENT_LABEL[entry.event] ?? entry.event}`,
+    title: `${KIND_LABEL[entry.kind] ?? entry.kind} ${entry.replyPending ? "needs your reply" : EVENT_LABEL[entry.event] ?? entry.event}`,
     // Cut by code point so an emoji is never split.
     body: Array.from([entry.title, project, entry.detail].filter(Boolean).join(" · ")).slice(0, 400).join(""),
     // A newer message about the same chat, session or terminal replaces this one.
@@ -217,7 +217,7 @@ async function deliver(subscription, entry) {
       "Content-Encoding": "aes128gcm",
       "Content-Type": "application/octet-stream",
       TTL: String(TTL_SECONDS),
-      Urgency: entry.event === "completed" ? "normal" : "high",
+      Urgency: entry.event === "completed" && !entry.replyPending ? "normal" : "high",
       // An undelivered message about the same target is replaced (≤ 32 base64url characters).
       Topic: crypto.createHash("sha256").update(payload.tag).digest("base64url").slice(0, 32),
     },
@@ -239,7 +239,7 @@ async function deliver(subscription, entry) {
 /** Sends a notification entry to every device that chose its event; never throws. */
 function send(entry) {
   let subscriptions;
-  try { subscriptions = (load({ create: false })?.subscriptions ?? []).filter((subscription) => deviceEvents(subscription).includes(entry.event)); } catch (error) {
+  try { subscriptions = (load({ create: false })?.subscriptions ?? []).filter((subscription) => deviceEvents(subscription).includes(entry.replyPending ? "approval" : entry.event)); } catch (error) {
     console.warn(`[pi-web] Push unavailable: ${error.message}`);
     return Promise.resolve();
   }

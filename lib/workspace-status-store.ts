@@ -1,5 +1,6 @@
 import type { TerminalSession, TerminalStats } from "./agents/terminal";
 import type { RuntimeSubAgent } from "./sub-agents";
+import { readServerMemory, type ServerMemoryStatus } from "./server-memory";
 
 export interface CodexRuntimeStatus {
   threadId: string;
@@ -40,6 +41,8 @@ export interface ActivityNotification {
   projectRoot?: string;
   title: string;
   detail?: string;
+  /** A final prose reply explicitly asks for input; independent of its read receipt. */
+  replyPending?: boolean;
   /** Pi session file. */
   path?: string;
   createdAt: number;
@@ -58,6 +61,7 @@ export interface WorkspaceStatusSnapshot {
   unreadNotifications: number;
   /** Server files changed on disk since the server loaded them; it needs a restart to run them. */
   serverCodeChanged: string[] | null;
+  serverMemory: ServerMemoryStatus | null;
 }
 
 export interface WorkspaceStatusStore {
@@ -80,6 +84,7 @@ const EMPTY_SNAPSHOT: WorkspaceStatusSnapshot = {
   notifications: null,
   unreadNotifications: 0,
   serverCodeChanged: null,
+  serverMemory: null,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -110,6 +115,11 @@ export function createWorkspaceStatusStore(): WorkspaceStatusStore {
     apply(message: unknown): void {
       if (!isRecord(message) || typeof message.type !== "string") return;
       switch (message.type) {
+        case "server_memory": {
+          const memory = readServerMemory(message.memory);
+          if (memory) notify({ ...snapshot, serverMemory: memory });
+          return;
+        }
         case "running": {
           if (!Array.isArray(message.runningSessionIds)) return;
           notify({ ...snapshot, runningSessionIds: message.runningSessionIds as string[] });

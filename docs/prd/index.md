@@ -13,6 +13,7 @@
 | 安全局域网访问 | 已实现 | HTTPS 服务与登录页 | [secure-lan-access.md](./secure-lan-access.md) |
 | Session 可靠性 | 迭代中 | Pi/Codex/Terminal Session | [session-reliability.md](./session-reliability.md) |
 | 响应式工作区布局 | 已实现，持续优化 | 桌面与移动端整体界面 | [responsive-workspace.md](./responsive-workspace.md) |
+| 自定义指令 | 已实现，持续优化 | Settings → Custom instructions | [custom-instructions.md](../product/custom-instructions.md) |
 
 ## 产品结构
 
@@ -42,6 +43,7 @@
 
 ## 相关技术文档
 
+- [产品功能与维护文档索引](../product/index.md)
 - [跨进程 Session 同步](../sync.zh-CN.md)
 - [Git Worktrees](../worktrees.zh-CN.md)
 - [发布流程](../release.md)

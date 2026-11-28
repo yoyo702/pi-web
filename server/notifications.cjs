@@ -76,10 +76,11 @@ function text(value, max) {
  * Records one event. Older unread entries for the same target are marked read:
  * only the latest state of a chat, session or terminal needs attention.
  */
-function add({ kind, event, targetId, cwd, projectRoot, title, detail, path: targetPath }) {
+function add({ kind, event, targetId, cwd, projectRoot, title, detail, path: targetPath, replyPending }) {
   if (!KINDS.has(kind) || !EVENTS.has(event) || typeof targetId !== "string" || !targetId) return null;
   const entries = load();
-  for (const entry of entries) if (!entry.read && entry.kind === kind && entry.targetId === targetId) entry.read = true;
+  for (const entry of entries) if (entry.kind === kind && entry.targetId === targetId) { entry.read = true; if (entry.replyPending) entry.replyPending = false; }
+  const safeDetail = replyPending === true && typeof detail === "string" ? detail.replace(/\r\n?/g, "\n").trim().slice(0, 800) : text(detail, 300);
   const entry = {
     id: crypto.randomUUID(),
     kind,
@@ -91,9 +92,10 @@ function add({ kind, event, targetId, cwd, projectRoot, title, detail, path: tar
     title: text(title, 120) || targetId,
     // A Pi session file, so the browser can open the session.
     ...(typeof targetPath === "string" && targetPath ? { path: targetPath } : {}),
-    ...(text(detail, 300) ? { detail: text(detail, 300) } : {}),
+    ...(safeDetail ? { detail: safeDetail } : {}),
     createdAt: Date.now(),
     read: false,
+    ...(replyPending === true && event === "completed" ? { replyPending: true } : {}),
   };
   entries.push(entry);
   prune();
@@ -101,6 +103,19 @@ function add({ kind, event, targetId, cwd, projectRoot, title, detail, path: tar
   workspaceStatus.notify("notifications");
   void push.send(entry);
   return entry;
+}
+
+/** Read receipts never answer a question. Only a new prompt or an explicit dismissal clears this hint. */
+function resolveReplies({ kind, targetId, ids } = {}) {
+  const wanted = new Set(Array.isArray(ids) ? ids : []);
+  let changed = 0;
+  for (const entry of load()) {
+    if (!entry.replyPending || !(wanted.has(entry.id) || (entry.kind === kind && entry.targetId === targetId))) continue;
+    entry.replyPending = false;
+    changed++;
+  }
+  if (changed) { save(); workspaceStatus.notify("notifications"); }
+  return changed;
 }
 
 /** Marks `ids` (or every entry with `all`) read; returns how many changed. */
@@ -136,4 +151,4 @@ function _resetForTests() {
   workspaceStatus.registerProvider("notifications", snapshot);
 }
 
-module.exports = { add, markRead, list, MAX_AGE_MS, MAX_ENTRIES, _resetForTests };
+module.exports = { add, markRead, resolveReplies, list, MAX_AGE_MS, MAX_ENTRIES, _resetForTests };

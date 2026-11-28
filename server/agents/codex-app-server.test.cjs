@@ -4,6 +4,23 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const appServer = require("./codex-app-server.cjs");
+const { MAX_REPLAY_BYTES } = require("./event-replay.cjs");
+
+test("byte eviction asks stale Codex viewers to reload and preserves live approvals in snapshots", () => {
+  const state = { pending: new Map(), incoming: new Map(), listeners: new Set(), events: [], nextEventSeq: 1, idleTimer: null };
+  const request = { id: 99, method: "item/commandExecution/requestApproval", params: { command: "npm test" } };
+  appServer.handleProtocolMessage(state, request);
+  for (let i = 0; i < 30; i++) appServer.handleProtocolMessage(state, { method: "item/agentMessage/delta", params: { delta: "x".repeat(400_000) } });
+  assert.ok(state.eventBytes <= MAX_REPLAY_BYTES);
+  assert.ok(!state.events.some((event) => event.id === 99));
+  assert.ok(appServer.snapshot(state).includes(request));
+  const received = [];
+  const off = appServer.subscribe(state, (event) => received.push(event), 1);
+  off();
+  clearTimeout(state.idleTimer);
+  assert.deepEqual(received, [{ method: "codex/reset" }]);
+  assert.equal(state.incoming.get("99"), request);
+});
 
 test("interrupt targets the in-memory active turn", async () => {
   let request;

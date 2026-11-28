@@ -8,6 +8,7 @@ const terminals = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
 const externalClaude = require("./claude-external.cjs");
 const { readBody } = require("../http-body.cjs");
+const { streamEvents } = require("./event-stream.cjs");
 
 // Five images at the limit, plus the text.
 const MAX_IMAGE_BASE64 = 5_000_000;
@@ -135,9 +136,11 @@ async function handle(req, res, url) {
       }
       const state = chat.open(id, cwd, { title: session.title });
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
-      res.write(`data: ${JSON.stringify({ type: "pi/connected", sessionId: id, runtimeId: state.runtimeId })}\n\n`);
-      const off = chat.subscribe(state, (event) => { res.write(`${event.piSeq ? `id: ${state.runtimeId}:${event.piSeq}\n` : ""}data: ${JSON.stringify(event)}\n\n`); }, afterSeq(req, url, state));
-      req.on("close", off);
+      streamEvents(req, res, (listener) => chat.subscribe(state, listener, afterSeq(req, url, state)), {
+        runtimeId: state.runtimeId,
+        connected: { type: "pi/connected", sessionId: id, runtimeId: state.runtimeId },
+        reset: { type: "pi/reset" },
+      });
       return;
     }
     if (req.method !== "POST") return send(res, 405, { error: "method not allowed" });

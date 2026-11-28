@@ -6,6 +6,8 @@ import { invalidateModelsCache, loadModelsWithCache, withModelRuntimeError, type
 import { refreshModelCatalogIfDue } from "@/lib/model-catalog-refresh";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { normalizeConfiguredModelCompat, readModelsJson } from "@/lib/models-config-file";
+import { traceOperation } from "@/lib/memory-attribution";
+import { installAccountModelDiscovery, refreshAccountModelDiscovery } from "@/lib/account-model-discovery";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +44,10 @@ function filterByExactEnabledModels<T extends { id: string; provider: string }>(
 }
 
 async function loadModels(cwd: string): Promise<ModelsData> {
+  return traceOperation("models.load", () => loadModelsUntracked(cwd));
+}
+
+async function loadModelsUntracked(cwd: string): Promise<ModelsData> {
   const nameMap = new Map<string, string>();
   let modelList: { id: string; name: string; provider: string }[] = [];
   let defaultModel: { provider: string; modelId: string } | null = null;
@@ -50,6 +56,7 @@ async function loadModels(cwd: string): Promise<ModelsData> {
 
   const agentDir = getAgentDir();
   const services = await createAgentSessionServices({ cwd, agentDir });
+  await refreshAccountModelDiscovery(services.modelRuntime);
   const config = readModelsJson();
   const available = (await services.modelRuntime.getAvailable()).map((model) => normalizeConfiguredModelCompat(model, config));
   const modelError = services.modelRuntime.getError();
@@ -110,6 +117,7 @@ export async function GET(req: Request) {
     await refreshModelCatalogIfDue(async () => {
       const signal = AbortSignal.timeout(15_000);
       const runtime = await ModelRuntime.create({ signal, refreshOnCreate: false });
+      await installAccountModelDiscovery(runtime);
       const result = await runtime.refresh({
         allowNetwork: true,
         force: true,

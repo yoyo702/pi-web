@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { errorResponse } from "@/lib/http-error";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { readRecoveryStatus } from "@/lib/context-recovery-status-store";
 
 export async function GET(
   _req: Request,
@@ -14,7 +16,9 @@ export async function GET(
     }
 
     const rpc = getRpcSession(id);
-    if (!rpc?.isAlive()) return NextResponse.json({ running: false });
+    if (!rpc?.isAlive()) return NextResponse.json({ running: false, state: { contextRecovery: readRecoveryStatus(getAgentDir(), id),
+      queuedMessages: { steering: [], followUp: [] }, pendingExtensionUiRequests: [],
+    } }, { headers: { "Cache-Control": "no-store" } });
 
     const state = await rpc.send({ type: "get_state" });
     return NextResponse.json({ running: true, state });

@@ -44,13 +44,13 @@
     "package.json"
   ],
   "scripts": {
-    "dev": "node server/pi-web-server.js dev -H 127.0.0.1 -p 30141",
-    "dev:local": "node server/pi-web-server.js dev -H 127.0.0.1 -p 30141",
-    "dev:lan": "node server/pi-web-server.js dev -H 0.0.0.0 -p 30141",
+    "dev": "node server/launch.cjs dev -H 127.0.0.1 -p 30141",
+    "dev:local": "node server/launch.cjs dev -H 127.0.0.1 -p 30141",
+    "dev:lan": "node server/launch.cjs dev -H 0.0.0.0 -p 30141",
     "dev:https": "node scripts/dev-https.cjs",
     "build": "next build --webpack",
-    "start": "node server/pi-web-server.js start -H 127.0.0.1 -p 30141",
-    "start:lan": "node server/pi-web-server.js start -H 0.0.0.0 -p 30141",
+    "start": "node server/launch.cjs start -H 127.0.0.1 -p 30141",
+    "start:lan": "node server/launch.cjs start -H 0.0.0.0 -p 30141",
     "lint": "eslint .",
     "postinstall": "node server/agents/ensure-node-pty-helper.cjs && node server/patch-mobile-compat.cjs",
     "test": "node --require ./server/test-env.cjs --test server/agents/*.test.cjs lib/*.test.mjs lib/workspace/*.test.mjs components/*.test.mjs",

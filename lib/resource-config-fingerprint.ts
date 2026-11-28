@@ -1,5 +1,6 @@
 import { statSync } from "fs";
-import { join } from "path";
+import { dirname, join, resolve } from "path";
+import { PI_INSTRUCTION_NAMES } from "./instruction-types";
 
 /**
  * Returns a cheap fingerprint for files and directories whose changes can alter
@@ -22,12 +23,23 @@ export function getResourceConfigFingerprint(cwd: string, agentDir: string): str
     join(projectDir, "extensions"),
     join(projectDir, "prompts"),
     join(projectDir, "skills"),
+    ...PI_INSTRUCTION_NAMES.map((name) => join(agentDir, name)),
+    join(agentDir, "SYSTEM.md"),
+    join(agentDir, "APPEND_SYSTEM.md"),
+    join(projectDir, "SYSTEM.md"),
+    join(projectDir, "APPEND_SYSTEM.md"),
   ];
+  let dir = resolve(cwd);
+  while (true) {
+    paths.push(...PI_INSTRUCTION_NAMES.map((name) => join(dir, name)));
+    if (dirname(dir) === dir) break;
+    dir = dirname(dir);
+  }
 
   return paths.map((path) => {
     try {
       const stat = statSync(path);
-      return `${path}\0${stat.mtimeMs}\0${stat.size}`;
+      return `${path}\0${stat.mtimeMs}\0${stat.size}\0${stat.ino}`;
     } catch {
       return `${path}\0missing`;
     }

@@ -16,6 +16,8 @@ const EMPTY = {
   claude_runtimes: () => ({ runtimes: [] }),
   notifications: () => ({ notifications: [], unread: 0 }),
   server_code: () => ({ changed: [] }),
+  server_memory: () => ({ memory: null }),
+  projects: () => ({ catalog: null }),
 };
 
 function freshState() {

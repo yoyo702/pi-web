@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./support/test";
 
 // Everything is mocked: templates, Git state and terminal launches (nothing is started).
 const HERE = "/tmp/pi-web-e2e";

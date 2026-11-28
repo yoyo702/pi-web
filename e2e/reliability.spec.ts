@@ -1,9 +1,337 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./support/test";
 import { mockRunningSession, session } from "./support/mock-running-session";
 
 function assertPostedTypes(agentPosts: Array<Record<string, unknown>>, expected: string[]) {
   expect(agentPosts.map((post) => post.type)).toEqual(expected);
 }
+
+async function capturePiStreams(page: Page) {
+  await page.addInitScript(() => {
+    const OriginalEventSource = window.EventSource;
+    const streams: EventSource[] = [];
+    (window as unknown as { __piStreams: EventSource[] }).__piStreams = streams;
+    window.EventSource = function (url: string | URL, init?: EventSourceInit) {
+      const stream = new OriginalEventSource(url, init);
+      streams.push(stream);
+      return stream;
+    } as unknown as typeof EventSource;
+    Object.assign(window.EventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
+  });
+}
+
+async function emitPiEvent(page: Page, event: Record<string, unknown>) {
+  await page.evaluate(({ id, event }) => {
+    const streams = (window as unknown as { __piStreams: EventSource[] }).__piStreams;
+    const stream = streams.find((item) => item.url.endsWith(`/api/agent/${id}/events`) && item.readyState !== EventSource.CLOSED);
+    if (!stream) throw new Error("Pi event stream is missing");
+    stream.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+  }, { id: session.id, event });
+}
+
+async function captureCopiedText(page: Page) {
+  await page.evaluate(() => {
+    const captured = window as unknown as { __copiedNotice: string };
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (value: string) => { captured.__copiedNotice = value; },
+    } });
+  });
+}
+
+test("a restored compaction failure remains readable and copyable after notices expire and after reload", async ({ page }) => {
+  const error = "Summary request timed out after 120 seconds\nThe provider did not finish segment 2";
+  await mockRunningSession(page, undefined, { busy: false, recoveryProgress: {
+    status: "failed", phase: "summarizing", startedAt: 1, updatedAt: 2, totalBytes: 500000, completedBytes: 200000,
+    segmentsCompleted: 1, error, model: "test/model", requestStage: "requesting",
+  } });
+  const failure = page.getByRole("alert", { name: "Context compaction failure" });
+  await expect(failure).toContainText(error);
+  await page.clock.install();
+  await page.clock.fastForward(6000);
+  await expect(failure).toBeVisible();
+  await captureCopiedText(page);
+  await failure.getByRole("button", { name: "Copy compaction error" }).click();
+  expect(await page.evaluate(() => (window as unknown as { __copiedNotice: string }).__copiedNotice)).toContain(error);
+  await failure.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(failure).toHaveCount(0);
+  await page.reload();
+  await expect(failure).toContainText(error);
+});
+
+test("memory pressure remains visible after notices expire and cleanup does not resubmit a task", async ({ page }) => {
+  let cleanups = 0;
+  await page.route("**/api/agent/running/events", (route) => route.fulfill({ headers: { "Content-Type": "text/event-stream" }, body: 'data: {"type":"running","runningSessionIds":[]}\n\n' }));
+  const pressure = { heapUsedMB: 7618, heapLimitMB: 8384, sampledAt: 1, acceptingNewWork: false, pressure: "high" };
+  await page.route("**/api/server-memory", async (route) => {
+    if (route.request().method() === "POST") cleanups++;
+    const memory = cleanups ? { ...pressure, heapUsedMB: 3000, sampledAt: 2, acceptingNewWork: true, pressure: "normal" } : pressure;
+    await route.fulfill({ json: { memory } });
+  });
+  const { agentPosts } = await mockRunningSession(page, undefined, { busy: false });
+  const banner = page.getByRole("alert", { name: "Server memory pressure", exact: true });
+  await expect(banner).toContainText("New tasks are paused");
+  await page.clock.install();
+  await page.clock.fastForward(6000);
+  await expect(banner).toBeVisible();
+  await banner.getByRole("button", { name: "Reclaim idle memory", exact: true }).click();
+  await expect(banner).toHaveCount(0);
+  expect(cleanups).toBe(1);
+  expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
+});
+
+const syncCases = [false, true].flatMap((busy) => ["reconnect", "pageshow", "online"].map((trigger) => ({ trigger, busy })));
+for (const { trigger, busy } of syncCases) test(`Pi fills missed history on ${trigger} without reactivating the conversation (${busy ? "running" : "idle"})`, async ({ page }) => {
+  await capturePiStreams(page);
+  let latest = false;
+  let detailReads = 0;
+  const finalReply = "This reply was written while the phone was disconnected";
+  await mockRunningSession(page, undefined, {
+    busy,
+    detailRespond: () => {
+      detailReads++;
+      if (!latest) return null;
+      return { status: 200, json: {
+        sessionId: session.id, filePath: session.path, info: { ...session, modified: "2026-11-03T00:01:00Z" },
+        leafId: "reconnected-tip", tree: [], context: {
+          messages: [
+            { role: "user", content: "Start the task", timestamp: 1 },
+            { role: "assistant", content: [{ type: "text", text: "Working on it" }], stopReason: "stop", timestamp: 2 },
+            { role: "assistant", content: [{ type: "text", text: finalReply }], stopReason: "stop", timestamp: 3 },
+          ], entryIds: ["user-1", "tip", "reconnected-tip"], thinkingLevel: "medium",
+        },
+      } };
+    },
+  });
+  const initialReads = detailReads;
+  latest = true;
+  if (trigger === "reconnect") await emitPiEvent(page, { type: "connected", sessionId: session.id });
+  else await page.evaluate((event) => window.dispatchEvent(new Event(event)), trigger);
+  await expect(page.getByText(finalReply, { exact: true })).toBeVisible();
+  expect(detailReads).toBeGreaterThan(initialReads);
+  const activity = page.getByRole("status", { name: "Agent activity" });
+  if (busy) await expect(activity).toBeVisible();
+  else await expect(activity).toHaveCount(0);
+});
+
+test("an idle phone restores a run started on another device and its pending question on resume", async ({ page }) => {
+  await capturePiStreams(page);
+  await mockRunningSession(page, undefined, { busy: false });
+  await page.route(`**/api/sessions/${session.id}/state`, (route) => route.fulfill({ json: {
+    running: true, state: { isStreaming: true, isPromptRunning: true, isCompacting: false,
+      pendingExtensionUiRequests: [{ type: "extension_ui_request", id: "resumed-question", method: "confirm", title: "Question from the PC", message: "Continue the task?" }],
+    },
+  } }));
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.getByRole("dialog")).toContainText("Question from the PC");
+  await expect(page.getByRole("status", { name: "Agent activity" })).toBeVisible();
+});
+
+test("Pi notices wrap, pause while focused and copy the whole error", async ({ page }) => {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await capturePiStreams(page);
+  await mockRunningSession(page);
+  await captureCopiedText(page);
+  const detail = `Server memory pressure: 3900 / 4288 MiB heap.\n${"/very_long_path".repeat(100)}\nLast diagnostic line`;
+  await emitPiEvent(page, { type: "prompt_error", errorMessage: detail });
+  const shelf = page.getByRole("region", { name: "Conversation notices" });
+  const message = shelf.locator(".notice-shelf-message");
+  await expect(message).toHaveText(detail);
+  await shelf.getByLabel("Scrollable notices").focus();
+  expect(await message.textContent()).toBe(detail);
+  const layout = await message.evaluate((element) => ({
+    whiteSpace: getComputedStyle(element).whiteSpace,
+    selectable: getComputedStyle(element).userSelect,
+    fits: element.scrollWidth <= element.clientWidth + 1,
+  }));
+  expect(layout).toEqual({ whiteSpace: "pre-wrap", selectable: "text", fits: true });
+  await page.clock.fastForward(6000);
+  await expect(message).toBeVisible();
+  await shelf.getByRole("button", { name: "Copy notice", exact: true }).click();
+  await expect(shelf.getByRole("button", { name: "Copy notice", exact: true })).toHaveText("Copied");
+  expect(await page.evaluate(() => (window as unknown as { __copiedNotice: string }).__copiedNotice)).toBe(detail);
+  await page.mouse.move(0, 0);
+  await shelf.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await page.clock.fastForward(4000);
+  await expect(message).toBeVisible();
+  await page.clock.fastForward(1100);
+  await expect(shelf).toHaveCount(0);
+});
+
+test("Pi notices expire independently after five seconds and repeats reset only their own timer", async ({ page }) => {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await capturePiStreams(page);
+  await mockRunningSession(page);
+  await emitPiEvent(page, { type: "prompt_error", errorMessage: "First failure" });
+  const shelf = page.getByRole("region", { name: "Conversation notices" });
+  await expect(shelf.locator("article")).toHaveCount(1);
+  await page.clock.fastForward(4000);
+  await emitPiEvent(page, { type: "prompt_error", errorMessage: "Second failure" });
+  await expect(shelf.locator("article")).toHaveCount(2);
+  await page.clock.fastForward(1100);
+  await expect(shelf.getByText("First failure", { exact: true })).toHaveCount(0);
+  await expect(shelf.getByText("Second failure", { exact: true })).toBeVisible();
+  await page.clock.fastForward(2900);
+  await emitPiEvent(page, { type: "prompt_error", errorMessage: "Second failure" });
+  await expect(shelf.getByLabel("Repeated 2 times")).toBeVisible();
+  await page.clock.fastForward(4000);
+  await expect(shelf.getByText("Second failure", { exact: true })).toBeVisible();
+  await page.clock.fastForward(1100);
+  await expect(shelf).toHaveCount(0);
+});
+
+test("Pi notices pause for hovering and selected text until reading ends", async ({ page }) => {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await capturePiStreams(page);
+  await mockRunningSession(page);
+  await emitPiEvent(page, { type: "prompt_error", errorMessage: "Keep this diagnostic readable" });
+  const shelf = page.getByRole("region", { name: "Conversation notices" });
+  await shelf.dispatchEvent("pointerenter", { pointerType: "mouse" });
+  await page.clock.fastForward(6000);
+  await expect(shelf).toBeVisible();
+  await shelf.locator(".notice-shelf-message").evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await shelf.dispatchEvent("pointerleave", { pointerType: "mouse" });
+  await page.clock.fastForward(6000);
+  await expect(shelf).toBeVisible();
+  await page.evaluate(() => {
+    document.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await page.clock.fastForward(5100);
+  await expect(shelf).toHaveCount(0);
+});
+
+test("many Pi notices scroll, repeated errors merge, and all text can be copied before dismissal", async ({ page }) => {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await capturePiStreams(page);
+  await mockRunningSession(page);
+  await captureCopiedText(page);
+  for (let i = 0; i < 8; i++) await emitPiEvent(page, { type: "prompt_error", errorMessage: `Error ${i}\nDiagnostic ${i}` });
+  await emitPiEvent(page, { type: "prompt_error", errorMessage: "Error 7\nDiagnostic 7" });
+  const shelf = page.getByRole("region", { name: "Conversation notices" });
+  await expect(shelf.locator("article")).toHaveCount(8);
+  await expect(shelf.getByLabel("Repeated 2 times")).toBeVisible();
+  expect(await shelf.getByLabel("Scrollable notices").evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+  await shelf.getByRole("button", { name: "Copy all notices" }).click();
+  const copied = await page.evaluate(() => (window as unknown as { __copiedNotice: string }).__copiedNotice);
+  expect(copied).toContain("[Error ×2]\nError 7\nDiagnostic 7");
+  expect(copied).toContain("Error 0\nDiagnostic 0");
+  await shelf.locator("article").first().getByRole("button", { name: "Dismiss notice", exact: true }).click();
+  await expect(shelf.locator("article")).toHaveCount(7);
+  await shelf.getByRole("button", { name: "Dismiss all notices" }).click();
+  await expect(shelf).toHaveCount(0);
+});
+
+test("provider errors offer a copy action for the original error, including response metadata", async ({ page }) => {
+  const raw = '400 {"error":{"message":"Provider rejected this request","code":"context_length_exceeded"},"request_id":"debug-123"}';
+  await mockRunningSession(page, undefined, { busy: false,
+    messages: [{ role: "user", content: "Start the task", timestamp: 1 },
+      { role: "assistant", content: [{ type: "text", text: "Working on it" }], timestamp: 2 },
+      { role: "assistant", content: [], stopReason: "error", errorMessage: raw, timestamp: 3 }],
+    entryIds: ["user-1", "tip", "failure"],
+  });
+  await captureCopiedText(page);
+  await page.getByRole("button", { name: "Copy error", exact: true }).click();
+  expect(await page.evaluate(() => (window as unknown as { __copiedNotice: string }).__copiedNotice)).toBe(raw);
+});
+
+for (const pinned of [false, true]) test(`a finished background Pi question is visible after reopening${pinned ? " while a pinned historical view stays until requested" : " with an old automatic leaf"}`, async ({ page }) => {
+  const question = "1. **要不要 push 到远程**？\n2. **要不要重新构建一次**，检查 `/version`？";
+  await page.addInitScript(({ id, pinned }) => {
+    localStorage.setItem(`pi-web:active-leaf:${id}`, "old-tip");
+    if (pinned) localStorage.setItem(`pi-web:active-leaf:mode:${id}`, "pinned");
+  }, { id: session.id, pinned });
+  await page.route("**/api/agent/running/events", (route) => route.fulfill({
+    headers: { "Content-Type": "text/event-stream" },
+    body: `data: ${JSON.stringify({ type: "notifications", unread: 0, notifications: [{ id: "question-hint", kind: "pi", event: "completed", targetId: session.id, cwd: session.cwd, title: "Shadow", path: session.path, createdAt: Date.now(), read: true, replyPending: true, detail: question }] })}\n\n`,
+  }));
+  const requests: URL[] = [];
+  await mockRunningSession(page, undefined, { busy: false, detailRespond: (url) => {
+    requests.push(url);
+    const latest = !url.searchParams.has("leafId") || url.searchParams.get("followLeaf") === "1";
+    const messages = [{ role: "user", content: "Start the task", timestamp: 1 },
+      { role: "assistant", content: [{ type: "text", text: "Working on it" }], stopReason: "stop", timestamp: 2 },
+      ...(latest ? [{ role: "assistant", content: [{ type: "text", text: question }], stopReason: "stop", timestamp: 3 }] : [])];
+    return { status: 200, json: { sessionId: session.id, filePath: session.path, info: session, leafId: latest ? "question-tip" : "old-tip", tree: [], context: { messages, entryIds: latest ? ["u1", "old-tip", "question-tip"] : ["u1", "old-tip"] } } };
+  } });
+  expect(requests[0].searchParams.get("followLeaf")).toBe(pinned ? null : "1");
+  const reminder = page.getByRole("status", { name: "Reply requested" }).last();
+  await expect(reminder).toBeVisible();
+  await expect(reminder.locator("li")).toHaveCount(2);
+  await expect(reminder.locator("code")).toHaveText("/version");
+  await reminder.getByRole("button", { name: "View question" }).click();
+  await expect.poll(() => requests.some((request) => !request.searchParams.has("leafId"))).toBe(true);
+  await expect(page.getByText("要不要重新构建一次", { exact: true }).first()).toBeVisible();
+});
+
+test("a closed Pi session clears waiting immediately even when history reload fails", async ({ page }) => {
+  await capturePiStreams(page);
+  const { agentPosts } = await mockRunningSession(page);
+  await expect(page.getByText("Waiting for model...", { exact: true })).toBeVisible();
+  await page.route(`**/api/sessions/${session.id}?*`, (route) => route.fulfill({ status: 500, json: { error: "History unavailable" } }));
+  const closed = await page.evaluate((id) => {
+    const streams = (window as unknown as { __piStreams: EventSource[] }).__piStreams;
+    const stream = streams.find((item) => item.url.endsWith(`/api/agent/${id}/events`));
+    if (!stream) return false;
+    stream.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "session_closed" }) }));
+    return stream.readyState === EventSource.CLOSED;
+  }, session.id);
+  expect(closed).toBe(true);
+  await expect(page.getByText("Waiting for model...", { exact: true })).toHaveCount(0, { timeout: 3_000 });
+  await expect(page.getByText("Thinking...", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Working on it", { exact: true })).toBeVisible();
+  expect(agentPosts.filter((post) => post.type === "abort")).toEqual([]);
+});
+
+test("a compaction-only session restores its progress after reload and reconciles a missed end", async ({ page }) => {
+  const recoveryProgress = { status: "running" as const, phase: "summarizing" as const, startedAt: 1, updatedAt: 2, totalBytes: 1000, completedBytes: 800, segmentsCompleted: 4 };
+  await mockRunningSession(page, undefined, { busy: false, compacting: true, recoveryProgress });
+  const activity = page.getByRole("status", { name: "Agent activity" });
+  await expect(activity).toHaveText("Compacting context · 80% saved · segment 5");
+  await expect(page.getByText("Thinking...", { exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(activity).toHaveText("Compacting context · 80% saved · segment 5");
+  const settledState = { running: true, state: { isStreaming: false, isPromptRunning: false, isCompacting: false, contextRecovery: { ...recoveryProgress, status: "completed" } } };
+  // Page resume reads the read-only state endpoint; periodic reconciliation
+  // reads the agent endpoint. Both must describe the same settled session.
+  await page.route(`**/api/agent/${session.id}`, (route) => route.fulfill({ json: settledState }));
+  await page.route(`**/api/sessions/${session.id}/state`, (route) => route.fulfill({ json: settledState }));
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(activity).toHaveCount(0, { timeout: 3000 });
+});
+
+test("native compaction events replace the live draft with compaction progress and then resume waiting", async ({ page }) => {
+  await capturePiStreams(page);
+  await mockRunningSession(page);
+  const activity = page.getByRole("status", { name: "Agent activity" });
+  for (const prefix of ["", "auto_"]) {
+    await emitPiEvent(page, { type: "agent_start" });
+    await emitPiEvent(page, { type: "message_update", message: { role: "assistant", content: [{ type: "text", text: "Old live draft" }] } });
+    await expect(page.getByText("Old live draft", { exact: true })).toBeVisible();
+    await emitPiEvent(page, { type: `${prefix}compaction_start` });
+    await expect(activity).toHaveText("Compacting context...");
+    await expect(page.getByText("Old live draft", { exact: true })).toHaveCount(0);
+    await emitPiEvent(page, { type: "message_update", message: { role: "assistant", content: [{ type: "text", text: "Late pre-compaction draft" }] } });
+    await emitPiEvent(page, { type: "context_recovery", isCompacting: true, progress: { status: "running", phase: "summarizing", startedAt: 1, updatedAt: 2, totalBytes: 1000, completedBytes: 800, segmentsCompleted: 4 } });
+    await expect(activity).toHaveText("Compacting context · 80% saved · segment 5");
+    for (const outputChars of [1200, 1500]) {
+      await emitPiEvent(page, { type: "context_recovery", isCompacting: true, progress: { status: "running", phase: "summarizing", startedAt: 1, updatedAt: 3, totalBytes: 1000, completedBytes: 800, segmentsCompleted: 4, requestStage: "receiving_summary", outputChars } });
+      await expect(activity).toHaveText(`Compacting context · 80% saved · segment 5 · ${outputChars.toLocaleString("en-US")} chars received`);
+    }
+    await emitPiEvent(page, { type: `${prefix}compaction_end`, aborted: false });
+    await expect(activity).toHaveText("Waiting for model...");
+    await expect(page.getByText("Late pre-compaction draft", { exact: true })).toHaveCount(0);
+  }
+});
 
 test("Pi submits a prompt while its event stream is still connecting", async ({ page }) => {
   const { agentPosts } = await mockRunningSession(page, undefined, { busy: false });
@@ -290,6 +618,21 @@ test("a failed Fork shows why", async ({ page }) => {
   await expect(page.getByText("Could not create a new session: disk full")).toBeVisible();
 });
 
+test("reasoning can change during a run without stopping or restarting the task", async ({ page }, testInfo) => {
+  await page.addInitScript(() => window.sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
+  const { agentPosts } = await mockRunningSession(page);
+  await openMobileControlsIfNeeded(page, testInfo);
+  const control = page.getByRole("button", { name: "Change reasoning level", exact: true });
+  await expect(control).toBeEnabled();
+  await control.click();
+  await expect(page.getByRole("note")).toContainText("Changes apply to the next model request");
+  await page.getByRole("button", { name: /^low/i }).click();
+  await expect(control).toHaveAttribute("title", "Change reasoning level: low (next model request)");
+  await expect(page.getByText("Reasoning level set to low. It applies to the next model request; the current request continues with its existing setting.", { exact: true })).toBeVisible();
+  assertPostedTypes(agentPosts.filter((post) => ["set_thinking_level", "abort", "prompt"].includes(String(post.type))), ["set_thinking_level"]);
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+});
+
 test("a failed reasoning-level change rolls back to the previous level", async ({ page }, testInfo) => {
   // The mobile "Install TianForge" prompt sits fixed over the "More controls"
   // toggle; dismiss it up front like a returning user would.
@@ -547,6 +890,31 @@ async function mockResumableCodexChat(page: Page, id: string) {
   };
   return { sent, control, chat, open };
 }
+
+test("Codex reloads an evicted event gap and reconnects at the runtime high-water mark", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
+  const id = "66666666-6666-6666-6666-666666666666";
+  const { chat, open } = await mockResumableCodexChat(page, id);
+  let loads = 0;
+  await page.route(`**/api/codex/chat/${id}*`, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    loads++;
+    return route.fulfill({ json: {
+      thread: { thread: { id, turns: [] } },
+      history: [{ role: "assistant", text: loads > 1 ? "History recovered after eviction" : "Before eviction" }],
+      events: [], runtime: { runtimeId: "run1", lastEventSeq: loads > 1 ? 4000 : 1 },
+    } });
+  });
+  await open();
+  await expect(chat.getByText("Before eviction", { exact: true })).toBeVisible();
+  await emitCodexEvent(page, { method: "codex/reset" });
+  await expect(chat.getByText("History recovered after eviction", { exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => {
+    const streams = (window as unknown as { __codexStreams: Array<{ url: string }> }).__codexStreams;
+    return new URL(streams.at(-1)!.url, location.href).searchParams.get("after");
+  })).toBe("run1:4000");
+  expect(loads).toBe(2);
+});
 
 test("a queued Codex chat message survives a failed send and retries", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");

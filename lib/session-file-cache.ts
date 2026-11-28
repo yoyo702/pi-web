@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from "fs";
 import { CURRENT_SESSION_VERSION, SessionManager } from "@earendil-works/pi-coding-agent";
+import { traceSync } from "./memory-attribution";
 
 /**
  * Read-only session loading for request handlers.
@@ -162,6 +163,10 @@ export function readSessionFileEntries(filePath: string): unknown[] | null {
 
 /** A read-only SessionManager over the cached entries. Never append through it. */
 export function openSessionForRead(filePath: string): SessionManager {
+  return traceSync("session.read", () => openSessionForReadUntracked(filePath));
+}
+
+function openSessionForReadUntracked(filePath: string): SessionManager {
   let entries: unknown[] | null;
   try {
     entries = readSessionFileEntries(filePath);

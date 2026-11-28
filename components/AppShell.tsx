@@ -53,6 +53,8 @@ import { recordRecentFile } from "@/hooks/useRecentFiles";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { useChatStorage } from "@/hooks/useChatStorage";
 import { ServerRestartNotice } from "./ServerRestartNotice";
+import { ServerMemoryNotice } from "./ServerMemoryNotice";
+import { PendingRepliesNotice } from "./ReplyReminder";
 import { busyChatForTab, type BusyChat } from "@/lib/chat-tab-close";
 import { claudeReopenSettings, codexReopenSettings } from "@/lib/chat-reopen";
 import { activityTotals } from "@/lib/activity-center";
@@ -62,6 +64,7 @@ import { projectLabel, upsertProjectWorkspace, type ProjectWorkspace } from "@/l
 import { getProductStatus } from "@/lib/product-status";
 import { windowTitle } from "@/lib/window-title";
 import type { ActivityTarget } from "@/lib/rail-activity";
+import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 
 const rightPanelHeaderButtonStyle: React.CSSProperties = { width: 36, height: 36, display: "grid", placeItems: "center", padding: 0, border: 0, borderLeft: "1px solid var(--border)", background: "transparent", color: "var(--text-muted)", cursor: "pointer" };
 const rightPanelToolMenuStyle: React.CSSProperties = { position: "absolute", zIndex: 500, top: 38, right: 2, width: 190, display: "grid", gap: 2, padding: 5, border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 14px 36px rgba(0,0,0,.26)" };
@@ -79,9 +82,8 @@ function definedOnly<T extends Record<string, unknown>>(values: T): Partial<T> {
 async function fetchFreshSessionInfo(cached: SessionInfo): Promise<SessionInfo> {
   try {
     // Bounded: a slow cold scan must not leave the click doing nothing.
-    const response = await fetch("/api/sessions", { cache: "no-store", signal: AbortSignal.timeout(2_000) });
+    const { response, body: data } = await fetchJsonWithTimeout<{ sessions?: SessionInfo[] }>("/api/sessions", { cache: "no-store" }, 2_000);
     if (!response.ok) return cached;
-    const data = await response.json() as { sessions?: SessionInfo[] };
     return data.sessions?.find((session) => session.id === cached.id) ?? cached;
   } catch {
     return cached;
@@ -97,6 +99,7 @@ export function AppShell() {
   const {
     projectWorkspaces, setProjectWorkspaces, activeProjectId, setActiveProjectId, projectWorkspacesHydrated,
     rememberRecentProject,
+    projectSyncError, refreshProjects,
     reorderProjectWorkspaces: handleReorderProjectWorkspaces,
     renameProjectWorkspace: handleRenameProjectWorkspace,
     togglePinnedProjectWorkspace: handleTogglePinnedProjectWorkspace,
@@ -308,7 +311,7 @@ export function AppShell() {
     setRightPanelOpen(false);
     setActiveTopPanel(null);
   }, [setRightPanelOpen]);
-  const prepareMobileOverlayHistory = useMobileOverlayHistory({
+  const { prepare: prepareMobileOverlayHistory, consumeForNavigation: consumeMobileOverlayForNavigation } = useMobileOverlayHistory({
     isMobile,
     ready: mobileSidebarReady,
     overlayOpen: sidebarOpen || rightPanelOpen,
@@ -493,10 +496,11 @@ export function AppShell() {
     // Skip router.replace when restoring from URL — the param is already correct
     // and calling replace in production Next.js triggers a Suspense remount loop
     if (!isRestore) {
+      consumeMobileOverlayForNavigation();
       router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
     }
     return true;
-  }, [recordProjectWorkspace, router, isMobile, activateWorkspaceTab]);
+  }, [recordProjectWorkspace, router, isMobile, activateWorkspaceTab, consumeMobileOverlayForNavigation]);
 
   const handleNewSession = useCallback((_sessionId: string, cwd: string) => {
     if (!recordProjectWorkspace(cwd, activeProjectId ?? cwd, null)) return;
@@ -509,8 +513,9 @@ export function AppShell() {
     setSystemPrompt(null);
     setActiveTopPanel(null);
     if (isMobile) setSidebarOpen(false);
+    consumeMobileOverlayForNavigation();
     router.replace("/", { scroll: false });
-  }, [activeProjectId, recordProjectWorkspace, router, isMobile, activateWorkspaceTab]);
+  }, [activeProjectId, recordProjectWorkspace, router, isMobile, activateWorkspaceTab, consumeMobileOverlayForNavigation]);
 
   const activateProjectWorkspace = useCallback(async (workspace: ProjectWorkspace, onActivated?: (activation: { token: number; cwd: string }) => void) => {
     // Activation is the trust boundary. Always ask the current server to
@@ -547,7 +552,7 @@ export function AppShell() {
     const token = ++projectSwitchTokenRef.current;
     setActiveProjectId(authorizedWorkspace.id);
     setProjectSelectionDismissed(false);
-    setProjectWorkspaces((current) => upsertProjectWorkspace(current, { ...authorizedWorkspace, lastActive: Date.now() }));
+    setProjectWorkspaces((current) => upsertProjectWorkspace(current, { ...authorizedWorkspace, label: current.find((project) => project.id === authorizedWorkspace.id)?.label ?? authorizedWorkspace.label, lastActive: Date.now() }));
     // Opening an archived project (from search, the picker or its activity) restores it.
     void restoreArchivedProject(authorizedWorkspace.id);
     setActiveCwd(authorizedWorkspace.cwd);
@@ -594,7 +599,7 @@ export function AppShell() {
     if (workspace.id === activeProjectId && !confirmDiscardAllDirtyFileTabs()) return false;
     if (workspace.id === activeProjectId) persistCurrentProjectPanels();
     const remaining = projectWorkspaces.filter((candidate) => candidate.id !== workspace.id);
-    setProjectWorkspaces(remaining);
+    setProjectWorkspaces((current) => current.filter((candidate) => candidate.id !== workspace.id));
     if (workspace.id !== activeProjectId) return true;
     const next = remaining[0];
     if (next) void activateProjectWorkspace(next);
@@ -1502,7 +1507,7 @@ export function AppShell() {
   const { active: activityCount, approval: approvalCount } = activityTotals(workspaceActivity.activityById, workspaceActivity.closedProjects);
   const showWorkspaceTabBar = workspaceTabs.length > 1;
   const activityControl = <button type="button" aria-label="Workspace activity" title="Workspace activity" aria-haspopup="dialog" aria-expanded={activityCenterOpen} onClick={openActivityCenter} style={{ display: "flex", alignItems: "center", gap: 5, alignSelf: "stretch", flexShrink: 0, padding: "0 10px", border: 0, borderLeft: "1px solid var(--border)", background: activityCenterOpen ? "var(--bg-selected)" : "transparent", color: approvalCount > 0 ? getProductStatus("approval").color : activityCount > 0 ? "var(--accent)" : "var(--text-dim)", cursor: "pointer", font: "10.5px/1 inherit" }}>
-    <Activity size={15} /><span>{activityCount}</span>{approvalCount > 0 && <ProductStatusDot status="approval" size={6} title={`${approvalCount} approval pending`} />}<UnreadNotificationBadge />
+    <Activity size={15} /><span>{activityCount}</span>{approvalCount > 0 && <ProductStatusDot status="approval" size={6} title={`${approvalCount} waiting for your input`} />}<UnreadNotificationBadge />
   </button>;
   const topRightControls = <div style={{ display: "flex", alignSelf: "stretch", flexShrink: 0, marginLeft: "auto", marginRight: rightPanelOpen ? 0 : 36 }}>
     {activityControl}
@@ -1636,7 +1641,10 @@ export function AppShell() {
     `}</style>
     <div style={{ height: "100dvh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
     <ServerRestartNotice />
+    <ServerMemoryNotice />
+    <PendingRepliesNotice currentSessionId={viewedTab?.kind === "pi" ? viewedPiSessionId : null} workspaces={projectWorkspaces} onOpen={handleOpenActivityItem} onViewAll={openActivityCenter} />
     {chatStorage.error && <div role="alert" style={{ flexShrink: 0, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text)" }}>{chatStorage.error}</div>}
+    {projectSyncError && <div role="alert" style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 12, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}><span style={{ flex: 1 }}>{projectSyncError}</span><button type="button" onClick={() => void refreshProjects()} style={{ flexShrink: 0, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer" }}>Retry project sync</button></div>}
     <div
       ref={layoutRootRef}
       className={isResizing ? "layout-resizing" : undefined}
@@ -1669,7 +1677,7 @@ export function AppShell() {
         gitRefreshKey={explorerRefreshKey}
         activeId={activeProjectId}
         onSelect={(workspace) => void activateProjectWorkspace(workspace)}
-        onAdd={(path) => void handleAddProjectWorkspace(path)}
+        onAdd={handleAddProjectWorkspace}
         onClose={handleCloseProjectWorkspace}
         onArchive={handleArchiveProjectWorkspace}
         onRestore={(workspace) => void activateProjectWorkspace(workspace)}

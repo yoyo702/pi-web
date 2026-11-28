@@ -1,5 +1,6 @@
 import { getOrStartRpcSession, type AgentSessionWrapper } from "@/lib/rpc-manager";
-import { HttpError } from "@/lib/http-error";
+import { errorResponse } from "@/lib/http-error";
+import { createBoundedSseWriter, SSE_QUEUE_BYTES } from "@/lib/bounded-sse";
 
 export const dynamic = "force-dynamic";
 
@@ -20,23 +21,26 @@ export async function GET(
   try {
     session = await getOrStartRpcSession(id);
   } catch (error) {
-    if (error instanceof HttpError) return new Response(error.message, { status: error.status });
-    return new Response(`Failed to start agent: ${error}`, { status: 500 });
+    // streamFailure reads JSON to expose startup refusals beside Reconnect.
+    return errorResponse(error);
   }
 
   let flushPendingUpdate: (() => void) | null = null;
   let cleanupStream: (() => void) | null = null;
+  let writer: ReturnType<typeof createBoundedSseWriter> | null = null;
   const stream = new ReadableStream({
     start(controller) {
       let closed = false;
       let pendingUpdate: unknown = null;
       let updateTimer: ReturnType<typeof setTimeout> | null = null;
       let lastUpdateAt = 0;
+      let overflowed = false;
 
-      const encode = (data: unknown) => {
+      writer = createBoundedSseWriter(controller, () => { overflowed = true; cleanupStream?.(); });
+      const encode = (data: unknown, key?: string) => {
         if (closed) return;
-        const text = `data: ${JSON.stringify(data)}\n\n`;
-        controller.enqueue(new TextEncoder().encode(text));
+        if (!key) writer?.discardProgress();
+        writer?.send(data, key);
       };
 
       const clearUpdateTimer = () => {
@@ -54,7 +58,7 @@ export async function GET(
         const event = pendingUpdate;
         pendingUpdate = null;
         lastUpdateAt = Date.now();
-        encode(event);
+        encode(event, "message_update");
       };
       flushPendingUpdate = flushUpdate;
 
@@ -71,6 +75,10 @@ export async function GET(
       const unsubscribe = session.onEvent((event) => {
         if (event.type === "message_update") {
           queueMessageUpdate(event);
+          return;
+        }
+        if (event.type === "tool_execution_update" || event.type === "context_recovery") {
+          encode(event, `${event.type}:${event.toolCallId ?? ""}`);
           return;
         }
         // A later state transition supersedes the pending visual progress.
@@ -90,9 +98,7 @@ export async function GET(
       // Heartbeat every 30s to prevent server/proxy timeout (Next.js default ~120-150s)
       const heartbeat = setInterval(() => {
         try {
-          if (controller.desiredSize === null || controller.desiredSize > 0) {
-            controller.enqueue(new TextEncoder().encode(":\n\n"));
-          }
+          writer?.heartbeat();
         } catch {
           // controller already closed
         }
@@ -106,31 +112,38 @@ export async function GET(
         pendingUpdate = null;
         clearUpdateTimer();
         flushPendingUpdate = null;
+        writer?.close();
         clearInterval(heartbeat);
         unsubscribe();
         stopDestroyWatch();
+        req.signal?.removeEventListener("abort", cleanup);
         try { controller.close(); } catch { /* already closed */ }
       };
       cleanupStream = cleanup;
+      if (overflowed) { cleanup(); return; }
 
       // When the server releases this session (idle timeout, delete), tell the
       // client and end the stream so it does not pin the dead session.
       stopDestroyWatch = session.onDestroy(() => {
         pendingUpdate = null;
-        encode({ type: "session_closed", sessionId: id });
+        encode({ type: "session_closed", sessionId: id,
+          ...(session.releasedForMemoryPressure ? { reason: "memory_pressure" } : {}),
+        });
         cleanup();
       });
 
       // Detect client disconnect via abort signal
       req.signal?.addEventListener("abort", cleanup);
+      if (req.signal?.aborted) cleanup();
     },
     pull() {
       flushPendingUpdate?.();
+      writer?.flush();
     },
     cancel() {
       cleanupStream?.();
     },
-  });
+  }, { highWaterMark: SSE_QUEUE_BYTES, size: (chunk: Uint8Array) => chunk.byteLength });
 
   return new Response(stream, {
     headers: {

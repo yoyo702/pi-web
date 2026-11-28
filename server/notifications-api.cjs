@@ -14,8 +14,11 @@ async function handle(req, res) {
   try { body = JSON.parse((await readBody(req, 64 * 1024)) || "{}"); } catch { return send(res, 400, { error: "invalid request body" }); }
   const all = body?.all === true;
   const ids = body?.ids;
+  if (body?.resolveReplies !== undefined && (typeof body.resolveReplies !== "boolean" || all)) return send(res, 400, { error: "resolveReplies requires explicit ids" });
   if (!all && (!Array.isArray(ids) || ids.length > 500 || !ids.every((id) => typeof id === "string"))) return send(res, 400, { error: "ids must be a list of notification ids, or all must be true" });
-  return send(res, 200, { changed: notifications.markRead(all ? { all } : { ids }) });
+  const changed = notifications.markRead(all ? { all } : { ids });
+  const resolved = body?.resolveReplies === true ? notifications.resolveReplies({ ids }) : 0;
+  return send(res, 200, { changed, ...(resolved ? { resolved } : {}) });
 }
 
 module.exports = { isPath, handle };

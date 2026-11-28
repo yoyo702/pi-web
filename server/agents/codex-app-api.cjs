@@ -6,6 +6,7 @@ const catalog = require("./codex-sessions.cjs");
 const terminals = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
 const { readBody } = require("../http-body.cjs");
+const { streamEvents } = require("./event-stream.cjs");
 
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
 function isPath(pathname) { return pathname === "/api/codex/models" || pathname === "/api/codex/chat" || /^\/api\/codex\/chat\/[0-9a-f-]+(?:\/(?:events|approve|command|interrupt|fork|claim|steer))?$/i.test(pathname); }
@@ -127,18 +128,17 @@ async function handle(req, res, url) {
     if (req.method === "GET") {
       if (action && action !== "events") return send(res, 405, { error: "method not allowed" });
       const thread = runtime(session, url);
-      if (!action) return send(res, 200, { thread: withoutPath(await appServer.readThread(thread)), history: session.created ? [] : (await catalog.getSessionPreview(id)).recentMessages, events: appServer.snapshot(thread) });
+      if (!action) return send(res, 200, { thread: withoutPath(await appServer.readThread(thread)), history: session.created ? [] : (await catalog.getSessionPreview(id)).recentMessages, events: appServer.snapshot(thread), runtime: { runtimeId: thread.runtimeId, lastEventSeq: (thread.nextEventSeq || 1) - 1 } });
       // A runtime that cannot resume (e.g. writer_conflict) answers with a JSON
       // error; an opened stream would end and the browser would retry forever.
       await thread.ready;
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
-      const off = appServer.subscribe(thread, (event) => {
-        res.write(`${event.piSeq ? `id: ${thread.runtimeId}:${event.piSeq}\n` : ""}data: ${JSON.stringify(event)}\n\n`);
-        // The runtime is gone; ending the stream makes the browser reconnect to a new one.
-        if (event.method === "codex/closed") res.end();
-      }, afterSeq(req, url, thread));
-      req.on("close", off);
-      res.write(`data: ${JSON.stringify({ method: "codex/connected", params: { threadId: id, runtimeId: thread.runtimeId } })}\n\n`);
+      streamEvents(req, res, (listener) => appServer.subscribe(thread, listener, afterSeq(req, url, thread)), {
+        runtimeId: thread.runtimeId,
+        connected: { method: "codex/connected", params: { threadId: id, runtimeId: thread.runtimeId } },
+        reset: { method: "codex/reset" },
+        isClosed: (event) => event.method === "codex/closed",
+      });
       return;
     }
     if (req.method !== "POST") return send(res, 405, { error: "method not allowed" });

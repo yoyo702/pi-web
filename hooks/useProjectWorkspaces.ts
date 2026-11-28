@@ -1,74 +1,107 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import {
-  PROJECT_WORKSPACES_STORAGE_KEY,
-  RECENT_PROJECTS_STORAGE_KEY,
-  parseProjectWorkspaceSnapshot,
-  parseRecentProjects,
-  recoverProjectWorkspaceSnapshot,
-  updateRecentProjects,
-  type ProjectWorkspace,
-} from "@/lib/project-workspaces";
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { PROJECT_WORKSPACES_STORAGE_KEY, RECENT_PROJECTS_STORAGE_KEY, parseProjectWorkspaceSnapshot, parseRecentProjects, recoverProjectWorkspaceSnapshot, updateRecentProjects, type ProjectWorkspace } from "@/lib/project-workspaces";
+import { createProjectCatalogClient } from "@/lib/project-catalog-client";
+import { projectCatalogChanges } from "@/lib/project-catalog-sync";
 import type { SessionInfo } from "@/lib/types";
 import { archivedProjectPaths, loadArchivedProjects } from "./useArchivedProjects";
+import { useWorkspaceStatusMessages } from "./useWorkspaceStatus";
 
 function sortPinnedFirst(workspaces: ProjectWorkspace[]): ProjectWorkspace[] {
   return workspaces.sort((left, right) => Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)));
 }
 
-/**
- * The project rail's workspace list and active project, persisted in
- * localStorage. Activation (switching cwd, sessions, and tabs) stays in
- * AppShell; this hook only owns the list itself.
- */
+/** Shared project membership/names; selection, worktrees, sessions, pins and order stay local. */
 export function useProjectWorkspaces() {
-  const [projectWorkspaces, setProjectWorkspaces] = useState<ProjectWorkspace[]>([]);
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [projectWorkspaces, setWorkspaces] = useState<ProjectWorkspace[]>([]);
+  const [activeProjectId, setActiveId] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
-  const [persistenceEnabled, setPersistenceEnabled] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const local = useRef({ workspaces: [] as ProjectWorkspace[], activeId: null as string | null });
+  const client = useRef<ReturnType<typeof createProjectCatalogClient> | null>(null);
 
-  useEffect(() => {
-    const stored = localStorage.getItem(PROJECT_WORKSPACES_STORAGE_KEY);
-    const restored = parseProjectWorkspaceSnapshot(stored);
-    if (restored.workspaces.length > 0) {
-      setProjectWorkspaces(restored.workspaces);
-      setActiveProjectId(restored.activeId);
-      setPersistenceEnabled(true);
-      setHydrated(true);
-      return;
-    }
+  const apply = useCallback((workspaces: ProjectWorkspace[]) => {
+    local.current.workspaces = workspaces;
+    setWorkspaces(workspaces);
+  }, []);
 
-    // A different protocol/host is a new browser origin, so its localStorage
-    // starts empty even though it talks to the same TianForge server. Seed the
-    // rail from durable Pi sessions instead of presenting an empty product,
-    // leaving out archived sessions and projects.
-    const controller = new AbortController();
-    void Promise.all([fetch("/api/sessions", { cache: "no-store", signal: controller.signal }), loadArchivedProjects()])
-      .then(async ([response]) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json() as { sessions?: SessionInfo[] };
-        const archived = archivedProjectPaths();
-        const recovered = recoverProjectWorkspaceSnapshot((data.sessions ?? []).filter((session) => !session.archived && !archived.has(session.projectRoot || session.cwd)));
-        setProjectWorkspaces(recovered.workspaces);
-        setActiveProjectId(recovered.activeId);
-        setPersistenceEnabled(true);
-      })
-      .catch(() => {
-        // Keep the app usable when the first request is temporarily offline.
-        // We deliberately do not create the storage key in this case so the
-        // next page load can attempt recovery again.
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setHydrated(true);
-      });
-    return () => controller.abort();
+  const setProjectWorkspaces = useCallback((update: SetStateAction<ProjectWorkspace[]>) => {
+    const before = local.current.workspaces;
+    const next = typeof update === "function" ? update(before) : update;
+    if (next === before) return;
+    apply(next);
+    client.current?.enqueue(projectCatalogChanges(before, next));
+  }, [apply]);
+
+  const setActiveProjectId = useCallback((update: SetStateAction<string | null>) => {
+    const next = typeof update === "function" ? update(local.current.activeId) : update;
+    local.current.activeId = next;
+    setActiveId(next);
+    // A remotely closed project stays mounted while active, then leaves the rail.
+    client.current?.reconcile();
   }, []);
 
   useEffect(() => {
-    if (!hydrated || !persistenceEnabled) return;
-    try { localStorage.setItem(PROJECT_WORKSPACES_STORAGE_KEY, JSON.stringify({ workspaces: projectWorkspaces, activeId: activeProjectId })); } catch { /* storage may be unavailable */ }
-  }, [activeProjectId, projectWorkspaces, hydrated, persistenceEnabled]);
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(PROJECT_WORKSPACES_STORAGE_KEY); } catch { /* storage unavailable */ }
+    const restored = parseProjectWorkspaceSnapshot(stored);
+    apply(restored.workspaces);
+    local.current.activeId = restored.activeId;
+    setActiveId(restored.activeId);
+    if (restored.workspaces.length) setHydrated(true);
+
+    const sync = createProjectCatalogClient({
+      fetch: (...args) => fetch(...args),
+      storage: { getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value), removeItem: (key) => localStorage.removeItem(key) },
+      current: () => local.current,
+      apply,
+      onError: setSyncError,
+      recover: async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        try {
+          const [response] = await Promise.all([fetch("/api/sessions", { cache: "no-store", signal: controller.signal }), loadArchivedProjects()]);
+          if (!response.ok) throw new Error(`Could not recover projects (HTTP ${response.status})`);
+          const data = await response.json() as { sessions?: SessionInfo[] };
+          const archived = archivedProjectPaths();
+          return recoverProjectWorkspaceSnapshot((data.sessions ?? []).filter((session) => !session.archived && !archived.has(session.projectRoot || session.cwd))).workspaces;
+        } finally { clearTimeout(timer); }
+      },
+    });
+    client.current = sync;
+    let cancelled = false;
+    void sync.refresh().finally(() => {
+      if (cancelled) return;
+      // Only initial hydration chooses a default. Later pushes never switch a device.
+      if (!local.current.activeId && local.current.workspaces.length) {
+        local.current.activeId = local.current.workspaces[0].id;
+        setActiveId(local.current.activeId);
+      }
+      setHydrated(true);
+    });
+    const refresh = () => { if (document.visibilityState === "visible") void sync.refresh(); };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      cancelled = true;
+      sync.stop();
+      if (client.current === sync) client.current = null;
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [apply]);
+
+  useWorkspaceStatusMessages((message) => {
+    if (message.type === "projects") client.current?.receive(message.catalog);
+  });
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try { localStorage.setItem(PROJECT_WORKSPACES_STORAGE_KEY, JSON.stringify({ workspaces: projectWorkspaces, activeId: activeProjectId })); } catch { /* storage unavailable */ }
+  }, [activeProjectId, projectWorkspaces, hydrated]);
 
   const rememberRecentProject = useCallback((workspace: ProjectWorkspace) => {
     try {
@@ -87,30 +120,19 @@ export function useProjectWorkspaces() {
       next.splice(targetIndex, 0, moved);
       return sortPinnedFirst(next);
     });
-  }, []);
+  }, [setProjectWorkspaces]);
 
   const renameProjectWorkspace = useCallback((workspace: ProjectWorkspace, label: string) => {
     const nextLabel = label.trim();
     if (!nextLabel) return;
     const renamed = { ...workspace, label: nextLabel };
-    setProjectWorkspaces((current) => current.map((candidate) => candidate.id === workspace.id ? renamed : candidate));
+    setProjectWorkspaces((current) => current.map((candidate) => candidate.id === workspace.id ? { ...candidate, label: nextLabel } : candidate));
     rememberRecentProject(renamed);
-  }, [rememberRecentProject]);
+  }, [rememberRecentProject, setProjectWorkspaces]);
 
   const togglePinnedProjectWorkspace = useCallback((workspace: ProjectWorkspace) => {
-    setProjectWorkspaces((current) => sortPinnedFirst(current
-      .map((candidate) => candidate.id === workspace.id ? { ...candidate, pinned: !candidate.pinned } : candidate)));
-  }, []);
+    setProjectWorkspaces((current) => sortPinnedFirst(current.map((candidate) => candidate.id === workspace.id ? { ...candidate, pinned: !candidate.pinned } : candidate)));
+  }, [setProjectWorkspaces]);
 
-  return {
-    projectWorkspaces,
-    setProjectWorkspaces,
-    activeProjectId,
-    setActiveProjectId,
-    projectWorkspacesHydrated: hydrated,
-    rememberRecentProject,
-    reorderProjectWorkspaces,
-    renameProjectWorkspace,
-    togglePinnedProjectWorkspace,
-  };
+  return { projectWorkspaces, setProjectWorkspaces, activeProjectId, setActiveProjectId, projectWorkspacesHydrated: hydrated, projectSyncError: syncError, refreshProjects: () => client.current?.refresh(), rememberRecentProject, reorderProjectWorkspaces, renameProjectWorkspace, togglePinnedProjectWorkspace };
 }

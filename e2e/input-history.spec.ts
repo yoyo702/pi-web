@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./support/test";
 import { mockRunningSession } from "./support/mock-running-session";
 
 // Touch screens have no ↑ key: the "Input history" button lists sent messages.

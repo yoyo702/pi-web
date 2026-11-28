@@ -20,6 +20,26 @@ export function filterSessionsByQuery(sessions: SessionInfo[], query: string): S
   return sessions.filter((session) => `${getSessionDisplayTitle(session)} ${session.firstMessage ?? ""}`.toLowerCase().includes(needle));
 }
 
+/** Keep the visible ancestry of search hits, without crossing group/project or
+ * archive boundaries. `sessions` is already scoped to the current list. */
+export function withSessionSearchAncestors(sessions: SessionInfo[], matches: SessionInfo[], scopeOf: (session: SessionInfo) => string): SessionInfo[] {
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  const included = new Set(matches.map((session) => session.id));
+  const visited = new Set<string>();
+  for (const match of matches) {
+    let current = match;
+    const scope = scopeOf(match);
+    while (current.parentSessionId && !visited.has(current.id)) {
+      visited.add(current.id);
+      const parent = byId.get(current.parentSessionId);
+      if (!parent || scopeOf(parent) !== scope) break;
+      included.add(parent.id);
+      current = parent;
+    }
+  }
+  return sessions.filter((session) => included.has(session.id));
+}
+
 export function sortSessionsByRecent(sessions: SessionInfo[]): SessionInfo[] {
   return [...sessions].sort((a, b) => {
     const modified = b.modified.localeCompare(a.modified);
