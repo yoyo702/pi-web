@@ -169,6 +169,22 @@ test("a client resuming from events that left the buffer is told to reload", (t)
   assert.deepEqual(current.map((event) => event.piSeq), [2_010]);
 });
 
+test("Claude byte eviction reloads stale viewers and completed deltas release their byte budget", (t) => {
+  const { cwd } = useFakeClaude(t);
+  const state = chat.open(ID, cwd);
+  for (let index = 0; index < 40; index++) chat.handleRecord(state, {
+    type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "x".repeat(300_000) } },
+  });
+  assert.ok(state.events.length < 40);
+  assert.ok(state.eventBytes <= 8 * 1024 * 1024);
+  const received = [];
+  chat.subscribe(state, (event) => received.push(event), 1)();
+  assert.deepEqual(received, [{ type: "pi/reset" }]);
+  chat.handleRecord(state, { type: "result", subtype: "success" });
+  assert.equal(state.events.some((event) => event.type === "stream_event"), false);
+  assert.ok(state.eventBytes < 1024);
+});
+
 test("a permission prompt waits for the answer; allow for session applies Claude's suggestion", async (t) => {
   const { cwd, stdin } = useFakeClaude(t);
   const state = chat.open(ID, cwd);

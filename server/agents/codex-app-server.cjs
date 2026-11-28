@@ -7,6 +7,7 @@ const requests = require("./codex-requests.cjs");
 const notifications = require("../notifications.cjs");
 const { attachProjectRoot } = require("./project-root.cjs");
 const { createSubAgents } = require("./codex-subagents.cjs");
+const { appendEvent } = require("./event-replay.cjs");
 const sessions = new Map();
 const modelCatalogCache = global.__piWebCodexModelCatalogCache || new Map();
 global.__piWebCodexModelCatalogCache = modelCatalogCache;
@@ -136,8 +137,7 @@ function handleProtocolMessage(state, message) {
 }
 function broadcast(state, message) {
   const event = { ...message, piSeq: state.nextEventSeq++, piRuntime: state.runtimeId };
-  state.events.push(event);
-  if (state.events.length > 2_000) state.events.splice(0, state.events.length - 2_000);
+  appendEvent(state, event);
   for (const listener of state.listeners) listener(event);
 }
 // Turn outcomes and approval requests go to the shared activity notifications.
@@ -278,10 +278,24 @@ async function fork({ threadId, cwd }, lastTurnId = null) {
   }
 }
 async function interrupt(state, fallbackTurnId = null) { await state.ready; const turnId = state.activeTurnId || fallbackTurnId; if (!turnId) throw Object.assign(new Error("No active turn was found"), { code: "no_active_turn" }); return state.request("turn/interrupt", { threadId: state.threadId, turnId }); }
-function subscribe(state, listener, afterSeq = 0) { cancelIdleShutdown(state); for (const event of state.events) if ((event.piSeq || 0) > afterSeq) listener(event); state.listeners.add(listener); workspaceStatus.notify("codex_runtimes"); return () => { state.listeners.delete(listener); workspaceStatus.notify("codex_runtimes"); scheduleIdleShutdown(state); }; }
+function subscribe(state, listener, afterSeq = 0) {
+  cancelIdleShutdown(state);
+  if (afterSeq && afterSeq < (state.droppedThrough || 0)) listener({ method: "codex/reset" });
+  else for (const event of state.events) if ((event.piSeq || 0) > afterSeq) listener(event);
+  state.listeners.add(listener);
+  workspaceStatus.notify("codex_runtimes");
+  return () => { state.listeners.delete(listener); workspaceStatus.notify("codex_runtimes"); scheduleIdleShutdown(state); };
+}
 function isClaimed(threadId) { return sessions.has(threadId); }
 function isAttached(threadId) { return Boolean(sessions.get(threadId)?.listeners.size); }
-function snapshot(state) { return [...state.events]; }
+function snapshot(state) {
+  // Approvals have a separate live owner and must survive replay eviction.
+  const events = [...state.events];
+  for (const request of state.incoming?.values() || []) {
+    if (!events.some((event) => event.id != null && String(event.id) === String(request.id))) events.push(request);
+  }
+  return events;
+}
 function runtimeForSession(threadId) {
   const state = sessions.get(threadId);
   if (!state) return null;

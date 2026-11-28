@@ -15,6 +15,7 @@ import {
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { isComposingKeyEvent } from "@/lib/keyboard";
+import { SkillPicker } from "./SkillPicker";
 
 export interface AttachedImage {
   data: string;   // base64, no prefix
@@ -46,7 +47,6 @@ interface Props {
   onCompact?: () => void;
   onAbortCompaction?: () => void;
   isCompacting?: boolean;
-  compactError?: string | null;
   compactResult?: CompactResultInfo | null;
   toolPreset?: "none" | "default" | "full";
   onToolPresetChange?: (preset: "none" | "default" | "full") => void;
@@ -252,7 +252,7 @@ export function ModelErrorBanner({ error }: { error?: string | null }) {
 export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
   onSend, onAbort, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, onModelChange,
   onForkCurrent, isForking,
-  onCompact, onAbortCompaction, isCompacting, compactError, compactResult, toolPreset, onToolPresetChange,
+  onCompact, onAbortCompaction, isCompacting, compactResult, toolPreset, onToolPresetChange,
   thinkingLevel, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
   retryInfo, queuedMessages, inputHistory = [], onRecallQueue,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
@@ -709,6 +709,24 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     setValue(nextValue);
     setSlashMenuOpen(false);
     setSlashActiveIndex(0);
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      ta.focus();
+      ta.setSelectionRange(nextValue.length, nextValue.length);
+      ta.style.height = "auto";
+      ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+    });
+  }, []);
+
+  const applySkill = useCallback((name: string) => {
+    // Pi expands a skill only at the start of a prompt. Replace a previous
+    // selection while keeping the task text and any attached images intact.
+    const task = valueRef.current.replace(/^\s*\/skill:[^\s]+[ \t]*/, "");
+    const nextValue = `/skill:${name} ${task}`;
+    setValue(nextValue);
+    setAtQuery(null);
+    setSlashMenuOpen(false);
     requestAnimationFrame(() => {
       const ta = textareaRef.current;
       if (!ta) return;
@@ -1696,6 +1714,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <polyline points="21 15 16 10 5 21" />
               </svg>
             </button>
+            {cwd && <SkillPicker key={cwd} cwd={cwd} selectedSkill={value.trimStart().match(/^\/skill:([^\s]+)/)?.[1]}
+              onSelect={applySkill} onOpen={() => {
+                setSlashMenuOpen(false);
+                setAtMenuOpen(false);
+                setHistoryMenuOpen(false);
+                setModelDropdownOpen(false);
+                onAudioUnlock?.();
+              }} />}
             {/* The touch way to ↑: pick a sent message into the input box. */}
             {inputHistory.length > 0 && (
               <button
@@ -1852,7 +1878,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           {/* spacer */}
           {!isMobile && <div style={{ flex: 1 }} />}
 
-          {/* RIGHT: thinking + tools preset + compact + sound (idle) | Stop + sound (streaming) */}
+          {/* Reasoning stays available during a run; tools and compact remain idle-only. */}
           <div ref={controlsMenuRef} style={{
             flex: "0 0 auto",
             display: "flex",
@@ -1926,13 +1952,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 backdropFilter: "blur(10px)",
               } : null),
             }}>
-            {!isStreaming && onThinkingLevelChange && (
+            {onThinkingLevelChange && (
               <div ref={thinkingDropdownRef} style={{ position: "relative" }}>
                 <button
-                  onClick={() => !isStreaming && setThinkingDropdownOpen((v) => !v)}
-                  disabled={isStreaming}
-                  title={`Change reasoning level: ${thinkingDisplayLabel}`}
+                  onClick={() => setThinkingDropdownOpen((v) => !v)}
+                  title={`Change reasoning level: ${thinkingDisplayLabel}${isStreaming ? " (next model request)" : ""}`}
                   aria-label="Change reasoning level"
+                  aria-expanded={thinkingDropdownOpen}
                   style={{
                     display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
                     padding: isMobile ? "0 6px" : "8px 12px",
@@ -1942,13 +1968,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     border: "none",
                     borderRadius: 9,
                     color: "var(--text-muted)",
-                    cursor: isStreaming ? "not-allowed" : "pointer",
+                    cursor: "pointer",
                     fontSize: 12,
-                    opacity: isStreaming ? 0.5 : 1,
                     transition: "background 0.12s, color 0.12s",
                   }}
                   onMouseEnter={(e) => {
-                    if (isStreaming) return;
                     e.currentTarget.style.background = "var(--bg-hover)";
                     e.currentTarget.style.color = "var(--text)";
                   }}
@@ -1971,6 +1995,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     borderRadius: 8, boxShadow: "0 -4px 16px rgba(0,0,0,0.10)",
                     overflow: "hidden", minWidth: 180,
                   }}>
+                    {isStreaming && <div role="note" style={{ padding: "8px 12px", maxWidth: 250, whiteSpace: "normal", fontSize: 11, color: "var(--text-muted)", borderBottom: "1px solid var(--border)" }}>
+                      Changes apply to the next model request. The current request continues with its existing setting.
+                    </div>}
                     {THINKING_LEVELS.filter((lvl) => {
                       if (!availableThinkingLevels) return true;
                       if (lvl === "auto") return true;
@@ -2101,17 +2128,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
             {!isStreaming && onCompact && (
               <div style={{ position: "relative" }}>
-                {compactError && (
-                  <div style={{
-                    position: "absolute", bottom: "calc(100% + 6px)", right: 0,
-                    background: "#1f2937", color: "#f87171",
-                    fontSize: 11, padding: "4px 8px", borderRadius: 5,
-                    whiteSpace: "nowrap", pointerEvents: "none",
-                    boxShadow: "0 2px 8px rgba(0,0,0,0.2)", zIndex: 50,
-                  }}>
-                    {compactError}
-                  </div>
-                )}
                 <button
                   onClick={isCompacting ? onAbortCompaction : onCompact}
                   disabled={isStreaming && !isCompacting}

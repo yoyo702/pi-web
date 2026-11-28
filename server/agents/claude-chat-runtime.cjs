@@ -8,6 +8,7 @@ const notifications = require("../notifications.cjs");
 const catalog = require("./claude-sessions.cjs");
 const { attachProjectRoot } = require("./project-root.cjs");
 const { isValidModel } = require("./launch-options.cjs");
+const { appendEvent, filterEvents } = require("./event-replay.cjs");
 
 // One entry per session with a Claude Chat open or a Claude process running.
 // The process starts on the first message, not when the chat opens: reading
@@ -29,7 +30,6 @@ const probes = new Set();
 if (!global.__piWebClaudeChatCleanup) { global.__piWebClaudeChatCleanup = true; process.once("exit", () => { for (const state of sessions.values()) state.child?.kill(); for (const child of probes) child.kill(); }); }
 
 const PERMISSION_MODES = new Set(["default", "acceptEdits", "plan", "bypassPermissions"]);
-const EVENTS_MAX = 2_000;
 // Sub-agent progress, shown on the Agent tool call that started it.
 const TASK_EVENTS = new Set(["task_started", "task_progress", "task_notification"]);
 
@@ -161,12 +161,7 @@ function scheduleIdleShutdown(state) {
 
 function emit(state, record) {
   const event = { ...record, piSeq: state.nextEventSeq++, piRuntime: state.runtimeId };
-  state.events.push(event);
-  if (state.events.length > EVENTS_MAX) {
-    // A client that resumes from before `droppedThrough` is told to reload.
-    const dropped = state.events.splice(0, state.events.length - EVENTS_MAX);
-    state.droppedThrough = dropped[dropped.length - 1].piSeq;
-  }
+  appendEvent(state, event);
   for (const listener of state.listeners) listener(event);
 }
 
@@ -320,7 +315,7 @@ function finishTurn(state, result) {
   const expired = [...state.incoming.keys()];
   state.incoming.clear();
   // Deltas are superseded by the finished records; replaying them is waste.
-  state.events = state.events.filter((event) => event.type !== "stream_event");
+  filterEvents(state, (event) => event.type !== "stream_event");
   for (const requestId of expired) emit(state, { type: "pi/resolved", requestId });
   const failed = Boolean(result.is_error) || (typeof result.subtype === "string" && result.subtype.startsWith("error"));
   const detail = failed ? (typeof result.result === "string" && result.result) || (Array.isArray(result.errors) && result.errors.join("; ")) || "Turn failed" : undefined;

@@ -6,7 +6,7 @@ import { NextResponse } from "next/server";
  * them as server failures.
  */
 export class HttpError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly details?: { code: string; memory?: Record<string, unknown> }) {
     super(message);
     this.name = "HttpError";
   }
@@ -23,6 +23,10 @@ export function errorMessage(error: unknown): string {
 /** JSON error response: HttpError keeps its status; anything else is a 500. */
 export function errorResponse(error: unknown): NextResponse {
   const status = error instanceof HttpError ? error.status : 500;
-  if (status >= 500) console.error("[api]", error);
-  return NextResponse.json({ error: errorMessage(error) }, { status });
+  // Expected capacity refusals are logged once by the pressure monitor.
+  if (status >= 500 && !(error instanceof HttpError && status === 503)) console.error("[api]", error);
+  return NextResponse.json({ error: errorMessage(error), ...(error instanceof HttpError ? error.details : {}) }, {
+    status,
+    ...(status === 503 ? { headers: { "Retry-After": "5" } } : {}),
+  });
 }

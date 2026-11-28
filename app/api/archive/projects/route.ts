@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { errorResponse } from "@/lib/http-error";
 import { archiveProject, archivedProjects, restoreProject } from "@/lib/pi-web-archive";
+import { projectCatalogArchiveChanged } from "@/lib/project-catalog";
 
 // GET /api/archive/projects
 export async function GET() {
@@ -20,6 +21,7 @@ export async function PATCH(req: Request) {
     }
     if (archived) archiveProject({ path, cwd: cwd as string, label: label as string });
     else restoreProject(path);
+    projectCatalogArchiveChanged();
     return NextResponse.json({ projects: archivedProjects() });
   } catch (error) {
     return errorResponse(error);

@@ -15,6 +15,31 @@ const inherited = process.env.PI_WEB_TEST_ENV_PID && process.env.PI_WEB_TEST_ENV
 if (inherited) { delete process.env.PI_WEB_NOTIFICATIONS_FILE; delete process.env.PI_WEB_PUSH_FILE; delete process.env.PI_WEB_TASK_TEMPLATES_FILE; delete process.env.PI_WEB_CLAUDE_SESSION_META_FILE; delete process.env.PI_WEB_ARCHIVE_FILE; delete process.env.PI_WEB_AUTH_DEVICES_FILE; delete process.env.PI_WEB_REVOKED_SESSIONS_FILE; delete process.env.CLAUDE_CONFIG_DIR; }
 process.env.PI_WEB_TEST_ENV_PID = String(process.pid);
 
+const diagnosticTempDirs = [];
+if (inherited) delete process.env.PI_WEB_REQUEST_DIAGNOSTICS_DIR;
+if (!process.env.PI_WEB_REQUEST_DIAGNOSTICS_DIR) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-request-diagnostics-"));
+  process.env.PI_WEB_REQUEST_DIAGNOSTICS_DIR = dir;
+  diagnosticTempDirs.push(dir);
+}
+
+if (inherited) delete process.env.PI_WEB_CONTEXT_RECOVERY_STATUS_DIR;
+if (!process.env.PI_WEB_CONTEXT_RECOVERY_STATUS_DIR) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-recovery-status-"));
+  process.env.PI_WEB_CONTEXT_RECOVERY_STATUS_DIR = dir;
+  diagnosticTempDirs.push(dir);
+}
+if (diagnosticTempDirs.length) process.once("exit", () => {
+  for (const dir of diagnosticTempDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+if (inherited) delete process.env.PI_WEB_PROJECTS_FILE;
+if (!process.env.PI_WEB_PROJECTS_FILE) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-projects-"));
+  process.env.PI_WEB_PROJECTS_FILE = path.join(dir, "projects.json");
+  process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+}
+
 if (!process.env.PI_WEB_NOTIFICATIONS_FILE) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-notifications-"));
   process.env.PI_WEB_NOTIFICATIONS_FILE = path.join(dir, "notifications.json");

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./support/test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -579,6 +579,14 @@ test("switches between persisted project workspaces", async ({ page }, testInfo)
     await route.fulfill({ json: cwd === "/tmp/project-a"
       ? { isGitRepository: true, branch: "feature/a", files: [{ filePath: "README.md", status: "modified", code: "M", indexStatus: " ", worktreeStatus: "M" }] }
       : { isGitRepository: true, branch: "main", files: [] } });
+  });
+  await page.route("**/api/git/overview?*", async (route) => {
+    const { cwds } = route.request().postDataJSON() as { cwds: string[] };
+    if (cwds.some((cwd) => !authorizedCwds.has(cwd))) {
+      deniedWorkspaceRequests += 1;
+      return route.fulfill({ status: 403, json: { error: "Access denied" } });
+    }
+    return route.fulfill({ json: { repositories: cwds.map((cwd) => ({ cwd, isGitRepository: true, branch: cwd === "/tmp/project-a" ? "feature/a" : "main", changed: cwd === "/tmp/project-a" ? 1 : 0, untracked: 0, conflicted: 0, ahead: null, behind: null, upstream: null })) } });
   });
   await page.route("**/api/files/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;

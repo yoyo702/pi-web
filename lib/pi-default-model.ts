@@ -2,6 +2,7 @@ import { completeSimple, type AssistantMessage } from "@earendil-works/pi-ai/com
 import { createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { badRequest, HttpError } from "./http-error";
 import { normalizeConfiguredModelCompat } from "./models-config-file";
+import { installAccountModelDiscovery } from "./account-model-discovery";
 
 const MODEL_TIMEOUT_MS = 30_000;
 
@@ -19,6 +20,7 @@ function assistantText(message: AssistantMessage): string {
  */
 export async function completeWithDefaultModel(cwd: string, input: { prompt: string; maxTokens: number; purpose: string }): Promise<{ text: string; provider: string; modelId: string }> {
   const services = await createAgentSessionServices({ cwd, agentDir: getAgentDir() });
+  await installAccountModelDiscovery(services.modelRuntime);
   const provider = services.settingsManager.getDefaultProvider();
   const modelId = services.settingsManager.getDefaultModel();
   if (!provider || !modelId) throw badRequest(`Set a default provider and model in Pi settings before ${input.purpose}`);

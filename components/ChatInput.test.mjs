@@ -42,3 +42,14 @@ test("keeps the model selector visible when a model error leaves no options", ()
   assert.match(html, />No models</);
   assert.match(html, /title="No available models"/);
 });
+
+test("keeps the reasoning selector enabled during a run and explains when it applies", () => {
+  const html = renderToStaticMarkup(React.createElement(ChatInput, {
+    onSend() {}, onAbort() {}, onThinkingLevelChange() {}, isStreaming: true, thinkingLevel: "high",
+  }));
+  const button = html.match(/<button[^>]*aria-label="Change reasoning level"[^>]*>/)?.[0];
+  assert.ok(button, "the control must remain present while running");
+  assert.doesNotMatch(button, /disabled/);
+  assert.match(button, /next model request/);
+  assert.match(html, />Stop</);
+});

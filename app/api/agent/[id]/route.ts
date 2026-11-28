@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getOrStartRpcSession, getRpcSession } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { readRecoveryStatus } from "@/lib/context-recovery-status-store";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -29,7 +31,9 @@ export async function GET(
   try {
     const session = getRpcSession(id);
     if (!session || !session.isAlive()) {
-      return NextResponse.json({ running: false });
+      return NextResponse.json({ running: false, state: { contextRecovery: readRecoveryStatus(getAgentDir(), id),
+        queuedMessages: { steering: [], followUp: [] }, pendingExtensionUiRequests: [],
+      } }, { headers: { "Cache-Control": "no-store" } });
     }
 
     const state = await session.send({ type: "get_state" });

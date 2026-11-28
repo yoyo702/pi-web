@@ -10,7 +10,11 @@ import { MessageView } from "./MessageView";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
-import { useAgentSession, type ActiveToolProgress, type AgentPhase, type AttachedImage, type NoticeItem } from "@/hooks/useAgentSession";
+import { useAgentSession, type ActiveToolProgress, type AgentPhase, type AttachedImage } from "@/hooks/useAgentSession";
+import { NoticeShelf } from "./NoticeShelf";
+import { CopyTextButton } from "./CopyTextButton";
+import { PiReplyNotice } from "./ReplyReminder";
+import { CompactionFailure } from "./CompactionFailure";
 import { useAudio } from "@/hooks/useAudio";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useCoarsePointer, useIsMobile } from "@/hooks/useIsMobile";
@@ -22,6 +26,7 @@ import {
 } from "@/lib/chat-lazy-load";
 import { ProductBrand } from "./ProductBrand";
 import { isComposingKeyEvent } from "@/lib/keyboard";
+import { contextCompactionLabel } from "@/lib/context-recovery-status";
 import { getSessionDisplayTitle } from "@/lib/session-list";
 import { ExtensionDialog, type ExtensionDialogRequest } from "./ExtensionDialog";
 
@@ -51,7 +56,7 @@ function phaseLabel(phase: AgentPhase): string {
   }
   if (phase?.kind === "waiting_model") return "Waiting for model...";
   if (phase?.kind === "running_command") return "Running command...";
-  return "Thinking...";
+  return "Waiting for model...";
 }
 
 function RunningToolsStatus({ tools }: { tools: ActiveToolProgress[] }) {
@@ -302,9 +307,9 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
     hasOlderMessages, loadingOlderMessages, loadOlderFailed, setLoadOlderFailed,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
-    isCompacting, compactError, compactResult, displayModel: displayModelValue, sessionStats,
+    isCompacting, recoveryProgress, compactError, compactResult, displayModel: displayModelValue, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
+    notices, dismissNotice, clearNotices, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection,
     agentPhase,
     isNew,
@@ -312,7 +317,7 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
     lastUserMsgRef,
     handleSend, handleAbort, handleFork, handleForkCurrent, handleNavigate, handleModelChange,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
-    handleRecallQueue,
+    handleRecallQueue, showLatestMessages,
     handleBuiltinSlashCommand,
     handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands, loadOlderMessages,
   } = useAgentSession({
@@ -573,7 +578,6 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
       onCompact={session || isNew ? handleCompact : undefined}
       onAbortCompaction={handleAbortCompaction}
       isCompacting={isCompacting}
-      compactError={compactError}
       compactResult={compactResult}
       toolPreset={toolPreset}
       onToolPresetChange={session || isNew ? handleToolPresetChange : undefined}
@@ -835,8 +839,9 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
 
   if (error) {
     return (
-      <div className="flex h-full items-center justify-center text-red-400">
-        {error}
+      <div className="flex h-full flex-col items-center gap-3 overflow-y-auto p-4 text-red-400">
+        <div role="alert" style={{ width: "100%", maxWidth: 820, marginTop: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere", wordBreak: "break-word", userSelect: "text" }}>{error}</div>
+        <div style={{ marginBottom: "auto" }}><CopyTextButton text={error} label="Copy error" /></div>
       </div>
     );
   }
@@ -928,28 +933,21 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
                 </span>
               </div>
             </div>
-            <NoticeShelf notices={notices} align="right" />
+            <CompactionFailure error={compactError} progress={recoveryProgress} />
+            <NoticeShelf notices={notices} onDismiss={dismissNotice} onClear={clearNotices} />
             {chatInputElement}
           </div>
         </div>
       ) : (
       <>
-      <div className="relative flex flex-1 overflow-hidden">
-        <div
-          style={{
-            position: "absolute",
-            top: 12,
-            left: 0,
-            right: isMobile ? 0 : CHAT_MINIMAP_WIDTH,
-            zIndex: 40,
-            padding: `0 ${CHAT_COLUMN_PADDING}px`,
-            pointerEvents: "none",
-          }}
-        >
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {(notices.length > 0 || compactError || recoveryProgress?.status === "failed") && <div style={{ flexShrink: 0, padding: `8px ${CHAT_COLUMN_PADDING}px 0`, paddingRight: isMobile ? CHAT_COLUMN_PADDING : CHAT_INPUT_RIGHT_PADDING }}>
           <div style={{ maxWidth: 820, margin: "0 auto" }}>
-            <NoticeShelf notices={notices} floating align="right" />
+            <CompactionFailure error={compactError} progress={recoveryProgress} />
+            <NoticeShelf notices={notices} onDismiss={dismissNotice} onClear={clearNotices} />
           </div>
-        </div>
+        </div>}
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div ref={scrollContainerRef} className="flex-1 overflow-y-auto pt-4 [scrollbar-width:none]">
           <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
             <div style={{ maxWidth: 820, margin: "0 auto" }}>
@@ -957,17 +955,17 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
               <ExtensionWidgets widgets={aboveEditorWidgets} />
 
             {renderedMessages}
-            {streamState.isStreaming && streamState.streamingMessage && (
+            {!isCompacting && streamState.isStreaming && streamState.streamingMessage && (
               <MessageView message={streamState.streamingMessage as AgentMessage} isStreaming modelNames={modelNames} cwd={messageCwd} onOpenFile={handleOpenFile} isCoarsePointer={isCoarsePointer} />
             )}
 
-            {agentRunning && !streamState.streamingMessage && agentPhase?.kind === "running_tools" && (
+            {!isCompacting && agentRunning && !streamState.streamingMessage && agentPhase?.kind === "running_tools" && (
               <RunningToolsStatus tools={agentPhase.tools} />
             )}
 
-            {agentRunning && !streamState.streamingMessage && agentPhase?.kind !== "running_tools" && (
-              <div className="py-2 text-[13px] text-text-muted">
-                <span className="animate-[pulse_1.5s_infinite]">{phaseLabel(agentPhase)}</span>
+            {(isCompacting || (agentRunning && !streamState.streamingMessage && agentPhase?.kind !== "running_tools")) && (
+              <div role="status" aria-label="Agent activity" className="py-2 text-[13px] text-text-muted">
+                <span className="animate-[pulse_1.5s_infinite]">{isCompacting ? contextCompactionLabel(recoveryProgress) : phaseLabel(agentPhase)}</span>
               </div>
             )}
 
@@ -1006,6 +1004,7 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
             messageRefs={messageRefs}
           />
         )}
+        </div>
       </div>
 
       <div className="relative">
@@ -1017,6 +1016,7 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
         >
           <div style={{ maxWidth: 820, margin: "0 auto" }}>
             <ExtensionWidgets widgets={belowEditorWidgets} />
+            <PiReplyNotice sessionId={sessionIdRef.current} messages={messages} busy={agentRunning || isCompacting || bashRunning} onView={() => void showLatestMessages()} />
           </div>
         </div>
         {chatInputElement}
@@ -1077,75 +1077,6 @@ function ExtensionWidgets({ widgets }: { widgets: Array<{ key: string; lines: st
           </pre>
         </div>
       ))}
-    </div>
-  );
-}
-
-function NoticeShelf({ notices, floating = false, align = "left" }: { notices: NoticeItem[]; floating?: boolean; align?: "left" | "right" }) {
-  if (notices.length === 0) return null;
-  return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: align === "right" ? "flex-end" : "stretch",
-        marginBottom: floating ? 0 : 10,
-      }}
-    >
-      {notices.map((notice, index) => {
-        const color = notice.type === "error"
-          ? "#ef4444"
-          : notice.type === "warning"
-            ? "#d97706"
-            : notice.type === "success"
-              ? "#10b981"
-              : "var(--accent)";
-        return (
-          <div
-            key={notice.id}
-            className="notice-shelf-item"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              minHeight: 60,
-              height: 60,
-              maxHeight: 60,
-              marginBottom: index === notices.length - 1 ? 0 : 6,
-              overflow: "hidden",
-              borderRadius: 14,
-              border: "1px solid color-mix(in srgb, var(--border) 70%, transparent)",
-              background: "var(--bg)",
-              color: "var(--text-muted)",
-              width: "fit-content",
-              maxWidth: "min(100%, 620px)",
-              boxShadow: floating
-                ? "0 1px 2px rgba(15,23,42,0.05), 0 10px 28px -14px rgba(15,23,42,0.24)"
-                : "0 1px 2px rgba(15,23,42,0.04), 0 8px 24px -12px rgba(15,23,42,0.10)",
-              fontSize: 18,
-              lineHeight: 1.45,
-              transformOrigin: "top center",
-              animation: notice.exiting
-                ? "notice-shelf-out 0.18s ease-in forwards"
-                : "notice-shelf-in 0.18s ease-out both",
-              padding: "0 12px",
-            }}
-          >
-            <span
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: "50%",
-                background: color,
-                flexShrink: 0,
-              }}
-            />
-            <span style={{ padding: "14px 0", minWidth: 0, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {notice.message}
-            </span>
-          </div>
-        );
-      })}
     </div>
   );
 }

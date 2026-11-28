@@ -17,6 +17,8 @@ const path = require("path");
 const fs = require("fs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseLaunchOptions } = require("./pi-web-options");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { serverNodeArgs } = require("../server/node-options.cjs");
 
 const pkgDir = path.join(__dirname, "..");
 const nextDir = path.join(pkgDir, ".next");
@@ -34,7 +36,7 @@ if (!loopbackHostnames.has(hostname) && !process.env.PI_WEB_PASSWORD) {
   console.error("PI_WEB_PASSWORD must be set when TianForge pi listens on a non-loopback host.");
   process.exit(1);
 }
-const serverArgs = [serverPath, "start", "-p", port, "-H", hostname];
+const serverArgs = [...serverNodeArgs(), serverPath, "start", "-p", port, "-H", hostname];
 
 const child = spawn(process.execPath, serverArgs, {
   cwd: pkgDir,

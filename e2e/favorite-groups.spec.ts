@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./support/test";
 
 // Favorite groups are pi-web state (the server's archive.json). The favorites
 // endpoints are mocked here with in-memory state, so nothing is written.

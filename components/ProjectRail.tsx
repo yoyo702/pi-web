@@ -1,8 +1,8 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, FolderOpen, FolderPlus, GitBranch, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
+import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, Folder, FolderOpen, FolderPlus, GitBranch, GripVertical, History, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { ActivityItemButton, activityDefinition } from "./ActivityCenter";
@@ -17,6 +17,10 @@ import { toggleFavoriteProject, useFavoriteProjects } from "@/hooks/useFavoriteP
 import { FAVORITE_COLOR } from "./FavoriteButton";
 import { FavoriteGroupButton, FavoriteGroupHeading } from "./FavoriteGroups";
 import { groupFavorites } from "@/lib/favorite-groups";
+import { groupedProjects, type ProjectGroup } from "@/lib/project-groups";
+import { changeProjectGroups, useProjectGroups } from "@/hooks/useProjectGroups";
+import { ProjectGroupEditor, ProjectGroupPicker } from "./ProjectGroups";
+import { RecentProjects } from "./RecentProjects";
 
 interface ProjectStatus {
   branch: string | null;
@@ -93,6 +97,38 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
   const favoriteProjects = useFavoriteProjects();
   const [activityMenu, setActivityMenu] = useState<{ workspace: ProjectWorkspace; x: number; y: number } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
+  const projectGroups = useProjectGroups(gitRefreshKey);
+  const sections = useMemo(() => groupedProjects(workspaces, projectGroups), [workspaces, projectGroups]);
+  const orderedWorkspaces = useMemo(() => sections.flatMap((section) => section.projects), [sections]);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [groupEditor, setGroupEditor] = useState<{ group?: ProjectGroup; initialRoot?: string } | null>(null);
+  const [groupPicker, setGroupPicker] = useState<ProjectWorkspace | null>(null);
+  const [groupError, setGroupError] = useState<string | null>(null);
+  const [draggedGroupId, setDraggedGroupId] = useState<string | null>(null);
+  const [groupDrop, setGroupDrop] = useState<{ id: string; position: "before" | "after" } | null>(null);
+  const [reorderingGroup, setReorderingGroup] = useState(false);
+  const [recentProjectsOpen, setRecentProjectsOpen] = useState(false);
+  const previousActive = useRef(activeId);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("pi-web:project-group-collapse:v1") || "[]");
+      if (Array.isArray(saved)) setCollapsedGroups(new Set(saved.filter((id): id is string => typeof id === "string").slice(0, 1001)));
+    } catch { /* storage unavailable */ }
+  }, []);
+  function setGroupCollapsed(id: string, value: boolean) {
+    setCollapsedGroups((current) => {
+      const next = new Set(current); if (value) next.add(id); else next.delete(id);
+      try { localStorage.setItem("pi-web:project-group-collapse:v1", JSON.stringify([...next].slice(-1001))); } catch { /* storage unavailable */ }
+      return next;
+    });
+  }
+  useEffect(() => {
+    if (previousActive.current === activeId) return;
+    if (previousActive.current === null) { previousActive.current = activeId; return; }
+    previousActive.current = activeId;
+    const section = sections.find((item) => item.projects.some((workspace) => workspace.id === activeId));
+    if (section) setGroupCollapsed(section.id, false);
+  }, [activeId, sections]);
   const mobileRef = useRef<HTMLDivElement>(null);
   const openProjectSearch = () => {
     setProjectQuery("");
@@ -120,12 +156,12 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
       if (!(event.metaKey || event.ctrlKey) || event.altKey || editable(event.target)) return;
       let target: ProjectWorkspace | undefined;
       if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
-        const index = Number(event.key) === 9 ? workspaces.length - 1 : Number(event.key) - 1;
-        target = workspaces[index];
+        const index = Number(event.key) === 9 ? orderedWorkspaces.length - 1 : Number(event.key) - 1;
+        target = orderedWorkspaces[index];
       } else if (event.shiftKey && (event.key === "[" || event.key === "]")) {
-        const current = Math.max(0, workspaces.findIndex((workspace) => workspace.id === activeId));
+        const current = Math.max(0, orderedWorkspaces.findIndex((workspace) => workspace.id === activeId));
         const direction = event.key === "]" ? 1 : -1;
-        target = workspaces[(current + direction + workspaces.length) % workspaces.length];
+        target = orderedWorkspaces[(current + direction + orderedWorkspaces.length) % orderedWorkspaces.length];
       }
       if (!target) return;
       event.preventDefault();
@@ -133,7 +169,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [activeId, onSelect, workspaces]);
+  }, [activeId, onSelect, orderedWorkspaces]);
   const toggleCollapsed = () => {
     setCollapsed((current) => {
       const next = !current;
@@ -273,9 +309,9 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
     ?? { id: project.path, projectRoot: project.path, cwd: project.cwd, label: project.label, sessionId: null, lastActive: project.favoritedAt });
   const isOpen = (workspace: ProjectWorkspace) => workspaces.some((candidate) => candidate.id === workspace.id);
   const tabCounts: Record<ProjectTab, number> = { all: workspaces.length, favorites: favoriteWorkspaces.length, archived: archivedWorkspaces.length };
-  const tabWorkspaces = (tab: ProjectTab) => tab === "archived" ? archivedWorkspaces : tab === "favorites" ? favoriteWorkspaces : workspaces;
+  const tabWorkspaces = (tab: ProjectTab) => tab === "archived" ? archivedWorkspaces : tab === "favorites" ? favoriteWorkspaces : orderedWorkspaces;
   // Names, paths and (for open projects) branches match, within the chosen tab.
-  const searchResults = tabWorkspaces(projectTab).filter((workspace) => !normalizedProjectQuery || `${workspace.label}\n${workspace.cwd}\n${statusById[workspace.id]?.branch ?? ""}`.toLocaleLowerCase().includes(normalizedProjectQuery));
+  const searchResults = tabWorkspaces(projectTab).filter((workspace) => !normalizedProjectQuery || `${workspace.label}\n${workspace.cwd}\n${statusById[workspace.id]?.branch ?? ""}\n${projectGroups.find((group) => group.projectRoots.includes(workspace.projectRoot))?.name ?? ""}`.toLocaleLowerCase().includes(normalizedProjectQuery));
   const chooseSearchedProject = (workspace: ProjectWorkspace | undefined) => {
     if (!workspace) return;
     setProjectSearchOpen(false);
@@ -305,6 +341,72 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
   const approvalCount = activityTotals(activityById, closedProjects).approval;
   const bellLabel = `Workspace activity${unreadCount ? ` · ${unreadCount} unread` : ""}${approvalCount ? ` · ${approvalCount} waiting` : ""}`;
 
+  async function dropProject(targetGroup: string | null, targetId?: string) {
+    const source = workspaces.find((workspace) => workspace.id === draggedId);
+    setDraggedId(null); setGroupError(null);
+    if (!source) return;
+    try {
+      const currentGroup = projectGroups.find((group) => group.projectRoots.includes(source.projectRoot));
+      if ((currentGroup?.id ?? null) !== targetGroup) await changeProjectGroups({ action: "assign", projectRoot: source.projectRoot, groupId: targetGroup });
+      if (targetId && targetId !== source.id) onReorder(source.id, targetId);
+    } catch (cause) { setGroupError(cause instanceof Error ? cause.message : "Could not move project"); }
+  }
+  async function reorderGroup(sourceId: string, targetId: string, position: "before" | "after") {
+    setDraggedGroupId(null); setGroupDrop(null);
+    if (sourceId === targetId || reorderingGroup) return;
+    setReorderingGroup(true); setGroupError(null);
+    try { await changeProjectGroups({ action: "reorder", sourceId, targetId, position }); }
+    catch (cause) { setGroupError(cause instanceof Error ? cause.message : "Could not reorder groups"); }
+    finally { setReorderingGroup(false); }
+  }
+  const projectGroupHeading = (section: typeof sections[number]) => {
+    const expanded = !collapsedGroups.has(section.id);
+    const active = section.projects.find((workspace) => workspace.id === activeId);
+    const approval = section.projects.reduce((total, workspace) => total + (activityById[workspace.id]?.approval || 0), 0);
+    const working = section.projects.reduce((total, workspace) => total + (activityById[workspace.id]?.working || 0), 0);
+    return <div className={`project-group-heading${active ? " has-active-project" : ""}${draggedGroupId === section.id ? " is-dragging" : ""}${groupDrop?.id === section.id ? ` is-drop-${groupDrop.position}` : ""}`} draggable={!!section.group && !reorderingGroup}
+      onDragStart={(event) => { event.stopPropagation(); if (!section.group) return; event.dataTransfer.setData("application/x-pi-web-project-group", section.id); event.dataTransfer.effectAllowed = "move"; setDraggedId(null); setDraggedGroupId(section.id); }}
+      onDragEnd={() => { setDraggedGroupId(null); setGroupDrop(null); }}
+      onContextMenu={(event) => { if (section.group) { event.preventDefault(); setGroupEditor({ group: section.group }); } }}
+      onDragOver={(event) => {
+        if (draggedGroupId && section.group && draggedGroupId !== section.id) {
+          event.preventDefault(); event.dataTransfer.dropEffect = "move";
+          const rect = event.currentTarget.getBoundingClientRect();
+          const position = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+          setGroupDrop((current) => current?.id === section.id && current.position === position ? current : { id: section.id, position });
+        } else if (draggedId) event.preventDefault();
+      }}
+      onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setGroupDrop((current) => current?.id === section.id ? null : current); }}
+      onDrop={(event) => {
+        event.preventDefault(); event.stopPropagation();
+        if (draggedGroupId) {
+          if (!section.group) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          void reorderGroup(draggedGroupId, section.id, event.clientY < rect.top + rect.height / 2 ? "before" : "after");
+        } else void dropProject(section.group?.id ?? null);
+      }}>
+      <button type="button" className="project-group-toggle" aria-label={`${expanded ? "Collapse" : "Expand"} project group ${section.name}`} aria-expanded={expanded} title={`${section.name} · ${section.projects.length} open projects${active ? ` · Active: ${active.label}` : ""}${section.group ? " · Drag to reorder group" : ""}`} onClick={() => setGroupCollapsed(section.id, expanded)}>
+        <ChevronDown size={12} className={expanded ? "" : "is-folded"} />{section.group ? <GripVertical size={13} className="project-group-grip" /> : <Folder size={13} />}<span className="project-group-name">{section.name}</span><span className="project-group-short">{initials(section.name)}</span><small>{section.projects.length}</small>
+        {(approval > 0 || working > 0) && <ProductStatusDot status={approval ? "approval" : "running"} size={6} title={`${approval} waiting, ${working} working`} />}
+      </button>
+      {section.group && <button type="button" className="project-group-edit" aria-label={`Edit project group ${section.name}`} title="Edit group" onClick={() => setGroupEditor({ group: section.group })}><Pencil size={11} /></button>}
+    </div>;
+  };
+  const mobileProjectRow = (workspace: ProjectWorkspace, index: number, list: ProjectWorkspace[]) => <Fragment key={workspace.id}>
+    {mobileTab === "favorites" && groupHeading(list, index, { padding: "8px 10px 2px" })}<div className={`project-mobile-row${workspace.id === activeId ? " is-active" : ""}`}>
+      <button type="button" role="menuitem" onClick={() => { setMobileOpen(false); if (isOpen(workspace)) onSelect(workspace); else onRestore(workspace); }}><span className="project-rail-icon" style={isOpen(workspace) ? undefined : { opacity: .6 }}>{initials(workspace.label)}</span><span className="project-mobile-label">{workspace.label}</span>{statusById[workspace.id]?.changedFiles ? <span className="project-mobile-git-status"><ProductStatusDot status="git-changes" size={6} />{statusById[workspace.id].changedFiles} Git changes</span> : null}{(runningByCwd[workspace.cwd] ?? 0) > 0 && <span className="project-rail-badge">{runningByCwd[workspace.cwd]}</span>}</button>
+      {mobileTab === "favorites" && groupButton(workspace)}
+      {isOpen(workspace) && <button type="button" aria-label={`Move ${workspace.label} to group`} onClick={() => { setMobileOpen(false); setGroupPicker(workspace); }}><Folder size={13} /></button>}
+      {favoriteButton(workspace, { size: 13, className: favoriteIds.has(workspace.id) ? "is-favorite" : undefined })}
+      {isOpen(workspace) && <><button type="button" aria-label={`Archive ${workspace.label}`} onClick={() => archiveWorkspace(workspace)}><Archive size={13} /></button><button type="button" aria-label={`Close ${workspace.label}`} onClick={() => closeWorkspace(workspace)}><X size={13} /></button></>}
+    </div>
+  </Fragment>;
+  const projectActions = (mobile = false) => <div role="toolbar" aria-label="Project actions" className="project-rail-actions">
+    <button type="button" aria-label="Open project" title="Open project (⌘⇧O)" onClick={() => { if (mobile) setMobileOpen(false); setPickerError(null); setPickerOpen(true); }}><Plus size={16} /></button>
+    <button type="button" aria-label="New project group" title="New project group" onClick={() => { if (mobile) setMobileOpen(false); setGroupEditor({}); }}><FolderPlus size={16} /></button>
+    <button type="button" aria-label="Recent projects" title="Recently opened projects" onClick={() => { if (mobile) setMobileOpen(false); setRecentProjectsOpen(true); }}><History size={16} /></button>
+  </div>;
+
   return <>
     <nav className={`project-rail${collapsed ? " is-collapsed" : ""}`} aria-label="Project workspaces">
       <div style={{ display: "flex", alignItems: "center", justifyContent: collapsed ? "center" : "space-between", flexShrink: 0 }}>
@@ -312,13 +414,16 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
         <button type="button" className="project-rail-collapse" aria-label={collapsed ? "Expand project bar" : "Collapse project bar"} title={collapsed ? "Expand project bar" : "Collapse project bar"} onClick={toggleCollapsed}>{collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}</button>
       </div>
       <div className="project-rail-list">
-        {workspaces.map((workspace) => {
+        {groupError && <div role="alert" className="project-group-error">{groupError}<button type="button" onClick={() => setGroupError(null)}>Dismiss</button></div>}
+        {sections.map((section) => <section key={section.id} className="project-rail-group" aria-label={projectGroups.length ? `Project group ${section.name}` : undefined}>
+          {projectGroups.length > 0 && projectGroupHeading(section)}
+          {(!projectGroups.length || !collapsedGroups.has(section.id)) && section.projects.map((workspace) => {
           const active = workspace.id === activeId;
           const projectStatus = statusById[workspace.id];
           const activity = activityById[workspace.id];
           const activityTotal = activity ? activity.working + activity.approval + activity.failed + activity.completed : 0;
           const summary = activity ? activitySummary(activity) : "";
-          return <div key={workspace.id} className={`project-rail-tab${active ? " is-active" : ""}`} draggable onContextMenu={(event) => { event.preventDefault(); setContextMenu({ workspace, x: event.clientX, y: event.clientY }); }} onDragStart={() => setDraggedId(workspace.id)} onDragEnd={() => setDraggedId(null)} onDragOver={(event) => event.preventDefault()} onDrop={() => { if (draggedId && draggedId !== workspace.id) onReorder(draggedId, workspace.id); setDraggedId(null); }}>
+          return <div key={workspace.id} className={`project-rail-tab${active ? " is-active" : ""}`} draggable onContextMenu={(event) => { event.preventDefault(); setContextMenu({ workspace, x: event.clientX, y: event.clientY }); }} onDragStart={(event) => { event.dataTransfer.setData("text/plain", workspace.id); setDraggedGroupId(null); setGroupDrop(null); setDraggedId(workspace.id); }} onDragEnd={() => setDraggedId(null)} onDragOver={(event) => { if (draggedId) event.preventDefault(); }} onDrop={(event) => { event.preventDefault(); event.stopPropagation(); void dropProject(section.group?.id ?? null, workspace.id); }}>
             <button type="button" className="project-rail-select" aria-current={active ? "page" : undefined} title={`${workspace.projectRoot}${projectStatus?.changedFiles ? `\n${projectStatus.changedFiles} files with uncommitted Git changes` : ""}`} onClick={() => onSelect(workspace)}>
               <span className="project-rail-icon" aria-hidden="true">{initials(workspace.label)}</span>
               <span className="project-rail-copy"><strong style={{ display: "flex", alignItems: "center", gap: 4 }}>{workspace.pinned && <Pin size={9} aria-label="Pinned" />}{workspace.label}</strong><small><span className="project-rail-branch">{projectStatus?.branch || workspace.cwd}</span>{projectStatus?.changedFiles ? <span className="project-rail-git-status">{projectStatus.changedFiles} Git changes</span> : null}</small></span>
@@ -328,13 +433,15 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
             <button type="button" className="project-rail-close" aria-label={`Close ${workspace.label}`} title="Close project workspace" onClick={() => closeWorkspace(workspace)}><X size={13} /></button>
           </div>;
         })}
+        </section>)}
       </div>
-      <button type="button" className="project-rail-add" aria-label="Open project" title="Open project (⌘⇧O)" onClick={() => { setPickerError(null); setPickerOpen(true); }}><FolderPlus size={16} /><span>Open project</span></button>
+      {projectActions()}
     </nav>
     {contextMenu && <div className="project-rail-context" role="menu" aria-label={`${contextMenu.workspace.label} actions`} style={{ position: "fixed", zIndex: 1200, width: 196, display: "grid", gap: 2, padding: 5, left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 204)), top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 306)), border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 14px 38px rgba(0,0,0,.32)" }}>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onSelect(contextMenu.workspace); setContextMenu(null); }}><FolderOpen size={14} />Open project</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onOpenTerminal(contextMenu.workspace); setContextMenu(null); }}><TerminalSquare size={14} />New terminal</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { setRenameTarget(contextMenu.workspace); setRenameValue(contextMenu.workspace.label); setContextMenu(null); }}><Pencil size={14} />Rename</button>
+      <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { setGroupPicker(contextMenu.workspace); setContextMenu(null); }}><Folder size={14} />Move to group…</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onTogglePinned(contextMenu.workspace); setContextMenu(null); }}>{contextMenu.workspace.pinned ? <PinOff size={14} /> : <Pin size={14} />}{contextMenu.workspace.pinned ? "Unpin project" : "Pin project"}</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { void toggleFavoriteProject(contextMenu.workspace); setContextMenu(null); }}><Star size={14} fill={favoriteIds.has(contextMenu.workspace.id) ? "currentColor" : "none"} />{favoriteIds.has(contextMenu.workspace.id) ? "Remove from favorites" : "Add to favorites"}</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { void navigator.clipboard.writeText(contextMenu.workspace.cwd).catch(() => undefined); setContextMenu(null); }}><Clipboard size={14} />Copy path</button>
@@ -342,6 +449,9 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { archiveWorkspace(contextMenu.workspace); setContextMenu(null); }}><Archive size={14} />Archive project</button>
       <button type="button" role="menuitem" className="is-danger" style={{ ...contextMenuButtonStyle, color: "#f87171" }} onClick={() => { closeWorkspace(contextMenu.workspace); setContextMenu(null); }}><X size={14} />Close project</button>
     </div>}
+    {groupEditor && <ProjectGroupEditor {...groupEditor} groups={projectGroups} workspaces={workspaces} onClose={() => setGroupEditor(null)} />}
+    {recentProjectsOpen && <RecentProjects workspaces={workspaces} archivedPaths={new Set(archivedProjects.map((project) => project.path))} onOpen={onAdd} onSelect={onSelect} onClose={() => setRecentProjectsOpen(false)} />}
+    {groupPicker && <ProjectGroupPicker workspace={groupPicker} groups={projectGroups} onClose={() => setGroupPicker(null)} onNew={() => { setGroupEditor({ initialRoot: groupPicker.projectRoot }); setGroupPicker(null); }} />}
     {renameTarget && <div role="dialog" aria-modal="true" aria-label="Rename project" onMouseDown={(event) => { if (event.target === event.currentTarget) setRenameTarget(null); }} style={{ position: "fixed", inset: 0, zIndex: 1300, display: "grid", placeItems: "center", padding: 16, background: "rgba(0,0,0,.32)" }}>
       <form onSubmit={(event) => { event.preventDefault(); if (!renameValue.trim()) return; onRename(renameTarget, renameValue); setRenameTarget(null); }} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setRenameTarget(null); } }} style={{ width: "min(360px,100%)", display: "grid", gap: 12, padding: 16, border: "1px solid var(--border)", borderRadius: 10, background: "var(--bg-panel)", boxShadow: "0 18px 52px rgba(0,0,0,.36)" }}>
         <strong style={{ fontSize: 14, color: "var(--text)" }}>Rename project</strong>
@@ -398,17 +508,11 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
           ? archivedWorkspaces.map((workspace) => <div key={workspace.id} className="project-mobile-row">
             <button type="button" role="menuitem" title="Restore and open" onClick={() => { setMobileOpen(false); onRestore(workspace); }}><span className="project-rail-icon" style={{ opacity: .6 }}>{initials(workspace.label)}</span><span className="project-mobile-label">{workspace.label}</span><span className="project-mobile-restore"><ArchiveRestore size={11} />Restore</span></button>
           </div>)
-          : tabWorkspaces(mobileTab).map((workspace, index, list) => <Fragment key={workspace.id}>{mobileTab === "favorites" && groupHeading(list, index, { padding: "8px 10px 2px" })}<div className={`project-mobile-row${workspace.id === activeId ? " is-active" : ""}`}>
-            <button type="button" role="menuitem" onClick={() => { setMobileOpen(false); if (isOpen(workspace)) onSelect(workspace); else onRestore(workspace); }}><span className="project-rail-icon" style={isOpen(workspace) ? undefined : { opacity: .6 }}>{initials(workspace.label)}</span><span className="project-mobile-label">{workspace.label}</span>{statusById[workspace.id]?.changedFiles ? <span className="project-mobile-git-status"><ProductStatusDot status="git-changes" size={6} />{statusById[workspace.id].changedFiles} Git changes</span> : null}{(runningByCwd[workspace.cwd] ?? 0) > 0 && <span className="project-rail-badge">{runningByCwd[workspace.cwd]}</span>}</button>
-            {mobileTab === "favorites" && groupButton(workspace)}
-            {favoriteButton(workspace, { size: 13, className: favoriteIds.has(workspace.id) ? "is-favorite" : undefined })}
-            {isOpen(workspace) && <>
-              <button type="button" aria-label={`Archive ${workspace.label}`} onClick={() => archiveWorkspace(workspace)}><Archive size={13} /></button>
-              <button type="button" aria-label={`Close ${workspace.label}`} onClick={() => closeWorkspace(workspace)}><X size={13} /></button>
-            </>}
-          </div></Fragment>)}
+          : mobileTab === "all" && projectGroups.length ? sections.map((section) => <section key={section.id} role="group" aria-label={`Project group ${section.name}`}>
+            {projectGroupHeading(section)}{!collapsedGroups.has(section.id) && section.projects.map(mobileProjectRow)}
+          </section>) : tabWorkspaces(mobileTab).map(mobileProjectRow)}
         {tabCounts[mobileTab] === 0 && <div className="project-mobile-empty">{emptyTabTexts[mobileTab]}</div>}
-        <button type="button" className="project-mobile-add" onClick={() => { setMobileOpen(false); setPickerOpen(true); }}><FolderPlus size={14} />Open project</button>
+        {projectActions(true)}
       </div>}
     </div>}
     {pickerOpen && <DirectoryPicker

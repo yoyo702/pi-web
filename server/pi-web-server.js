@@ -2,15 +2,22 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 "use strict";
 
+// Dispatch before loading Next, authentication or the memory monitor. A Pi
+// extension may have reused this entrypoint for an isolated CLI child.
+if (!require("./pi-cli-dispatch.mjs").dispatchPiCli()) {
+
 const http = require("node:http");
 const https = require("node:https");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const path = require("node:path");
 const os = require("node:os");
+if (process.argv[2] === "dev") require("./react-async-debugging.cjs").install();
 const next = require("next");
 const auth = require("./auth.cjs");
 const { readJsonBody, readFormBody } = require("./http-body.cjs");
+require("./memory-pressure.cjs").start();
+require("./memory-diagnostics.cjs").start();
 
 const root = path.resolve(__dirname, "..");
 const args = process.argv.slice(2);
@@ -399,3 +406,5 @@ async function shutdown() {
 }
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
+
+}

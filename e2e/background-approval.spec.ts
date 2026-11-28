@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./support/test";
 
 const ROOT_A = "/tmp/pi-web-bg-a";
 const ROOT_B = "/tmp/pi-web-bg-b";
@@ -59,6 +59,22 @@ async function mockBackgroundWorkspaces(page: Page, options: { open?: string[]; 
   ]);
   return { readRequests };
 }
+
+test("a read Pi question stays visible in another workspace and can be explicitly dismissed", async ({ page }) => {
+  const hint = { id: "pending-shadow", kind: "pi", event: "completed", targetId: "shadow-session", cwd: ROOT_B,
+    path: "/tmp/pi-web-bg-b/session.jsonl", title: "Shadow", detail: "1. **要不要 push**？\n2. **要不要重建**，检查 `/version`？", createdAt: Date.now() - 120_000, read: true, replyPending: true };
+  const { readRequests } = await mockBackgroundWorkspaces(page, { notifications: [hint], unread: 0 });
+  await page.goto("/");
+  const reminder = page.getByRole("status", { name: "Reply requested" });
+  await expect(reminder).toBeVisible();
+  await expect(reminder.locator("li")).toHaveCount(2);
+  await expect(reminder.getByRole("button", { name: "Open conversation" })).toBeVisible();
+  await page.getByRole("button", { name: "Workspace activity", exact: true }).first().click();
+  await expect(page.getByRole("button", { name: "Shadow · Pi session · Reply requested", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Close workspace activity" }).click();
+  await reminder.getByRole("button", { name: "Dismiss reminder" }).click();
+  await expect.poll(() => readRequests.some((request) => (request as { resolveReplies?: boolean }).resolveReplies === true)).toBe(true);
+});
 
 const failedTerminal = {
   id: "bg-terminal", title: "Nightly build", provider: "shell", state: "exited", exitCode: 1, cwd: ROOT_B,

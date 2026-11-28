@@ -7,6 +7,7 @@ import { GitOverview } from "./GitOverview";
 import { RecentConversations } from "./RecentConversations";
 import { UsageOverview } from "./UsageOverview";
 import { RecentNotifications } from "./RecentNotifications";
+import { ReplyQuestion } from "./ReplyQuestion";
 import { PushNotificationsToggle } from "./PushNotificationsToggle";
 import { SubAgentList } from "./SubAgentList";
 import { getProductStatus, type ProductStatusId } from "@/lib/product-status";
@@ -23,11 +24,15 @@ const activityItemButtonStyle: CSSProperties = { width: "100%", minHeight: 30, d
 /** One session, terminal or chat in an activity list. */
 export function ActivityItemButton({ item, onOpen }: { item: RailActivityItem; onOpen: () => void }) {
   const Icon = item.kind === "terminal" ? TerminalSquare : Bot;
-  const { color, label } = activityDefinition(item.state);
-  return <button type="button" aria-label={`${item.label} · ${activityKindLabel[item.kind]} · ${label}`} title={`${activityKindLabel[item.kind]} · ${item.label}\n${item.cwd}`} onClick={onOpen} style={activityItemButtonStyle}>
+  const { color, label: stateLabel } = activityDefinition(item.state);
+  const label = item.replyRequested ? "Reply requested" : stateLabel;
+  return <button type="button" aria-label={`${item.label} · ${activityKindLabel[item.kind]} · ${label}`} title={`${activityKindLabel[item.kind]} · ${item.label}\n${item.cwd}${item.replyRequested ? `\n${item.replyRequested}` : ""}`} onClick={onOpen} style={{ ...activityItemButtonStyle, ...(item.replyRequested ? { paddingTop: 8, paddingBottom: 8 } : {}) }}>
     <span aria-hidden="true" style={{ width: 8, height: 8, flexShrink: 0, borderRadius: "50%", background: color }} />
     <Icon size={12} aria-hidden="true" style={{ flexShrink: 0, color: "var(--text-dim)" }} />
-    <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.label}</span>
+    <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 4 }}>
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.label}</span>
+      {item.replyRequested && <ReplyQuestion text={item.replyRequested} />}
+    </span>
     <small style={{ flexShrink: 0, color, fontSize: 10 }}>{label}</small>
   </button>;
 }

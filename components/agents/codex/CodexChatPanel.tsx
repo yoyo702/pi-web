@@ -133,6 +133,7 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
       source.onmessage = (raw) => {
         try {
           const event = JSON.parse(raw.data) as AppEvent;
+          if (event.method === "codex/reset") { source?.close(); setReloadKey((key) => key + 1); return; }
           const eventRuntime = event.method === "codex/connected" ? event.params?.runtimeId : event.piRuntime;
           if (eventRuntime && eventRuntime !== runtimeIdRef.current) { runtimeIdRef.current = eventRuntime; lastEventSeqRef.current = 0; }
           if (event.piSeq && event.piSeq <= lastEventSeqRef.current) return;
@@ -190,7 +191,7 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
     if (terminal.approvalPolicy) params.set("approvalPolicy", terminal.approvalPolicy);
     void fetch(`/api/codex/chat/${encodeURIComponent(threadId)}${params.size ? `?${params}` : ""}`, { cache: "no-store" })
       .then(async (response) => {
-        const data = await response.json() as ApiError & { history?: HistoryMessage[]; events?: AppEvent[]; thread?: ThreadRead };
+        const data = await response.json() as ApiError & { history?: HistoryMessage[]; events?: AppEvent[]; thread?: ThreadRead; runtime?: { runtimeId: string; lastEventSeq: number } };
         if (data.code === "terminal_owns_session") setConflict({ kind: "owns", message: data.error ?? "This session is running in a Codex terminal." });
         if (!response.ok) throw new Error(data.error ?? `History request failed (${response.status})`);
         return data;
@@ -200,8 +201,8 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
         setSessionModel(data.thread?.thread?.model ?? data.thread?.model ?? terminal.model ?? null);
         setSessionName(data.thread?.thread?.name ?? data.thread?.thread?.title ?? data.thread?.name ?? data.thread?.title ?? terminal.sessionName ?? "");
         const turns = data.thread?.thread?.turns ?? data.thread?.turns ?? [];
-        lastEventSeqRef.current = Math.max(0, ...(data.events ?? []).map((event) => event.piSeq ?? 0));
-        runtimeIdRef.current = data.events?.at(-1)?.piRuntime ?? "";
+        lastEventSeqRef.current = Math.max(data.runtime?.lastEventSeq ?? 0, ...(data.events ?? []).map((event) => event.piSeq ?? 0));
+        runtimeIdRef.current = data.runtime?.runtimeId ?? data.events?.at(-1)?.piRuntime ?? "";
         const latestUsage = [...(data.events ?? [])].reverse().map(tokenUsageFromEvent).find(Boolean);
         if (latestUsage) setContextUsage(latestUsage);
         const persistedEvents = persistedEventsOf(turns);

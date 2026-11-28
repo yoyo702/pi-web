@@ -68,7 +68,7 @@ const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ?
  * project root and in the currently open worktree.
  */
 export function workspaceCloseWarning(label: string, activity: Pick<WorkspaceActivity, "items"> | undefined): string | null {
-  const busy = (activity?.items ?? []).filter((item) => item.state === "working" || item.state === "approval");
+  const busy = (activity?.items ?? []).filter((item) => !item.replyRequested && (item.state === "working" || item.state === "approval"));
   if (busy.length === 0) return null;
   const terminals = busy.filter((item) => item.kind === "terminal").length;
   const chats = busy.filter((item) => item.kind === "codex" || item.kind === "claude").length;

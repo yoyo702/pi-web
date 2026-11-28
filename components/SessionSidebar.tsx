@@ -6,14 +6,18 @@ import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
 import type { TerminalProvider } from "@/lib/agents/terminal";
 import { AgentsPanel, type ActiveAgent, type AgentRevealRequest } from "./agents/AgentsPanel";
 import { applyBackgroundSessionEvent, type BackgroundAgentEvent } from "@/lib/session-background-sync";
-import { filterSessionsByQuery, getSessionDisplayTitle, resolveSessionLineage, sortSessionsByRecent } from "@/lib/session-list";
+import { filterSessionsByQuery, getSessionDisplayTitle, resolveSessionLineage, sortSessionsByRecent, withSessionSearchAncestors } from "@/lib/session-list";
 import { getProductStatus } from "@/lib/product-status";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
-import { useWorkspaceStatusMessages } from "@/hooks/useWorkspaceStatus";
+import { useWorkspaceStatusMessages, useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
 import { isFavoriteConversation, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
 import { FAVORITE_COLOR, FavoriteButton } from "./FavoriteButton";
-import { Archive, ArchiveRestore, ChevronDown, Search, Settings, Star, X } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronDown, Folder, FolderPlus, Search, Settings, Star, X } from "lucide-react";
+import { GroupedSessionList, SessionGroupAction, SessionGroupEditor } from "./SessionGroups";
+import { createSessionInGroup, useSessionGroups, useSessionGroupSnapshot } from "@/hooks/useSessionGroups";
+import { sessionGroupFor, sessionProjectLabel, type SessionGroup } from "@/lib/session-groups";
+import { useSessionListCollapse } from "@/hooks/useSessionListCollapse";
 
 declare global {
   interface Window {
@@ -344,10 +348,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const actions = useWorkspaceActions();
   const openExplorerFile = useCallback((path: string) => actions.openFile(path), [actions]);
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
+  const groups = useSessionGroups();
+  const [groupEditor, setGroupEditor] = useState<{ projectRoot: string; group?: SessionGroup } | null>(null);
+  const [createdSessionReveal, setCreatedSessionReveal] = useState<{ id: string; key: number } | null>(null);
+  const handleGroupRevealHandled = useCallback(() => { setCreatedSessionReveal(null); onPiRevealHandled?.(); }, [onPiRevealHandled]);
   const sessionPane = useVerticalPaneSize("pi-sidebar-sessions-h", 280, 100, 640);
   const [sessionsExpanded, setSessionsExpanded] = useState(true);
   const [sessionSearch, setSessionSearch] = useState("");
-  const [sessionView, setSessionView] = useState<"tree" | "recent">("tree");
+  const [sessionView, setSessionView] = useState<"tree" | "recent" | "groups">("groups");
   const [showArchivedSessions, setShowArchivedSessions] = useState(false);
   const [agentsExpanded, setAgentsExpanded] = useState(true);
   const [sidebarMode, setSidebarMode] = useState<"sessions" | "agents">("sessions");
@@ -362,13 +370,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     if (stored === "agents") setSidebarMode("agents");
     else if (stored) setSidebarMode("sessions");
     const storedSessionView = window.localStorage.getItem(SESSION_VIEW_STORAGE_KEY);
-    if (storedSessionView === "tree" || storedSessionView === "recent") {
+    if (storedSessionView === "tree" || storedSessionView === "recent" || storedSessionView === "groups") {
       setSessionView(storedSessionView);
-    } else if (window.matchMedia("(max-width: 640px)").matches) {
-      setSessionView("recent");
     }
   }, []);
-  const selectSessionView = useCallback((view: "tree" | "recent") => {
+  const selectSessionView = useCallback((view: "tree" | "recent" | "groups") => {
     setSessionView(view);
     try { window.localStorage.setItem(SESSION_VIEW_STORAGE_KEY, view); } catch { /* storage may be disabled */ }
   }, []);
@@ -737,6 +743,26 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
   // Sessions of every worktree in the selected project are shown together
   const selectedProject = projectRootFor(selectedCwd);
+  const createGroupSession = useCallback(async (group: SessionGroup) => {
+    const cwd = selectedProject === group.projectRoot && selectedCwd ? selectedCwd : group.projectRoot;
+    const session = await createSessionInGroup(cwd, group.id);
+    setSessionSearch(""); setShowArchivedSessions(false); selectSessionView("groups");
+    setCreatedSessionReveal({ id: session.id, key: Date.now() });
+    handleSelectSessionFromList(session);
+    void loadSessions();
+  }, [selectedProject, selectedCwd, handleSelectSessionFromList, loadSessions, selectSessionView]);
+  const notifications = useWorkspaceStatusSelector((snapshot) => snapshot.notifications);
+  const replySessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    const seen = new Set<string>();
+    for (const entry of notifications ?? []) {
+      if (entry.kind !== "pi" || seen.has(entry.targetId)) continue;
+      seen.add(entry.targetId);
+      if (entry.replyPending) ids.add(entry.targetId);
+    }
+    return ids;
+  }, [notifications]);
+  const activitySessions = useMemo(() => allSessions.filter((session) => Boolean(session.archived) === showArchivedSessions), [allSessions, showArchivedSessions]);
   const displayedProjectPath = selectedProject ?? selectedCwd;
   const copyProjectPath = useCallback(async () => {
     if (!displayedProjectPath) return;
@@ -760,8 +786,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const scoped = selectedProject
       ? allSessions.filter((s) => (s.projectRoot ?? s.cwd) === selectedProject)
       : allSessions;
-    return filterSessionsByQuery(scoped.filter((s) => Boolean(s.archived) === showArchivedSessions), sessionSearch);
-  }, [allSessions, selectedProject, sessionSearch, showArchivedSessions]);
+    const active = scoped.filter((s) => Boolean(s.archived) === showArchivedSessions);
+    const titleMatches = new Set(filterSessionsByQuery(active, sessionSearch).map((session) => session.id));
+    const needle = sessionSearch.trim().toLowerCase();
+    const matches = active.filter((session) => titleMatches.has(session.id)
+      || (session.projectRoot ?? session.cwd).toLowerCase().includes(needle)
+      || sessionGroupFor(session, groups)?.name.toLowerCase().includes(needle));
+    if (!needle || sessionView === "recent") return matches;
+    return withSessionSearchAncestors(active, matches, (session) => JSON.stringify([
+      session.projectRoot ?? session.cwd, sessionView === "groups" ? sessionGroupFor(session, groups)?.id ?? null : null,
+    ]));
+  }, [allSessions, selectedProject, sessionSearch, showArchivedSessions, groups, sessionView]);
   const showWorktreeSwitcher = Boolean(
     worktreeState?.isGit
     && worktreeState.isTopLevel
@@ -1310,7 +1345,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ transform: sessionsExpanded ? "rotate(90deg)" : "none", transition: "transform 0.15s", flexShrink: 0 }}><polyline points="3 2 7 5 3 8" /></svg>
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Pi Sessions</span>
         </button>
+        <button type="button" aria-label="New session group" title={selectedProject ? "Group conversations for a feature" : "Select a project first"} disabled={!selectedProject}
+          onClick={() => { if (selectedProject) setGroupEditor({ projectRoot: selectedProject }); }}
+          style={{ display: "grid", placeItems: "center", width: 26, height: 25, padding: 0, border: 0, background: "none", color: "var(--text-muted)", opacity: selectedProject ? 1 : .4, cursor: selectedProject ? "pointer" : "default" }}><FolderPlus size={14} /></button>
         <div role="group" aria-label="Session display" style={{ display: "flex", flexShrink: 0, padding: 2, border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)" }}>
+          <SessionViewButton view="groups" active={sessionView === "groups"} onClick={() => selectSessionView("groups")} />
           <SessionViewButton view="tree" active={sessionView === "tree"} onClick={() => selectSessionView("tree")} />
           <SessionViewButton view="recent" active={sessionView === "recent"} onClick={() => selectSessionView("recent")} />
         </div>
@@ -1346,7 +1385,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             {error}
           </div>
         )}
-        {!loading && !error && filteredSessions.length === 0 && (
+        {!loading && !error && filteredSessions.length === 0 && !(sessionView === "groups" && !sessionSearch && !showArchivedSessions && groups.some((group) => !selectedProject || group.projectRoot === selectedProject)) && (
           <div style={{ padding: "16px 14px", color: "var(--text-muted)", fontSize: 12 }}>
             {sessionSearch ? "No sessions found" : showArchivedSessions ? "No archived Pi sessions" : "No sessions found"}
           </div>
@@ -1355,6 +1394,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           <SessionTreeItem
             key={node.session.id}
             node={node}
+            groupCandidates={allSessions}
+            expandForQuery={sessionSearch}
             selectedSessionId={selectedSessionId}
             revealRequest={piRevealRequest}
             onRevealHandled={onPiRevealHandled}
@@ -1370,6 +1411,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           <SessionItem
             key={session.id}
             session={session}
+            groupCandidates={allSessions}
             revealKey={piRevealRequest?.id === session.id ? piRevealRequest.key : undefined}
             onRevealHandled={onPiRevealHandled}
             isSelected={session.id === selectedSessionId}
@@ -1381,6 +1423,15 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             listOrigin={recentSessionOrigins.get(session.id)}
           />
         ))}
+        {sessionView === "groups" && <GroupedSessionList sessions={recentSessions} groups={groups} selectedProject={selectedProject} query={sessionSearch} showEmpty={!showArchivedSessions}
+          onNewSession={createGroupSession} activitySessions={activitySessions} runningIds={runningSessionIds} replyIds={replySessionIds}
+          reveal={piRevealRequest ?? createdSessionReveal} onEdit={(group) => setGroupEditor({ projectRoot: group.projectRoot, group })}
+          renderSessions={(members) => buildSessionTree(members).map((node) => <SessionTreeItem key={node.session.id} node={node}
+            groupCandidates={allSessions} expandForQuery={sessionSearch}
+            selectedSessionId={selectedSessionId} revealRequest={piRevealRequest ?? createdSessionReveal} onRevealHandled={handleGroupRevealHandled}
+            runningSessionIds={runningSessionIds} unreadSessionIds={unreadSessionIds}
+            onSelectSession={handleSelectSessionFromList} onRenamed={loadSessions} onSessionDeleted={handleListSessionDeleted} depth={0} />)}
+        />}
       </div>}
       </>}
 
@@ -1545,12 +1596,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         </div>
         </>
       )}
+      {groupEditor && <SessionGroupEditor group={groupEditor.group} projectRoot={groupEditor.projectRoot} sessions={allSessions} groups={groups}
+        onClose={() => setGroupEditor(null)} onSaved={() => selectSessionView("groups")} />}
     </div>
   );
 }
 
 const SessionTreeItem = memo(function SessionTreeItem({
   node,
+  groupCandidates,
+  expandForQuery,
   revealRequest,
   onRevealHandled,
   selectedSessionId,
@@ -1562,6 +1617,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
   depth,
 }: {
   node: SessionTreeNode;
+  groupCandidates: SessionInfo[];
+  expandForQuery?: string;
   revealRequest?: { id: string; key: number } | null;
   onRevealHandled?: () => void;
   selectedSessionId: string | null;
@@ -1572,7 +1629,7 @@ const SessionTreeItem = memo(function SessionTreeItem({
   onSessionDeleted?: (id: string) => void;
   depth: number;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useSessionListCollapse(`tree:${node.session.id}`, expandForQuery);
   useEffect(() => {
     if (!revealRequest) return;
     const pending = [...node.children];
@@ -1581,9 +1638,9 @@ const SessionTreeItem = memo(function SessionTreeItem({
       if (child.session.id === revealRequest.id) { setCollapsed(false); return; }
       pending.push(...child.children);
     }
-  }, [node, revealRequest]);
+  }, [node, revealRequest, setCollapsed]);
   const hasChildren = node.children.length > 0;
-  const toggleCollapsed = useCallback(() => setCollapsed((value) => !value), []);
+  const toggleCollapsed = useCallback(() => setCollapsed(!collapsed), [collapsed, setCollapsed]);
 
   return (
     <div>
@@ -1601,6 +1658,7 @@ const SessionTreeItem = memo(function SessionTreeItem({
         )}
         <SessionItem
           session={node.session}
+          groupCandidates={groupCandidates}
           revealKey={revealRequest?.id === node.session.id ? revealRequest.key : undefined}
           onRevealHandled={onRevealHandled}
           isSelected={node.session.id === selectedSessionId}
@@ -1621,6 +1679,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
             <SessionTreeItem
               key={child.session.id}
               node={child}
+              groupCandidates={groupCandidates}
+              expandForQuery={expandForQuery}
               revealRequest={revealRequest}
               onRevealHandled={onRevealHandled}
               selectedSessionId={selectedSessionId}
@@ -1638,15 +1698,15 @@ const SessionTreeItem = memo(function SessionTreeItem({
   );
 });
 
-function SessionViewButton({ view, active, onClick }: { view: "tree" | "recent"; active: boolean; onClick: () => void }) {
+function SessionViewButton({ view, active, onClick }: { view: "tree" | "recent" | "groups"; active: boolean; onClick: () => void }) {
   const isTree = view === "tree";
-  const label = isTree ? "Tree view" : "Recent sessions";
+  const label = view === "groups" ? "Session groups" : isTree ? "Tree view" : "Recent sessions";
   return (
     <button
       type="button"
       aria-label={label}
       aria-pressed={active}
-      title={isTree ? "Show fork hierarchy" : "Show latest activity first"}
+      title={view === "groups" ? "Group conversations by feature" : isTree ? "Show fork hierarchy" : "Show latest activity first"}
       onClick={onClick}
       style={{
         width: 25,
@@ -1661,7 +1721,7 @@ function SessionViewButton({ view, active, onClick }: { view: "tree" | "recent";
         cursor: "pointer",
       }}
     >
-      {isTree ? (
+      {view === "groups" ? <Folder size={13} /> : isTree ? (
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M3 2.5v8M3 5.5h4M7 5.5v3M7 8.5h4" />
           <circle cx="3" cy="2.5" r="1.2" fill="currentColor" stroke="none" />
@@ -1746,6 +1806,7 @@ function UnreadSessionIndicator() {
 
 const SessionItem = memo(function SessionItem({
   session,
+  groupCandidates,
   isSelected,
   isRunning,
   isUnread,
@@ -1761,6 +1822,7 @@ const SessionItem = memo(function SessionItem({
   onRevealHandled,
 }: {
   session: SessionInfo;
+  groupCandidates: SessionInfo[];
   revealKey?: number;
   onRevealHandled?: () => void;
   isSelected: boolean;
@@ -1776,6 +1838,7 @@ const SessionItem = memo(function SessionItem({
   listOrigin?: { isFork: boolean; label: string; title: string };
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
+  const replyRequested = useWorkspaceStatusSelector((snapshot) => snapshot.notifications?.find((entry) => entry.kind === "pi" && entry.targetId === session.id && entry.replyPending)?.detail ?? null);
   useEffect(() => {
     if (revealKey === undefined) return;
     const frame = requestAnimationFrame(() => {
@@ -1800,6 +1863,8 @@ const SessionItem = memo(function SessionItem({
   }, [actionError]);
 
   const title = getSessionDisplayTitle(session);
+  const sessionGroups = useSessionGroupSnapshot();
+  const sessionGroup = sessionGroupFor(session, sessionGroups);
   const starred = isFavoriteConversation(useFavoriteConversations(), { kind: "pi", id: session.id });
 
   const startRename = useCallback((e: React.MouseEvent) => {
@@ -2007,11 +2072,15 @@ const SessionItem = memo(function SessionItem({
               </span>
               {isSelected && <svg role="img" aria-label="Current session" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginLeft: "auto" }}><path d="m5 12 4 4L19 6" /></svg>}
             </div>
+            <div title={`Project: ${session.projectRoot ?? session.cwd}\nWorking directory: ${session.cwd}${sessionGroup ? `\nGroup: ${sessionGroup.name}` : ""}`}
+              style={{ marginTop: 2, fontSize: 10, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {sessionProjectLabel(session.projectRoot ?? session.cwd)}{sessionGroup ? ` · ${sessionGroup.name}` : ""}
+            </div>
             {actionError ? (
               <div role="alert" title={actionError} style={{ marginTop: 2, color: "#f87171", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{actionError}</div>
             ) : (
               <div style={{ marginTop: 2, display: "flex", alignItems: "center", gap: listOrigin ? 6 : 8, color: "var(--text-dim)", fontSize: 11, minWidth: 0 }}>
-                {listOrigin ? (
+                {replyRequested && !isRunning ? <span title={replyRequested} style={{ color: getProductStatus("approval").color, fontWeight: 600 }}>Reply requested</span> : listOrigin ? (
                   <>
                     {isRunning ? <RunningSessionIndicator /> : isUnread ? <UnreadSessionIndicator /> : null}
                     <span title={listOrigin.title} style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: listOrigin.isFork ? "var(--text-muted)" : "var(--text-dim)" }}>
@@ -2049,6 +2118,7 @@ const SessionItem = memo(function SessionItem({
             )}
           </div>
 
+          <SessionGroupAction session={session} sessions={groupCandidates} groups={sessionGroups} />
           {/* Collapse toggle — always visible when has children */}
           {hasChildren && (
             <button

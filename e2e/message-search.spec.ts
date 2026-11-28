@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./support/test";
 
 // Message search is mocked: no session files are read.
 const HERE = "/tmp/pi-web-e2e";

@@ -14,4 +14,4 @@ ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOME=/home/q9527
 USER 1000:1000
 EXPOSE 30141
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["node", "server/pi-web-server.js", "start", "-H", "127.0.0.1", "-p", "30141"]
+CMD ["node", "server/launch.cjs", "start", "-H", "127.0.0.1", "-p", "30141"]

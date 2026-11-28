@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./support/test";
 
 // Archiving, pins and favorites are pi-web state (the server's archive.json and
 // the browser's workspaces). These tests mock the archive, favorites and

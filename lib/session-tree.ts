@@ -1,5 +1,22 @@
 import { isModelContextOnlyMessage } from "./model-context-messages";
 
+/** Resume an automatically remembered tip along its unambiguous continuation. */
+export function followSessionLeaf(entries: Array<{ id: string; parentId?: string | null }>, leafId: string): string {
+  const child = new Map<string, string | null>();
+  for (const entry of entries) {
+    if (!entry.parentId) continue;
+    child.set(entry.parentId, child.has(entry.parentId) ? null : entry.id);
+  }
+  const seen = new Set<string>();
+  while (!seen.has(leafId)) {
+    seen.add(leafId);
+    const next = child.get(leafId);
+    if (!next) break; // A branch point requires an explicit choice.
+    leafId = next;
+  }
+  return leafId;
+}
+
 interface TreeNode<T> {
   entry: { type: string; id: string; message?: unknown };
   children: T[];

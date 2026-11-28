@@ -35,6 +35,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
   const runningSessionIdsStatus = useWorkspaceStatusSelector((snapshot) => snapshot.runningSessionIds);
   const codexRuntimesStatus = useWorkspaceStatusSelector((snapshot) => snapshot.codexRuntimes);
   const claudeRuntimesStatus = useWorkspaceStatusSelector((snapshot) => snapshot.claudeRuntimes);
+  const notifications = useWorkspaceStatusSelector((snapshot) => snapshot.notifications);
   const [runningByCwd, setRunningByCwd] = useState<Record<string, number>>({});
   const [activityById, setActivityById] = useState<Record<string, WorkspaceActivity>>({});
   const [closedProjects, setClosedProjects] = useState<ClosedProjectActivity[]>([]);
@@ -77,7 +78,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
         const now = Date.now();
         // Running items, terminals ended within 5 minutes, and items that
         // finished within the last 30 s; see lib/rail-activity.ts.
-        const result = computeRailActivity({ terminals, runningSessionIds, codexRuntimes, claudeRuntimes, sessionsById: sessionsByIdRef.current, previousRunning: previousRunningRef.current, completed: completedRef.current, now });
+        const result = computeRailActivity({ terminals, runningSessionIds, codexRuntimes, claudeRuntimes, notifications: notifications ?? [], sessionsById: sessionsByIdRef.current, previousRunning: previousRunningRef.current, completed: completedRef.current, now });
         previousRunningRef.current = result.running;
         completedRef.current = result.completed;
         const activities = groupRailActivity(result.items, workspaces);
@@ -98,7 +99,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
     };
     void compute();
     return () => { cancelled = true; if (expiryTimer) clearTimeout(expiryTimer); };
-  }, [terminalsStatus, runningSessionIdsStatus, codexRuntimesStatus, claudeRuntimesStatus, workspaces, archivedRoots, tick]);
+  }, [terminalsStatus, runningSessionIdsStatus, codexRuntimesStatus, claudeRuntimesStatus, notifications, workspaces, archivedRoots, tick]);
 
   const refreshSessionLabels = useCallback(() => {
     if (Date.now() - sessionRootsFetchedAtRef.current < SESSION_LOOKUP_THROTTLE_MS) return;

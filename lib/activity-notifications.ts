@@ -58,8 +58,8 @@ export function notificationKindLabel(notification: Pick<ActivityNotification, "
   return KIND_LABEL[notification.kind];
 }
 
-export function notificationEventLabel(notification: Pick<ActivityNotification, "event">): string {
-  return EVENT_LABEL[notification.event];
+export function notificationEventLabel(notification: Pick<ActivityNotification, "event" | "replyPending">): string {
+  return notification.replyPending ? "Reply requested" : EVENT_LABEL[notification.event];
 }
 
 export function notificationAge(createdAt: number, now: number): string {
@@ -72,7 +72,7 @@ export function notificationAge(createdAt: number, now: number): string {
 }
 
 /** Marks notifications read for every browser; the new state arrives on the status stream. */
-export async function markNotificationsRead(request: { ids: string[] } | { all: true }): Promise<void> {
+export async function markNotificationsRead(request: { ids: string[]; resolveReplies?: boolean } | { all: true }): Promise<void> {
   if ("ids" in request && request.ids.length === 0) return;
   try {
     await fetch("/api/notifications/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });

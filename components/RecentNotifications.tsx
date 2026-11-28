@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Bot, TerminalSquare } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
+import { ReplyQuestion } from "./ReplyQuestion";
 import { useWorkspaceStatus } from "@/hooks/useWorkspaceStatus";
 import { markNotificationsRead, notificationAge, notificationEventLabel, notificationKindLabel, notificationOpenWorkspace, notificationTarget } from "@/lib/activity-notifications";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
@@ -53,11 +54,12 @@ export function RecentNotifications({ workspaces, onOpen }: {
         onClick={() => open(notification)}
         style={{ width: "100%", minHeight: 40, display: "flex", alignItems: "center", gap: 8, padding: "5px 7px", border: 0, borderRadius: 6, background: "transparent", color: notification.read ? "var(--text-muted)" : "var(--text)", cursor: "pointer", textAlign: "left", font: "11px/1.3 inherit" }}
       >
-        <ProductStatusDot status={EVENT_STATUS[notification.event]} size={7} title={notificationEventLabel(notification)} />
+        <ProductStatusDot status={notification.replyPending ? "approval" : EVENT_STATUS[notification.event]} size={7} title={notificationEventLabel(notification)} />
         <Icon size={12} aria-hidden="true" style={{ flexShrink: 0, color: "var(--text-dim)" }} />
         <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 2 }}>
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: notification.read ? 400 : 700 }}>{notification.title}</span>
           <small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", fontSize: 10 }}>{notification.detail && notification.event === "failed" ? `${meta} · ${notification.detail}` : meta}</small>
+          {notification.replyPending && notification.detail && <ReplyQuestion text={notification.detail} />}
         </span>
       </button>;
     })}
