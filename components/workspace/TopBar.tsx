@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BranchNavigator } from "../BranchNavigator";
 import { SessionFileCheck } from "./SessionFileCheck";
+import { SessionUsageDetails } from "./SessionUsageDetails";
 import type { SessionCopyField, AutoNameStatus, ContextUsage } from "@/hooks/useSessionMeta";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { SessionInfo, SessionTreeNode } from "@/lib/types";
@@ -405,6 +406,7 @@ export function TopBar({
                   boxShadow: "0 10px 28px rgba(0,0,0,0.10)",
                   padding: "12px 16px",
                 }}>
+                  {selectedSession && <SessionUsageDetails key={selectedSession.id} sessionId={selectedSession.id} leafId={branchActiveLeafId} revision={`${sessionStats?.totalMessages}:${sessionStats?.tokens.total}:${contextUsage?.tokens}`} />}
                   {sessionStats ? (() => {
                     const sessionRows = [
                       ...(sessionStats.sessionName ? [{ label: "Name", value: sessionStats.sessionName, copyField: null }] : []),
@@ -425,11 +427,8 @@ export function TopBar({
                       ...(sessionStats.tokens.cacheWrite > 0 ? [["Cache Write", sessionStats.tokens.cacheWrite.toLocaleString()]] : []),
                       ["Total", sessionStats.tokens.total.toLocaleString()],
                     ];
-                    const ctx = contextUsage ?? sessionStats.contextUsage;
-                    const formatCompact = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(0)}k` : String(n);
                     const extraTokenRows = [
                       ...(sessionStats.cost > 0 ? [["Cost", `$${sessionStats.cost.toFixed(4)}`]] : []),
-                      ...(ctx?.contextWindow ? [["Context", `${ctx.percent !== null ? `${ctx.percent.toFixed(1)}%` : "?"} / ${formatCompact(ctx.contextWindow)}`]] : []),
                     ];
                     const section = (
                       title: string,
@@ -534,7 +533,7 @@ export function TopBar({
                         display: "grid",
                         gridTemplateColumns: isMobile
                           ? "1fr"
-                          : "minmax(360px, 1.7fr) minmax(140px, 0.55fr) minmax(190px, 0.75fr)",
+                          : "repeat(auto-fit, minmax(min(100%, 220px), 1fr))",
                         gap: isMobile ? 16 : 24,
                         fontSize: 12,
                         lineHeight: 1.5,
@@ -542,7 +541,7 @@ export function TopBar({
                       }}>
                         {sessionInfoSection}
                         {section("Messages", messageRows)}
-                        {section("Tokens", [...tokenRows, ...extraTokenRows], "right", true)}
+                        {section("Branch token totals", [...tokenRows, ...extraTokenRows], "right", true)}
                       </div>
                     );
                   })() : (

@@ -252,6 +252,7 @@ function publicSession(session) {
     model: session.model || null,
     webSearch: session.webSearch === true,
     initialPrompt: session.initialPrompt || null,
+    ...(session.taskMode ? { taskMode: true } : {}),
     cols: session.cols,
     rows: session.rows,
     state: session.state,
@@ -269,7 +270,8 @@ function publicSession(session) {
 
 const CLAUDE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function buildLaunchArgs(provider, executable, permissionMode, launchMode, noAltScreen, sourceSessionId, model, webSearch, initialPrompt) {
+function buildLaunchArgs(provider, executable, permissionMode, launchMode, noAltScreen, sourceSessionId, model, webSearch, initialPrompt, taskMode = false) {
+  if (taskMode && (launchMode !== "new" || provider === "shell" || typeof initialPrompt !== "string" || !initialPrompt.trim())) throw new TerminalError("invalid_launch_mode", "Scheduled tasks require a new AI run with an initial prompt");
   if (provider === "shell") return process.platform === "win32" ? [] : ["-l"];
   if (!["new", "resume-last", "resume", "fork"].includes(launchMode)) {
     throw new TerminalError("invalid_launch_mode", "launchMode is invalid");
@@ -284,6 +286,7 @@ function buildLaunchArgs(provider, executable, permissionMode, launchMode, noAlt
     const args = launchMode === "resume" ? ["--resume", sourceSessionId] : launchMode === "fork" ? ["--resume", sourceSessionId, "--fork-session"] : [];
     if (permissionMode === "bypass") args.push(assertSkipPermissionsSupported(provider, executable));
     else if (permissionMode !== "confirm") args.push("--permission-mode", permissionMode === "plan" ? "plan" : "acceptEdits");
+    if (taskMode) args.push("--print");
     pushModel(args, model);
     pushPrompt(args, initialPrompt);
     return args;
@@ -301,13 +304,14 @@ function buildLaunchArgs(provider, executable, permissionMode, launchMode, noAlt
     : [];
   pushModel(args, model);
   if (webSearch === true) args.push("--search");
-  if (noAltScreen) args.push("--no-alt-screen");
+  if (noAltScreen && !taskMode) args.push("--no-alt-screen");
   if (permissionMode === "bypass") {
     args.push(assertSkipPermissionsSupported(provider, executable));
   } else {
     const approval = permissionMode === "confirm" ? codexConfirmPolicy(cliHelpText(provider, executable)) : permissionMode;
     args.push("--sandbox", "workspace-write", "--ask-for-approval", approval);
   }
+  if (taskMode) args.push("exec", "--color", "never", "--skip-git-repo-check");
   pushPrompt(args, initialPrompt);
   return args;
 }
@@ -330,13 +334,13 @@ function pushPrompt(args, initialPrompt) {
   }
 }
 
-function createTerminal({ provider, cwd, title, cols = 100, rows = 30, permissionMode = "confirm", launchMode = "new", noAltScreen = provider === "codex", sourceSessionId, model, webSearch = false, initialPrompt, chatMode = false }) {
+function createTerminal({ provider, cwd, title, cols = 100, rows = 30, permissionMode = "confirm", launchMode = "new", noAltScreen = provider === "codex", sourceSessionId, model, webSearch = false, initialPrompt, chatMode = false, taskMode = false }) {
   if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 2 || cols > 500 || rows > 300) {
     throw new TerminalError("invalid_size", "terminal cols and rows must be between 2 and 500/300");
   }
   assertTerminalCapacity();
   const executable = resolveExecutable(executableFor(provider), provider);
-  const args = buildLaunchArgs(provider, executable, permissionMode, launchMode, noAltScreen, sourceSessionId, model, webSearch, initialPrompt);
+  const args = buildLaunchArgs(provider, executable, permissionMode, launchMode, noAltScreen, sourceSessionId, model, webSearch, initialPrompt, taskMode);
   const pty = getPty();
   const env = terminalEnvironment();
   // Hook commands are run by a POSIX shell; on Windows the state stays unknown.
@@ -358,7 +362,7 @@ function createTerminal({ provider, cwd, title, cols = 100, rows = 30, permissio
 
   const defaultTitle = provider === "shell" ? `Terminal ${[...state.sessions.values()].filter((item) => item.provider === "shell" && item.cwd === cwd).length + 1}` : `${provider} terminal`;
   const session = {
-    id: crypto.randomUUID(), provider, title: typeof title === "string" && title.trim() ? title.trim().slice(0, 80) : defaultTitle, cwd, pid: terminal.pid, permissionMode, launchMode, noAltScreen, sourceSessionId, model, webSearch, initialPrompt, chatMode, cols, rows,
+    id: crypto.randomUUID(), provider, title: typeof title === "string" && title.trim() ? title.trim().slice(0, 80) : defaultTitle, cwd, pid: terminal.pid, permissionMode, launchMode, noAltScreen, sourceSessionId, model, webSearch, initialPrompt, chatMode, taskMode, cols, rows,
     state: "running", createdAt: new Date().toISOString(), endedAt: null, exitCode: null, signal: null,
     terminal, chunks: [], bufferBytes: 0, truncated: false, subscribers: new Set(), history: [], pendingInput: "",
     // A new Claude waits for its first message unless it was given one; Codex reports through its title.

@@ -323,7 +323,7 @@ test("selecting a different project's session via Quick Switcher prompts to disc
 
   await page.keyboard.press("Control+k");
   await expect(page.getByRole("dialog", { name: "Quick switcher" })).toBeVisible();
-  await page.getByRole("textbox", { name: "Quick switcher search" }).fill("other project session");
+  await page.getByRole("combobox", { name: "Quick switcher search" }).fill("other project session");
   const sessionOption = page.getByRole("option").filter({ hasText: "other project session" });
   await expect(sessionOption).toBeVisible();
 

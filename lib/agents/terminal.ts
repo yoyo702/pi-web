@@ -46,6 +46,8 @@ export interface TerminalSession {
   initialPrompt?: string | null;
   chatMode?: boolean;
   chatInputOwned?: boolean;
+  /** One prompt, then the CLI exits (scheduled runs). */
+  taskMode?: boolean;
   cols: number;
   rows: number;
   state: TerminalState;

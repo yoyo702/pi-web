@@ -1,4 +1,5 @@
 import { todoStatus, type CodexConversationItem, type TodoStep } from "./codex-conversation";
+import type { RecordedFileChange } from "../turn-changes";
 
 /**
  * Builds Claude Chat items from transcript records (history pages) followed by
@@ -29,6 +30,7 @@ export type ClaudeRecord = {
   pending?: boolean;
   is_error?: boolean;
   result?: string;
+  recordedChange?: RecordedFileChange;
   message?: { id?: string; role?: string; content?: string | ClaudeBlock[] };
   event?: { type?: string; index?: number; message?: { id?: string }; content_block?: ClaudeBlock; delta?: { type?: string; text?: string; thinking?: string } };
 };
@@ -81,7 +83,7 @@ function toolItem(block: ClaudeBlock, previous?: CodexConversationItem): CodexCo
     const output = previous?.kind === "command" ? previous.output : undefined;
     return { id, kind: "command", command: typeof input.command === "string" ? input.command : "", output, exitCode: previous?.kind === "command" ? previous.exitCode : null, done };
   }
-  const result = previous?.kind === "toolCall" ? { output: previous.output, isError: previous.isError } : {};
+  const result = previous?.kind === "toolCall" ? { output: previous.output, isError: previous.isError, resultConfirmed: previous.resultConfirmed, recordedChange: previous.recordedChange } : {};
   return { id, kind: "toolCall", toolName: name, input, diff: claudeToolDiff(name, input), ...result, done };
 }
 
@@ -165,7 +167,7 @@ export function claudeConversationItems(records: ClaudeRecord[]): CodexConversat
           const previous = items.get(block.tool_use_id);
           const output = textOf(block.content);
           if (previous?.kind === "command") put({ ...previous, output, exitCode: block.is_error ? 1 : 0, done: true });
-          else if (previous?.kind === "toolCall") put({ ...previous, output, isError: Boolean(block.is_error), done: true });
+          else if (previous?.kind === "toolCall") put({ ...previous, output, isError: Boolean(block.is_error), done: true, resultConfirmed: true, ...(record.recordedChange ? { recordedChange: record.recordedChange } : {}) });
         }
         if (content.some((block) => block.type === "tool_result")) continue;
       }

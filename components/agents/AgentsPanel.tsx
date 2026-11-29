@@ -14,6 +14,7 @@ import type { ActivityNotification } from "@/lib/workspace-status-store";
 import type { ClaudeChatTarget, ClaudeForkTarget, CodexChatTarget } from "@/components/workspace/WorkspaceActions";
 import { permissionLabel, permissionOptions, TASK_TEMPLATES_CHANGED_EVENT, TaskTemplateDialog, type TaskTemplate } from "./TaskTemplateDialog";
 import { TaskTemplateBatchDialog } from "./TaskTemplateBatchDialog";
+import { TaskSchedulesDialog } from "./TaskSchedulesDialog";
 import { runTaskTemplate } from "./task-template-run";
 import { useDialogEscape } from "./use-dialog-escape";
 import { ConfirmDialog, dialogButtonStyle, dialogOverlayStyle, dialogStyle } from "./ConfirmDialog";
@@ -117,6 +118,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
   const [templateBusyId, setTemplateBusyId] = useState<string | null>(null);
   const [templateEditor, setTemplateEditor] = useState<{ template?: TaskTemplate } | null>(null);
   const [templateBatch, setTemplateBatch] = useState<TaskTemplate | null>(null);
+  const [scheduleDialog, setScheduleDialog] = useState<{ template?: TaskTemplate } | null>(null);
   const sessionRequestRef = useRef(0);
   const lastCatalogSignatureRef = useRef<{ terminals: string | null; codexRuntimes: string | null }>({ terminals: null, codexRuntimes: null });
   const seenNotificationsRef = useRef<Set<string> | null>(null);
@@ -712,6 +714,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
           <span title={`${templates.length} templates`} style={providerCountStyle}>{templates.length}</span>
         </button>
         <button type="button" onClick={() => setTemplateEditor({})} title="New template" aria-label="New template" style={addStyle}>＋</button>
+        <button type="button" onClick={() => setScheduleDialog({})} title="Scheduled tasks" aria-label="Scheduled tasks" style={addStyle}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg></button>
       </div>
       {templatesOpen && <div style={sessionListStyle}>
         {templateError && <div role="alert" style={errorStyle}>{templateError}</div>}
@@ -732,6 +735,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
           </button>
           <ActionMenu label={`Manage ${template.name}`}>
             {!template.cwd && <MenuButton onClick={() => setTemplateBatch(template)}>Run in projects…</MenuButton>}
+            <MenuButton onClick={() => setScheduleDialog({ template })}>Schedule…</MenuButton>
             <MenuButton onClick={() => setTemplateEditor({ template })}>Edit…</MenuButton>
             <MenuButton danger onClick={() => setPendingAction({ kind: "template", action: "delete", template })}>Delete…</MenuButton>
           </ActionMenu>
@@ -897,6 +901,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
       onStart={() => void startClaudeSession()}
     />}
     {templateEditor && <TaskTemplateDialog cwd={cwd} template={templateEditor.template} onClose={() => setTemplateEditor(null)} />}
+    {scheduleDialog && <TaskSchedulesDialog key={cwd} cwd={cwd} templates={templates} initialTemplate={scheduleDialog.template} onClose={() => setScheduleDialog(null)} onOpenTerminal={onOpenTerminal} />}
     {templateBatch && <TaskTemplateBatchDialog cwd={cwd} template={templateBatch} onClose={() => setTemplateBatch(null)}
       onStarted={(terminal, title, folder) => {
         if (folder !== cwd) return;

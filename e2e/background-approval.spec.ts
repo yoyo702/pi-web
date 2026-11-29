@@ -313,3 +313,41 @@ test("notifications about the tab being looked at are marked read", async ({ pag
   await page.locator(".center-workspace").getByRole("tab", { name: /Hidden/ }).click();
   await expect.poll(() => readRequests).toContainEqual({ ids: ["n-hidden"] });
 });
+
+test("chat sub-agent status stays scoped to its thread and exposes tasks without opening activity", async ({ page }, testInfo) => {
+  const shown = "presence-parent";
+  const other = "presence-other";
+  const now = Date.now();
+  await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
+  await mockBackgroundWorkspaces(page, {
+    tabs: { activeId: `codex-chat:${shown}`, tabs: [
+      { id: `codex-chat:${shown}`, label: "Parent", kind: "codex-chat", sourceSessionId: shown, cwd: ROOT_A, approvalPolicy: "untrusted" },
+      { id: `codex-chat:${other}`, label: "Other", kind: "codex-chat", sourceSessionId: other, cwd: ROOT_A, approvalPolicy: "untrusted" },
+    ] },
+    codexRuntimes: [
+      { threadId: shown, cwd: ROOT_A, owner: "chat", state: "running", agents: [
+        { id: "worker-one", name: "Explorer", task: "Inspect the parser", activity: "Reading the parser tests", status: "running", startedAt: now - 90_000, updatedAt: now - 1000 },
+        { id: "worker-two", name: "Reviewer", task: "Check the diff", activity: "Review complete", status: "completed", startedAt: now - 60_000, updatedAt: now - 30_000 },
+      ] },
+      { threadId: other, cwd: ROOT_A, owner: "chat", state: "idle", agents: [] },
+    ],
+  });
+  await mockCodexChat(page, shown);
+  await mockCodexChat(page, other);
+  await page.goto("/");
+  const bar = page.getByRole("region", { name: "Chat sub-agents" });
+  await expect(bar).toBeVisible({ timeout: 15_000 });
+  await expect(bar).toContainText("1 running · 1 done");
+  const toggle = bar.getByRole("button");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(bar.getByText("Inspect the parser", { exact: true })).toBeVisible();
+  await expect(bar.getByText("Reading the parser tests", { exact: true })).toBeVisible();
+  await expect(bar.getByText("Review complete", { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("sub-agents.png") });
+  await expect(page.getByRole("dialog", { name: "Workspace activity", exact: true })).toBeHidden();
+  await page.getByRole("tab", { name: "Other", exact: true }).click();
+  await expect(bar).toBeHidden();
+  await page.getByRole("tab", { name: "Parent", exact: true }).click();
+  await expect(bar).toBeVisible();
+});

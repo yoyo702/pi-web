@@ -1,15 +1,16 @@
+import type { RecordedFileChange } from "../turn-changes";
 /** Adapts Codex app-server events into renderable agent conversation items (Claude Chat uses the same items). */
 export type CodexConversationItem =
   // `turnId`: the Codex turn a user message started (forking from the message keeps the turns before it).
   | { id: string; kind: "message"; role: "user" | "assistant"; text: string; streaming?: boolean; pending?: boolean; turnId?: string }
   | { id: string; kind: "reasoning"; summary: string; content: string }
   | { id: string; kind: "command"; command: string; cwd?: string; output?: string; exitCode?: number | null; durationMs?: number | null; status?: string; done: boolean }
-  | { id: string; kind: "fileChange"; files: string[]; diff?: string; done: boolean }
+  | { id: string; kind: "fileChange"; files: string[]; diff?: string; done: boolean; isError?: boolean; changes?: RecordedFileChange[] }
   | { id: string; kind: "tool"; title: string; output?: string; done: boolean }
   | { id: string; kind: "plan"; text: string; streaming?: boolean }
   | { id: string; kind: "review"; text: string; done: boolean }
   // A tool call shown with its input and result; `diff` is a unified diff of the edit.
-  | { id: string; kind: "toolCall"; toolName: string; input: Record<string, unknown>; output?: string; isError?: boolean; diff?: string; done: boolean }
+  | { id: string; kind: "toolCall"; toolName: string; input: Record<string, unknown>; output?: string; isError?: boolean; diff?: string; done: boolean; resultConfirmed?: boolean; recordedChange?: RecordedFileChange }
   | { id: string; kind: "notice"; text: string; tone?: "error" }
   // The agent's task list; each update replaces it and moves it to the latest position.
   | { id: string; kind: "todo"; explanation?: string; steps: TodoStep[] }
@@ -132,7 +133,16 @@ export function reduceCodexEvent(items: CodexConversationItem[], event: AppEvent
     return upsert(items, { id: itemId, kind: "message", role: "user", text, ...turn });
   }
   if (item.type === "commandExecution") return upsert(items, { id: item.id, kind: "command", command: item.command ?? "", cwd: item.cwd, output: item.aggregatedOutput ?? undefined, exitCode: item.exitCode, durationMs: item.durationMs, status: item.status, done });
-  if (item.type === "fileChange") return upsert(items, { id: item.id, kind: "fileChange", files: (item.changes ?? []).map((change) => change.path ?? "Changed file"), diff: codexFileDiff(item.changes ?? []), done });
+  if (item.type === "fileChange") return upsert(items, {
+    id: item.id, kind: "fileChange", files: (item.changes ?? []).map((change) => change.path ?? "Changed file"), diff: codexFileDiff(item.changes ?? []), done,
+    ...(item.status && item.status !== "completed" && item.status !== "inProgress" ? { isError: true } : {}),
+    changes: (item.changes ?? []).flatMap((change): RecordedFileChange[] => {
+      if (!change.path) return [];
+      const moved = change.kind?.move_path;
+      const patch = codexFileDiff([change]);
+      return [{ version: 1, path: moved || change.path, kind: moved ? "renamed" : change.kind?.type === "add" ? "added" : change.kind?.type === "delete" ? "deleted" : "modified", ...(moved ? { oldPath: change.path } : {}), ...(patch !== undefined && patch.length <= 128 * 1024 ? { patch } : { unavailable: patch ? "large-file" : "not-recorded" }) }];
+    }),
+  });
   if (item.type === "reasoning") return upsert(items, { id: item.id, kind: "reasoning", summary: (item.summary ?? []).join("\n"), content: (item.content ?? []).map((part) => typeof part === "string" ? part : part.text ?? "").join("\n") });
   if (item.type === "plan") return upsert(items, { id: item.id, kind: "plan", text: item.text ?? "", streaming: !done });
   if (item.type === "collabAgentToolCall") {

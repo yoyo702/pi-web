@@ -50,6 +50,12 @@ export const TAB_KINDS: { [K in Tab["kind"]]: TabKindDefinition<Extract<Tab, { k
     parse: (raw) => hasIdentity(raw) && typeof raw.filePath === "string" ? raw as unknown as FileTab : null,
   },
   git: { kind: "git", slot: "side", parse: (raw) => hasIdentity(raw) ? raw as unknown as GitTab : null },
+  "turn-changes": {
+    kind: "turn-changes", slot: "side",
+    parse: (raw) => hasIdentity(raw) && [raw.sessionId, raw.replyEntryId, raw.filePath].every((value) => typeof value === "string" && value.length > 0)
+      && (raw.provider === undefined || raw.provider === "pi" || ((raw.provider === "codex" || raw.provider === "claude") && typeof raw.cwd === "string" && raw.cwd.startsWith("/")))
+      ? raw as unknown as import("./tabs").TurnChangesTab : null,
+  },
 };
 
 export function parsePersistedTab(raw: unknown, slot: TabSlot, scope: { cwd?: string }): Tab | null {

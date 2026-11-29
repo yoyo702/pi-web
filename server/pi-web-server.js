@@ -315,6 +315,8 @@ function handleRequest(req, res) {
   }
   const taskTemplatesApi = require("./task-templates-api.cjs");
   if (taskTemplatesApi.isPath(url.pathname)) return taskTemplatesApi.handle(req, res, url, { isSameOrigin: (request) => auth.isSameOrigin(request) });
+  const taskSchedulesApi = require("./task-schedules-api.cjs");
+  if (taskSchedulesApi.isPath(url.pathname)) return taskSchedulesApi.handle(req, res, url, { isSameOrigin: (request) => auth.isSameOrigin(request) });
   const codexAppApi = require("./agents/codex-app-api.cjs");
   if (codexAppApi.isPath(url.pathname)) {
     return codexAppApi.handle(req, res, url);
@@ -370,6 +372,7 @@ app.prepare().then(() => {
     const authStatus = auth.configured() ? "password authentication enabled" : "no password configured (loopback only)";
     console.log(`Ready on ${tls ? "https" : "http"}://${hostname}:${port} (${authStatus})`);
     require("./server-code.cjs").start(root);
+    require("./task-scheduler.cjs").defaultScheduler().start();
     if (!isLoopback && !tls) {
       console.warn("WARNING: TianForge pi is reachable from the network over plain HTTP. The password and session cookie can be read by anyone on the same network. Use `npm run dev:https`, set PI_WEB_HTTPS_CERT/PI_WEB_HTTPS_KEY, or bind to 127.0.0.1 behind Tailscale Serve.");
     }
@@ -380,6 +383,7 @@ app.prepare().then(() => {
 });
 
 async function shutdown() {
+  try { require("./task-scheduler.cjs").defaultScheduler().stop(); } catch { /* Scheduler may not have loaded. */ }
   let terminalsStopped = Promise.resolve();
   let piStopped = Promise.resolve();
   try { piStopped = global.__piShutdownSessions?.() ?? piStopped; } catch { /* runtime may not have loaded */ }

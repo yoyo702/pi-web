@@ -7,6 +7,8 @@ import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { countToolCallBlocks, getDisplayableAssistantBlocks, splitFinalAssistantBlocks } from "@/lib/message-display";
 import { MessageView } from "./MessageView";
+import { TurnChanges } from "./TurnChanges";
+import { collectTurnChanges } from "@/lib/turn-changes";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
@@ -779,6 +781,11 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
       }
       for (let renderIdx = finalAssistantIdx + 1; renderIdx < endIdx; renderIdx++) {
         rendered.push(renderMessage(renderIdx));
+      }
+      const replyEntryId = entryIds[finalAssistantIdx];
+      if (messages[userIdx].role === "user" && session?.id && replyEntryId && messageCwd) {
+        const files = collectTurnChanges(messages.slice(userIdx, finalAssistantIdx + 1), messageCwd);
+        if (files.length) rendered.push(<TurnChanges key={`changes-${replyEntryId}`} files={files} sessionId={session.id} replyEntryId={replyEntryId} cwd={messageCwd} />);
       }
       idx = endIdx;
     }

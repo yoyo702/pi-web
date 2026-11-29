@@ -62,6 +62,7 @@ export interface WorkspaceStatusSnapshot {
   /** Server files changed on disk since the server loaded them; it needs a restart to run them. */
   serverCodeChanged: string[] | null;
   serverMemory: ServerMemoryStatus | null;
+  taskSchedulesRevision: string | null;
 }
 
 export interface WorkspaceStatusStore {
@@ -85,6 +86,7 @@ const EMPTY_SNAPSHOT: WorkspaceStatusSnapshot = {
   unreadNotifications: 0,
   serverCodeChanged: null,
   serverMemory: null,
+  taskSchedulesRevision: null,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -150,6 +152,10 @@ export function createWorkspaceStatusStore(): WorkspaceStatusStore {
         case "server_code": {
           if (!Array.isArray(message.changed)) return;
           notify({ ...snapshot, serverCodeChanged: message.changed as string[] });
+          return;
+        }
+        case "task_schedules": {
+          if (typeof message.revision === "string" && message.revision.length < 100 && message.revision !== snapshot.taskSchedulesRevision) notify({ ...snapshot, taskSchedulesRevision: message.revision });
           return;
         }
         default:

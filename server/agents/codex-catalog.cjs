@@ -164,9 +164,9 @@ async function listThreads({ cwd, archived = false, searchTerm, cursor, limit = 
   });
   return { data: Array.isArray(result?.data) ? result.data : [], nextCursor: result?.nextCursor || null };
 }
-async function readThread(threadId) {
+async function readThread(threadId, { includeTurns = false } = {}) {
   try {
-    const result = await client().request("thread/read", { threadId, includeTurns: false });
+    const result = await client().request("thread/read", { threadId, includeTurns });
     return result?.thread || null;
   } catch (error) {
     if (isMissingThread(error)) return null;

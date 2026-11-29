@@ -1,5 +1,5 @@
 import { getFileName } from "../file-paths";
-import { GIT_REVIEW_TAB_ID, PI_TAB, fileTabId, terminalTabId, type CenterTab, type ClaudeChatTab, type CodexChatTab, type SideTab, type TerminalTab } from "./tabs";
+import { GIT_REVIEW_TAB_ID, PI_TAB, fileTabId, terminalTabId, turnChangesTabId, type CenterTab, type ClaudeChatTab, type CodexChatTab, type SideTab, type TerminalTab } from "./tabs";
 
 export interface TerminalSplit {
   primaryTabId: string;
@@ -131,6 +131,7 @@ export function centerReducer(state: CenterState, action: CenterAction): CenterS
 export type SideAction =
   | { type: "hydrate"; state: SideState }
   | { type: "openFile"; filePath: string; label: string; sourceSessionId?: string | null }
+  | ({ type: "openTurnChanges" } & import("../turn-changes").TurnChangesTarget)
   | { type: "openGitReview" }
   | { type: "activate"; id: string }
   | { type: "close"; ids: string[] }
@@ -153,6 +154,15 @@ export function sideReducer(state: SideState, action: SideAction): SideState {
         : !action.sourceSessionId || (existing.kind === "file" && existing.sourceSessionId === action.sourceSessionId)
           ? state.tabs
           : state.tabs.map((tab) => tab.id === id ? { ...tab, sourceSessionId: action.sourceSessionId } : tab);
+      return { tabs, activeId: id, open: true };
+    }
+    case "openTurnChanges": {
+      const id = turnChangesTabId(action.sessionId, action.replyEntryId, action.filePath, action.provider);
+      const tabs = state.tabs.some((tab) => tab.id === id) ? state.tabs : [...state.tabs, {
+        id, kind: "turn-changes" as const, sessionId: action.sessionId, replyEntryId: action.replyEntryId, filePath: action.filePath,
+        ...(action.provider ? { provider: action.provider } : {}), ...(action.cwd ? { cwd: action.cwd } : {}),
+        label: `Changes: ${getFileName(action.filePath)}`,
+      }];
       return { tabs, activeId: id, open: true };
     }
     case "openGitReview": {

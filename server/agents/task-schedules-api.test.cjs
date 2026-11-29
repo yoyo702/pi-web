@@ -1,0 +1,50 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+"use strict";
+const test = require("node:test"), assert = require("node:assert/strict");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), http = require("node:http");
+const api = require("../task-schedules-api.cjs"), store = require("../task-schedules.cjs"), templates = require("../task-templates.cjs");
+const terminals = require("./terminal-api.cjs"), manager = require("./terminal-manager.cjs");
+
+test("schedule API provides workspace-scoped CRUD, version conflicts, queued runs, stop, and origin protection", async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-schedules-api-")));
+  const previous = { schedule: process.env.PI_WEB_TASK_SCHEDULES_FILE, templates: process.env.PI_WEB_TASK_TEMPLATES_FILE, scheduler: global.__piWebTaskScheduler };
+  process.env.PI_WEB_TASK_SCHEDULES_FILE = path.join(dir, "jobs.json");
+  process.env.PI_WEB_TASK_TEMPLATES_FILE = path.join(dir, "templates.json");
+  let available = true;
+  const stops = [];
+  global.__piWebTaskScheduler = { state: () => ({ available, running: available, disabled: false }), stopRun: (...args) => stops.push(args) };
+  t.mock.method(terminals, "authorizedCwd", (cwd) => { if (!cwd || !cwd.startsWith(dir)) throw Object.assign(new Error("Not allowed"), { code: "forbidden_cwd" }); return cwd; });
+  t.mock.method(manager, "listTerminals", () => []);
+  t.mock.method(manager, "createTerminal", () => assert.fail("The API queues work; it must not launch a CLI"));
+  const server = http.createServer((req, res) => void api.handle(req, res, new URL(req.url, "http://localhost"), { isSameOrigin: (request) => request.headers.origin !== "https://other.example" }));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { await new Promise((resolve) => server.close(resolve)); global.__piWebTaskScheduler = previous.scheduler; process.env.PI_WEB_TASK_SCHEDULES_FILE = previous.schedule; process.env.PI_WEB_TASK_TEMPLATES_FILE = previous.templates; fs.rmSync(dir, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${server.address().port}/api/task-schedules`;
+  const call = async (method, suffix = "", body, cwd = dir, origin) => {
+    const response = await fetch(`${base}${suffix}?${new URLSearchParams({ cwd })}`, { method, headers: { "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}) }, ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) });
+    return { status: response.status, body: await response.json() };
+  };
+  assert.equal(api.isPath("/api/task-schedules"), true);
+  assert.equal(api.isPath("/api/task-schedules-other"), false);
+  const template = templates.create({ name: "Review", provider: "claude", initialPrompt: "Review changes", cwd: null, permissionMode: "plan" });
+  const draft = { name: "Night review", templateId: template.id, enabled: true, timing: { kind: "daily", time: "22:00", timeZone: "Asia/Shanghai" } };
+  const created = await call("POST", "", draft);
+  assert.equal(created.status, 201);
+  const job = created.body.job;
+  assert.equal((await call("GET")).body.jobs.length, 1);
+  assert.equal((await call("GET", "", undefined, `${dir}/other`)).body.jobs.length, 0);
+  assert.equal((await call("PUT", `/${job.id}`, { action: "pause", version: job.version })).status, 200);
+  assert.equal((await call("PUT", `/${job.id}`, { action: "resume", version: job.version })).status, 409);
+  assert.equal((await call("POST", `/${job.id}/run`, { version: 2 })).status, 202);
+  assert.equal((await call("POST", `/${job.id}/run`, { version: 2 })).status, 409);
+  assert.equal(store.load().jobs[0].manualRun.id.length > 0, true);
+  available = false;
+  assert.equal((await call("POST", `/${job.id}/run`, { version: 2 })).status, 503);
+  assert.equal((await call("POST", "/run-id/stop", {})).status, 200);
+  assert.deepEqual(stops, [["run-id", dir]]);
+  assert.equal((await call("POST", "", draft, dir, "https://other.example")).status, 403);
+  assert.equal((await call("POST", "", "{")).status, 400);
+  assert.equal((await call("GET", "", undefined, "/outside")).status, 403);
+  assert.equal((await call("DELETE", `/${job.id}`, { version: 2 })).status, 200);
+  assert.equal((await call("GET")).body.jobs.length, 0);
+});

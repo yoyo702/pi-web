@@ -8,9 +8,13 @@ import { reduceCodexEvent, type CodexConversationItem } from "@/lib/agents/codex
 import { setDraft, type ChatDraftImage } from "@/lib/draft-store";
 import { streamFailure } from "@/lib/agents/stream-failure";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
+import { SubAgentStatusBar } from "../../SubAgentStatusBar";
+import type { RuntimeSubAgent } from "@/lib/sub-agents";
 import { randomId } from "@/lib/random-id";
 import type { CodexApprovalPolicy } from "@/lib/workspace/tabs";
 import type { CodexChatTarget } from "../../workspace/WorkspaceActions";
+
+const NO_SUB_AGENTS: readonly RuntimeSubAgent[] = [];
 
 type HistoryMessage = { role: "user" | "assistant"; text: string };
 type ModelOption = { id: string; label: string; provider?: string; defaultReasoningEffort?: string; reasoningEfforts?: { id: string; description?: string }[]; defaultServiceTier?: string; serviceTiers?: { id: string; label: string; description?: string }[] };
@@ -229,6 +233,7 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
 
   // This thread's pushed runtime state as a primitive, so the panel re-renders
   // (and the reconcile trigger below fires) only when it actually changes.
+  const subAgents = useWorkspaceStatusSelector((status) => status.codexRuntimes?.find((runtime) => runtime.threadId === threadId)?.agents ?? NO_SUB_AGENTS);
   const pushedRuntimeState = useWorkspaceStatusSelector((status) => {
     if (!threadId || status.codexRuntimes === null) return "unknown";
     return status.codexRuntimes.find((runtime) => runtime.threadId === threadId)?.state ?? "absent";
@@ -438,6 +443,8 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
     </div> : error && <div role="alert" style={{ padding: "7px 10px", color: "#fca5a5", fontSize: 12 }}>{error}{error.includes("waiting for an approval") ? <button type="button" onClick={() => void interruptBlockedTurn()} disabled={sending} style={{ ...buttonStyle, marginLeft: 8 }}>Cancel blocked turn</button> : null}{connection === "failed" ? <button type="button" onClick={() => { setError(null); setReloadKey((key) => key + 1); }} style={{ ...buttonStyle, marginLeft: 8 }}>Reconnect</button> : null}</div>}
     <div style={{ flex: 1, minHeight: 0 }}>
       <CodexAssistantThread
+        changeSource={threadId ? { provider: "codex", sessionId: threadId } : undefined}
+        aboveComposer={<SubAgentStatusBar key={threadId ?? workspaceTabId} agents={subAgents} />}
         items={items}
         running={sending || runState === "working" || runState === "approval"}
         loaded={connection !== "loading"}

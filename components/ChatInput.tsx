@@ -262,7 +262,19 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   draftKey,
   cwd,
 }: Props, ref) {
-  const isMobile = useIsMobile();
+  const viewportMobile = useIsMobile();
+  const [narrowComposer, setNarrowComposer] = useState(false);
+  const composerObserver = useRef<ResizeObserver | null>(null);
+  const measureComposer = useCallback((node: HTMLDivElement | null) => {
+    composerObserver.current?.disconnect();
+    composerObserver.current = null;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    setNarrowComposer(node.getBoundingClientRect().width < 680);
+    composerObserver.current = new ResizeObserver(([entry]) => setNarrowComposer(entry.contentRect.width < 680));
+    composerObserver.current.observe(node);
+  }, []);
+  // A wide viewport can still have a narrow chat column beside a review panel.
+  const isMobile = viewportMobile || narrowComposer;
   const [value, setValue] = useState(() => (draftKey ? getDraft(draftKey)?.value ?? "" : ""));
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modelDropdownRect, setModelDropdownRect] = useState<{ top: number; left: number; width: number } | null>(null);
@@ -1049,7 +1061,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         flexShrink: 0,
         background: "transparent",
         padding: "0 16px 8px",
-        paddingRight: isMobile ? 16 : 52, // desktop: 16px base + 36px for ChatMinimap alignment
+        paddingRight: viewportMobile ? 16 : 52, // desktop: 16px base + 36px for ChatMinimap alignment
       }}
     >
       {/* Hidden file input */}
@@ -1066,7 +1078,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           e.target.value = "";
         }}
       />
-      <div style={{ maxWidth: 820, margin: "0 auto" }}>
+      <div ref={measureComposer} style={{ maxWidth: 820, margin: "0 auto" }}>
         <ModelErrorBanner error={modelError} />
         {queueError && <div role="alert" style={{ margin: "0 0 6px", fontSize: 12, color: "#f87171", overflowWrap: "anywhere" }}>{queueError}</div>}
         {/* Queued steering / follow-up messages (delivered by pi on upcoming turns) */}
@@ -1204,6 +1216,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           </div>
         )}
 
+        <div className="pi-composer-shell" data-shell={bashMode || undefined} data-streaming={isStreaming || undefined}>
         {/* Main input */}
         <div style={{ position: "relative" }}>
           {historyMenuOpen && inputHistory.length > 0 && (
@@ -1523,21 +1536,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             );
           })()}
-          <div
-            style={{
-              display: "flex",
-              gap: 8,
-              alignItems: "center",
-              background: "var(--bg)",
-              border: `1px solid ${bashMode ? "var(--tool-bg)" : isStreaming && (onSteer || onFollowUp)
-                ? "rgba(234,179,8,0.4)"
-                : "color-mix(in srgb, var(--border) 70%, transparent)"}`,
-              borderRadius: 14,
-              padding: "10px 10px 10px 14px",
-              boxShadow: "0 1px 2px rgba(15,23,42,0.04), 0 8px 24px -12px rgba(15,23,42,0.10)",
-              transition: "border-color 0.15s, background 0.15s, box-shadow 0.15s",
-            } as React.CSSProperties}
-          >
+          <div className="pi-composer-input-row">
           <textarea
             ref={textareaRef}
             value={value}
@@ -1674,8 +1673,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         )}
 
         {/* Bottom bar: left | center (context) | right */}
-        <div style={{
-          marginTop: 8,
+        <div className="pi-composer-toolbar" style={{
           display: isMobile ? "grid" : "flex",
           gridTemplateColumns: isMobile ? "minmax(0, 1fr) auto" : undefined,
           alignItems: "center",
@@ -1812,7 +1810,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     const maxH = Math.max(120, Math.min(modelDropdownRect.top - 8, viewportHeight * 0.6));
                     // On mobile, pin to a small left margin and cap width to the
                     // viewport so long model names never push the panel off-screen.
-                    const panelPos: React.CSSProperties = isMobile
+                    const panelPos: React.CSSProperties = viewportMobile
                       ? { left: 8, right: 8, maxWidth: "calc(100vw - 16px)" }
                       : { left: modelDropdownRect.left, width: "max-content", minWidth: modelDropdownRect.width };
                     return (
@@ -2117,56 +2115,18 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             )}
 
-            {onForkCurrent && (
-              <button type="button" onClick={onForkCurrent} disabled={isStreaming || isCompacting || isForking}
-                aria-label="Fork from current conversation" title="Create a new branch including the latest reply"
-                style={{ display: "flex", alignItems: "center", gap: 5, height: 32, padding: isMobile ? "0 6px" : "8px 12px", background: "none", border: 0, borderRadius: 9, color: "var(--text-muted)", fontSize: 12, cursor: isStreaming || isCompacting || isForking ? "not-allowed" : "pointer", opacity: isStreaming || isCompacting || isForking ? 0.5 : 1 }}>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="5" r="2" /><path d="M6 7v10M18 7a12 12 0 0 1-12 12" /></svg>
-                <span>{isForking ? "Forking…" : "Fork"}</span>
-              </button>
-            )}
 
-            {!isStreaming && onCompact && (
-              <div style={{ position: "relative" }}>
-                <button
-                  onClick={isCompacting ? onAbortCompaction : onCompact}
-                  disabled={isStreaming && !isCompacting}
-                  style={{
-                    display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
-                    padding: isMobile ? "0 6px" : "8px 12px",
-                    width: isMobile ? "auto" : undefined,
-                    height: 32,
-                    background: isCompacting ? "rgba(239,68,68,0.08)" : "none",
-                    border: "none",
-                    borderRadius: 9,
-                    color: isCompacting ? "#ef4444" : "var(--text-muted)",
-                    cursor: (isStreaming && !isCompacting) ? "not-allowed" : "pointer",
-                    fontSize: 12, opacity: (isStreaming && !isCompacting) ? 0.5 : 1,
-                    transition: "background 0.12s, color 0.12s",
-                  }}
-                  onMouseEnter={(e) => {
-                    if (isStreaming && !isCompacting) return;
-                    e.currentTarget.style.background = isCompacting ? "rgba(239,68,68,0.16)" : "var(--bg-hover)";
-                    e.currentTarget.style.color = isCompacting ? "#ef4444" : "var(--text)";
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = isCompacting ? "rgba(239,68,68,0.08)" : "none";
-                    e.currentTarget.style.color = isCompacting ? "#ef4444" : "var(--text-muted)";
-                  }}
-                  title={isCompacting ? "Stop compaction" : "Compact context"}
-                  aria-label={isCompacting ? "Stop compaction" : "Compact context"}
-                >
-                  {isCompacting ? (
-                    <><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><rect x="2" y="2" width="6" height="6" rx="1" fill="currentColor" /></svg>{(!isMobile || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>Compacting…</span>}</>
-                  ) : (
-                    <><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <polyline points="4 14 10 14 10 20" /><polyline points="20 10 14 10 14 4" />
-                      <line x1="10" y1="14" x2="3" y2="21" /><line x1="21" y1="3" x2="14" y2="10" />
-                    </svg>{(!isMobile || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>Compact</span>}</>
-                  )}
-                </button>
-              </div>
-            )}
+          {(onForkCurrent || onCompact || isCompacting) && <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }} role="group" aria-label="Conversation actions">
+                {onForkCurrent && <button type="button" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, height: 32, padding: isMobile ? "0 6px" : "8px 12px", border: 0, borderRadius: 9, background: "transparent", color: "var(--text-muted)", fontSize: 12, fontFamily: "inherit", whiteSpace: "nowrap", cursor: isStreaming || isCompacting || isForking ? "not-allowed" : "pointer", opacity: isStreaming || isCompacting || isForking ? 0.5 : 1 }} onClick={onForkCurrent} disabled={isStreaming || isCompacting || isForking}
+                  aria-label="Fork from current conversation" title="Create a new branch including the latest reply">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="5" r="2" /><path d="M6 7v10M18 7a12 12 0 0 1-12 12" /></svg>
+                  <span>{isForking ? "Forking…" : "Fork"}</span>
+                </button>}
+                {!isStreaming && !isCompacting && onCompact && <button type="button" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, height: 32, padding: isMobile ? "0 6px" : "8px 12px", border: 0, borderRadius: 9, background: "transparent", color: "var(--text-muted)", fontSize: 12, fontFamily: "inherit", whiteSpace: "nowrap", cursor: "pointer" }} onClick={onCompact} title="Compact context" aria-label="Compact context">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20" /><polyline points="20 10 14 10 14 4" /><line x1="10" y1="14" x2="3" y2="21" /><line x1="21" y1="3" x2="14" y2="10" /></svg>
+                  <span>Compact</span>
+                </button>}
+          </div>}
 
             {isStreaming && (
               <button
@@ -2237,7 +2197,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             )}
             </div>
           </div>
+            {isCompacting && onAbortCompaction && <button type="button" className="composer-compaction-stop" aria-label="Stop compaction" onClick={onAbortCompaction}>Stop compaction</button>}
 
+        </div>
         </div>
       </div>
     </div>

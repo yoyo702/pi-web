@@ -1098,7 +1098,7 @@ test("the quick switcher finds a conversation of any project and opens it", asyn
   // Without a query, only the active project's conversations.
   await expect(dialog.getByRole("option").filter({ hasText: "Refactor tabs" })).toContainText("Codex");
   await expect(dialog.getByRole("option").filter({ hasText: "Fix 288" })).toHaveCount(0);
-  await page.getByRole("textbox", { name: "Quick switcher search" }).fill("288");
+  await page.getByRole("combobox", { name: "Quick switcher search" }).fill("288");
   const option = dialog.getByRole("option").filter({ hasText: "Fix 288" });
   await expect(option).toContainText("Claude");
   await expect(option).toContainText("pi-web-act-closed");

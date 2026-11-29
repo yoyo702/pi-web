@@ -12,7 +12,7 @@ import { NewAgentDialog } from "./agents/NewAgentDialog";
 import { dialogOverlayStyle } from "./agents/ConfirmDialog";
 import { useDialogEscape } from "./agents/use-dialog-escape";
 import { TabBar } from "./TabBar";
-import { claudeChatTabId, codexChatTabId, fileTabId, tabAgent, terminalTabId, GIT_REVIEW_TAB_ID, type CenterTab, type ClaudeChatTab, type ClaudePermissionMode, type CodexChatTab, type Tab, type TabStatus, type TerminalTab } from "@/lib/workspace/tabs";
+import { claudeChatTabId, codexChatTabId, fileTabId, tabAgent, terminalTabId, GIT_REVIEW_TAB_ID, turnChangesTabId, type CenterTab, type ClaudeChatTab, type ClaudePermissionMode, type CodexChatTab, type Tab, type TabStatus, type TerminalTab } from "@/lib/workspace/tabs";
 import type { AgentRevealRequest } from "./agents/AgentsPanel";
 import { centerReducer, sideReducer, initialCenterState, initialSideState, type TerminalSplit } from "@/lib/workspace/panel-state";
 import { loadCenterState, saveCenterState, loadSideState, saveSideState, type SideSnapshotCache } from "@/lib/workspace/panel-storage";
@@ -20,7 +20,7 @@ import { getMissingSplitTerminalTabs } from "@/lib/terminal-restore";
 import { CenterWorkspace } from "./workspace/CenterWorkspace";
 import { SidePanel } from "./workspace/SidePanel";
 import { TopBar } from "./workspace/TopBar";
-import { TerminalTabView, CodexChatTabView, ClaudeChatTabView, FileTabView, GitTabView } from "./workspace/tab-views";
+import { TerminalTabView, CodexChatTabView, ClaudeChatTabView, FileTabView, GitTabView, TurnChangesTabView } from "./workspace/tab-views";
 import { WorkspaceActionsProvider, type ClaudeChatTarget, type ClaudeForkTarget, type CodexChatTarget, type WorkspaceActions } from "./workspace/WorkspaceActions";
 
 // Heavy on-demand panels are declared in ./workspace/tab-views (dynamic,
@@ -30,6 +30,7 @@ import { ProductStatusDot } from "./ProductStatus";
 import { UnreadNotificationBadge } from "./RecentNotifications";
 import { ActivityCenter } from "./ActivityCenter";
 import { QuickSwitcher } from "./QuickSwitcher";
+import type { SettingsSection } from "@/lib/settings-sections";
 import { useTheme } from "@/hooks/useTheme";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { getFileDirectory, getFileName } from "@/lib/file-paths";
@@ -120,6 +121,7 @@ export function AppShell() {
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
@@ -1458,6 +1460,12 @@ export function AppShell() {
   // memo comparator relies on stable callback identity; recreating the value on
   // every tab/terminal change would re-render the whole message list.
   const latestWorkspaceActions: WorkspaceActions = {
+    openTurnChanges: (target) => {
+      const id = turnChangesTabId(target.sessionId, target.replyEntryId, target.filePath, target.provider);
+      if (activeFileTabId && activeFileTabId !== id && !confirmDiscardFileTab(activeFileTabId)) return;
+      dispatchSide({ type: "openTurnChanges", ...target });
+      if (isMobile) setSidebarOpen(false);
+    },
     openFile: (filePath, options) => handleOpenFile(filePath, getFileName(filePath), options?.sourceSessionId),
     toggleGitReview: handleOpenGitReview,
     openTerminal: handleTerminalCreated,
@@ -1474,6 +1482,7 @@ export function AppShell() {
   const workspaceActionsRef = useRef(latestWorkspaceActions);
   workspaceActionsRef.current = latestWorkspaceActions;
   const workspaceActions = useMemo<WorkspaceActions>(() => ({
+    openTurnChanges: (target) => workspaceActionsRef.current.openTurnChanges(target),
     openFile: (filePath, options) => workspaceActionsRef.current.openFile(filePath, options),
     toggleGitReview: () => workspaceActionsRef.current.toggleGitReview(),
     openTerminal: (terminal, label) => workspaceActionsRef.current.openTerminal(terminal, label),
@@ -1627,6 +1636,9 @@ export function AppShell() {
         .session-info-popover::after {
           animation: none;
         }
+        .session-info-popover::after {
+          display: none;
+        }
       }
       @media (max-width: 640px) {
         .sidebar-overlay-backdrop.sidebar-mobile-pending {
@@ -1709,6 +1721,20 @@ export function AppShell() {
       />}
       <QuickSwitcher
         open={quickSwitcherOpen}
+        onRunAction={(id) => {
+          if (id.startsWith("settings:")) {
+            setSettingsSection(id.slice("settings:".length) as SettingsSection);
+            setSettingsOpen(true);
+          } else if (id === "activity") openActivityCenter();
+          else if (id === "toggle-theme") toggleTheme();
+          else if (activeCwd) {
+            if (id === "new-pi") handleNewSession("", activeCwd);
+            else if (id === "new-codex") workspaceActions.newCodexChat(activeCwd);
+            else if (id === "new-claude") workspaceActions.newClaudeChat(activeCwd);
+            else if (id === "new-terminal") setNewTerminalProvider("shell");
+            else if (id === "git-review") openGitReview();
+          }
+        }}
         onClose={() => setQuickSwitcherOpen(false)}
         projects={projectWorkspaces}
         activeProjectId={activeProjectId}
@@ -2013,6 +2039,7 @@ export function AppShell() {
         <div style={{ flex: 1, overflow: "hidden", ...(chatHidden ? { width: "auto", minWidth: 0 } : {}) }}>
           <SidePanel tab={activeFileTab} renderTab={(tab) => tab.kind === "file"
             ? <FileTabView tab={tab} activeCwd={activeCwd} gitRefreshKey={explorerRefreshKey} onMentionLines={rightPanelOpen ? handleFileLineMention : undefined} onDirtyChange={handleFileTabDirtyChange} />
+            : tab.kind === "turn-changes" ? <TurnChangesTabView tab={tab} />
             : <GitTabView activeCwd={activeCwd} gitRefreshKey={explorerRefreshKey} onRepoChanged={handleExplorerRefresh} />
           } />
         </div>
@@ -2057,10 +2084,11 @@ export function AppShell() {
     {pendingTerminalClose && <RunningCloseDialog label="Close terminal" title={`Close ${pendingTerminalClose.terminal.provider} terminal?`} description={`The process is still running in ${pendingTerminalClose.terminal.cwd}. You can keep it running and reopen it from Agents, or stop it now.`} busy={terminalCloseBusy} error={terminalCloseError} onCancel={cancelPendingClose} onKeepRunning={() => void closeBusyTab("terminal", false)} onStop={() => void closeBusyTab("terminal", true)} />}
     {pendingChatClose && <RunningCloseDialog label="Close chat" {...chatCloseText(pendingChatClose.label, pendingChatClose.chat)} busy={terminalCloseBusy} error={terminalCloseError} onCancel={cancelPendingClose} onKeepRunning={() => void closeBusyTab("chat", false)} onStop={() => void closeBusyTab("chat", true)} />}
     {settingsOpen && <SettingsPanel
+      initialSection={settingsSection}
       isDark={isDark}
       cwd={activeCwd ?? selectedSession?.cwd ?? newSessionCwd}
       sessionId={selectedSession?.id ?? null}
-      onClose={() => { setSettingsOpen(false); setModelsRefreshKey((key) => key + 1); }}
+      onClose={() => { setSettingsOpen(false); setSettingsSection("general"); setModelsRefreshKey((key) => key + 1); }}
       onToggleTheme={() => toggleTheme()}
       onModelsChanged={() => setModelsRefreshKey((key) => key + 1)}
       onPluginsReloaded={() => setSessionKey((key) => key + 1)}

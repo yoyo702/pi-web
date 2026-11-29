@@ -71,7 +71,7 @@ export async function GET(req: Request) {
       encode({ type: "running", runningSessionIds: getRunningRpcSessionIds() });
       // A failing provider skips its kind; it must not fail the whole stream
       // (and leak the subscriptions above, whose cleanup is installed below).
-      for (const kind of ["terminals", "codex_runtimes", "claude_runtimes", "notifications", "server_code", "server_memory", "projects"]) {
+      for (const kind of ["terminals", "codex_runtimes", "claude_runtimes", "notifications", "server_code", "server_memory", "projects", "task_schedules"]) {
         try {
           sendSnapshot(workspaceStatus.snapshot(kind));
         } catch (error) {

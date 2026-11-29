@@ -7,6 +7,7 @@ import type {
   ExtensionEvent,
   ModelRuntime,
   LoadExtensionsResult,
+  ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
@@ -23,6 +24,7 @@ export interface ModelLike extends ModelCompatDefinition {
 }
 
 export interface ToolInfo {
+  sourceInfo?: { source: string };
   name: string;
   description: string;
 }
@@ -178,6 +180,7 @@ export interface AgentSessionLike {
   getFollowUpMessages(): readonly string[];
   clearQueue(): { steering: string[]; followUp: string[] };
   getAllTools(): ToolInfo[];
+  getToolDefinition?(name: string): ToolDefinition | undefined;
   getActiveToolNames(): string[];
   setActiveToolsByName(names: string[]): void;
   abortCompaction(): void;

@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { SessionInfo } from "@/lib/types";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
 import { notificationOpenWorkspace } from "@/lib/activity-notifications";
-import { Star } from "lucide-react";
+import { ArrowUpRight, Search, Settings, Star, Zap } from "lucide-react";
+import { findQuickActions, type QuickAction, type QuickActionId } from "@/lib/quick-actions";
 import { loadRecentConversations, matchConversations, resolveFavorites, sessionFileConversation, type ConversationKind, type RecentConversation } from "@/lib/recent-conversations";
 import { messageQueryReady, type MessageSearchResponse, type MessageSearchResult } from "@/lib/message-search-summary";
 import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
@@ -20,6 +21,7 @@ import { useDialogEscape } from "./agents/use-dialog-escape";
 import { isComposingKeyEvent } from "@/lib/keyboard";
 
 interface QuickSwitcherProps {
+  onRunAction: (id: QuickActionId) => void;
   open: boolean;
   onClose: () => void;
   projects: ProjectWorkspace[];
@@ -47,6 +49,7 @@ const RECENT_FILES_SHOWN = 5;
 const MESSAGE_SEARCH_DELAY = 300;
 
 type Entry =
+  | { kind: "action"; key: string; label: string; action: QuickAction }
   | { kind: "project"; key: string; label: string; workspace: ProjectWorkspace; current: boolean }
   | { kind: "tab"; key: string; label: string; id: string }
   | { kind: "conversation"; key: string; label: string; conversation: RecentConversation; workspace: ProjectWorkspace; favorite: boolean }
@@ -73,7 +76,7 @@ function fileWorkspace(path: string, projectRoot: string, projects: ProjectWorks
     ?? notificationOpenWorkspace({ cwd: projectRoot, projectRoot }, projects).workspace;
 }
 
-export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSelectProject, tabs, onSelectTab, activeCwd, onSelectSession, onOpenConversation, onOpenFile }: QuickSwitcherProps) {
+export function QuickSwitcher({ open, onClose, onRunAction, projects, activeProjectId, onSelectProject, tabs, onSelectTab, activeCwd, onSelectSession, onOpenConversation, onOpenFile }: QuickSwitcherProps) {
   const [query, setQuery] = useState("");
   const favoriteFiles = useFavoriteFiles();
   const recentFiles = useRecentFiles();
@@ -85,6 +88,7 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const resultsId = useId();
 
   useDialogEscape(onClose, !open);
 
@@ -216,8 +220,16 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
         return listedConversations.has(conversation.key) ? [] : [{ kind: "message", key: `message:${conversation.key}`, label: conversation.title, conversation, workspace: notificationOpenWorkspace(conversation, projects).workspace, found }];
       })
       : [];
-    return [...matchedProjects, ...matchedTabs, ...matchedStarredFiles, ...matchedRecentFiles, ...matchedFavorites, ...matchedConversations, ...searchedFiles, ...foundMessages];
+    const actions = findQuickActions(query, Boolean(activeCwd)).map((action): Entry => ({ kind: "action", key: action.id, label: action.label, action }));
+    const content = [...matchedProjects, ...matchedTabs, ...matchedStarredFiles, ...matchedRecentFiles, ...matchedFavorites, ...matchedConversations, ...searchedFiles, ...foundMessages];
+    // Short abbreviations such as "pi" should still prefer existing content.
+    return needle && needle.length < 3 ? [...content, ...actions] : [...actions, ...content];
   }, [projects, tabs, conversations, loadedFavorites, favorites, favoriteFiles, recentFiles, fileMatches, messageMatches, activeCwd, activeProjectId, query]);
+
+  const selectedIndex = Math.max(0, Math.min(activeIndex, entries.length - 1));
+  useEffect(() => {
+    if (open) document.getElementById(`${resultsId}-${selectedIndex}`)?.scrollIntoView({ block: "nearest" });
+  }, [open, resultsId, selectedIndex, entries.length]);
 
   if (!open) return null;
   const messagesDone = messageMatches.query === messageQuery;
@@ -228,7 +240,8 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
 
   const select = (entry: Entry) => {
     onClose();
-    if (entry.kind === "project") onSelectProject(entry.workspace);
+    if (entry.kind === "action") onRunAction(entry.action.id);
+    else if (entry.kind === "project") onSelectProject(entry.workspace);
     else if (entry.kind === "tab") onSelectTab(entry.id);
     else if (entry.kind === "file") onOpenFile(entry.workspace, entry.path);
     else if (entry.conversation.target.kind === "pi") onSelectSession(entry.conversation.target.session);
@@ -236,7 +249,7 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
   };
 
   return (
-    <div role="presentation" style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgb(0 0 0 / 45%)", display: "flex", alignItems: "flex-start", justifyContent: "center", paddingTop: "12vh" }} onClick={onClose}>
+    <div role="presentation" className="quick-switcher-backdrop" onClick={onClose}>
       <div
         ref={dialogRef}
         role="dialog"
@@ -244,49 +257,59 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
         aria-label="Quick switcher"
         onClick={(event) => event.stopPropagation()}
         onKeyDown={trapTabFocus}
-        style={{ width: 480, maxHeight: "60vh", display: "flex", flexDirection: "column", background: "var(--bg-panel)", border: "1px solid var(--border)", borderRadius: 10, boxShadow: "0 24px 64px rgb(0 0 0 / 45%)", overflow: "hidden" }}
+        className="quick-switcher"
       >
+        <div className="quick-switcher-search"><Search size={17} aria-hidden="true" />
         <input
           ref={inputRef}
           value={query}
           onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }}
           onKeyDown={(event) => {
-            if (event.key === "ArrowDown") { event.preventDefault(); setActiveIndex((i) => Math.min(i + 1, entries.length - 1)); }
-            else if (event.key === "ArrowUp") { event.preventDefault(); setActiveIndex((i) => Math.max(i - 1, 0)); }
+            if (isComposingKeyEvent(event)) return;
+            if (event.key === "ArrowDown") { event.preventDefault(); setActiveIndex(Math.min(selectedIndex + 1, Math.max(0, entries.length - 1))); }
+            else if (event.key === "ArrowUp") { event.preventDefault(); setActiveIndex(Math.max(selectedIndex - 1, 0)); }
             else if (event.key === "Enter") {
               // Mirrors ChatInput's IME guard: an Enter that commits IME
               // composition must not also select/close the switcher.
               if (isComposingKeyEvent(event)) return;
               event.preventDefault();
-              const entry = entries[activeIndex];
+              const entry = entries[selectedIndex];
               if (entry) select(entry);
             }
           }}
-          placeholder="Jump to a project, tab, file, conversation, or message…"
+          placeholder="Search projects, files, conversations, commands or settings…"
           aria-label="Quick switcher search"
-          style={{ padding: "12px 14px", border: "none", borderBottom: "1px solid var(--border)", background: "transparent", color: "var(--text)", font: "14px inherit", outline: "none" }}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={true}
+          aria-controls={resultsId}
+          aria-activedescendant={entries.length ? `${resultsId}-${selectedIndex}` : undefined}
+          style={{ padding: "12px 14px", border: "none", background: "transparent", color: "var(--text)", fontSize: 14, fontFamily: "inherit", outline: "none" }}
         />
-        <div role="listbox" aria-label="Quick switcher results" style={{ overflowY: "auto" }}>
+        </div>
+        <div id={resultsId} role="listbox" aria-label="Quick switcher results" className="quick-switcher-results">
           {entries.length === 0 && (!messageQuery || messagesDone) && <div style={{ padding: "14px", color: "var(--text-dim)", fontSize: 12.5 }}>No matches</div>}
           {entries.map((entry, index) => (
             <button
               key={entry.key}
+              id={`${resultsId}-${index}`}
               type="button"
               role="option"
-              aria-selected={index === activeIndex}
+              aria-selected={index === selectedIndex}
               onMouseEnter={() => setActiveIndex(index)}
               onClick={() => select(entry)}
               style={{
                 display: "flex", width: "100%", alignItems: "center", gap: 8,
                 padding: "8px 14px", border: "none", textAlign: "left",
-                background: index === activeIndex ? "var(--bg-selected)" : "transparent",
+                background: index === selectedIndex ? "var(--bg-selected)" : "transparent",
                 color: "var(--text)", cursor: "pointer", font: "13px inherit",
               }}
             >
-              <span style={{ fontSize: 10, textTransform: "uppercase", color: "var(--text-dim)", flexShrink: 0, width: 52 }}>{entry.kind === "conversation" || entry.kind === "message" ? KIND_LABELS[entry.conversation.kind] : entry.kind}</span>
+              <span style={{ fontSize: 10, textTransform: "uppercase", color: "var(--text-dim)", flexShrink: 0, width: 52 }}>{entry.kind === "action" ? entry.action.kind : entry.kind === "conversation" || entry.kind === "message" ? KIND_LABELS[entry.conversation.kind] : entry.kind}</span>
+              {entry.kind === "action" && (entry.action.kind === "setting" ? <Settings size={13} aria-hidden="true" /> : <Zap size={13} aria-hidden="true" />)}
               {entry.kind === "file" && getFileIcon(entry.label, 13)}
               {(entry.kind === "conversation" || entry.kind === "file") && entry.favorite && <Star size={11} aria-label="Favorite" fill="currentColor" style={{ flexShrink: 0, color: FAVORITE_COLOR }} />}
-              {entry.kind === "message"
+              {entry.kind === "action" ? <span className="quick-switcher-action"><span>{entry.label}</span><small>{entry.action.description}</small></span> : entry.kind === "message"
                 ? <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 2 }}>
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.label}</span>
                   <small data-testid="message-snippet" title={entry.found.matches > 1 ? `${entry.found.matches} matching messages` : undefined} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 11, color: "var(--text-muted)" }}>
@@ -294,6 +317,7 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
                   </small>
                 </span>
                 : <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.label}</span>}
+              {entry.kind === "action" && <ArrowUpRight size={13} aria-hidden="true" style={{ marginLeft: "auto", flexShrink: 0, color: "var(--text-dim)" }} />}
               {entry.kind === "project" && entry.current && <span style={{ marginLeft: "auto", flexShrink: 0, fontSize: 10, color: "var(--text-dim)" }}>current</span>}
               {entry.kind === "file" && <span title={entry.path} style={{ marginLeft: "auto", flexShrink: 1, minWidth: 0, maxWidth: "55%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10, color: "var(--text-dim)" }}>{entry.detail}</span>}
               {(entry.kind === "conversation" || entry.kind === "message") && <span style={{ marginLeft: "auto", flexShrink: 0, maxWidth: "40%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10, color: "var(--text-dim)" }}>{entry.workspace.label}</span>}
@@ -301,6 +325,7 @@ export function QuickSwitcher({ open, onClose, projects, activeProjectId, onSele
           ))}
           {messageStatus && <div role="status" style={{ padding: "8px 14px", color: "var(--text-dim)", fontSize: 11.5 }}>{messageStatus}</div>}
         </div>
+        <footer className="quick-switcher-footer"><span>↑ ↓ Navigate · Enter Open</span><span>Esc Close</span></footer>
       </div>
     </div>
   );

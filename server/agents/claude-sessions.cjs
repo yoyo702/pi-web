@@ -310,6 +310,7 @@ function setArchived(id, cwd, archived) {
 // Transcript records for Claude Chat. Tool results, tool inputs and pasted
 // images can be megabytes; the browser gets truncated text and no image data.
 const TEXT_MAX = 20_000;
+const { recordedChange } = require("./claude-recorded-change.cjs");
 function clip(value) { return typeof value === "string" && value.length > TEXT_MAX ? `${value.slice(0, TEXT_MAX)}\n… (truncated)` : value; }
 function compactValue(value, depth = 0) {
   if (typeof value === "string") return clip(value);
@@ -359,10 +360,12 @@ function compactRecord(record, { sidechain = false } = {}) {
   const message = record.message ?? {};
   const content = typeof message.content === "string" ? clip(message.content) : Array.isArray(message.content) ? message.content.map(compactBlock) : "";
   const synthetic = record.type === "assistant" && message.model === SYNTHETIC && uuid;
+  const fileChange = record.type === "user" ? recordedChange(record) : null;
   return {
     type: record.type,
     uuid,
     timestamp,
+    ...(fileChange ? { recordedChange: fileChange } : {}),
     ...(typeof record.parent_tool_use_id === "string" ? { parentToolUseId: record.parent_tool_use_id } : {}),
     ...(synthetic ? { piBlockIndex: 0 } : typeof record.apiBlockIndex === "number" ? { piBlockIndex: record.apiBlockIndex } : {}),
     message: { id: synthetic ? uuid : message.id, role: message.role ?? record.type, model: message.model, content },

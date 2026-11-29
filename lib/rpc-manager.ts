@@ -31,6 +31,8 @@ import { createContextRecoveryBackup } from "./context-recovery-backup";
 import { recoveryCheckpointPath } from "./context-recovery-checkpoint";
 import { readRecoveryStatus, saveRecoveryStatus } from "./context-recovery-status-store";
 import { createRequestDiagnostics } from "./request-diagnostics";
+import { installTrackedWrite } from "./tracked-write";
+import { createUsageRecordingExtension } from "./usage-recording";
 import { beginOperation, traceOperation } from "./memory-attribution";
 import { installAccountModelDiscovery } from "./account-model-discovery";
 
@@ -199,6 +201,8 @@ export class AgentSessionWrapper {
   get contextRecoveryVersion(): number { return 13; }
   get requestDiagnosticsVersion(): number { return 1; }
   get sessionGroupsVersion(): number { return 1; }
+  get turnChangesVersion(): number { return 2; }
+  get usageRecordingVersion(): number { return 2; }
 
   get sessionId(): string {
     return this.inner.sessionId;
@@ -230,6 +234,7 @@ export class AgentSessionWrapper {
   }
 
   start(): void {
+    installTrackedWrite(this.inner, this.inner.sessionManager.getCwd());
     this.requestDiagnostics.install();
     this.unsubscribe = this.inner.subscribe((event: AgentEvent) => {
       this.requestDiagnostics.observe(event);
@@ -368,6 +373,7 @@ export class AgentSessionWrapper {
     this.extensionStatuses.clear();
     this.extensionWidgets.clear();
     await this.inner.reload();
+    installTrackedWrite(this.inner, this.inner.sessionManager.getCwd());
     if (typeof this.inner.bindExtensions !== "function") {
       this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
     }
@@ -446,6 +452,7 @@ export class AgentSessionWrapper {
         this.inner.extensionRunner.setUIContext?.(uiContext, "rpc");
       }
       this.extensionsBound = true;
+      installTrackedWrite(this.inner, this.inner.sessionManager.getCwd());
       this.requestDiagnostics.install();
       this.contextRecovery.install();
       console.log(`[pi-web] session_start dispatched to extensions for session ${this.inner.sessionId}`);
@@ -598,6 +605,7 @@ export class AgentSessionWrapper {
     if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
     if (type === "get_commands" || type === "prompt") {
       await this.reloadResourcesIfChanged();
+      installTrackedWrite(this.inner, this.inner.sessionManager.getCwd());
     }
     if (!this._alive) throw conflict("Session is closing; reopen it before sending a command");
 
@@ -625,6 +633,7 @@ export class AgentSessionWrapper {
         }
         if (!this._alive) throw conflict("Session is closing; reopen it before sending a command");
         // Fire and forget — events come via subscribe
+        installTrackedWrite(this.inner, this.inner.sessionManager.getCwd());
         const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
         this.promptRunning = true;
@@ -1383,6 +1392,7 @@ export class AgentSessionWrapper {
             this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
           },
         });
+        installTrackedWrite(this.inner, this.inner.sessionManager.getCwd());
       },
     };
   }
@@ -1469,7 +1479,7 @@ export async function getOrStartRpcSession(sessionId: string): Promise<AgentSess
   // Next HMR keeps the old registry and wrapper class alive. Reopen an idle
   // pre-fix wrapper so Recover context and the next prompt actually use the
   // guard; never replace a wrapper that is still running a foreground turn.
-  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 13 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1)
+  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 13 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 2 || existing.usageRecordingVersion !== 2)
     && !existing.getPendingUiRequests?.().length && !(existing.inner.pendingMessageCount > 0)) {
     await stopRpcSession(sessionId);
     return getOrStartRpcSession(sessionId);
@@ -1616,6 +1626,7 @@ export async function startRpcSession(
           createBashWatchdogExtension(),
           createQuestionIntegrityExtension(),
           createContextRecoveryExtension(),
+          createUsageRecordingExtension(),
           createEmptySystemPromptExtension(() => wrapperRef?.forcesEmptySystemPrompt ?? toolNames?.length === 0),
         ],
       },

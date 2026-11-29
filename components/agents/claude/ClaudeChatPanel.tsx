@@ -463,6 +463,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
     {runtimeAgents.some((agent) => !agent.status || agent.status === "running") && <BackgroundWork agents={runtimeAgents.filter((agent) => !agent.status || agent.status === "running")} onStop={stop} disabled={running || sending} />}
     <div style={{ flex: 1, minHeight: 0 }}><ClaudeAgentContext.Provider value={agents}>
       <CodexAssistantThread
+        changeSource={sessionId ? { provider: "claude", sessionId } : undefined}
         items={items}
         // Base64 grows it to the API's 5 MB image limit.
         maxImageBytes={3_750_000}

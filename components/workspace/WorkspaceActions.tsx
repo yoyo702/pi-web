@@ -35,6 +35,7 @@ export interface ClaudeForkTarget extends ClaudeChatTarget {
  * of receiving callbacks through props.
  */
 export interface WorkspaceActions {
+  openTurnChanges(target: import("@/lib/turn-changes").TurnChangesTarget): void;
   openFile(filePath: string, options?: { sourceSessionId?: string | null }): void;
   toggleGitReview(): void;
   openTerminal(terminal: TerminalSession, label?: string): void;

@@ -1,4 +1,5 @@
 import type { TerminalLaunchMode, TerminalPermissionMode, TerminalProvider } from "../agents/terminal";
+import type { TurnChangesProvider, TurnChangesTarget } from "../turn-changes";
 
 export type TabStatus = "idle" | "running" | "approval" | "connecting" | "offline" | "failed" | "ended";
 export type CodexApprovalPolicy = "untrusted" | "on-request" | "never";
@@ -59,15 +60,17 @@ export interface ClaudeChatTab extends TabBase {
 
 export interface FileTab extends TabBase { kind: "file"; filePath: string; sourceSessionId?: string | null }
 export interface GitTab extends TabBase { kind: "git" }
+export interface TurnChangesTab extends TabBase, TurnChangesTarget { kind: "turn-changes" }
 
 /** Tabs shown in the center workspace (scoped per cwd). */
 export type CenterTab = PiTab | TerminalTab | CodexChatTab | ClaudeChatTab;
 /** Tabs shown in the right panel (scoped per project). */
-export type SideTab = FileTab | GitTab;
+export type SideTab = FileTab | GitTab | TurnChangesTab;
 export type Tab = CenterTab | SideTab;
 
 export const PI_TAB: PiTab = { id: "pi", label: "TianForge pi", kind: "pi", closable: false };
 export const GIT_REVIEW_TAB_ID = "git-review";
+export const turnChangesTabId = (sessionId: string, replyEntryId: string, filePath: string, provider: TurnChangesProvider = "pi") => `turn-changes:${provider === "pi" ? "" : `${provider}:`}${encodeURIComponent(sessionId)}:${encodeURIComponent(replyEntryId)}:${encodeURIComponent(filePath)}`;
 export const fileTabId = (filePath: string) => `file:${filePath}`;
 export const terminalTabId = (terminalId: string) => `terminal:${terminalId}`;
 export const codexChatTabId = (id: string) => `codex-chat:${id}`;

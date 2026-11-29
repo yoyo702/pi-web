@@ -112,4 +112,9 @@ function remove(id) {
   save(next);
 }
 
-module.exports = { TemplateError, MAX_TEMPLATES, list, create, update, remove };
+function get(id, cwd) {
+  const template = list(cwd).find((template) => template.id === id);
+  if (!template) throw new TemplateError("not_found", "Template not found in this workspace");
+  return { ...template, ...normalize(template) };
+}
+module.exports = { TemplateError, MAX_TEMPLATES, list, get, create, update, remove };

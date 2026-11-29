@@ -17,6 +17,11 @@ const CodexChatPanel = dynamic(() => import("../agents/codex/CodexChatPanel").th
 const ClaudeChatPanel = dynamic(() => import("../agents/claude/ClaudeChatPanel").then((m) => m.ClaudeChatPanel), { ssr: false });
 const FileViewer = dynamic(() => import("../FileViewer").then((m) => m.FileViewer), { ssr: false });
 const GitReviewPanel = dynamic(() => import("../GitReviewPanel").then((m) => m.GitReviewPanel), { ssr: false });
+const TurnChangesPanel = dynamic(() => import("../TurnChangesPanel").then((m) => m.TurnChangesPanel), { ssr: false });
+
+export function TurnChangesTabView({ tab }: { tab: import("@/lib/workspace/tabs").TurnChangesTab }) {
+  return <TurnChangesPanel key={tab.id} tab={tab} />;
+}
 
 const terminalRecoveryButtonStyle: React.CSSProperties = { padding: "6px 9px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg-hover)", color: "var(--text)", cursor: "pointer", font: "11.5px/1.3 inherit" };
 

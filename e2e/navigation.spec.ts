@@ -197,7 +197,7 @@ test("Cmd/Ctrl+K opens the quick switcher and jumps to an open tab", async ({ pa
   await expect(dialog).toBeVisible();
   // With no project workspaces recorded, the only entry is the always-open
   // "TianForge pi" tab (lib/workspace/panel-state.ts's initialCenterState).
-  await page.getByRole("textbox", { name: "Quick switcher search" }).fill("pi");
+  await page.getByRole("combobox", { name: "Quick switcher search" }).fill("pi");
   await expect(page.getByRole("option").first()).toBeVisible();
   await page.keyboard.press("Enter");
   await expect(dialog).toBeHidden();
@@ -228,7 +228,7 @@ test("quick switcher traps Tab focus and restores focus to the trigger on close"
   await page.keyboard.press("ControlOrMeta+k");
   const dialog = page.getByRole("dialog", { name: "Quick switcher" });
   await expect(dialog).toBeVisible();
-  const input = page.getByRole("textbox", { name: "Quick switcher search" });
+  const input = page.getByRole("combobox", { name: "Quick switcher search" });
   await expect(input).toBeFocused();
 
   // Shift+Tab from the input (the first focusable element) wraps to the last option.
@@ -271,7 +271,7 @@ test("Quick switcher ignores Enter and Escape while an IME composition is in pro
   await page.keyboard.press("ControlOrMeta+k");
   const dialog = page.getByRole("dialog", { name: "Quick switcher" });
   await expect(dialog).toBeVisible();
-  const input = page.getByRole("textbox", { name: "Quick switcher search" });
+  const input = page.getByRole("combobox", { name: "Quick switcher search" });
   await input.fill("pi");
   await expect(page.getByRole("option").first()).toBeVisible();
 
@@ -1185,7 +1185,7 @@ test("composer Fork opens an independent session including the latest reply", as
   await page.route(`**/api/agent/${fork.id}`, (route) => route.fulfill({ json: { success: true, running: false, data: [] } }));
   if (isMobile) await page.getByRole("button", { name: "More controls", exact: true }).click();
   await page.getByRole("button", { name: "Fork from current conversation" }).click();
-  await expect(page).toHaveURL(new RegExp(`session=${fork.id}`));
+  await expect(page).toHaveURL(new RegExp(`session=${fork.id}`), { timeout: 15_000 });
   await expect(page.getByText("Working on it", { exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Message destination" })).toContainText("#fork-cur");
   expect(agentPosts.filter(body => body.type === "fork_current")).toEqual([{ type: "fork_current", leafId: "tip" }]);

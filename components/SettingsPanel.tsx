@@ -11,10 +11,10 @@ import { ServerMemoryDiagnostics } from "./ServerMemoryDiagnostics";
 import { SignedInDevices } from "./SignedInDevices";
 import { SkillsConfig } from "./SkillsConfig";
 import { CustomInstructions } from "./CustomInstructions";
-
-type SettingsSection = "general" | "access" | "devices" | "models" | "instructions" | "skills" | "plugins" | "status";
+import { SETTINGS_SECTIONS, type SettingsSection } from "@/lib/settings-sections";
 
 interface Props {
+  initialSection?: SettingsSection;
   isDark: boolean;
   cwd: string | null;
   sessionId: string | null;
@@ -24,21 +24,13 @@ interface Props {
   onPluginsReloaded?: () => void;
 }
 
-const sections: Array<{ id: SettingsSection; label: string; projectRequired?: boolean; icon: typeof Settings }> = [
-  { id: "general", label: "Appearance", icon: Settings },
-  { id: "access", label: "Remote access", icon: Wifi },
-  { id: "devices", label: "Devices", icon: MonitorSmartphone },
-  { id: "models", label: "Models", icon: Box },
-  { id: "instructions", label: "Custom instructions", icon: FileText },
-  { id: "skills", label: "Skills", projectRequired: true, icon: Sparkles },
-  { id: "plugins", label: "Plugins", projectRequired: true, icon: Puzzle },
-  { id: "status", label: "Status & indicators", icon: CircleHelp },
-];
+const sectionIcons = { general: Settings, access: Wifi, devices: MonitorSmartphone, models: Box, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
+const sections = SETTINGS_SECTIONS.map((section) => ({ ...section, projectRequired: "projectRequired" in section && section.projectRequired, icon: sectionIcons[section.id] }));
 
 const UNSAVED_MODELS_WARNING = "You have unsaved changes to Models. Discard them?";
 
-export function SettingsPanel({ isDark, cwd, sessionId, onClose, onToggleTheme, onModelsChanged, onPluginsReloaded }: Props) {
-  const [section, setSection] = useState<SettingsSection>("general");
+export function SettingsPanel({ initialSection = "general", isDark, cwd, sessionId, onClose, onToggleTheme, onModelsChanged, onPluginsReloaded }: Props) {
+  const [section, setSection] = useState<SettingsSection>(initialSection);
   const [modelsDirty, setModelsDirty] = useState(false);
   const [instructionsDirty, setInstructionsDirty] = useState(false);
   const [instructionsSaving, setInstructionsSaving] = useState(false);

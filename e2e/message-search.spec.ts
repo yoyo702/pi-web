@@ -34,7 +34,7 @@ test("finds conversations by their messages and opens them", async ({ page }) =>
   await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeVisible();
   await page.keyboard.press("ControlOrMeta+k");
   const dialog = page.getByRole("dialog", { name: "Quick switcher" });
-  const input = dialog.getByRole("textbox", { name: "Quick switcher search" });
+  const input = dialog.getByRole("combobox", { name: "Quick switcher search" });
 
   // Two ASCII characters are too few to search messages.
   await input.fill("pa");

@@ -86,7 +86,7 @@ test("the quick switcher finds files in every open project and opens them there"
   await expect(projectRail.locator(".project-rail-select").filter({ hasText: "files-a" })).toHaveAttribute("aria-current", "page");
 
   await page.keyboard.press("ControlOrMeta+k");
-  await page.getByRole("textbox", { name: "Quick switcher search" }).fill("deep-tar");
+  await page.getByRole("combobox", { name: "Quick switcher search" }).fill("deep-tar");
   const option = page.getByRole("option").filter({ hasText: "deep-target.md" });
   await expect(option).toContainText("docs/deep-target.md");
   await option.click();
