@@ -1,5 +1,7 @@
 "use client";
 
+import { contextUsageExplanation } from "@/lib/context-usage";
+
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BranchNavigator } from "../BranchNavigator";
 import { SessionFileCheck } from "./SessionFileCheck";
@@ -79,7 +81,7 @@ export function TopBar({
 
   return (
         <div ref={topBarRef} style={{ display: activeWorkspaceTabId === "pi" ? "flex" : "none", alignItems: "center", flexShrink: 0, borderBottom: "1px solid var(--border)", height: 36, background: "var(--bg-panel)" }}>
-          {!showWorkspaceTabBar && <button
+          {!showWorkspaceTabBar && !isMobile && <button
             onClick={handleSidebarToggle}
             title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
             aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
@@ -273,7 +275,7 @@ export function TopBar({
               const pct = contextUsage.percent;
               if (pct !== null && pct > 90) ctxColor = "#ef4444";
               else if (pct !== null && pct > 70) ctxColor = "rgba(234,179,8,0.95)";
-              ctxStr = pct !== null ? `${pct.toFixed(0)}% / ${fmt(contextUsage.contextWindow)}` : `? / ${fmt(contextUsage.contextWindow)}`;
+              ctxStr = pct !== null ? `${contextUsage.source === "estimate" ? "~" : ""}${pct.toFixed(0)}% / ${fmt(contextUsage.contextWindow)}` : `? / ${fmt(contextUsage.contextWindow)}`;
             }
 
             const tooltipParts: string[] = [];
@@ -286,6 +288,7 @@ export function TopBar({
             }
             if (contextUsage?.contextWindow) {
               const pct = contextUsage.percent;
+              tooltipParts.push(contextUsageExplanation(contextUsage));
               tooltipParts.push(`context: ${pct !== null ? pct.toFixed(1) + "%" : "unknown"} of ${contextUsage.contextWindow.toLocaleString()} tokens`);
             }
             const tooltip = tooltipParts.join("  |  ");
@@ -554,7 +557,7 @@ export function TopBar({
               )}
             </div>
           )}
-          {!showWorkspaceTabBar && topRightControls}
+          {!showWorkspaceTabBar && !isMobile && topRightControls}
 
         </div>
   );

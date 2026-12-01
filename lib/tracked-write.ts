@@ -1,13 +1,15 @@
-import { open, mkdir, writeFile, stat } from "node:fs/promises";
-import { createWriteToolDefinition, generateUnifiedPatch, type ToolDefinition, type WriteToolInput } from "@earendil-works/pi-coding-agent";
+import { open, mkdir, writeFile, stat, readFile, access, lstat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { createEditToolDefinition, createWriteToolDefinition, generateUnifiedPatch, type ToolDefinition, type WriteToolInput, type EditToolInput } from "@earendil-works/pi-coding-agent";
 import { MAX_TURN_PATCH_BYTES, type RecordedFileChange } from "./turn-changes";
+import { readCheckpointFile, saveFileChangeCheckpoint, checkpointText } from "./file-change-checkpoints";
 
 const MAX_SOURCE_BYTES = 256 * 1024;
 const MAX_CAPTURES = 8;
 let activeCaptures = 0;
 const installed = new WeakSet<object>();
 
-async function beforeWrite(path: string): Promise<{ text?: string; exists: boolean; unavailable?: RecordedFileChange["unavailable"] }> {
+async function beforeWrite(path: string): Promise<{ text?: string; bytes?: Buffer | null; exists: boolean; unavailable?: RecordedFileChange["unavailable"] }> {
   let file;
   try {
     if (!(await stat(path)).isFile()) return { exists: true, unavailable: "not-recorded" };
@@ -23,10 +25,10 @@ async function beforeWrite(path: string): Promise<{ text?: string; exists: boole
     if (bytesRead > MAX_SOURCE_BYTES) return { exists: true, unavailable: "large-file" };
     const bytes = buffer.subarray(0, bytesRead);
     if (bytes.includes(0)) return { exists: true, unavailable: "binary-file" };
-    try { return { exists: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) }; }
+    try { return { exists: true, bytes, text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) }; }
     catch { return { exists: true, unavailable: "binary-file" }; }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false, text: "" };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false, text: "", bytes: null };
     return { exists: true, unavailable: "not-recorded" };
   } finally { await file?.close().catch(() => undefined); }
 }
@@ -46,6 +48,12 @@ export function createTrackedWrite(cwd: string): Pick<ToolDefinition<ReturnType<
           await writeFile(path, content, "utf8");
           change = { version: 1, path, kind: before.exists ? "modified" : "added" };
           try {
+            if (before.bytes !== undefined) {
+              try {
+                const current = readCheckpointFile(path);
+                if (current?.bytes.equals(Buffer.from(content))) change.checkpointId = saveFileChangeCheckpoint(path, before.bytes, current.bytes);
+              } catch { /* Keep the existing display diff even without a checkpoint. */ }
+            }
             if (before.text === undefined) { change.unavailable = before.unavailable; return; }
             if (content.includes("\0")) { change.unavailable = "binary-file"; return; }
             if (before.exists && before.text === content) { change.unchanged = true; return; }
@@ -62,17 +70,56 @@ export function createTrackedWrite(cwd: string): Pick<ToolDefinition<ReturnType<
   } };
 }
 
-/** Decorate only the local SDK definition. Extension-provided write tools keep their own behavior. */
+/** Preserve SDK matching, BOM/line-ending handling, renderers and the shared mutation queue. */
+export function createTrackedEdit(cwd: string): Pick<ReturnType<typeof createEditToolDefinition>, "execute"> {
+  return { async execute(id, input, signal, update, ctx) {
+    let before: Buffer | undefined, checkpointId: string | undefined, changedPath = "";
+    const capture = activeCaptures < MAX_CAPTURES;
+    if (capture) activeCaptures++;
+    try {
+      const tool = createEditToolDefinition(cwd, { operations: {
+        access: (path) => access(path, constants.R_OK | constants.W_OK),
+        readFile: async (path) => {
+          const bytes = await readFile(path);
+          if (capture && checkpointText(bytes)) {
+            try {
+              const info = await lstat(path);
+              if (info.isFile() && info.nlink === 1) before = bytes;
+            } catch { /* Capturing must not fail a successful SDK read. */ }
+          }
+          return bytes;
+        },
+        writeFile: async (path, content) => {
+          changedPath = path;
+          await writeFile(path, content, "utf8");
+          if (before) {
+            try {
+              const current = readCheckpointFile(path);
+              if (current?.bytes.equals(Buffer.from(content))) checkpointId = saveFileChangeCheckpoint(path, before, current.bytes);
+            } catch { /* Unavailable checkpoints do not change tool behavior. */ }
+          }
+        },
+      } });
+      const result = await tool.execute(id, input, signal, update, ctx);
+      return checkpointId ? { ...result, details: { ...result.details!, piWebChange: { version: 1, path: changedPath, kind: "modified", patch: result.details?.patch, checkpointId } } } : result;
+    } finally { if (capture) activeCaptures--; }
+  } };
+}
+
+/** Decorate only local SDK definitions. Extension-provided tools keep their own behavior. */
 export function installTrackedWrite(session: {
   getAllTools(): { name: string; sourceInfo?: { source: string } }[];
   getToolDefinition?: (name: string) => ToolDefinition | undefined;
 }, cwd: string): void {
   if (!session.getToolDefinition) return;
-  if (session.getAllTools().find((tool) => tool.name === "write")?.sourceInfo?.source !== "builtin") return;
-  const definition = session.getToolDefinition?.("write");
-  if (!definition || installed.has(definition.execute)) return;
-  const tracked = createTrackedWrite(cwd);
-  const execute: ToolDefinition["execute"] = (id, input, signal, update, ctx) => tracked.execute(id, input as WriteToolInput, signal, update, ctx);
-  definition.execute = execute;
-  installed.add(execute);
+  for (const name of ["write", "edit"] as const) {
+    if (session.getAllTools().find((tool) => tool.name === name)?.sourceInfo?.source !== "builtin") continue;
+    const definition = session.getToolDefinition(name);
+    if (!definition || installed.has(definition.execute)) continue;
+    const execute: ToolDefinition["execute"] = name === "write"
+      ? (id, input, signal, update, ctx) => createTrackedWrite(cwd).execute(id, input as WriteToolInput, signal, update, ctx)
+      : (id, input, signal, update, ctx) => createTrackedEdit(cwd).execute(id, input as EditToolInput, signal, update, ctx);
+    definition.execute = execute;
+    installed.add(execute);
+  }
 }

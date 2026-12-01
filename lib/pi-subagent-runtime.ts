@@ -1,0 +1,228 @@
+import { randomUUID } from "node:crypto";
+import type { AgentSession, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { interruptedPiSubagents, savePiSubagents } from "./pi-subagent-store";
+import { PI_SUBAGENT_MAX_JOBS, PI_SUBAGENT_MAX_RESULT, PI_SUBAGENT_MAX_STEPS, piSubagentSummary, type PiSubagent, type PiSubagentResult } from "./pi-subagent-types";
+
+export interface PiSubagentRequest {
+  agent?: string;
+  task: string;
+  provider?: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+  tools?: string[];
+  timeoutSeconds?: number;
+}
+export interface PiChildOptions { ctx: ExtensionContext; model: Model<Api>; thinkingLevel: ThinkingLevel; tools: string[]; name: string; signal: AbortSignal }
+export type PiChildSession = Pick<AgentSession, "model" | "thinkingLevel" | "subscribe" | "prompt" | "abort" | "dispose" | "getLastAssistantText" | "extensionRunner">;
+type Execution = { abort: AbortController; done: Promise<void>; ready(): void; reason?: "cancelled" | "timed_out"; child?: PiChildSession };
+declare global { var __piWebSubagentSlots: Set<string> | undefined; var __piWebActiveSubagentOwners: Set<string> | undefined; }
+const slots = () => globalThis.__piWebSubagentSlots ??= new Set();
+const clean = (value: unknown, max = 2000) => typeof value === "string" ? value.slice(0, max) : "";
+
+export class PiSubagentRuntime {
+  private jobs: PiSubagentResult[];
+  private executions = new Map<string, Execution>();
+  private closed = false;
+  private change: (jobs: PiSubagent[]) => void = () => {};
+  private settled: (job: PiSubagentResult) => void = () => {};
+  constructor(readonly sessionId: string, private options: {
+    createChild(options: PiChildOptions): Promise<PiChildSession>;
+    allowedTools(): string[];
+    beforeStart?(): Promise<void>;
+    now?: () => number;
+  }) { this.jobs = interruptedPiSubagents(sessionId); }
+  attach(change: (jobs: PiSubagent[]) => void, settled: (job: PiSubagentResult) => void) { this.change = change; this.settled = settled; }
+  list(): PiSubagent[] { return this.jobs.map(piSubagentSummary); }
+  get(id: string): PiSubagentResult | undefined {
+    const job = this.jobs.find((item) => item.id === id);
+    return job ? { ...job, tools: [...job.tools], ...(job.steps ? { steps: job.steps.map((step) => ({ ...step })) } : {}) } : undefined;
+  }
+  hasActive(): boolean { return this.executions.size > 0; }
+  pendingNotifications(): PiSubagentResult[] {
+    return this.jobs.filter((job) => job.status !== "running" && job.notificationDelivered !== true).map((job) => this.get(job.id)!);
+  }
+  acknowledgeNotifications(ids: Set<string>): void {
+    let changed = false;
+    for (const job of this.jobs) {
+      if (job.status === "running" || job.notificationDelivered === true || !ids.has(job.id)) continue;
+      job.notificationDelivered = true; changed = true;
+    }
+    // Saved parent messages remain the dedupe evidence if this acknowledgement cannot be saved.
+    if (changed) { try { savePiSubagents(this.sessionId, this.jobs); } catch { /* Never disrupt the parent prompt or cleanup. */ } }
+  }
+  private now() { return this.options.now?.() ?? Date.now(); }
+  private publish() {
+    try { savePiSubagents(this.sessionId, this.jobs); } catch { /* Storage failure must never defeat cancellation/cleanup. */ }
+    try { this.change(this.list()); } catch { /* A disconnected viewer doesn't own the task. */ }
+  }
+  async spawn(args: PiSubagentRequest, ctx: ExtensionContext, signal?: AbortSignal): Promise<PiSubagent> {
+    if (this.closed) throw new Error("Sub-agent runtime is closing");
+    if (signal?.aborted) throw new Error("Sub-agent launch cancelled");
+    if (!args.task?.trim() || args.task.length > 16000) throw new Error("A task of at most 16000 characters is required");
+    const provider = args.provider ?? ctx.model?.provider, modelId = args.model ?? ctx.model?.id;
+    if (!provider || !modelId) throw new Error("Select a model before starting a sub-agent");
+    const model = ctx.modelRegistry.find(provider, modelId);
+    if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+    const allowed = this.options.allowedTools();
+    const tools = [...new Set(args.tools ?? allowed)];
+    if (tools.some((tool) => !allowed.includes(tool))) throw new Error("Child tools must be enabled built-in tools of the parent session");
+    const timeoutSeconds = args.timeoutSeconds ?? 600;
+    if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 1800) throw new Error("timeoutSeconds must be between 1 and 1800");
+    await this.options.beforeStart?.();
+    if (this.closed || signal?.aborted) throw new Error("Sub-agent launch cancelled");
+    if (this.executions.size >= 2 || slots().size >= 4) throw new Error("Sub-agent limit reached (2 per session, 4 across the server)");
+    const id = randomUUID(), startedAt = this.now();
+    const job: PiSubagentResult = { id, name: clean(args.agent?.trim() || "Worker", 80), status: "running", task: args.task, result: "", truncated: false,
+      model: model.id, provider: model.provider, modelSource: "configured", thinkingLevel: args.thinkingLevel ?? ctx.thinkingLevel ?? "medium", thinkingSource: "configured",
+      tools, turns: 0, timeoutSeconds, startedAt, updatedAt: startedAt, activity: "Starting", steps: [], stepsVersion: 0, stepsTruncated: false };
+    while (this.jobs.length >= PI_SUBAGENT_MAX_JOBS) {
+      const index = this.jobs.findIndex((item) => !this.executions.has(item.id));
+      if (index < 0) throw new Error("Sub-agent history is full");
+      this.jobs.splice(index, 1);
+    }
+    this.jobs.push(job);
+    let ready: () => void = () => {};
+    const initialized = new Promise<void>((resolve) => { ready = resolve; });
+    const execution: Execution = { abort: new AbortController(), done: Promise.resolve(), ready };
+    this.executions.set(id, execution); slots().add(id); (globalThis.__piWebActiveSubagentOwners ??= new Set()).add(this.sessionId); this.publish();
+    execution.done = this.run(job, execution, ctx, model, job.thinkingLevel as ThinkingLevel);
+    // Creation resolves after SDK capabilities have clamped thinking, before returning the tool result.
+    await initialized;
+    return piSubagentSummary(job);
+  }
+  private async run(job: PiSubagentResult, execution: Execution, ctx: ExtensionContext, model: Model<Api>, thinkingLevel: ThinkingLevel) {
+    const signal = execution.abort.signal;
+    let unsubscribe: (() => void) | undefined;
+    let lastProgress = 0;
+    let progressTimer: ReturnType<typeof setTimeout> | undefined;
+    let runtimeModel = "";
+    const timer = setTimeout(() => this.stop(job.id, "timed_out"), job.timeoutSeconds * 1000);
+    timer.unref?.();
+    const refresh = () => {
+      if (!execution.child) return;
+      const current = execution.child.model;
+      const identity = `${current?.provider}/${current?.id}`;
+      if (identity !== runtimeModel) {
+        job.model = current?.id ?? job.model; job.provider = current?.provider ?? job.provider; runtimeModel = identity;
+      }
+      job.thinkingLevel = execution.child.thinkingLevel; job.modelSource = "reported"; job.thinkingSource = "reported";
+    };
+    const publishProgress = () => {
+      const elapsed = this.now() - lastProgress;
+      if (elapsed >= 1000) {
+        clearTimeout(progressTimer); progressTimer = undefined;
+        lastProgress = this.now(); this.publish();
+      } else if (!progressTimer) {
+        progressTimer = setTimeout(() => {
+          progressTimer = undefined;
+          if (!signal.aborted) { lastProgress = this.now(); this.publish(); }
+        }, 1000 - elapsed);
+        progressTimer.unref?.();
+      }
+    };
+    try {
+      const childPromise = this.options.createChild({ ctx, model, thinkingLevel, tools: job.tools, name: job.name, signal });
+      const child = await abortable(childPromise, signal, (late) => { void disposeChild(late); });
+      execution.child = child; refresh(); job.activity = "Working"; job.updatedAt = this.now(); lastProgress = this.now(); this.publish(); execution.ready();
+      unsubscribe = child.subscribe((event) => {
+        if (signal.aborted) return;
+        refresh(); job.updatedAt = this.now();
+        if (event.type === "tool_execution_start") {
+          job.activity = `Running ${clean(event.toolName, 80)}`;
+          if (event.toolCallId && !job.steps!.some((step) => step.id === event.toolCallId)) {
+            job.steps!.push({ id: clean(event.toolCallId, 200), tool: clean(event.toolName, 80), status: "running", startedAt: this.now() });
+            if (job.steps!.length > PI_SUBAGENT_MAX_STEPS) { job.steps!.shift(); job.stepsTruncated = true; }
+            job.stepsVersion!++;
+          }
+        }
+        if (event.type === "tool_execution_end") {
+          const step = job.steps!.find((step) => step.id === event.toolCallId);
+          if (step?.status === "running") {
+            step.status = event.isError ? "failed" : "completed"; step.completedAt = this.now(); job.stepsVersion!++;
+          }
+          const active = job.steps!.findLast((step) => step.status === "running");
+          job.activity = active ? `Running ${active.tool}` : event.isError ? `Failed ${clean(event.toolName, 80)}` : "Working";
+        }
+        if (event.type === "turn_end" && ++job.turns >= 20 && event.message.role === "assistant" && event.message.content.some((block) => block.type === "toolCall")) { job.error = "Sub-agent reached its 20-turn limit"; this.stop(job.id, "cancelled"); }
+        if (event.type === "message_end" && event.message.role === "assistant") {
+          if (event.message.provider) job.provider = clean(event.message.provider, 200);
+          job.model = clean(event.message.responseModel ?? event.message.model ?? job.model, 200);
+          if (event.message.stopReason === "error") job.error = clean(event.message.errorMessage || "Child model request failed");
+          else job.error = undefined;
+        }
+        if (event.type !== "message_update") publishProgress();
+      });
+      await abortable(child.prompt(job.task), signal);
+      const output = child.getLastAssistantText() ?? "";
+      job.result = output.slice(0, PI_SUBAGENT_MAX_RESULT); job.truncated = output.length > PI_SUBAGENT_MAX_RESULT;
+      job.status = job.error ? "failed" : "completed";
+    } catch (error) {
+      job.status = execution.reason ?? "failed";
+      if (!signal.aborted) job.error = clean(error instanceof Error ? error.message : String(error));
+    } finally {
+      clearTimeout(timer); clearTimeout(progressTimer); unsubscribe?.();
+      if (execution.child) { await disposeChild(execution.child); execution.child = undefined; }
+      if (execution.reason) job.status = execution.reason;
+      job.completedAt = job.updatedAt = this.now();
+      job.notificationDelivered = false;
+      for (const step of job.steps!) {
+        if (step.status !== "running") continue;
+        step.status = job.status === "cancelled" || job.status === "timed_out" ? job.status : "interrupted";
+        step.completedAt = job.completedAt; job.stepsVersion!++;
+      }
+      job.activity = job.status === "completed" ? "Done" : job.status === "timed_out" ? "Timed out" : job.status === "cancelled" ? "Stopped" : "Failed";
+      this.executions.delete(job.id); slots().delete(job.id);
+      if (!this.executions.size) globalThis.__piWebActiveSubagentOwners?.delete(this.sessionId);
+      execution.ready(); this.publish();
+      try { if (!this.closed) this.settled(this.get(job.id)!); } catch { /* Result stays available even when notification fails. */ }
+    }
+  }
+  private stop(id: string, reason: "cancelled" | "timed_out") {
+    const execution = this.executions.get(id);
+    const job = this.jobs.find((item) => item.id === id);
+    if (!execution || execution.abort.signal.aborted || job?.status !== "running") return;
+    execution.reason = reason;
+    execution.abort.abort(new Error(reason === "timed_out" ? "Sub-agent timed out" : "Sub-agent cancelled"));
+    if (job) { job.activity = "Stopping"; job.updatedAt = this.now(); this.publish(); }
+  }
+  async cancel(id: string): Promise<PiSubagentResult> {
+    if (!this.get(id)) throw new Error("Sub-agent not found");
+    this.stop(id, "cancelled"); await this.executions.get(id)?.done;
+    return this.get(id)!;
+  }
+  async result(id: string, waitSeconds = 0, signal?: AbortSignal): Promise<PiSubagentResult> {
+    if (!this.get(id)) throw new Error("Sub-agent not found");
+    const execution = this.executions.get(id);
+    if (execution && waitSeconds > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try { await abortable(Promise.race([execution.done, new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.min(30, waitSeconds) * 1000); })]), signal); }
+      finally { if (timer) clearTimeout(timer); }
+    }
+    return this.get(id)!;
+  }
+  async dispose() {
+    this.closed = true;
+    for (const id of this.executions.keys()) this.stop(id, "cancelled");
+    await Promise.all([...this.executions.values()].map((execution) => execution.done));
+    this.change = () => {}; this.settled = () => {};
+  }
+}
+
+async function abortable<T>(promise: Promise<T>, signal?: AbortSignal, late?: (value: T) => void): Promise<T> {
+  if (!signal) return promise;
+  let abort: () => void = () => {};
+  const guarded = promise.then((value) => { if (signal.aborted) { late?.(value); throw signal.reason; } return value; });
+  try { return await Promise.race([guarded, new Promise<never>((_, reject) => { abort = () => reject(signal.reason); signal.addEventListener("abort", abort, { once: true }); if (signal.aborted) abort(); })]); }
+  finally { signal.removeEventListener("abort", abort); }
+}
+
+export async function disposeChild(child: PiChildSession): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([(async () => { await child.abort(); await child.extensionRunner?.emit({ type: "session_shutdown", reason: "quit" }); })(),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, 4000); })]);
+  } catch { /* The SDK must still detach after a broken extension/provider. */ }
+  finally { if (timer) clearTimeout(timer); try { child.dispose(); } catch { /* Always release runtime ownership. */ } }
+}

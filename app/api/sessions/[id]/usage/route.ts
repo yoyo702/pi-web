@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { openSessionForRead } from "@/lib/session-file-cache";
 import { readSessionUsage } from "@/lib/session-usage-reader";
 import { errorResponse } from "@/lib/http-error";
+import { getRpcSession } from "@/lib/rpc-manager";
+import { readRecoveryStatus } from "@/lib/context-recovery-status-store";
+import { readLiveContextUsage } from "@/lib/context-recovery";
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -17,6 +20,22 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const leafId = requestedLeaf ?? manager.getLeafId();
     const details = readSessionUsage(entries, leafId);
     if (!details) return NextResponse.json({ error: "This branch is unavailable or incomplete" }, { status: 404 });
+    const runtime = getRpcSession(id);
+    // An explicitly selected historical branch must never borrow the live branch's reading/window.
+    if (runtime?.isAlive() && runtime.inner.sessionManager.getLeafId() === leafId) {
+      const usage = readLiveContextUsage(runtime.inner);
+      if (usage && usage.tokens !== null && usage.model && details.context.model && usage.model.provider === details.context.model.provider && usage.model.modelId === details.context.model.modelId) {
+        Object.assign(details.context, { tokens: usage.tokens, source: usage.source, contextWindow: usage.contextWindow, windowSource: "runtime", live: true,
+          estimateReason: usage.estimateReason, compactAtTokens: usage.compactAtTokens, autoCompactionEnabled: usage.autoCompactionEnabled });
+      }
+    }
+    if (details.compaction) {
+      const saved = readRecoveryStatus(getAgentDir(), id);
+      const checkpoint = manager.getBranch(leafId ?? undefined).findLast((entry) => entry.type === "compaction");
+      const timestamp = checkpoint ? Date.parse(checkpoint.timestamp) : NaN;
+      // Bind diagnostics to this branch's checkpoint, never today's model or another branch.
+      if (saved?.status === "completed" && saved.trigger && timestamp >= saved.startedAt && timestamp <= saved.updatedAt) details.compaction.trigger = saved.trigger;
+    }
     if (details.context.contextWindow === null) {
       const model = details.context.model;
       if (model) {

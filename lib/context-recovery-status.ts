@@ -1,3 +1,4 @@
+import { compactionTriggerExplanation, type ContextCompactionTrigger } from "./context-usage";
 export interface ContextRecoveryStatus {
   status: "running" | "completed" | "failed" | "cancelled";
   phase: "preparing" | "summarizing" | "saving";
@@ -25,7 +26,10 @@ export interface ContextRecoveryStatus {
   summaryMaxTokens?: number;
   requestIdleTimeoutMs?: number;
   requestMaxDurationMs?: number;
+  trigger?: ContextCompactionTrigger;
 }
+
+export { compactionTriggerExplanation };
 
 export function contextCompactionLabel(progress: ContextRecoveryStatus | null): string {
   if (!progress || progress.status === "completed") return "Compacting context...";

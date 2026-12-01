@@ -24,8 +24,12 @@ import {
   type SessionSnapshot,
 } from "@/lib/session-snapshot-cache";
 import { readActiveToolCommand, readActiveToolOutput } from "@/lib/tool-progress";
+import { piSubAgentModels, piSubAgentModelUpdate, type SubAgentModelRow } from "@/lib/sub-agent-model";
+import type { ContextUsage } from "@/lib/context-usage";
+import type { ModelListEntry } from "@/lib/model-display";
 import type { ContextRecoveryStatus } from "@/lib/context-recovery-status";
 import { subscribePageResume } from "@/lib/page-resume";
+import { mergePiSubagents, type PiSubagent } from "@/lib/pi-subagent-types";
 import { readSessionJson } from "@/lib/session-read";
 import { useWorkspaceStatusMessages } from "./useWorkspaceStatus";
 
@@ -78,6 +82,7 @@ interface LastAssistantTextResponse {
 }
 
 export type ActiveToolProgress = {
+  subAgents?: SubAgentModelRow[];
   id: string;
   name: string;
   startedAt?: number;
@@ -88,13 +93,14 @@ export type ActiveToolProgress = {
 };
 
 type AgentStateResponse = {
-  contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null } | null;
+  contextUsage?: ContextUsage | null;
   systemPrompt?: string;
   thinkingLevel?: string;
   isStreaming?: boolean;
   isPromptRunning?: boolean;
   isBashRunning?: boolean;
   activeTools?: ActiveToolProgress[];
+  subAgents?: PiSubagent[];
   isCompacting?: boolean;
   contextRecovery?: ContextRecoveryStatus | null;
   extensionStatuses?: ExtensionStatusItem[];
@@ -298,7 +304,7 @@ export interface AttachedImage {
 }
 
 type SelectedModel = { provider: string; modelId: string };
-type ModelEntry = { id: string; name: string; provider: string };
+type ModelEntry = ModelListEntry;
 type ModelsResponse = {
   models: Record<string, string>;
   modelList?: ModelEntry[];
@@ -345,7 +351,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [toolPreset, setToolPreset] = useState<"none" | "default" | "full">("default");
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevelOption>("auto");
   const [retryInfo, setRetryInfo] = useState<{ attempt: number; maxAttempts: number; errorMessage?: string } | null>(null);
-  const [contextUsage, setContextUsage] = useState<{ percent: number | null; contextWindow: number; tokens: number | null } | null>(null);
+  const contextReadVersionRef = useRef(0);
+  const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
   const [systemPrompt, setSystemPrompt] = useState<string | null>(null);
   const [forkingEntryId, setForkingEntryId] = useState<string | null>(null);
   const [currentModelOverride, setCurrentModelOverride] = useState<{ provider: string; modelId: string } | null>(null);
@@ -368,6 +375,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [extensionCustomUi, setExtensionCustomUi] = useState<ExtensionUiCustomRequest | null>(null);
   const [extensionStatuses, setExtensionStatuses] = useState<ExtensionStatusItem[]>([]);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
+  const [subAgents, setSubAgentState] = useState<PiSubagent[]>([]);
+  const setSubAgents = useCallback((incoming: unknown) => setSubAgentState((current) => mergePiSubagents(current, incoming)), []);
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessages>({ steering: [], followUp: [] });
   const [hasOlderMessages, setHasOlderMessages] = useState(Boolean(initialSnapshot?.data.context.page?.hasMore));
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
@@ -520,6 +529,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [messages, sessionStatsOverride, contextUsage, data?.context.stats, data?.filePath, session?.id, session?.name]);
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { preferStoredLeaf?: boolean; quiet?: boolean }) => {
+    const contextVersion = contextReadVersionRef.current;
     sessionLoadRef.current?.abort();
     const controller = new AbortController();
     sessionLoadRef.current = controller;
@@ -574,7 +584,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setMessages(d.context.messages);
       setEntryIds(d.context.entryIds ?? []);
       setHasOlderMessages(Boolean(d.context.page?.hasMore));
-      setCurrentModelOverride(null);
+      if (contextVersion === contextReadVersionRef.current) setCurrentModelOverride(null);
       setError(null);
       if (d.context.thinkingLevel && d.context.thinkingLevel !== "off") {
         setThinkingLevel(d.context.thinkingLevel as ThinkingLevelOption);
@@ -605,11 +615,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       if (liveState) {
         if (liveState.contextRecovery !== undefined) setRecoveryProgress(liveState.contextRecovery);
-        if (liveState.contextUsage !== undefined) setContextUsage(liveState.contextUsage ?? null);
+        if (contextVersion === contextReadVersionRef.current && liveState.contextUsage !== undefined) setContextUsage(liveState.contextUsage ?? null);
         if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
         if (liveState.thinkingLevel !== undefined) setThinkingLevel((liveState.thinkingLevel as ThinkingLevelOption) ?? "auto");
         if (liveState.extensionStatuses !== undefined) setExtensionStatuses(liveState.extensionStatuses ?? []);
         if (liveState.extensionWidgets !== undefined) setExtensionWidgets(liveState.extensionWidgets ?? []);
+        setSubAgents(liveState.subAgents);
         if (liveState.pendingExtensionUiRequests !== undefined && uiEventVersionRef.current === uiVersionAtStart) {
           const dialogs = liveState.pendingExtensionUiRequests.filter((request): request is ExtensionUiDialogRequest =>
             request.method === "select" || request.method === "confirm" || request.method === "input" || request.method === "editor");
@@ -627,6 +638,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setData(null);
         setActiveLeafId(null);
         setMessages([]);
+        setSubAgents([]);
         setError(null);
       } else if (!options?.quiet) setError(String(e));
       return null;
@@ -636,7 +648,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (!messagesLoaded) setLoading(false);
       }
     }
-  }, []);
+  }, [setSubAgents]);
 
   const addNotice = useCallback((notice: { id?: string; message: string; type?: NoticeType }) => {
     const message = notice.message;
@@ -1064,6 +1076,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const reconcileAgentState = useCallback(async (sid: string) => {
     if (!agentRunningRef.current && !isCompactingRef.current) return;
     const runId = promptRunIdRef.current;
+    const contextVersion = contextReadVersionRef.current;
     try {
       const data = await readSessionJson<{ running?: boolean; state?: AgentStateResponse }>(`/api/agent/${encodeURIComponent(sid)}`);
       // A slow response can straddle a run boundary (previous run finished
@@ -1080,11 +1093,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (state?.contextRecovery && state.contextRecovery.status !== "failed") setCompactError(null);
       setQueuedMessages(normalizeQueuedMessages(state?.queuedMessages));
       if (state) setAgentPhase(phaseFromAgentState(state));
+      if (state?.subAgents !== undefined) setSubAgents(state.subAgents);
       const busy = data.running && state
         && (state.isStreaming || state.isPromptRunning || state.isCompacting);
       if (busy || !agentRunningRef.current) return;
       if (state) {
-        if (state.contextUsage !== undefined) setContextUsage(state.contextUsage ?? null);
+        if (contextVersion === contextReadVersionRef.current && state.contextUsage !== undefined) setContextUsage(state.contextUsage ?? null);
         if (state.systemPrompt !== undefined) setSystemPrompt(state.systemPrompt ?? null);
         if (state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
         if (state.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
@@ -1093,7 +1107,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [finishPromptWithoutStream]);
+  }, [finishPromptWithoutStream, setSubAgents]);
 
   // Recovery net for missed SSE events: while the agent is running, verify
   // against the server periodically and whenever the tab returns to the
@@ -1176,10 +1190,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [agentRunning]);
 
   const handleAgentEvent = useCallback((event: AgentEvent) => {
-    if (["agent_start", "agent_end", "session_closed", "compaction_start", "compaction_end", "auto_compaction_start", "auto_compaction_end"].includes(event.type)) {
+    if (["agent_start", "agent_end", "session_closed", "subagents_changed", "compaction_start", "compaction_end", "auto_compaction_start", "auto_compaction_end"].includes(event.type)) {
       sessionEventVersionRef.current += 1;
     }
     switch (event.type) {
+      case "subagents_changed":
+        setSubAgents(event.agents);
+        break;
       case "session_closed":
         // Destruction is authoritative even if the final run event was lost.
         // Clear locally before reloading history: a slow/failed read must not
@@ -1220,10 +1237,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         dispatch({ type: "end" });
         if (sessionIdRef.current) {
           loadSession(sessionIdRef.current, false, false, { preferStoredLeaf: false });
+          const contextVersion = contextReadVersionRef.current;
           fetch(`/api/agent/${encodeURIComponent(sessionIdRef.current)}`)
             .then((r) => r.json())
             .then((d: { state?: AgentStateResponse }) => {
-              if (d.state?.contextUsage !== undefined) setContextUsage(d.state.contextUsage ?? null);
+              if (contextVersion === contextReadVersionRef.current && d.state?.contextUsage !== undefined) setContextUsage(d.state.contextUsage ?? null);
               if (d.state?.systemPrompt !== undefined) setSystemPrompt(d.state.systemPrompt ?? null);
               if (d.state?.extensionStatuses !== undefined) setExtensionStatuses(d.state.extensionStatuses ?? []);
               if (d.state?.extensionWidgets !== undefined) setExtensionWidgets(d.state.extensionWidgets ?? []);
@@ -1310,6 +1328,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const name = event.toolName as string;
         const args = event.args;
         const command = readActiveToolCommand(name, args);
+        const subAgents = piSubAgentModels(name, args);
         const timeout = args && typeof args === "object"
           ? (args as { timeout?: unknown }).timeout
           : undefined;
@@ -1322,6 +1341,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               startedAt: Date.now(),
               ...(typeof timeout === "number" ? { timeoutSeconds: timeout } : {}),
               ...(command ? { command } : {}),
+              ...(subAgents.length ? { subAgents } : {}),
             });
           }
           return { kind: "running_tools", tools };
@@ -1331,15 +1351,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "tool_execution_update": {
         const id = event.toolCallId as string;
         const output = readActiveToolOutput(event.partialResult);
-        if (output === undefined) break;
         setAgentPhase((prev) => {
           if (prev?.kind !== "running_tools") return prev;
-          return {
-            kind: "running_tools",
-            tools: prev.tools.map((tool) => (
-              tool.id === id ? { ...tool, output, updatedAt: Date.now() } : tool
-            )),
-          };
+          let changed = false;
+          const tools = prev.tools.map((tool) => {
+              if (tool.id !== id) return tool;
+              const subAgents = piSubAgentModelUpdate(tool.name, event.partialResult);
+              if (output === undefined && !subAgents) return tool;
+              changed = true;
+              return { ...tool, ...(output !== undefined ? { output } : {}), ...(subAgents ? { subAgents } : {}), updatedAt: Date.now() };
+            });
+          return changed ? { kind: "running_tools", tools } : prev;
         });
         break;
       }
@@ -1415,7 +1437,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       }
     }
-  }, [addNotice, finishPromptWithoutStream, handleExtensionUiRequest, loadSession, onAgentEnd]);
+  }, [addNotice, finishPromptWithoutStream, handleExtensionUiRequest, loadSession, onAgentEnd, setSubAgents]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
@@ -1650,38 +1672,38 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [loadContext, addNotice]);
 
+  const modelChangeSeqRef = useRef(0);
   const handleModelChange = useCallback(async (provider: string, modelId: string) => {
+    const sequence = ++modelChangeSeqRef.current;
     const modelLabel = `${provider}/${modelId}`;
     if (isNew) {
       setNewSessionModel({ provider, modelId });
       setPendingModel({ provider, modelId });
-      const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
-      if (!sid) return;
-      try {
-        await sendAgentCommand(sid, { type: "set_model", provider, modelId });
-      } catch (e) {
-        setPendingModel(null);
-        const detail = e instanceof Error ? e.message : String(e);
-        console.error("Failed to set model:", e);
-        addNotice({
-          type: "error",
-          message: `Could not switch to ${modelLabel}: ${detail}`,
-        });
-      }
-      return;
     }
-    const sid = sessionIdRef.current;
+    const sid = sessionIdRef.current ?? (isNew ? await ensuringNewSessionRef.current : null);
     if (!sid) return;
+    const current = () => sessionIdRef.current === sid && modelChangeSeqRef.current === sequence;
     try {
-      await sendAgentCommand(sid, { type: "set_model", provider, modelId });
+      const result = await sendAgentCommand<{ contextUsage?: ContextUsage | null }>(sid, { type: "set_model", provider, modelId });
+      if (!current()) return;
+      contextReadVersionRef.current += 1;
       setCurrentModelOverride({ provider, modelId });
+      // Never keep the previous model's measurement under the new model name.
+      const usage = result?.contextUsage;
+      setContextUsage(usage?.model?.provider === provider && usage.model.modelId === modelId ? usage : null);
+      if (usage === undefined) {
+        // Compatibility with a server updated while a browser was open.
+        void readSessionJson<{ state?: AgentStateResponse }>(`/api/sessions/${encodeURIComponent(sid)}/state`).then((body) => {
+          const refreshed = body.state?.contextUsage;
+          if (current() && refreshed?.model?.provider === provider && refreshed.model.modelId === modelId) setContextUsage(refreshed);
+        }).catch(() => { /* The model switch succeeded; a meter read may retry later. */ });
+      }
     } catch (e) {
+      if (!current()) return;
+      if (isNew) setPendingModel(null);
       const detail = e instanceof Error ? e.message : String(e);
       console.error("Failed to set model:", e);
-      addNotice({
-        type: "error",
-        message: `Could not switch to ${modelLabel}: ${detail}`,
-      });
+      addNotice({ type: "error", message: `Could not switch to ${modelLabel}: ${detail}` });
     }
   }, [addNotice, isNew, setNewSessionModel]);
 
@@ -2111,7 +2133,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, recoveryProgress, compactError, compactResult, currentModel, displayModel, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, dismissNotice, clearNotices, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
+    notices, dismissNotice, clearNotices, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, subAgents, setSubAgents, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection: isNew && newSessionModel === null,
     agentPhase,
     isNew,

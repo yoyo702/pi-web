@@ -95,7 +95,7 @@ test("loads the TianForge workspace shell without authentication on loopback", a
   await expect(page.getByText("Get Started")).toBeVisible();
   await expect(page.locator(".center-workspace").getByRole("tab", { name: "TianForge pi" })).toBeHidden();
   await expect(page.locator(".center-workspace").getByRole("button", { name: /^(Show|Hide) sidebar$/ })).toBeVisible();
-  await expect(page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" })).toBeVisible();
+  await expect(page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" })).toBeVisible();
 });
 
 test("clears the global text-selection lock when a resize loses window focus", async ({ page }, testInfo) => {
@@ -916,7 +916,7 @@ test("lists recent notifications, marks them read on the server, and opens their
   ]);
 
   await page.goto("/");
-  const activityButton = page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" });
+  const activityButton = page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" });
   await expect(activityButton.getByTestId("activity-unread-count")).toHaveText("1");
   if (!mobile) await expect(page.getByRole("navigation", { name: "Project workspaces" }).getByTestId("activity-unread-badge")).toHaveText("1");
 
@@ -985,7 +985,7 @@ test("lists recent conversations of every kind and opens one", async ({ page }) 
     claude: [{ id: "recent-claude", title: "Review docs", firstMessage: null, cwd: "/tmp/pi-web-act-a", projectRoot: "/tmp/pi-web-act-a", gitBranch: null, createdAt: null, updatedAt: minutesAgo(1), size: 1, archived: false, runtime: null }],
   });
   await page.goto("/");
-  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" }).click();
   const recent = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "Recent conversations" });
   const rows = recent.getByRole("button").filter({ hasText: "·" });
   await expect(rows).toHaveCount(4);
@@ -1012,7 +1012,7 @@ test("opens a Claude conversation of a closed project from the recent list", asy
   await page.route(`**/api/claude/chat/${id}?*`, async (route) => route.fulfill({ json: { session: { id, title: "Fix 288" }, history: [], cursor: null, events: [], runtime: null, terminal: null, external: [] } }));
   await page.route(`**/api/claude/chat/${id}/*`, async (route) => route.fulfill({ json: {} }));
   await page.goto("/");
-  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" }).click();
   const recent = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "Recent conversations" });
   const row = recent.getByRole("button", { name: /Fix 288 ·/ });
   await expect(row).toHaveAttribute("title", /This project is closed/);
@@ -1037,7 +1037,7 @@ test("lists what runs in projects not open in the rail, counts it everywhere, an
   await page.route(`**/api/claude/chat/${id}?*`, async (route) => route.fulfill({ json: { session: { id, title: "Background audit" }, history: [], cursor: null, events: [], runtime: null, terminal: null, external: [] } }));
   await page.route(`**/api/claude/chat/${id}/*`, async (route) => route.fulfill({ json: {} }));
   await page.goto("/");
-  const toolbarButton = page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" });
+  const toolbarButton = page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" });
   await expect(toolbarButton).toContainText("2");
   await toolbarButton.click();
   const center = page.getByRole("dialog", { name: "Workspace activity" });
@@ -1067,7 +1067,7 @@ test("lists a Codex chat's sub-agents under it, keeps the chat working while the
     { type: "claude_runtimes", runtimes: [] },
   ]);
   await page.goto("/");
-  const toolbarButton = page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" });
+  const toolbarButton = page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" });
   await expect(toolbarButton).toContainText("1");
   await toolbarButton.click();
   const center = page.getByRole("dialog", { name: "Workspace activity" });
@@ -1120,7 +1120,7 @@ test("says when the server runs older code than is on disk, until dismissed", as
   const noticeBox = await notice.boundingBox();
   const workspaceBox = await page.locator(".center-workspace").boundingBox();
   expect(workspaceBox!.y).toBeGreaterThanOrEqual(noticeBox!.y + noticeBox!.height);
-  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" }).click();
   await expect(page.getByRole("dialog", { name: "Workspace activity" })).toBeVisible();
   await page.keyboard.press("Escape");
   await notice.getByRole("button", { name: "Dismiss restart notice" }).click();
@@ -1140,7 +1140,7 @@ test("removes a conversation from the recent list until it has new activity", as
     ],
   });
   await page.goto("/");
-  const toolbarButton = page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" });
+  const toolbarButton = page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" });
   const dialog = page.getByRole("dialog", { name: "Workspace activity" });
   const recent = dialog.getByRole("region", { name: "Recent conversations" });
   await toolbarButton.click();
@@ -1163,7 +1163,7 @@ test("collapses the recent conversations list and remembers it", async ({ page }
   let catalogReads = 0;
   page.on("request", (request) => { if (request.url().includes("/api/codex/sessions")) catalogReads += 1; });
   await page.goto("/");
-  const toolbarButton = page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" });
+  const toolbarButton = page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" });
   const dialog = page.getByRole("dialog", { name: "Workspace activity" });
   const toggle = dialog.getByRole("region", { name: "Recent conversations" }).locator("button[aria-expanded]");
   await toolbarButton.click();
@@ -1193,7 +1193,7 @@ test("opens one activity center from the rail bell and the toolbar, current work
     createdAt: "2026-08-03T00:00:00.000Z", endedAt: null, signal: null, bufferBytes: 0, bufferTruncated: false, history: [],
   }]);
   await page.goto("/");
-  const toolbarButton = page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" });
+  const toolbarButton = page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" });
   await expect(toolbarButton).toContainText("1");
 
   await toolbarButton.click();
@@ -1286,7 +1286,7 @@ test("turns system notifications on and off for this device", async ({ page, req
   });
 
   await page.goto("/");
-  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" }).click();
   const push = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "System notifications" });
   const toggle = push.getByRole("switch", { name: "Notify this device" });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
@@ -1353,7 +1353,7 @@ test("opens the target of a clicked system notification", async ({ page }) => {
 
   // In an open window the service worker sends a message instead; it also
   // closes the activity center if that is open.
-  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" }).click();
   await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { type: "pi-web:open-notification", id: "push-2" } })));
   await expect(page.getByRole("dialog", { name: "Workspace activity" })).toBeHidden();
   await expect(page.locator('.center-workspace [role="tab"][data-tab-id="terminal:act-terminal-b"]')).toHaveAttribute("aria-selected", "true");
@@ -1364,7 +1364,7 @@ test("explains that system notifications need trusted HTTPS", async ({ page }) =
   await page.addInitScript(() => Object.defineProperty(window, "isSecureContext", { configurable: true, get: () => false }));
   await mockActivityWorkspaces(page);
   await page.goto("/");
-  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" }).click();
   const push = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "System notifications" });
   await expect(push.getByRole("switch", { name: "Notify this device" })).toBeDisabled();
   await expect(push).toContainText("System notifications need trusted HTTPS: open TianForge through its *.ts.net address (or localhost).");

@@ -47,8 +47,7 @@ test("session info lazily shows branch capacity, request metrics and compaction 
   await expect(panel).toBeHidden();
 });
 
-test("switching branches cancels a delayed usage read and shows the chosen branch", async ({ page, isMobile }) => {
-  test.skip(isMobile, "The existing mobile project switcher overlaps the Branches button.");
+test("switching branches cancels a delayed usage read and shows the chosen branch", async ({ page }) => {
   const messageEntry = (id: string, parentId: string | null, role: string, text: string) => ({ id, parentId, type: "message", timestamp: "2026-11-29T00:00:00Z", message: { role, content: [{ type: "text", text }] } });
   const tree = [{ entry: messageEntry("user-1", null, "user", "Start the task"), children: [
     { entry: messageEntry("branch-a", "user-1", "assistant", "Branch A reply"), children: [] },
@@ -100,4 +99,20 @@ test("legacy timing and unavailable capacity remain unknown, and a failed read c
   await expect(panel.getByRole("meter")).toHaveCount(0);
   await expect(panel.getByRole("region", { name: "Latest model request" }).getByText("Unknown", { exact: true })).toHaveCount(2);
   await expect(panel.getByRole("region", { name: "Latest compaction" })).toContainText("Unknown");
+});
+
+
+test("live context explains the same estimate and threshold as compaction and preserves its trigger", async ({ page }) => {
+  await page.route(`**/api/sessions/${session.id}/usage?*`, (route) => route.fulfill({ json: {
+    ...usage,
+    context: { ...usage.context, tokens: 382265, contextWindow: 500000, source: "estimate", live: true, windowSource: "runtime", estimateReason: "model_changed", compactAtTokens: 325000, autoCompactionEnabled: true },
+    compaction: { ...usage.compaction, trigger: { reason: "preflight", tokens: 382265, thresholdTokens: 325000, source: "estimate", model: "openai-codex/gpt-6.1-sol" } },
+  } }));
+  await mockRunningSession(page, undefined, { busy: false });
+  await page.getByRole("button", { name: "Session info" }).click();
+  const panel = page.getByRole("region", { name: "Context usage details" });
+  await expect(panel).toContainText("Current branch · preflight reading");
+  await expect(panel).toContainText("Model changed; waiting for a measurement from this model.");
+  await expect(panel).toContainText("325,000 tokens (65%)");
+  await expect(panel.getByRole("region", { name: "Latest compaction" })).toContainText("Before-send context check · 382,265 tokens (estimated) · limit 325,000");
 });

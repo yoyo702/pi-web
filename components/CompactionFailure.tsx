@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { compactionTriggerExplanation } from "@/lib/context-usage";
 import type { ContextRecoveryStatus } from "@/lib/context-recovery-status";
 import { CopyTextButton } from "./CopyTextButton";
 
@@ -16,6 +17,7 @@ function FailureDetails({ failure, progress }: { failure: string; progress: Cont
   if (dismissed) return null;
   const details = [
     failure,
+    compactionTriggerExplanation(progress?.trigger),
     progress?.model && `Model: ${progress.model}`,
     progress?.requestStage && `Stage: ${progress.requestStage}`,
     progress?.requestErrorCode && `Connection error code: ${progress.requestErrorCode}`,

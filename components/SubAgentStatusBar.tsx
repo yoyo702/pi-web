@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useState } from "react";
 import { ChevronDown, Network } from "lucide-react";
+import { SubAgentModel } from "./SubAgentModel";
 import { getProductStatus } from "@/lib/product-status";
 import { runningSubAgents, stalledLabel, subAgentDuration, subAgentStalled, subAgentStatus, type RuntimeSubAgent } from "@/lib/sub-agents";
 
@@ -32,6 +33,7 @@ export function SubAgentStatusBar({ agents }: { agents: readonly RuntimeSubAgent
       const stalled = subAgentStalled(agent, now);
       return <li key={agent.id}>
         <div className="subagent-status-heading"><span aria-hidden="true" className="subagent-status-dot" style={{ background: getProductStatus(stalled ? "approval" : status.id).color }} /><strong>{agent.name}</strong><span>{stalled ? stalledLabel(agent, now) : status.label}</span><small>{subAgentDuration(agent, now)}</small></div>
+        <SubAgentModel info={agent} />
         {agent.task && <p>{agent.task}</p>}
         {agent.activity && <p className="subagent-status-activity">{agent.activity}</p>}
       </li>;

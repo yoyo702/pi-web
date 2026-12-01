@@ -1,4 +1,5 @@
 import type { RecordedFileChange } from "../turn-changes";
+import type { SubAgentModelInfo } from "../sub-agent-model";
 /** Adapts Codex app-server events into renderable agent conversation items (Claude Chat uses the same items). */
 export type CodexConversationItem =
   // `turnId`: the Codex turn a user message started (forking from the message keeps the turns before it).
@@ -19,10 +20,10 @@ export type CodexConversationItem =
 
 export type TodoStep = { text: string; status: "pending" | "inProgress" | "completed" };
 /** `status`: Codex's (`pendingInit`, `running`, `completed`, `errored`, `interrupted`, `shutdown`, `notFound`); `message`: its latest or final message. */
-export type SubAgentState = { id: string; name?: string; status?: string; message?: string };
+export type SubAgentState = SubAgentModelInfo & { id: string; name?: string; status?: string; message?: string };
 type FileChange = { path?: string; kind?: { type?: string; move_path?: string | null }; diff?: string };
 
-type AppItem = { id?: string; clientId?: string; type?: string; text?: string; tool?: string; prompt?: string | null; receiverThreadIds?: string[]; agentsStates?: Record<string, { status?: string; message?: string | null } | undefined>; kind?: string; agentThreadId?: string; agentPath?: string; command?: string; cwd?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; status?: string; changes?: FileChange[]; summary?: string[]; content?: (string | { type?: string; text?: string })[] };
+type AppItem = { id?: string; clientId?: string; type?: string; model?: string | null; reasoningEffort?: string | null; text?: string; tool?: string; prompt?: string | null; receiverThreadIds?: string[]; agentsStates?: Record<string, { status?: string; message?: string | null } | undefined>; kind?: string; agentThreadId?: string; agentPath?: string; command?: string; cwd?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; status?: string; changes?: FileChange[]; summary?: string[]; content?: (string | { type?: string; text?: string })[] };
 type AppEvent = { method?: string; params?: { item?: AppItem; itemId?: string; delta?: string; turnId?: string; text?: string; explanation?: string | null; plan?: { step?: string; status?: string }[] } };
 
 function upsert(items: CodexConversationItem[], item: CodexConversationItem) {
@@ -77,11 +78,11 @@ export function subAgentStateLabel(status: string | undefined): string { return 
 const encryptedPrompt = (text: string) => /^gAAAA[\w-]{40,}={0,2}$/.test(text.trim());
 const agentPathName = (path: string | undefined) => path?.split("/").filter(Boolean).at(-1);
 /** A sub-agent's name from the latest card that knows it: calls after the spawn name agents by thread id only. */
-function knownAgentName(items: CodexConversationItem[], id: string) {
+function knownAgent(items: CodexConversationItem[], id: string): SubAgentState | undefined {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
-    const name = item.kind === "agents" ? item.agents.find((agent) => agent.id === id)?.name : undefined;
-    if (name) return name;
+    const agent = item.kind === "agents" ? item.agents.find((agent) => agent.id === id) : undefined;
+    if (agent) return agent;
   }
   return undefined;
 }
@@ -148,8 +149,9 @@ export function reduceCodexEvent(items: CodexConversationItem[], event: AppEvent
   if (item.type === "collabAgentToolCall") {
     const agents = (item.receiverThreadIds ?? []).map((id): SubAgentState => {
       const state = item.agentsStates?.[id];
-      const name = knownAgentName(items, id);
-      return { id, ...(name ? { name } : {}), ...(state?.status ? { status: state.status } : {}), ...(state?.message ? { message: state.message } : {}) };
+      const previous = knownAgent(items, id);
+      const requested: SubAgentModelInfo = item.tool === "spawnAgent" && previous?.modelSource !== "reported" ? { ...(item.model ? { model: item.model.slice(0, 200), modelSource: "configured" } : {}), ...(item.reasoningEffort ? { thinkingLevel: item.reasoningEffort, thinkingSource: "configured" } : {}) } : {};
+      return { ...previous, id, ...requested, ...(state?.status ? { status: state.status } : {}), ...(state?.message ? { message: state.message } : {}) };
     });
     const task = item.tool === "spawnAgent" && item.prompt && !encryptedPrompt(item.prompt) ? item.prompt : undefined;
     return upsert(items, { id: item.id, kind: "agents", tool: item.tool ?? "", ...(task ? { task } : {}), agents, done: done || item.status !== "inProgress", ...(item.status === "failed" ? { failed: true } : {}) });
@@ -157,9 +159,9 @@ export function reduceCodexEvent(items: CodexConversationItem[], event: AppEvent
   // Names the agent (by its task path) on the cards that list it.
   if (item.type === "subAgentActivity") {
     const name = agentPathName(item.agentPath);
-    if (!name || !item.agentThreadId) return items;
-    return items.map((candidate) => candidate.kind === "agents" && candidate.agents.some((agent) => agent.id === item.agentThreadId && !agent.name)
-      ? { ...candidate, agents: candidate.agents.map((agent) => agent.id === item.agentThreadId && !agent.name ? { ...agent, name } : agent) }
+    if (!item.agentThreadId) return items;
+    return items.map((candidate) => candidate.kind === "agents" && candidate.agents.some((agent) => agent.id === item.agentThreadId)
+      ? { ...candidate, agents: candidate.agents.map((agent): SubAgentState => agent.id === item.agentThreadId ? { ...agent, ...(!agent.name && name ? { name } : {}), ...(item.model ? { model: item.model.slice(0, 200), modelSource: "reported", ...(agent.model !== item.model ? { thinkingLevel: undefined, thinkingSource: undefined } : {}) } : {}), ...(item.reasoningEffort ? { thinkingLevel: item.reasoningEffort, thinkingSource: "reported" } : {}) } : agent) }
       : candidate);
   }
   if (["mcpToolCall", "dynamicToolCall", "webSearch"].includes(item.type ?? "")) return upsert(items, { id: item.id, kind: "tool", title: item.text ?? item.type ?? "Tool", output: item.aggregatedOutput ?? undefined, done });

@@ -686,12 +686,7 @@ test("a stale reasoning-level failure does not roll back a newer, already-applie
   await expect(page.getByRole("button", { name: "Change reasoning level" })).toHaveAttribute("title", "Change reasoning level: low");
 });
 
-test("a failed branch switch rolls back to the previous branch", async ({ page }, testInfo) => {
-  // On mobile, the fixed project switcher pill overlaps the "Branches" button
-  // for this narrow session header layout and intercepts the click; this is a
-  // pre-existing mobile layout quirk unrelated to the rollback behavior under
-  // test here (which is exercised on desktop instead).
-  test.skip(testInfo.project.name.startsWith("mobile"), "the Branches button sits under the mobile project switcher pill");
+test("a failed branch switch rolls back to the previous branch", async ({ page }) => {
   const tree = [{
     entry: { id: "user-1", parentId: null, timestamp: "2026-09-27T00:00:00.000Z", type: "message", message: { role: "user", content: "Start the task" } },
     children: [
@@ -712,8 +707,7 @@ test("a failed branch switch rolls back to the previous branch", async ({ page }
   await expect(page.getByText("Working on it")).toBeVisible();
 });
 
-test("a stale branch-switch failure does not roll back a newer, already-applied branch", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name.startsWith("mobile"), "the Branches button sits under the mobile project switcher pill");
+test("a stale branch-switch failure does not roll back a newer, already-applied branch", async ({ page }) => {
   const tree = [{
     entry: { id: "user-1", parentId: null, timestamp: "2026-09-27T00:00:00.000Z", type: "message", message: { role: "user", content: "Start the task" } },
     children: [

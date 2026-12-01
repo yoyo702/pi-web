@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TerminalSession } from "@/lib/agents/terminal";
 import { CodexAssistantThread } from "./CodexAssistantThread";
 import { isCodexCardRequest, type CodexRequestAnswer, type CodexServerRequest } from "./CodexRequestCard";
@@ -233,7 +233,14 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
 
   // This thread's pushed runtime state as a primitive, so the panel re-renders
   // (and the reconcile trigger below fires) only when it actually changes.
-  const subAgents = useWorkspaceStatusSelector((status) => status.codexRuntimes?.find((runtime) => runtime.threadId === threadId)?.agents ?? NO_SUB_AGENTS);
+  const runtimeSubAgents = useWorkspaceStatusSelector((status) => status.codexRuntimes?.find((runtime) => runtime.threadId === threadId)?.agents ?? NO_SUB_AGENTS);
+  const subAgents = useMemo(() => {
+    const known = new Map(items.slice(-200).flatMap((item) => item.kind === "agents" ? item.agents.filter((agent) => agent.modelSource === "reported").map((agent) => [agent.id, agent] as const) : []));
+    return runtimeSubAgents.map((agent) => {
+      const child = known.get(agent.id);
+      return child && agent.modelSource !== "reported" ? { ...agent, model: child.model, modelSource: child.modelSource, thinkingLevel: child.thinkingLevel, thinkingSource: child.thinkingSource } : agent;
+    });
+  }, [runtimeSubAgents, items]);
   const pushedRuntimeState = useWorkspaceStatusSelector((status) => {
     if (!threadId || status.codexRuntimes === null) return "unknown";
     return status.codexRuntimes.find((runtime) => runtime.threadId === threadId)?.state ?? "absent";

@@ -1,7 +1,8 @@
 import type { ProductStatusId } from "./product-status";
+import type { SubAgentModelInfo } from "./sub-agent-model";
 
 /** A sub-agent a chat's agent started, as its runtime status reports it (server/agents/codex-subagents.cjs). */
-export interface RuntimeSubAgent {
+export interface RuntimeSubAgent extends SubAgentModelInfo {
   /** The sub-agent's thread id. */
   id: string;
   name: string;

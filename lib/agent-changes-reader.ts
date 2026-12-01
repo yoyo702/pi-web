@@ -33,7 +33,7 @@ export function claudeTurnChanges(readPage: (before?: string) => ClaudeHistory, 
 
 // CJS catalogs use the existing authorized session locations; no chat runtime is imported.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const claude = require("../server/agents/claude-sessions.cjs") as { sessionFile(id: string, cwd: string): string | null; readHistory(id: string, cwd: string, options?: { before?: string }): ClaudeHistory };
+const claude = require("@/server/agents/claude-sessions.cjs") as { sessionFile(id: string, cwd: string): string | null; readHistory(id: string, cwd: string, options?: { before?: string }): ClaudeHistory };
 
 export function readClaudeTurnChanges(id: string, cwd: string, entryId: string) {
   const file = claude.sessionFile(id, cwd);

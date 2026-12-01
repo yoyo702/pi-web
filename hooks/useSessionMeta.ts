@@ -10,7 +10,8 @@ export type AutoNameStatus =
   | { kind: "naming" }
   | { kind: "success" }
   | { kind: "error"; message: string };
-export type ContextUsage = { percent: number | null; contextWindow: number; tokens: number | null };
+export type { ContextUsage } from "@/lib/context-usage";
+import type { ContextUsage } from "@/lib/context-usage";
 
 /**
  * Top-bar session metadata: token/cost stats and context usage reported by

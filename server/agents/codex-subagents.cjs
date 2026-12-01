@@ -17,6 +17,13 @@ function clip(text) {
 // spawn_agent prompts can come back encrypted; those are not shown.
 function taskText(prompt) { return typeof prompt === "string" && prompt && !/^gAAAA[\w-]{40,}={0,2}$/.test(prompt.trim()) ? clip(prompt) : ""; }
 function pathName(path) { return typeof path === "string" ? path.split("/").filter(Boolean).at(-1) || "" : ""; }
+function modelFields(value, source, previous = {}) {
+  if (source === "configured" && previous.modelSource === "reported") return {};
+  const model = typeof value?.model === "string" && value.model.trim() ? clip(value.model) : undefined;
+  const effort = typeof value?.reasoningEffort === "string" && value.reasoningEffort.trim() ? clip(value.reasoningEffort) : undefined;
+  const provider = typeof value?.modelProvider === "string" ? clip(value.modelProvider) : undefined;
+  return { ...(model ? { model, modelSource: source, ...(model !== previous.model ? { thinkingLevel: undefined, thinkingSource: undefined, provider } : {}), ...(provider ? { provider } : {}) } : {}), ...(effort ? { thinkingLevel: effort, thinkingSource: source } : {}) };
+}
 // What a sub-agent is doing, from the item it started or finished.
 function itemActivity(item, done) {
   if (item?.type === "commandExecution") return item.command ? `Running ${clip(item.command)}` : "Running a command";
@@ -57,7 +64,7 @@ function createSubAgents(parentThreadId, now = Date.now) {
       const spawn = thread?.source?.subAgent?.thread_spawn;
       if (!thread?.id || !spawn || (thread.parentThreadId !== parentThreadId && !agents.has(thread.parentThreadId))) return false;
       const name = thread.agentNickname || spawn.agent_nickname || pathName(spawn.agent_path);
-      return upsert(thread.id, name ? { name: clip(name) } : {});
+      return upsert(thread.id, { ...(name ? { name: clip(name) } : {}), ...modelFields(thread, "configured", agents.get(thread.id)) });
     }
     if (isChild(params.threadId)) {
       if (message.method === "turn/started") return upsert(params.threadId, { status: "running" });
@@ -79,7 +86,7 @@ function createSubAgents(parentThreadId, now = Date.now) {
       // The nickname from thread/started wins over the task path.
       const name = !agents.get(item.agentThreadId)?.name && pathName(item.agentPath);
       const status = ACTIVITY_STATUS[item.kind];
-      changed = upsert(item.agentThreadId, { ...(name ? { name } : {}), ...(status ? { status } : {}) });
+      changed = upsert(item.agentThreadId, { ...(name ? { name } : {}), ...(status ? { status } : {}), ...modelFields(item, "reported", agents.get(item.agentThreadId)) });
     } else if (item?.type === "collabAgentToolCall" && (item.senderThreadId === parentThreadId || agents.has(item.senderThreadId))) {
       const spawned = item.tool === "spawnAgent";
       for (const id of item.receiverThreadIds ?? []) {
@@ -87,7 +94,7 @@ function createSubAgents(parentThreadId, now = Date.now) {
         const state = item.agentsStates?.[id];
         const status = AGENT_STATUS[state?.status];
         const task = spawned && !agents.has(id) && taskText(item.prompt);
-        const patch = { ...(task ? { task } : {}), ...(status ? { status } : {}), ...(state?.message ? { activity: clip(state.message) } : {}) };
+        const patch = { ...(task ? { task } : {}), ...(status ? { status } : {}), ...(state?.message ? { activity: clip(state.message) } : {}), ...(spawned ? modelFields(item, "configured", agents.get(id)) : {}) };
         changed = upsert(id, patch) || changed;
       }
     }

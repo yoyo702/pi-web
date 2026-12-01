@@ -11,6 +11,7 @@ export interface RecordedFileChange {
   fragment?: boolean;
   patch?: string;
   unchanged?: boolean;
+  checkpointId?: string;
   unavailable?: "large-file" | "binary-file" | "not-recorded";
 }
 export interface TurnFileEdit {
@@ -18,6 +19,7 @@ export interface TurnFileEdit {
   patch?: string;
   unavailable?: RecordedFileChange["unavailable"];
   fragment?: boolean;
+  checkpointId?: string;
 }
 export interface TurnFileChange {
   path: string;
@@ -48,7 +50,7 @@ export function mergeRecordedChanges(changes: { toolCallId: string; change: Reco
     const file = files.get(path) ?? { path, kind: change.kind, additions: 0, deletions: 0, edits: [], ...(change.oldPath ? { oldPath: turnChangePath(change.oldPath, cwd) } : {}) };
     file.additions = counts && file.additions !== null ? file.additions + counts.additions : null;
     file.deletions = counts && file.deletions !== null ? file.deletions + counts.deletions : null;
-    file.edits.push({ toolCallId, patch, ...(change.fragment ? { fragment: true } : {}), ...(patch === undefined ? { unavailable: change.unavailable ?? "not-recorded" } : {}) });
+    file.edits.push({ toolCallId, patch, ...(change.checkpointId ? { checkpointId: change.checkpointId } : {}), ...(change.fragment ? { fragment: true } : {}), ...(patch === undefined ? { unavailable: change.unavailable ?? "not-recorded" } : {}) });
     files.set(path, file);
   }
   return [...files.values()];
@@ -89,7 +91,7 @@ function changeFromResult(result: ToolResultMessage, path: string, toolName: str
     if (saved.unchanged === true) return null;
     const patch = typeof saved.patch === "string" && saved.patch.length <= MAX_TURN_PATCH_BYTES ? saved.patch : undefined;
     const unavailable = saved.unavailable === "large-file" || saved.unavailable === "binary-file" ? saved.unavailable : "not-recorded";
-    return { version: 1, path: saved.path, kind: saved.kind, ...(patch !== undefined ? { patch } : { unavailable }) };
+    return { version: 1, path: saved.path, kind: saved.kind, ...(typeof saved.checkpointId === "string" && /^[a-f0-9-]{36}$/.test(saved.checkpointId) ? { checkpointId: saved.checkpointId } : {}), ...(patch !== undefined ? { patch } : { unavailable }) };
   }
   const patch = typeof details.patch === "string" && details.patch.length <= MAX_TURN_PATCH_BYTES ? details.patch : undefined;
   return { version: 1, path, kind: toolName === "write" ? "written" : "modified", ...(patch ? { patch } : { unavailable: typeof details.patch === "string" ? "large-file" : "not-recorded" }) };
@@ -121,7 +123,7 @@ export function collectTurnChanges(messages: readonly AgentMessage[], cwd: strin
       }
       file.additions = counts && file.additions !== null ? file.additions + counts.additions : null;
       file.deletions = counts && file.deletions !== null ? file.deletions + counts.deletions : null;
-      file.edits.push({ toolCallId: message.toolCallId, patch: change.patch, unavailable: change.unavailable });
+      file.edits.push({ toolCallId: message.toolCallId, patch: change.patch, unavailable: change.unavailable, ...(change.checkpointId ? { checkpointId: change.checkpointId } : {}) });
     }
   }
   return [...files.values()];

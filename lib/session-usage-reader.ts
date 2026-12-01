@@ -24,10 +24,13 @@ function requestUsage(message: Assistant): RequestUsage {
   };
 }
 
-/** SDK usage is invalidated by subsequent compaction/context edits. Estimate those projections. */
+/** Later system/loadout updates and context edits invalidate earlier measurements. */
 function contextTokens(projection: SessionProjection, branch: SessionEntry[], model: SessionProjection["model"]) {
   let invalidatedAt = -1;
-  for (let i = 0; i < branch.length; i++) if (branch[i].type === "context_edit" || branch[i].type === "compaction") invalidatedAt = i;
+  for (let i = 0; i < branch.length; i++) {
+    const entry = branch[i];
+    if (entry.type === "context_edit" || entry.type === "compaction" || (entry.type === "message" && entry.message.role === "system")) invalidatedAt = i;
+  }
   const positions = new Map(branch.map((entry, index) => [entry.id, index]));
   let tokens = estimateModelContextTokens(projection.messages.filter((message) => message.role === "system"));
   let source: "usage" | "estimate" = "estimate";

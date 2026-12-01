@@ -6,6 +6,8 @@ import type { AssistantMessage, BashExecutionMessage, ToolResultMessage } from "
 import { MessageView } from "../../MessageView";
 import { useCoarsePointer } from "@/hooks/useIsMobile";
 import { formatRunDuration } from "@/lib/run-duration";
+import { SubAgentModel } from "../../SubAgentModel";
+import { readSubAgentModel } from "@/lib/sub-agent-model";
 
 export type ClaudeAgentProgress = { updatedAt?: number; description?: string; lastTool?: string; status?: string; toolUses?: number; durationMs?: number };
 export type ClaudeAgentSources = { sessionId: string | null; cwd: string; live: Map<string, ClaudeRecord[]>; progress: Map<string, ClaudeAgentProgress>; onOpenFile?: (path: string) => void };
@@ -22,7 +24,7 @@ export const isAgentTool = (name: string) => name === "Agent" || name === "Task"
  * A background agent's tool call ends at once; its task events (`progress`)
  * tell whether it still runs.
  */
-export function ClaudeAgentSteps({ toolUseId, done }: { toolUseId: string; done: boolean }) {
+export function ClaudeAgentSteps({ toolUseId, done, requestedModel }: { toolUseId: string; done: boolean; requestedModel?: unknown }) {
   const { sessionId, cwd, live, progress, onOpenFile } = useContext(ClaudeAgentContext);
   const [open, setOpen] = useState(false);
   const isCoarsePointer = useCoarsePointer();
@@ -31,6 +33,12 @@ export function ClaudeAgentSteps({ toolUseId, done }: { toolUseId: string; done:
   const liveRecords = live.get(toolUseId);
   const state = progress.get(toolUseId);
   const running = state ? !state.status || state.status === "running" : !done;
+  const model = useMemo(() => {
+    const records = (running ? [...saved ?? [], ...liveRecords ?? []] : [...liveRecords ?? [], ...saved ?? []]).slice(-200);
+    const child = records.reverse().find((record) => (record.type === "assistant" && record.message?.model && record.message.model !== "<synthetic>") || (record.type === "stream_event" && record.event?.message?.model && record.event.message.model !== "<synthetic>"));
+    const reported = child?.message?.model ?? child?.event?.message?.model;
+    return readSubAgentModel(reported ? { modelId: reported } : {}, { model: requestedModel });
+  }, [saved, liveRecords, requestedModel, running]);
   const toolUses = state?.toolUses;
 
   useEffect(() => {
@@ -65,6 +73,7 @@ export function ClaudeAgentSteps({ toolUseId, done }: { toolUseId: string; done:
     <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
       <span>{open ? "▾" : "▸"} Agent steps</span>{running && <span className="claude-agent-steps-pulse" aria-hidden />}{summary && <small>{summary}</small>}
     </button>
+    <SubAgentModel info={model} />
     {open && <div className="claude-agent-steps-body">
       {error && <p role="alert">{error}</p>}
       {!error && !items.length && <p>{saved === null && sessionId ? "Loading…" : "Steps are not available for this agent."}</p>}
@@ -82,7 +91,7 @@ export function ClaudeAgentSteps({ toolUseId, done }: { toolUseId: string; done:
           const result = { role: "toolResult", toolCallId: item.id, toolName: item.toolName, isError: item.isError, content: [{ type: "text", text: item.output || "(no output)" }], ...(item.diff ? { details: { diff: item.diff } } : {}) } as ToolResultMessage;
           return <div key={item.id}>
             <MessageView message={message} isStreaming={!item.done} toolResults={item.done ? new Map([[item.id, result]]) : undefined} cwd={cwd} onOpenFile={onOpenFile} isCoarsePointer={isCoarsePointer} />
-            {isAgentTool(item.toolName) && <ClaudeAgentSteps toolUseId={item.id} done={item.done} />}
+            {isAgentTool(item.toolName) && <ClaudeAgentSteps toolUseId={item.id} done={item.done} requestedModel={item.input.model} />}
           </div>;
         }
         if (item.kind === "notice") return <p key={item.id}>{item.text}</p>;

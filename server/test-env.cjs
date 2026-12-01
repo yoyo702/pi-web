@@ -16,6 +16,18 @@ if (inherited) { delete process.env.PI_WEB_NOTIFICATIONS_FILE; delete process.en
 process.env.PI_WEB_TEST_ENV_PID = String(process.pid);
 
 const diagnosticTempDirs = [];
+if (inherited) delete process.env.PI_WEB_SUBAGENTS_DIR;
+if (!process.env.PI_WEB_SUBAGENTS_DIR) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-subagents-"));
+  process.env.PI_WEB_SUBAGENTS_DIR = dir;
+  diagnosticTempDirs.push(dir);
+}
+if (inherited) delete process.env.PI_WEB_CHANGE_CHECKPOINTS_DIR;
+if (!process.env.PI_WEB_CHANGE_CHECKPOINTS_DIR) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-change-checkpoints-"));
+  process.env.PI_WEB_CHANGE_CHECKPOINTS_DIR = dir;
+  diagnosticTempDirs.push(dir);
+}
 if (inherited) delete process.env.PI_WEB_REQUEST_DIAGNOSTICS_DIR;
 if (!process.env.PI_WEB_REQUEST_DIAGNOSTICS_DIR) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-request-diagnostics-"));

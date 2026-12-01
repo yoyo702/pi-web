@@ -4,6 +4,18 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createSubAgents } = require("./codex-subagents.cjs");
+
+test("preserves requested model metadata, upgrades to the resolved child model and never replaces it with a late request", () => {
+  const agents = createSubAgents("parent", () => 5);
+  const spawn = { method: "item/completed", params: { threadId: "parent", item: { id: "spawn", type: "collabAgentToolCall", tool: "spawnAgent", senderThreadId: "parent", receiverThreadIds: ["child"], model: "requested", reasoningEffort: "max" } } };
+  agents.observe(spawn);
+  assert.deepEqual([agents.list()[0].model, agents.list()[0].modelSource], ["requested", "configured"]);
+  assert.equal(agents.observe({ method: "item/completed", params: { threadId: "parent", item: { id: "creation", type: "subAgentActivity", kind: "started", agentThreadId: "child", model: "resolved", reasoningEffort: "medium" } } }), true);
+  agents.observe(spawn);
+  assert.deepEqual([agents.list()[0].model, agents.list()[0].thinkingLevel, agents.list()[0].modelSource], ["resolved", "medium", "reported"]);
+  agents.observe({ method: "item/completed", params: { threadId: "parent", item: { id: "other", type: "subAgentActivity", agentThreadId: "child", model: "new-resolved" } } });
+  assert.equal(agents.list()[0].thinkingLevel, undefined);
+});
 const appServer = require("./codex-app-server.cjs");
 
 const spawnCall = (status, extra = {}) => ({ method: status === "inProgress" ? "item/started" : "item/completed", params: { threadId: "parent", item: { type: "collabAgentToolCall", id: "call-1", tool: "spawnAgent", status, senderThreadId: "parent", receiverThreadIds: status === "inProgress" ? [] : ["child-1"], prompt: "Audit the tests", agentsStates: status === "inProgress" ? {} : { "child-1": { status: "pendingInit", message: null } }, ...extra } } });

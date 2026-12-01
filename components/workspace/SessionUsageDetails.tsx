@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { fetchJsonWithTimeout } from "@/lib/fetch-json";
+import { contextUsageExplanation, compactionTriggerExplanation } from "@/lib/context-usage";
 import type { SessionUsageDetails as UsageDetails } from "@/lib/session-usage";
 
 const number = (value: number | null) => value === null ? "Unknown" : value.toLocaleString();
@@ -32,11 +33,12 @@ export function SessionUsageDetails({ sessionId, leafId, revision }: { sessionId
   const request = details?.lastRequest;
   const turn = details?.lastTurn;
   return <section className="session-usage" aria-label="Context usage details">
-    <header><strong>Context usage</strong><span>Selected branch · saved data</span></header>
+    <header><strong>Context usage</strong><span>{ctx?.live ? "Current branch · preflight reading" : "Selected branch · saved data"}</span></header>
     {current?.error ? <p role="alert">{current.error} <button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button></p> : !details || !ctx ? <p role="status">Loading context usage…</p> : <>
       <div className="session-usage-capacity">
         <div><strong>{percent === null ? "Capacity unknown" : `${percent.toFixed(1)}% used`}</strong><span>{number(ctx.tokens)} / {number(ctx.contextWindow)} tokens</span></div>
         {percent !== null && <div role="meter" aria-label="Context capacity used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, percent)} aria-valuetext={`${percent.toFixed(1)}% used`} className="session-usage-meter"><span style={{ width: `${Math.min(100, percent)}%`, background: percent > 90 ? "var(--status-failed)" : percent > 70 ? "var(--status-approval)" : "var(--accent)" }} /></div>}
+        {ctx.live && ctx.contextWindow && <small>{contextUsageExplanation({ ...ctx, contextWindow: ctx.contextWindow, model: ctx.model ?? undefined, percent })}</small>}
         <small>{ctx.contextWindow ? `${number(Math.max(0, ctx.contextWindow - ctx.tokens))} tokens remaining. ` : ""}{ctx.source === "usage" ? "Based on the latest valid request plus later messages." : "Estimated from saved context; actual provider usage may differ."}{ctx.windowSource === "configured" ? " Capacity uses current local model settings." : ""}</small>
       </div>
       <div className="session-usage-sections">
@@ -60,7 +62,7 @@ export function SessionUsageDetails({ sessionId, leafId, revision }: { sessionId
           <small>Totals include all tool-loop requests in this turn. Request time excludes tools. Missing measurements show as unknown.</small>
         </> : <p>No user turns recorded.</p>}</section>
       </div>
-      {details.compaction && <section className="session-usage-compaction" aria-label="Latest compaction"><h3>Latest compaction</h3><Metrics rows={[{ label: "Before", value: number(details.compaction.tokensBefore) }, { label: "After (estimated)", value: number(details.compaction.estimatedTokensAfter) }]} /></section>}
+      {details.compaction && <section className="session-usage-compaction" aria-label="Latest compaction"><h3>Latest compaction</h3><Metrics rows={[{ label: "Before", value: number(details.compaction.tokensBefore) }, { label: "After (estimated)", value: number(details.compaction.estimatedTokensAfter) }]} />{details.compaction.trigger && <p>{compactionTriggerExplanation(details.compaction.trigger)}</p>}</section>}
       <small className="session-usage-note">Timing is recorded for new requests. Older sessions may have token usage without timing.</small>
     </>}
   </section>;

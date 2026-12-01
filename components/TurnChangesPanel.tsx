@@ -6,6 +6,7 @@ import type { TurnFileChange, TurnFileEdit } from "@/lib/turn-changes";
 import type { TurnChangesTab } from "@/lib/workspace/tabs";
 import { DiffView } from "./FileViewer";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
+import { TurnFileRevert } from "./TurnFileRevert";
 
 function unavailableText(edit: TurnFileEdit) {
   return edit.unavailable === "large-file" ? "This edit exceeds the recorded diff limit."
@@ -33,9 +34,11 @@ export function TurnChangesPanel({ tab }: { tab: TurnChangesTab }) {
   }, [tab.sessionId, tab.replyEntryId, tab.filePath, tab.provider, tab.cwd, retry]);
   return <section className="turn-changes-panel" aria-label="Recorded turn changes">
     <header><div><strong>{tab.filePath.split("/").pop()}</strong><small>Recorded changes · {tab.provider ?? "pi"} · {tab.replyEntryId.slice(0, 8)}</small></div><button type="button" onClick={() => actions.openFile(tab.filePath, tab.provider && tab.provider !== "pi" ? undefined : { sourceSessionId: tab.sessionId })}>Open current file</button></header>
-    {error ? <div role="alert" className="turn-changes-panel-notice">{error}<button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button></div> : !result ? <p role="status" className="turn-changes-panel-notice">Loading recorded changes…</p> : <div className="turn-changes-diffs">
+    {error ? <div role="alert" className="turn-changes-panel-notice">{error}<button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button></div> : !result ? <p role="status" className="turn-changes-panel-notice">Loading recorded changes…</p> : <>
+    <TurnFileRevert key={`${tab.provider}:${tab.sessionId}:${tab.replyEntryId}:${tab.filePath}`} tab={tab} hasCheckpoints={!result.truncated && result.file.path === tab.filePath && result.file.edits.length > 0 && result.file.edits.every((edit) => !!edit.checkpointId && !edit.fragment)} />
+    <div className="turn-changes-diffs">
       {result.file.edits.map((edit, index) => <section key={edit.toolCallId} aria-label={`Recorded edit ${index + 1}`}><h3>Edit {index + 1}</h3>{edit.fragment && <p className="turn-changes-panel-notice">Saved replacement fragment. File line positions and total line counts were not recorded.</p>}{edit.patch ? <DiffView patch={edit.patch} /> : <p className="turn-changes-panel-notice">{edit.patch === "" ? "Empty file change." : unavailableText(edit)}</p>}</section>)}
       {result.truncated && <p className="turn-changes-panel-notice">Only the first recorded edits fit in this preview.</p>}
-    </div>}
+    </div></>}
   </section>;
 }

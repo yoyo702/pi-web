@@ -1,3 +1,5 @@
+import type { ContextUsage, ContextCompactionTrigger } from "./context-usage";
+
 /** Numeric-only data for the selected Pi branch. No transcript or request bodies. */
 export interface RequestUsage {
   input: number | null;
@@ -19,7 +21,11 @@ export interface SessionUsageDetails {
     tokens: number;
     source: "usage" | "estimate";
     contextWindow: number | null;
-    windowSource: "recorded" | "configured" | null;
+    windowSource: "recorded" | "configured" | "runtime" | null;
+    live?: boolean;
+    estimateReason?: ContextUsage["estimateReason"];
+    compactAtTokens?: number;
+    autoCompactionEnabled?: boolean;
   };
   lastRequest: RequestUsage | null;
   lastTurn: {
@@ -31,7 +37,7 @@ export interface SessionUsageDetails {
     cacheWrite: number | null;
     requestMs: number | null;
   } | null;
-  compaction: { tokensBefore: number | null; estimatedTokensAfter: number | null } | null;
+  compaction: { tokensBefore: number | null; estimatedTokensAfter: number | null; trigger?: ContextCompactionTrigger } | null;
 }
 
 export function usageNumber(value: unknown): number | null {

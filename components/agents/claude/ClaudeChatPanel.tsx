@@ -325,7 +325,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
     }
     return { sessionId, cwd, live, progress, onOpenFile };
   }, [cwd, onOpenFile, sessionId, stableAgentEvents]);
-  const agentSteps = useCallback((item: CodexConversationItem) => item.kind === "toolCall" && isAgentTool(item.toolName) ? <ClaudeAgentSteps toolUseId={item.id} done={item.done} /> : null, []);
+  const agentSteps = useCallback((item: CodexConversationItem) => item.kind === "toolCall" && isAgentTool(item.toolName) ? <ClaudeAgentSteps toolUseId={item.id} done={item.done} requestedModel={item.input.model} /> : null, []);
 
   const loadEarlier = useCallback(async () => {
     if (!sessionId || cursor === null) return;

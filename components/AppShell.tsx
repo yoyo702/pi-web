@@ -60,7 +60,7 @@ import { busyChatForTab, type BusyChat } from "@/lib/chat-tab-close";
 import { claudeReopenSettings, codexReopenSettings } from "@/lib/chat-reopen";
 import { activityTotals } from "@/lib/activity-center";
 import { markNotificationsRead, notificationOpenWorkspace, notificationTarget, unreadNotificationsForTab } from "@/lib/activity-notifications";
-import { Activity, ArrowLeft, Bot, Files, GitBranch, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, PanelsTopLeft, Plus, TerminalSquare, X } from "lucide-react";
+import { Activity, ArrowLeft, Bot, Files, GitBranch, Maximize2, Minimize2, PanelLeftOpen, PanelRightClose, PanelRightOpen, PanelsTopLeft, Plus, TerminalSquare, X } from "lucide-react";
 import { projectLabel, upsertProjectWorkspace, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { getProductStatus } from "@/lib/product-status";
 import { windowTitle } from "@/lib/window-title";
@@ -1460,6 +1460,8 @@ export function AppShell() {
   // memo comparator relies on stable callback identity; recreating the value on
   // every tab/terminal change would re-render the whole message list.
   const latestWorkspaceActions: WorkspaceActions = {
+    refreshFiles: handleExplorerRefresh,
+    isFileDirty: (path) => dirtyFileTabsRef.current.has(fileTabId(path)),
     openTurnChanges: (target) => {
       const id = turnChangesTabId(target.sessionId, target.replyEntryId, target.filePath, target.provider);
       if (activeFileTabId && activeFileTabId !== id && !confirmDiscardFileTab(activeFileTabId)) return;
@@ -1482,6 +1484,8 @@ export function AppShell() {
   const workspaceActionsRef = useRef(latestWorkspaceActions);
   workspaceActionsRef.current = latestWorkspaceActions;
   const workspaceActions = useMemo<WorkspaceActions>(() => ({
+    refreshFiles: () => workspaceActionsRef.current.refreshFiles(),
+    isFileDirty: (path) => workspaceActionsRef.current.isFileDirty(path),
     openTurnChanges: (target) => workspaceActionsRef.current.openTurnChanges(target),
     openFile: (filePath, options) => workspaceActionsRef.current.openFile(filePath, options),
     toggleGitReview: () => workspaceActionsRef.current.toggleGitReview(),
@@ -1518,7 +1522,7 @@ export function AppShell() {
   const activityControl = <button type="button" aria-label="Workspace activity" title="Workspace activity" aria-haspopup="dialog" aria-expanded={activityCenterOpen} onClick={openActivityCenter} style={{ display: "flex", alignItems: "center", gap: 5, alignSelf: "stretch", flexShrink: 0, padding: "0 10px", border: 0, borderLeft: "1px solid var(--border)", background: activityCenterOpen ? "var(--bg-selected)" : "transparent", color: approvalCount > 0 ? getProductStatus("approval").color : activityCount > 0 ? "var(--accent)" : "var(--text-dim)", cursor: "pointer", font: "10.5px/1 inherit" }}>
     <Activity size={15} /><span>{activityCount}</span>{approvalCount > 0 && <ProductStatusDot status="approval" size={6} title={`${approvalCount} waiting for your input`} />}<UnreadNotificationBadge />
   </button>;
-  const topRightControls = <div style={{ display: "flex", alignSelf: "stretch", flexShrink: 0, marginLeft: "auto", marginRight: rightPanelOpen ? 0 : 36 }}>
+  const topRightControls = <div style={{ display: "flex", alignSelf: "stretch", flexShrink: 0, marginLeft: "auto", marginRight: isMobile || rightPanelOpen ? 0 : 36 }}>
     {activityControl}
   </div>;
   const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
@@ -1659,7 +1663,7 @@ export function AppShell() {
     {projectSyncError && <div role="alert" style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 12, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}><span style={{ flex: 1 }}>{projectSyncError}</span><button type="button" onClick={() => void refreshProjects()} style={{ flexShrink: 0, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer" }}>Retry project sync</button></div>}
     <div
       ref={layoutRootRef}
-      className={isResizing ? "layout-resizing" : undefined}
+      className={`workspace-layout${isResizing ? " layout-resizing" : ""}`}
       style={{
         display: "flex",
         flex: 1,
@@ -1708,6 +1712,8 @@ export function AppShell() {
           setNewTerminalProvider("shell");
         }}
         hideMobileSwitcher={isMobile && sidebarOpen}
+        mobileStartControl={<button type="button" className="project-mobile-control" aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"} onClick={handleSidebarToggle}><PanelLeftOpen size={18} /></button>}
+        mobileEndControls={<>{topRightControls}{!rightPanelOpen && <button type="button" className="project-mobile-control" aria-label="Show file panel" onClick={() => setRightPanelOpen(true)}><PanelRightOpen size={18} /></button>}</>}
       />
       {activityCenterOpen && <ActivityCenter
         workspaces={projectWorkspaces}
@@ -1776,7 +1782,7 @@ export function AppShell() {
       {/* Center workspace: Pi plus external-agent tabs. */}
       <div className="center-workspace" style={{ flex: chatHidden ? "0 0 0" : 1, display: chatHidden ? "none" : "flex", flexDirection: "column", overflow: "hidden", minWidth: 0 }}>
         <div style={{ position: "relative", display: showWorkspaceTabBar ? "flex" : "none", alignItems: "center", height: 36, flexShrink: 0, borderBottom: "1px solid var(--border)", background: "var(--bg-panel)" }}>
-          <button
+          {!isMobile && <button
             onClick={handleSidebarToggle}
             title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
             aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
@@ -1798,7 +1804,7 @@ export function AppShell() {
                 <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
               </svg>
             )}
-          </button>
+          </button>}
           <div style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
             <TabBar
               ariaLabel="Workspace tabs"
@@ -1812,7 +1818,7 @@ export function AppShell() {
               onRevealAgent={handleRevealAgent}
             />
           </div>
-          {showWorkspaceTabBar && topRightControls}
+          {showWorkspaceTabBar && !isMobile && topRightControls}
         </div>
         {/* Pi-specific controls are only relevant while the Pi workspace is active. */}
         <TopBar
@@ -2052,7 +2058,7 @@ export function AppShell() {
       <button type="button" aria-pressed={sidebarOpen && mobileSidebarModule === "explorer"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("explorer"); setMobileExplorerRevealKey((key) => key + 1); setRightPanelOpen(false); setSidebarOpen(true); }}><Files size={18} /><small>Files</small></button>
       <button type="button" disabled={!activeCwd} aria-pressed={rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID} onClick={() => { setSidebarOpen(false); if (!(rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID)) { prepareMobileOverlayHistory(); handleOpenGitReview(); } else setRightPanelOpen(false); }}><GitBranch size={18} /><small>Git</small></button>
     </nav>}
-    {!rightPanelOpen && <button
+    {!isMobile && !rightPanelOpen && <button
       onClick={() => setRightPanelOpen(true)}
       title="Show file panel"
       aria-label="Show file panel"

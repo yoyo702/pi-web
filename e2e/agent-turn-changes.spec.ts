@@ -61,7 +61,7 @@ for (const provider of ["codex", "claude"] as const) test(`${provider} shows a c
   await page.goto("/");
   const tab = page.getByRole("tab", { name: "Review", exact: true });
   await expect(tab).toBeVisible({ timeout: 15000 });
-  if (await tab.getAttribute("aria-selected") !== "true") await tab.click();
+  await tab.click();
   await expect(page.getByText("Changes saved", { exact: true })).toBeVisible({ timeout: 15000 });
   const summary = page.getByRole("region", { name: "Changes in this turn" });
   await expect(summary).toContainText("2 files · 2 edits");

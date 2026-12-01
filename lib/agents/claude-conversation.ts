@@ -31,8 +31,8 @@ export type ClaudeRecord = {
   is_error?: boolean;
   result?: string;
   recordedChange?: RecordedFileChange;
-  message?: { id?: string; role?: string; content?: string | ClaudeBlock[] };
-  event?: { type?: string; index?: number; message?: { id?: string }; content_block?: ClaudeBlock; delta?: { type?: string; text?: string; thinking?: string } };
+  message?: { id?: string; role?: string; model?: string; content?: string | ClaudeBlock[] };
+  event?: { type?: string; index?: number; message?: { id?: string; model?: string }; content_block?: ClaudeBlock; delta?: { type?: string; text?: string; thinking?: string } };
 };
 
 const INTERRUPTED = /^\[Request interrupted by user[^\]]*\]$/;

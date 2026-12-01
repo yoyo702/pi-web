@@ -1,5 +1,7 @@
 "use client";
 
+import { formatContextWindow, modelAccessLabel, modelConnectionLabel, type ModelListEntry } from "@/lib/model-display";
+
 import React, { memo, useRef, useState, useCallback, useEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
 import { clearDraft, getDraft, setDraft, type ChatDraftImage } from "@/lib/draft-store";
@@ -23,10 +25,8 @@ export interface AttachedImage {
   previewUrl: string; // object URL for display
 }
 
-interface ModelOption {
-  provider: string;
+interface ModelOption extends Omit<ModelListEntry, "id"> {
   modelId: string;
-  name: string;
 }
 
 interface Props {
@@ -41,7 +41,7 @@ interface Props {
   model?: { provider: string; modelId: string } | null;
   isAutoModelSelection?: boolean;
   modelNames?: Record<string, string>;
-  modelList?: { id: string; name: string; provider: string }[];
+  modelList?: ModelListEntry[];
   modelError?: string | null;
   onModelChange?: (provider: string, modelId: string) => void;
   onCompact?: () => void;
@@ -985,7 +985,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // Build model options: prefer modelList (has provider info), fallback to modelNames
   const modelOptions: ModelOption[] = (() => {
     if (modelList && modelList.length > 0) {
-      return modelList.map((m) => ({ provider: m.provider, modelId: m.id, name: m.name })).sort(compareModelOptions);
+      return modelList.map((m) => ({ ...m, modelId: m.id })).sort(compareModelOptions);
     }
     return Object.entries(modelNames ?? {}).map(([modelId, name]) => ({
       provider: model?.provider ?? "unknown",
@@ -1006,6 +1006,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     ? (modelOptions.find((o) => o.modelId === model.modelId && o.provider === model.provider)?.name ?? model.modelId)
     : null;
   const currentName = displayModelName;
+  const currentOption = modelOptions.find((option) => option.provider === model?.provider && option.modelId === model?.modelId);
 
   const compactSavedTokens = compactResult
     ? Math.max(0, compactResult.tokensBefore - compactResult.estimatedTokensAfter)
@@ -1764,13 +1765,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       setModelDropdownOpen((v) => !v);
                     }}
                     disabled={isStreaming}
+                    aria-label={currentName ?? "Select model"}
+                    title={currentOption ? modelConnectionLabel(currentOption) : modelOptions.length > 0 ? "Change model" : "No available models"}
                     style={{
                       display: "flex", alignItems: "center", gap: 6,
                       justifyContent: isMobile ? "flex-start" : undefined,
                       padding: isMobile ? "8px 10px" : "8px 12px",
-                      height: 32,
+                      minHeight: 32,
                       width: isMobile ? "100%" : undefined,
-                      maxWidth: isMobile ? "100%" : 220,
+                      maxWidth: isMobile ? "100%" : 260,
                       overflow: "hidden",
                       background: modelDropdownOpen ? "var(--bg-hover)" : "none",
                       border: "none",
@@ -1790,7 +1793,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       e.currentTarget.style.background = modelDropdownOpen ? "var(--bg-hover)" : "none";
                       e.currentTarget.style.color = "var(--text-muted)";
                     }}
-                    title={modelOptions.length > 0 ? "Change model" : "No available models"}
                   >
                     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <rect x="4" y="4" width="16" height="16" rx="2" />
@@ -1801,7 +1803,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       <line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" />
                     </svg>
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-                      {currentName ?? (modelOptions.length > 0 ? "Select model" : "No models")}
+                      <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis" }}>{currentName ?? (modelOptions.length > 0 ? "Select model" : "No models")}</span>
+                      {currentOption && <small style={{ display: "block", fontSize: 10, color: "var(--text-dim)", overflow: "hidden", textOverflow: "ellipsis" }}>{modelAccessLabel(currentOption.access)} · {formatContextWindow(currentOption.contextWindow)}</small>}
                     </span>
                   </button>
                   {modelDropdownOpen && modelDropdownRect && (() => {
@@ -1812,7 +1815,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     // viewport so long model names never push the panel off-screen.
                     const panelPos: React.CSSProperties = viewportMobile
                       ? { left: 8, right: 8, maxWidth: "calc(100vw - 16px)" }
-                      : { left: modelDropdownRect.left, width: "max-content", minWidth: modelDropdownRect.width };
+                      : { left: Math.min(modelDropdownRect.left, Math.max(8, window.innerWidth - 440)), width: "max-content", minWidth: modelDropdownRect.width, maxWidth: "min(440px, calc(100vw - 16px))" };
                     return (
                       <div ref={modelDropdownPanelRef} style={{
                       position: "fixed",
@@ -1843,6 +1846,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                             return (
                               <button
                                 key={`${opt.provider}:${opt.modelId}`}
+                                aria-label={opt.name}
+                                title={modelConnectionLabel(opt)}
                                 onClick={() => { setModelDropdownOpen(false); if (!isActive || isAutoModelSelection) onModelChange(opt.provider, opt.modelId); }}
                                 style={{
                                   display: "flex", alignItems: "center", gap: 8,
@@ -1860,7 +1865,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                                 {isActive
                                   ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
                                   : <span style={{ width: 10, flexShrink: 0 }} />}
-                                {opt.name}
+                                <span style={{ minWidth: 0, overflow: "hidden" }}>
+                                  <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis" }}>{opt.name}</span>
+                                  <small style={{ display: "block", fontSize: 10, fontWeight: 400, color: "var(--text-dim)", whiteSpace: "normal", overflowWrap: "anywhere" }}>{modelConnectionLabel(opt)}</small>
+                                </span>
                               </button>
                             );
                           })}

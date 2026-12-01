@@ -6,6 +6,7 @@ import type { ContextRecoveryStatus } from "./context-recovery-status";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { readRecoveryCheckpoint, saveRecoveryCheckpoint, removeRecoveryCheckpoint } from "./context-recovery-checkpoint";
+import type { ContextUsage, ContextCompactionTrigger } from "./context-usage";
 
 const REQUEST_TIMEOUT_MS = 120_000;
 const REQUEST_MAX_DURATION_MS = 10 * 60_000;
@@ -120,9 +121,9 @@ export function contextRequestLimit(model: { contextWindow?: number; maxTokens?:
  * may retain a large history on disk while sending a much smaller projection.
  * Never invoke their context hooks speculatively just to measure that history.
  */
-export function preparationContextTokens(session: AgentSessionLike): { tokens: number; source: "provider_usage" | "text_estimate" } {
+function contextReading(session: AgentSessionLike): { tokens: number; source: "provider_usage" | "text_estimate"; estimateReason?: ContextUsage["estimateReason"] } {
   const projection = session.sessionManager.buildSessionProjection();
-  const fallback = () => ({ tokens: estimateRequestTokens(projection.messages), source: "text_estimate" as const });
+  const fallback = (estimateReason: ContextUsage["estimateReason"] = "unavailable") => ({ tokens: estimateRequestTokens(projection.messages), source: "text_estimate" as const, estimateReason });
   if (!session.model || !projection.entries || !session.getContextUsage) return fallback();
   let sourceEntryId: string | undefined;
   let measuredTokens = 0;
@@ -133,21 +134,37 @@ export function preparationContextTokens(session: AgentSessionLike): { tokens: n
       if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted" || !message.usage) continue;
       const tokens = calculateContextTokens(message.usage);
       if (!Number.isFinite(tokens) || tokens <= 0) continue;
-      if (message.model !== session.model.id || message.provider !== session.model.provider) return fallback();
+      if (message.model !== session.model.id || message.provider !== session.model.provider) return fallback("model_changed");
       sourceEntryId = entry.sourceEntry.id;
       measuredTokens = tokens;
       break;
     }
   }
-  if (!sourceEntryId) return fallback();
+  if (!sourceEntryId) return fallback("unmeasured");
   const branch = session.sessionManager.getBranch();
   const sourceIndex = branch.findIndex((entry) => entry.id === sourceEntryId);
-  if (sourceIndex < 0 || branch.slice(sourceIndex + 1).some((entry) => entry.type === "context_edit" || entry.type === "compaction")) return fallback();
+  if (sourceIndex < 0 || branch.slice(sourceIndex + 1).some((entry) => entry.type === "context_edit" || entry.type === "compaction" || (entry.type === "message" && entry.message.role === "system"))) return fallback("context_changed");
   const usage = session.getContextUsage();
   // SDK adds unsent trailing messages and rejects usage invalidated by later
   // edits/compaction. Unknown/stale counts still use the conservative estimate.
   if (!usage || usage.contextWindow !== session.model.contextWindow || usage.tokens === null || !Number.isFinite(usage.tokens) || usage.tokens < measuredTokens) return fallback();
   return { tokens: usage.tokens, source: "provider_usage" };
+}
+
+export function preparationContextTokens(session: AgentSessionLike): { tokens: number; source: "provider_usage" | "text_estimate" } {
+  const { tokens, source } = contextReading(session);
+  return { tokens, source };
+}
+
+/** The selected live branch's display and preflight use exactly the same reading. No context hooks run here. */
+export function readLiveContextUsage(session: AgentSessionLike): ContextUsage | null {
+  const model = session?.model;
+  if (!model?.contextWindow || !Number.isFinite(model.contextWindow) || model.contextWindow < 0 || !session.sessionManager?.buildSessionProjection) return null;
+  const reading = contextReading(session);
+  return { tokens: reading.tokens, percent: 100 * reading.tokens / model.contextWindow, contextWindow: model.contextWindow,
+    source: reading.source === "provider_usage" ? "usage" : "estimate", estimateReason: reading.estimateReason,
+    model: { provider: model.provider, modelId: model.id }, compactAtTokens: contextInputBudget(model), requestLimitTokens: contextRequestLimit(model),
+    autoCompactionEnabled: !!session.autoCompactionEnabled };
 }
 
 export function transcriptText(messages: AgentMessage[]): string {
@@ -358,8 +375,15 @@ export function createContextRecovery(session: AgentSessionLike, options: Recove
   let status: ContextRecoveryStatus | null = null;
   let firstFailure: unknown;
   let updateDeadline: ((budgetMs: number) => void) | null = null;
-  const publish = (next: ContextRecoveryStatus) => { status = next; options.onProgress?.({ ...next }); };
-  const begin = () => { firstFailure = undefined; publish({ status: "running", phase: "preparing", startedAt: Date.now(), updatedAt: Date.now(), totalBytes: 0, completedBytes: 0, segmentsCompleted: 0 }); };
+  let requestGuardTrigger: ContextCompactionTrigger | undefined;
+  const triggerFor = (reason: ContextCompactionTrigger["reason"]): ContextCompactionTrigger => {
+    const usage = readLiveContextUsage(session);
+    return { reason, ...(usage ? { tokens: usage.tokens ?? undefined, source: usage.source, estimateReason: usage.estimateReason,
+      contextWindow: usage.contextWindow, thresholdTokens: reason === "request_guard" ? usage.requestLimitTokens : reason === "preflight" ? usage.compactAtTokens : undefined,
+      model: `${usage.model?.provider}/${usage.model?.modelId}` } : {}) };
+  };
+  const publish = (next: ContextRecoveryStatus) => { status = { ...next, trigger: next.trigger ?? status?.trigger }; options.onProgress?.({ ...status }); };
+  const begin = (trigger?: ContextCompactionTrigger) => { firstFailure = undefined; requestGuardTrigger = undefined; status = null; publish({ status: "running", phase: "preparing", startedAt: Date.now(), updatedAt: Date.now(), totalBytes: 0, completedBytes: 0, segmentsCompleted: 0, trigger: trigger ?? triggerFor("manual") }); };
 
   const summarize = async (event: SessionBeforeCompactEvent): Promise<SessionBeforeCompactResult> => {
     const prep = event.preparation;
@@ -432,7 +456,10 @@ export function createContextRecovery(session: AgentSessionLike, options: Recove
         const final = await transform(messages, signal);
         const budget = contextRequestLimit(session.model ?? {});
         const estimated = estimateRequestTokens(final);
+        requestGuardTrigger = undefined;
         if (budget > 0 && estimated > budget) {
+          requestGuardTrigger = { reason: "request_guard", tokens: estimated, source: "estimate", thresholdTokens: budget,
+            contextWindow: session.model?.contextWindow, model: `${session.model?.provider}/${session.model?.id}` };
           recoveryLog(session, "request_guard", { estimatedTokens: estimated, inputBudget: budget, modelWindow: session.model?.contextWindow, messages: final.length });
           throw new Error(`context_length_exceeded: local context estimate ${estimated} tokens exceeds the request budget ${budget} (model window ${session.model?.contextWindow}); automatic context recovery is required before sending this request`);
         }
@@ -443,13 +470,13 @@ export function createContextRecovery(session: AgentSessionLike, options: Recove
     }
   };
 
-  const compact = async (customInstructions?: string) => {
+  const compact = async (customInstructions?: string, trigger?: ContextCompactionTrigger) => {
     if (activeController) throw new Error("Context recovery is already running");
     install();
     forcing = true;
     activeController = new AbortController();
     const controller = activeController;
-    begin();
+    begin(trigger);
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout>;
     updateDeadline = (budgetMs) => {
@@ -479,12 +506,16 @@ export function createContextRecovery(session: AgentSessionLike, options: Recove
   return {
     install,
     compact,
-    observeCompaction(event: { type: string; errorMessage?: unknown; aborted?: unknown }) {
+    observeCompaction(event: { type: string; reason?: unknown; errorMessage?: unknown; aborted?: unknown }) {
       // Explicit web recovery already owns its detailed status and original error.
       if (activeController || forcing) return;
-      if (event.type === "compaction_start" || event.type === "auto_compaction_start") begin();
+      if (event.type === "compaction_start" || event.type === "auto_compaction_start") {
+        const reason = event.reason === "overflow" ? "overflow" : event.reason === "manual" ? "manual" : "threshold";
+        begin(reason === "overflow" && requestGuardTrigger ? requestGuardTrigger : triggerFor(reason));
+        requestGuardTrigger = undefined;
+      }
       else if (event.type === "compaction_end" || event.type === "auto_compaction_end") {
-        if (!status || status.status !== "running") begin();
+        if (!status || status.status !== "running") begin(triggerFor(event.reason === "overflow" ? "overflow" : event.reason === "manual" || event.type === "compaction_end" && event.reason === undefined ? "manual" : "threshold"));
         const error = typeof event.errorMessage === "string" ? event.errorMessage : undefined;
         publish({ ...status!, status: error ? "failed" : event.aborted ? "cancelled" : "completed", updatedAt: Date.now(), ...(error ? { error } : {}) });
       }
@@ -523,7 +554,7 @@ export function createContextRecovery(session: AgentSessionLike, options: Recove
       }
       recoveryLog(session, "preflight_compaction", { tokens: current.tokens, source: current.source, inputBudget: budget, modelWindow: session.model.contextWindow, forced: force });
       preparing ??= (async () => {
-        await compact();
+        await compact(undefined, { ...triggerFor(force ? "manual" : "preflight"), tokens: current.tokens, source: current.source === "provider_usage" ? "usage" : "estimate" });
         if (estimateRequestTokens(session.sessionManager.buildSessionProjection().messages) > budget) throw new Error("Context is still too large after compaction. No oversized request was sent; original history was preserved.");
       })().catch((cause) => {
         if (status?.status === "completed") publish({ ...status, status: "failed", updatedAt: Date.now(), error: cause instanceof Error ? cause.message : String(cause) });

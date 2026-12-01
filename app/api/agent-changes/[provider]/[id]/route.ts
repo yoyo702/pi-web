@@ -3,10 +3,10 @@ import { codexTurnChanges, readClaudeTurnChanges, type RecordedCodexThread } fro
 import type { TurnFileChange } from "@/lib/turn-changes";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const terminals = require("../../../../../server/agents/terminal-api.cjs") as { authorizedCwd(cwd: string): string };
+const terminals = require("@/server/agents/terminal-api.cjs") as { authorizedCwd(cwd: string): string };
 // The shared catalog only lists/reads saved threads; it never resumes a chat or starts a turn.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const codex = require("../../../../../server/agents/codex-catalog.cjs") as { readThread(id: string, options: { includeTurns: boolean }): Promise<RecordedCodexThread | null> };
+const codex = require("@/server/agents/codex-catalog.cjs") as { readThread(id: string, options: { includeTurns: boolean }): Promise<RecordedCodexThread | null> };
 
 export async function GET(req: Request, { params }: { params: Promise<{ provider: string; id: string }> }) {
   const { provider, id } = await params;

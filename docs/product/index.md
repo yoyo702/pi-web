@@ -6,9 +6,10 @@
 | --- | --- | --- |
 | 自定义指令 | Settings → Custom instructions | [自定义指令](./custom-instructions.md) |
 | Pi 思考强度切换 | 输入框思考选择器，运行中可修改并用于后续模型请求 | [思考强度切换](./reasoning-controls.md) |
+| Pi 自有子 agent | 委派工具、Sub-agents 任务详情/步骤、已关闭卡片恢复 | [子 agent](./subagents.md) |
 | 项目列表跨设备同步 | 项目栏、手机项目切换器 | [项目列表跨设备同步](./project-sync.md) |
 | Pi 会话分组 | Pi Sessions 分组视图、组内新建、会话行分组按钮 | [会话分组](./session-groups.md) |
-| Pi 上下文压缩与恢复 | 恢复进度、断点续传、摘要截断与连接重试、可复制失败原因及持久诊断 | [上下文恢复](./context-recovery.md) |
+| Pi 上下文压缩与恢复 | 统一占用与压缩阈值、模型通道/窗口、触发原因、断点续传及持久诊断 | [上下文恢复](./context-recovery.md) |
 | 多项目工作区 | 左侧项目栏 | [多项目工作区](../prd/multi-project-workspaces.md) |
 | Agents 工作区 | 左侧 Agents、中央标签 | [Agents 工作区](../prd/agent-workspace.md) |
 | 文件管理 | Workspace Explorer | [Workspace Explorer](../prd/workspace-explorer.md) |

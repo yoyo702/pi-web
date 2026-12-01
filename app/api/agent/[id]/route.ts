@@ -3,6 +3,9 @@ import { getOrStartRpcSession, getRpcSession } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { readRecoveryStatus } from "@/lib/context-recovery-status-store";
+import { interruptedPiSubagents } from "@/lib/pi-subagent-store";
+import { piSubagentSummary } from "@/lib/pi-subagent-types";
+import { readLiveContextUsage } from "@/lib/context-recovery";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -14,7 +17,9 @@ export async function POST(
   try {
     const body = await req.json() as { type: string; [key: string]: unknown };
     const session = await getOrStartRpcSession(id);
-    const result = await session.send(body);
+    let result = await session.send(body);
+    // Old HMR wrappers retain their methods; apply the corrected meter at the API boundary too.
+    if ((body.type === "set_model" || (body.type === "get_state" && session.contextMeterVersion !== 2)) && result && typeof result === "object") result = { ...result, contextUsage: readLiveContextUsage(session.inner) };
     return NextResponse.json({ success: true, data: result });
   } catch (error) {
     return errorResponse(error);
@@ -31,12 +36,13 @@ export async function GET(
   try {
     const session = getRpcSession(id);
     if (!session || !session.isAlive()) {
-      return NextResponse.json({ running: false, state: { contextRecovery: readRecoveryStatus(getAgentDir(), id),
+      return NextResponse.json({ running: false, state: { contextRecovery: readRecoveryStatus(getAgentDir(), id), subAgents: interruptedPiSubagents(id).map(piSubagentSummary),
         queuedMessages: { steering: [], followUp: [] }, pendingExtensionUiRequests: [],
       } }, { headers: { "Cache-Control": "no-store" } });
     }
 
-    const state = await session.send({ type: "get_state" });
+    const rawState = await session.send({ type: "get_state" });
+    const state = session.contextMeterVersion === 2 ? rawState : { ...(rawState as object), contextUsage: readLiveContextUsage(session.inner) };
     return NextResponse.json({ running: true, state });
   } catch (error) {
     return errorResponse(error);

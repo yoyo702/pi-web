@@ -4,6 +4,8 @@ import { memo, useState, useRef, useEffect, useMemo, type FocusEvent } from "rea
 import { MarkdownBody } from "./MarkdownBody";
 import { copyText } from "@/lib/clipboard";
 import { CopyTextButton } from "./CopyTextButton";
+import { SubAgentModels } from "./SubAgentModel";
+import { piSubAgentModels } from "@/lib/sub-agent-model";
 import { FailedRequestButton } from "./FailedRequestButton";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { isEmptyThinkingBlock } from "@/lib/message-display";
@@ -812,6 +814,7 @@ function ToolCallBlock({ block, result, duration }: { block: ToolCallContent; re
       </button>
 
       {/* ── Expanded: input args ── */}
+      <SubAgentModels rows={piSubAgentModels(block.toolName, block.input, result?.details)} />
       {expanded && !isEditTool && (
         <pre
           style={{

@@ -1,6 +1,7 @@
 "use client";
 
 import { agentsCallTitle, subAgentStateLabel, type CodexConversationItem } from "@/lib/agents/codex-conversation";
+import { SubAgentModel } from "../../SubAgentModel";
 
 const STATE_CLASS: Record<string, string> = { pendingInit: "running", running: "running", completed: "done", errored: "failed", notFound: "failed", interrupted: "stopped", shutdown: "stopped" };
 
@@ -17,6 +18,7 @@ export function CodexAgentsCard({ item }: { item: Extract<CodexConversationItem,
         <strong title={agent.id}>{agent.name ?? `Agent ${agent.id.slice(0, 8)}`}</strong>
         {state && <span className="codex-aui-agents-state">{state}</span>}
         {agent.message && <span className="codex-aui-agents-message" title={agent.message}>{agent.message}</span>}
+        <SubAgentModel info={agent} />
       </li>;
     })}</ul>}
   </section>;

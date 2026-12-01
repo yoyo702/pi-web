@@ -8,6 +8,7 @@ import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-acces
 import { normalizeConfiguredModelCompat, readModelsJson } from "@/lib/models-config-file";
 import { traceOperation } from "@/lib/memory-attribution";
 import { installAccountModelDiscovery, refreshAccountModelDiscovery } from "@/lib/account-model-discovery";
+import type { ModelListEntry } from "@/lib/model-display";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +50,7 @@ async function loadModels(cwd: string): Promise<ModelsData> {
 
 async function loadModelsUntracked(cwd: string): Promise<ModelsData> {
   const nameMap = new Map<string, string>();
-  let modelList: { id: string; name: string; provider: string }[] = [];
+  let modelList: ModelListEntry[] = [];
   let defaultModel: { provider: string; modelId: string } | null = null;
   const thinkingLevels: Record<string, string[]> = {};
   const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
@@ -63,10 +64,13 @@ async function loadModelsUntracked(cwd: string): Promise<ModelsData> {
   const settings: SettingsManager = services.settingsManager;
   const enabledModels = settings.getEnabledModels();
   const visible = filterByExactEnabledModels(available, enabledModels);
-  modelList = visible.map((m: { id: string; name: string; provider: string }) => ({
+  modelList = visible.map((m) => ({
     id: m.id,
     name: m.name,
     provider: m.provider,
+    access: services.modelRuntime.isUsingOAuth(m.provider) ? "account" as const : "api" as const,
+    ...(Number.isFinite(m.contextWindow) && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
+    ...(Number.isFinite(m.maxTokens) && m.maxTokens > 0 ? { maxTokens: m.maxTokens } : {}),
   })).sort(compareModelEntries);
   for (const m of visible) {
     const key = `${m.provider}:${m.id}`;

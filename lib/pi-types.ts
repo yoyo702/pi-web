@@ -13,11 +13,8 @@ import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { ModelCompatDefinition } from "./model-compat";
 
-export interface ContextUsage {
-  percent: number | null;
-  contextWindow: number;
-  tokens: number | null;
-}
+export type { ContextUsage } from "./context-usage";
+import type { ContextUsage } from "./context-usage";
 
 export interface ModelLike extends ModelCompatDefinition {
   provider: string;

@@ -21,11 +21,12 @@ import { createQuestionIntegrityExtension } from "./question-integrity";
 import { createEmptySystemPromptExtension } from "./empty-system-prompt";
 import { isModelContextOnlyMessageEvent } from "./model-context-messages";
 import { readActiveToolCommand, readActiveToolOutput } from "./tool-progress";
+import { piSubAgentModels, piSubAgentModelUpdate, type SubAgentModelRow } from "./sub-agent-model";
 import { createPlainTextTheme } from "./plain-text-theme";
 import { getResourceConfigFingerprint } from "./resource-config-fingerprint";
 import { piRunOutcome, piSessionTitle } from "./pi-notification";
 import { resolveProject } from "./worktree";
-import { createContextRecovery, createContextRecoveryExtension } from "./context-recovery";
+import { createContextRecovery, createContextRecoveryExtension, readLiveContextUsage } from "./context-recovery";
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import { createContextRecoveryBackup } from "./context-recovery-backup";
 import { recoveryCheckpointPath } from "./context-recovery-checkpoint";
@@ -33,6 +34,9 @@ import { readRecoveryStatus, saveRecoveryStatus } from "./context-recovery-statu
 import { createRequestDiagnostics } from "./request-diagnostics";
 import { installTrackedWrite } from "./tracked-write";
 import { createUsageRecordingExtension } from "./usage-recording";
+import { createSubAgentConfigExtension } from "./sub-agent-config";
+import { createPiSubagentExtension, createPiSubagentRuntime } from "./pi-subagent-extension";
+import type { PiSubagentRuntime } from "./pi-subagent-runtime";
 import { beginOperation, traceOperation } from "./memory-attribution";
 import { installAccountModelDiscovery } from "./account-model-discovery";
 
@@ -114,6 +118,7 @@ type ExtensionBindingOptions = {
 };
 
 type ActiveToolState = {
+  subAgents?: SubAgentModelRow[];
   id: string;
   name: string;
   startedAt: number;
@@ -187,7 +192,7 @@ export class AgentSessionWrapper {
 
   get releasedForMemoryPressure(): boolean { return this.memoryPressureReleased; }
 
-  constructor(public readonly inner: AgentSessionLike) {
+  constructor(public readonly inner: AgentSessionLike, public readonly subagents?: PiSubagentRuntime) {
     this.requestDiagnostics = createRequestDiagnostics(inner, getAgentDir());
     this.resourceConfigFingerprint = getResourceConfigFingerprint(inner.sessionManager.getCwd(), getAgentDir());
     this.contextRecovery = createContextRecovery(inner, { onProgress: (progress) => {
@@ -198,11 +203,12 @@ export class AgentSessionWrapper {
     }, checkpointPath: recoveryCheckpointPath(getAgentDir(), inner.sessionId) });
   }
 
-  get contextRecoveryVersion(): number { return 13; }
+  get contextRecoveryVersion(): number { return 15; }
   get requestDiagnosticsVersion(): number { return 1; }
   get sessionGroupsVersion(): number { return 1; }
-  get turnChangesVersion(): number { return 2; }
+  get turnChangesVersion(): number { return 3; }
   get usageRecordingVersion(): number { return 2; }
+  get contextMeterVersion(): number { return 2; }
 
   get sessionId(): string {
     return this.inner.sessionId;
@@ -217,7 +223,13 @@ export class AgentSessionWrapper {
   }
 
   isRunning(): boolean {
-    return this._alive && (this.contextOperation || this.promptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning);
+    return this._alive && (this.contextOperation || this.promptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning || !!this.subagents?.hasActive());
+  }
+
+  publishSubagents(): void {
+    if (!this._alive) return;
+    this.emit({ type: "subagents_changed", agents: this.subagents?.list() ?? [] });
+    notifyRunningChange();
   }
 
   /** Release only quiescent SDK history, never accepted work or unanswered UI. */
@@ -256,20 +268,23 @@ export class AgentSessionWrapper {
             : undefined;
           const name = typeof event.toolName === "string" ? event.toolName : "tool";
           const command = readActiveToolCommand(name, args);
+          const subAgents = piSubAgentModels(name, args);
           this.activeToolCalls.set(id, {
             id,
             name,
             startedAt: Date.now(),
             ...(typeof args?.timeout === "number" ? { timeoutSeconds: args.timeout } : {}),
             ...(command ? { command } : {}),
+            ...(subAgents.length ? { subAgents } : {}),
           });
         }
       } else if (event.type === "tool_execution_update") {
         const id = typeof event.toolCallId === "string" ? event.toolCallId : "";
         const active = this.activeToolCalls.get(id);
         const output = readActiveToolOutput(event.partialResult);
-        if (active && output !== undefined) {
-          this.activeToolCalls.set(id, { ...active, output, updatedAt: Date.now() });
+        const subAgents = active ? piSubAgentModelUpdate(active.name, event.partialResult) : undefined;
+        if (active && (output !== undefined || subAgents)) {
+          this.activeToolCalls.set(id, { ...active, ...(output !== undefined ? { output } : {}), ...(subAgents ? { subAgents } : {}), updatedAt: Date.now() });
         }
       } else if (event.type === "tool_execution_end") {
         if (typeof event.toolCallId === "string") this.activeToolCalls.delete(event.toolCallId);
@@ -359,6 +374,7 @@ export class AgentSessionWrapper {
     // so we only reload for genuine external edits. Missing a reload branches
     // the tree, so bias toward reloading with a small threshold.
     if (onDiskMtimeMs - this.lastKnownMtimeMs > 500) {
+      if (this.subagents?.hasActive()) throw conflict("The session changed externally; finish or stop its sub-agents before reloading");
       await this.performReload();
     }
   }
@@ -613,6 +629,9 @@ export class AgentSessionWrapper {
       const imageError = validateAgentImages(command.images);
       if (imageError) throw badRequest(imageError);
     }
+    if (this.subagents?.hasActive() && ["navigate_tree", "fork_current", "recover_context", "reload"].includes(type)) {
+      throw conflict("Finish or stop the session's sub-agents before changing its branch or runtime");
+    }
 
     switch (type) {
       case "prompt": {
@@ -679,7 +698,7 @@ export class AgentSessionWrapper {
 
       case "get_state": {
         const model = this.inner.model;
-        const contextUsage = this.inner.getContextUsage();
+        const contextUsage = readLiveContextUsage(this.inner);
         const recovery = this.contextRecovery.getStatus() ?? readRecoveryStatus(getAgentDir(), this.sessionId);
         // Native automatic compaction has its own lifecycle; do not display
         // a previous manual recovery's completed/failed status as its progress.
@@ -691,6 +710,7 @@ export class AgentSessionWrapper {
           isPromptRunning: this.promptRunning,
           isBashRunning: this.inner.isBashRunning,
           activeTools: Array.from(this.activeToolCalls.values()),
+          subAgents: this.subagents?.list() ?? [],
           isCompacting: this.contextOperation || this.inner.isCompacting,
           contextRecovery: currentRecovery ? { ...currentRecovery, backup: this.contextRecoveryBackup } : null,
           autoCompactionEnabled: this.inner.autoCompactionEnabled,
@@ -702,9 +722,7 @@ export class AgentSessionWrapper {
             steering: [...this.inner.getSteeringMessages()],
             followUp: [...this.inner.getFollowUpMessages()],
           },
-          contextUsage: contextUsage
-            ? { percent: contextUsage.percent, contextWindow: contextUsage.contextWindow, tokens: contextUsage.tokens }
-            : null,
+          contextUsage,
           // agent.state.systemPrompt only reflects prompts already sent in this
           // process (empty for a freshly loaded session); inner.systemPrompt is
           // the effective prompt the next run will use.
@@ -836,7 +854,7 @@ export class AgentSessionWrapper {
             if (this.contextRecovery.getStatus()?.status === "cancelled") throw new Error("Context recovery cancelled; original history was preserved");
             this.contextRecoveryBackup = createContextRecoveryBackup(this.sessionFile, getAgentDir());
             await this.contextRecovery.prepare(true);
-            return { backup: this.contextRecoveryBackup, sessionId: this.sessionId, contextUsage: this.inner.getContextUsage() };
+            return { backup: this.contextRecoveryBackup, sessionId: this.sessionId, contextUsage: readLiveContextUsage(this.inner) };
           } catch (cause) {
             this.contextRecovery.fail(cause);
             throw cause;
@@ -1010,6 +1028,7 @@ export class AgentSessionWrapper {
     this.activeToolCalls.clear();
     this.requestDiagnostics.dispose();
     this.contextRecovery.cancel();
+    const children = this.subagents?.dispose() ?? Promise.resolve();
     // Stop foreground work immediately, but keep extension contexts valid
     // until session_shutdown handlers have cancelled their timers/tasks.
     let abort: Promise<unknown> = Promise.resolve();
@@ -1019,7 +1038,7 @@ export class AgentSessionWrapper {
     } catch (error) {
       console.error("[rpc-manager] failed to abort agent session", error);
     }
-    const closing = traceOperation("session.dispose", () => this.disposeAfterExtensionShutdown(abort));
+    const closing = traceOperation("session.dispose", () => this.disposeAfterExtensionShutdown(abort, children));
     this.destroyPromise = closing;
     const stops = getStopLocks();
     stops.set(this.sessionId, closing);
@@ -1036,13 +1055,13 @@ export class AgentSessionWrapper {
     return closing;
   }
 
-  private async disposeAfterExtensionShutdown(abort: Promise<unknown>): Promise<void> {
+  private async disposeAfterExtensionShutdown(abort: Promise<unknown>, children: Promise<unknown>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let disposed = false;
     try {
       await Promise.race([
         (async () => {
-          const settled = await Promise.allSettled([abort, this.extensionBindingPromise, this.resourceReloadPromise]);
+          const settled = await Promise.allSettled([abort, children, this.extensionBindingPromise, this.resourceReloadPromise]);
           if (disposed) return;
           for (const result of settled) {
             if (result.status === "rejected") console.error("[rpc-manager] session operation failed during shutdown", result.reason);
@@ -1380,11 +1399,13 @@ export class AgentSessionWrapper {
       newSession: async () => ({ cancelled: true }),
       fork: async () => ({ cancelled: true }),
       navigateTree: async (targetId, options) => {
+        if (this.subagents?.hasActive()) throw conflict("Finish or stop sub-agents before switching branches");
         const result = await this.inner.navigateTree(targetId, { summarize: options?.summarize });
         return { cancelled: result.cancelled };
       },
       switchSession: async () => ({ cancelled: true }),
       reload: async () => {
+        if (this.subagents?.hasActive()) throw conflict("Finish or stop sub-agents before reloading extensions");
         this.extensionStatuses.clear();
         this.extensionWidgets.clear();
         await this.inner.reload({
@@ -1479,7 +1500,7 @@ export async function getOrStartRpcSession(sessionId: string): Promise<AgentSess
   // Next HMR keeps the old registry and wrapper class alive. Reopen an idle
   // pre-fix wrapper so Recover context and the next prompt actually use the
   // guard; never replace a wrapper that is still running a foreground turn.
-  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 13 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 2 || existing.usageRecordingVersion !== 2)
+  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 15 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2)
     && !existing.getPendingUiRequests?.().length && !(existing.inner.pendingMessageCount > 0)) {
     await stopRpcSession(sessionId);
     return getOrStartRpcSession(sessionId);
@@ -1618,6 +1639,7 @@ export async function startRpcSession(
     // Build services first so extension-registered providers are available
     // before the SDK restores the saved model from the session file.
     let wrapperRef: AgentSessionWrapper | null = null;
+    const subagents = createPiSubagentRuntime(sessionManager.getSessionId(), () => wrapperRef?.inner ?? null, assertMemoryCapacity);
     const services = await traceOperation("resources.load", () => createAgentSessionServices({
       cwd,
       agentDir,
@@ -1627,6 +1649,8 @@ export async function startRpcSession(
           createQuestionIntegrityExtension(),
           createContextRecoveryExtension(),
           createUsageRecordingExtension(),
+          createSubAgentConfigExtension(),
+          createPiSubagentExtension(subagents, () => wrapperRef?.publishSubagents()),
           createEmptySystemPromptExtension(() => wrapperRef?.forcesEmptySystemPrompt ?? toolNames?.length === 0),
         ],
       },
@@ -1650,7 +1674,7 @@ export async function startRpcSession(
       inner.setActiveToolsByName(withExtensionTools(inner, toolNames));
     }
 
-    const wrapper = new AgentSessionWrapper(inner);
+    const wrapper = new AgentSessionWrapper(inner, subagents);
     wrapperRef = wrapper;
     // When all tools are disabled, send an empty system prompt (see
     // lib/empty-system-prompt.ts); pi would otherwise still render one.
