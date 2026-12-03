@@ -10,6 +10,7 @@ import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { countToolCallBlocks, getDisplayableAssistantBlocks, splitFinalAssistantBlocks } from "@/lib/message-display";
 import { MessageView } from "./MessageView";
 import { SubAgentModels } from "./SubAgentModel";
+import { DevelopmentTaskCards } from "@/components/DevelopmentTaskCards";
 import { PiSubAgents } from "./PiSubAgents";
 import { currentPiSubAgentModels } from "@/lib/sub-agent-model";
 import { TurnChanges } from "./TurnChanges";
@@ -38,6 +39,7 @@ import { getSessionDisplayTitle } from "@/lib/session-list";
 import { ExtensionDialog, type ExtensionDialogRequest } from "./ExtensionDialog";
 
 interface Props {
+  active?: boolean;
   session: SessionInfo | null;
   newSessionCwd: string | null;
   onAgentEnd?: () => void;
@@ -279,7 +281,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, children }: { messag
   );
 }
 
-export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onRevealSession }: Props) {
+export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onRevealSession }: Props) {
   const { soundEnabled, playDoneSound, unlockAudio } = useAudio();
   const isMobile = useIsMobile();
   // Read once here and passed to every MessageView row, instead of each row subscribing.
@@ -948,6 +950,7 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
             </div>
             <CompactionFailure error={compactError} progress={recoveryProgress} />
             <NoticeShelf notices={notices} onDismiss={dismissNotice} onClear={clearNotices} />
+            <DevelopmentTaskCards cwd={session?.cwd ?? newSessionCwd ?? ""} engine="pi" sessionId={sessionIdRef.current} active={active} />
             {chatInputElement}
           </div>
         </div>
@@ -1029,6 +1032,7 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onSessionCreate
         >
           <div style={{ maxWidth: 820, margin: "0 auto" }}>
             <ExtensionWidgets widgets={belowEditorWidgets} />
+            <DevelopmentTaskCards cwd={session?.cwd ?? newSessionCwd ?? ""} engine="pi" sessionId={sessionIdRef.current} active={active} />
             <PiSubAgents key={sessionIdRef.current} sessionId={sessionIdRef.current} agents={subAgents} onChange={setSubAgents} />
             {subAgentModels.length > 0 && <section className="pi-subagent-models" aria-label="Pi sub-agent models"><strong>Sub-agents</strong><SubAgentModels rows={subAgentModels} /></section>}
             <PiReplyNotice sessionId={sessionIdRef.current} messages={messages} busy={agentRunning || isCompacting || bashRunning} onView={() => void showLatestMessages()} />

@@ -92,6 +92,7 @@ export function CodexChatTabView({
   tab,
   terminal,
   activeCwd,
+  active = true,
   onStatusChange,
   onConfigurationChange,
   onCreated,
@@ -99,6 +100,7 @@ export function CodexChatTabView({
   tab: CodexChatTab;
   terminal: TerminalSession | null;
   activeCwd: string | null;
+  active?: boolean;
   onStatusChange: (tabId: string, status: "idle" | "running" | "approval") => void;
   onConfigurationChange: (tabId: string, configuration: { model?: string; reasoningEffort?: string; serviceTier?: string; approvalPolicy?: CodexApprovalPolicy }) => void;
   onCreated?: (tabId: string, cwd: string, threadId: string, title: string) => void;
@@ -108,6 +110,8 @@ export function CodexChatTabView({
   return (
     <CodexChatPanel
       terminal={terminal ? { ...terminal, model: tab.model ?? terminal.model, reasoningEffort: tab.reasoningEffort, serviceTier: tab.serviceTier, approvalPolicy: tab.approvalPolicy, sessionName: tab.sessionName } : { cwd: tab.cwd ?? activeCwd ?? "", model: tab.model, sourceSessionId: tab.sourceSessionId, reasoningEffort: tab.reasoningEffort, serviceTier: tab.serviceTier, approvalPolicy: tab.approvalPolicy, sessionName: tab.sessionName }}
+      active={active}
+      developmentTaskId={tab.developmentTaskId}
       workspaceTabId={tab.id}
       newChat={!terminal && tab.newChat}
       onCreated={onCreated}
@@ -126,12 +130,14 @@ export function CodexChatTabView({
 export function ClaudeChatTabView({
   tab,
   activeCwd,
+  active = true,
   onStatusChange,
   onConfigurationChange,
   onCreated,
 }: {
   tab: ClaudeChatTab;
   activeCwd: string | null;
+  active?: boolean;
   onStatusChange: (tabId: string, status: "idle" | "running" | "approval") => void;
   onConfigurationChange: (tabId: string, configuration: { model?: string; permissionMode?: ClaudePermissionMode }) => void;
   onCreated: (tabId: string, cwd: string, sessionId: string, title: string) => void;
@@ -146,6 +152,8 @@ export function ClaudeChatTabView({
       model={tab.model ?? ""}
       permissionMode={tab.permissionMode ?? "default"}
       forkOf={tab.sourceSessionId ? undefined : tab.forkOf}
+      active={active}
+      developmentTaskId={tab.developmentTaskId}
       workspaceTabId={tab.id}
       onCreated={onCreated}
       onStatusChange={onStatusChange}

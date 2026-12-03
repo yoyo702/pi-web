@@ -2,7 +2,7 @@ import coreWebVitals from "eslint-config-next/core-web-vitals";
 import typescript from "eslint-config-next/typescript";
 
 const eslintConfig = [
-  { ignores: [".next-e2e/**", "playwright-report/**", "test-results/**", "blob-report/**"] },
+  { ignores: [".next-e2e/**", "playwright-report/**", "test-results/**", "blob-report/**", "dev-notes/**"] },
   ...coreWebVitals,
   ...typescript,
   {

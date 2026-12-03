@@ -77,6 +77,7 @@ app/api/
   models-config/route.ts          GET/PUT — read/write ~/.pi/agent/models.json
   models-config/test/route.ts     POST test a configured model/provider
   instructions/route.ts          GET/PUT native Pi/Claude/Codex global/project instruction files; version conflicts (409), private backups and atomic saves
+  development-tasks/route.ts     GET/POST/PATCH project-local dev-notes tasks/documents; read-only browsing, same-origin writes, version conflicts and session links
   projects/route.ts              GET/PATCH shared project catalog (membership/names); per-project changes, one-time local migration, SSE snapshots
   project-groups/route.ts        GET/PATCH project group metadata (save/assign/delete/reorder); revision conflicts, private archive storage; never starts a runtime
   plugins/route.ts                GET/POST package plugin management
@@ -95,6 +96,7 @@ server/
   terminal-hook.cjs    run by the Claude Code hooks of a Claude terminal (`working|waiting|approval|idle`); POSTs {token, activity, detail} to /api/terminal-hook (loopback-only, the terminal's own token instead of a login), always exits 0 silently
   terminal-hook-api.cjs  POST /api/terminal-hook: token check via terminal-manager reportHookActivity; this-machine peers only (403)
   task-templates.cjs   saved Claude/Codex terminal launches (~/.pi-web/task-templates.json, 0600, PI_WEB_TASK_TEMPLATES_FILE; tests and e2e always set it); read on every call, max 100, `cwd` null = every workspace; permission modes and model/prompt rules come from `agents/launch-options.cjs`, shared with terminal-manager so a saved template is valid exactly when it can run
+  development-tasks.cjs project-local dev-notes storage and portable CLI, project Skill setup, confirmation-required creation, Git ignore, shared locks and versioned atomic updates
   task-templates-api.cjs GET /api/task-templates?cwd= · POST · PUT/DELETE /:id (400/404/405/409); mutations cross-origin rejected even without a password
   task-schedules.cjs   private atomic schedule snapshots + 200 ended run records (~/.pi-web/task-schedules.json, PI_WEB_TASK_SCHEDULES_FILE); workspace scopes, version conflicts, file locks; task settings are copied from a saved template
   task-schedule-time.cjs once/interval/daily/weekly occurrence calculation in an explicit IANA time zone; missing DST times skipped, repeated times run once
@@ -160,6 +162,7 @@ lib/
 components/
   AppShell.tsx        layout + URL state + tab management
   ActivityCenter.tsx  "Workspace activity" panel opened by the rail bell and toolbar button (bottom sheet on phones): global overview, projects not in the rail, Git overview (GitOverview.tsx)
+  DevelopmentTasks.tsx toolbar Tasks panel: chat-first Skill planning, confirmed local cards, acceptance progress, documents, conflict-preserving edits and chat continuation; mobile full-screen
   ProjectGroups.tsx   project group editor and move picker; empty groups, bulk members, rename/remove; ProjectRail renders collapsible groups and drag targets
   RecentProjects.tsx  project rail history icon dialog: searchable browser-local recent projects, validates paths before reopening
   SubAgentList.tsx    a chat's sub-agents under its activity-center row (status, latest action, duration, "No activity for Nm")
@@ -298,6 +301,11 @@ Pi prose replies that explicitly ask for confirmation use `replyPending` notific
 
 ### Custom instructions
 Settings → Custom instructions (`components/CustomInstructions.tsx`) edits native files through `/api/instructions` and `lib/instruction-files.ts`: Pi's agent directory, `$CODEX_HOME`/`~/.codex`, or `$CLAUDE_CONFIG_DIR`/`~/.claude` for global rules; the displayed project cwd for project rules. Existing overrides/fallback files and symlinks are preserved, with private backups under Pi's agent directory (`instruction-backups/`, outside project Git trees) and a loaded-version check before atomic writes. Pi and Codex can share a project's AGENTS.md. The two scopes keep independent drafts and unsaved versions; saving one never replaces the other's draft/version. Main source files are discovered separately from a live Pi runtime's loaded files and resource-change status. Clearing a Codex override may switch the active source; its returned text and version must change together. Pi fingerprints instruction/system files at global and ancestor scopes and reloads on the next idle prompt (never during an active turn); Claude/Codex require a new session or runtime restart. Never start/stop an agent just to read or save these settings. Tests use temporary agent/config homes and allowed-root files, never real user instructions.
+
+### Project-local development tasks
+Inline development cards (`components/DevelopmentTaskCards.tsx`) appear above the Pi/Claude/Codex composer. Match actual engine/session IDs; unlinked active work is explicitly project work. Keep development steps separate from acceptance and never invent percentages for legacy tasks. Only the visible chat polls; pause it while the task modal owns reads.
+
+The task workflow starts in chat: the Skill discusses goal/scope/tasks/acceptance and creates a card only after explicit user confirmation; there is no separate creation form. The panel's planning entry installs local `.agents/skills/development-tasks` and `.claude/skills/development-tasks` plus `dev-notes/SKILL.md`/`task.cjs`, all ignored, without creating a task or sending a prompt. GET never initializes files or agents. `create --file ... --confirmed` requires an agreed goal and acceptance list. Records remain per cwd, including worktrees; preserve custom Skill files and update only untouched managed assets. Web/CLI writes share a lock, independent content hashes and atomic replacement with original modes; serialize stale-lock recovery. New/changed criteria invalidate prior pass marks. Preserve conflict drafts and errors; list/document reads are single-flight so five-second refreshes cannot starve slow reads. Continuation prefers the current chat and preserves its draft; another selected tool opens a new chat with native default permissions. Runtime SSE never implies acceptance passed. No automatic Git export/commit. See docs/product/development-tasks.md; tests use temporary projects and mocked providers.
 
 ### Pi context overflow recovery
 

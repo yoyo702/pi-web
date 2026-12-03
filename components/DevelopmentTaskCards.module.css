@@ -1,0 +1,27 @@
+.root { margin: 6px 0 10px; color: var(--text); font-size: 12px; }
+.heading, .heading > span, .title, .meta { display: flex; align-items: center; gap: 8px; }
+.heading { justify-content: space-between; margin-bottom: 6px; color: var(--text-muted); }
+.root button { border: 0; padding: 2px 4px; background: transparent; color: var(--text-muted); cursor: pointer; font: inherit; white-space: nowrap; }
+.root button:hover { color: var(--text); text-decoration: underline; }
+.root button:focus-visible, .root summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.list { max-height: min(32vh, 290px); max-height: min(32dvh, 290px); overflow: auto; overscroll-behavior: contain; display: grid; gap: 6px; }
+.card { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-secondary, var(--bg)); }
+.title { justify-content: space-between; }
+.title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.status { flex-shrink: 0; color: var(--text-muted); }
+.status[data-status="in_progress"] { color: var(--accent); }
+.status[data-status="blocked"] { color: #d97706; }
+.status[data-status="completed"] { color: #16a34a; }
+.meta { margin-top: 4px; flex-wrap: wrap; color: var(--text-dim); font-size: 11px; }
+.meta button { margin-left: auto; }
+.track { height: 3px; margin: 7px 0; background: var(--border); border-radius: 3px; overflow: hidden; }
+.track > div { height: 100%; background: var(--accent); transition: width .2s; }
+.current, .next { margin: 5px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.next { color: var(--text-muted); }
+.root summary { display: flex; align-items: center; gap: 4px; cursor: pointer; font-size: 11px; color: var(--text-dim); margin-top: 7px; }
+.root summary span { margin-left: auto; }
+.root ul, .root ol { list-style: none; padding: 0; margin: 8px 0; }
+.root li { display: flex; align-items: baseline; gap: 7px; margin: 5px 0; overflow-wrap: anywhere; }
+.root li > span { flex-shrink: 0; }
+.error { color: var(--text-muted); margin: 4px 0; }
+@media (max-width: 640px) { .card { padding: 8px 10px; } .list { max-height: min(28vh, 220px); } }

@@ -32,6 +32,7 @@ export function getResourceConfigFingerprint(cwd: string, agentDir: string): str
   let dir = resolve(cwd);
   while (true) {
     paths.push(...PI_INSTRUCTION_NAMES.map((name) => join(dir, name)));
+    paths.push(join(dir, ".agents", "skills"), join(dir, ".agents", "skills", "development-tasks", "SKILL.md"));
     if (dirname(dir) === dir) break;
     dir = dirname(dir);
   }

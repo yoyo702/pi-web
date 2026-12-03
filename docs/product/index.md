@@ -4,6 +4,7 @@
 
 | 功能 | 入口 | 文档 |
 | --- | --- | --- |
+| 开发任务 | 聊天 Skill 讨论并确认后生成；工具栏“任务”查看卡片、验收进度、开发文档与接续 | [开发任务](./development-tasks.md) |
 | 自定义指令 | Settings → Custom instructions | [自定义指令](./custom-instructions.md) |
 | Pi 思考强度切换 | 输入框思考选择器，运行中可修改并用于后续模型请求 | [思考强度切换](./reasoning-controls.md) |
 | Pi 自有子 agent | 委派工具、Sub-agents 任务详情/步骤、已关闭卡片恢复 | [子 agent](./subagents.md) |

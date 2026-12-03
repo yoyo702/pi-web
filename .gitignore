@@ -46,3 +46,10 @@ next-env.d.ts
 .factory
 # Local development TLS certificates
 .certs/
+
+# Local development records
+/dev-notes/
+
+# Local development workflow
+/.agents/skills/development-tasks/
+/.claude/skills/development-tasks/

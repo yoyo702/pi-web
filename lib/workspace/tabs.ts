@@ -42,6 +42,8 @@ export interface CodexChatTab extends TabBase {
   sessionName?: string;
   /** A chat whose thread is created by its first message; `sourceSessionId` is set once it exists. */
   newChat?: boolean;
+  /** Project-local task that prepared this chat; survives restoring an unsent draft. */
+  developmentTaskId?: string;
 }
 
 export interface ClaudeChatTab extends TabBase {
@@ -54,6 +56,7 @@ export interface ClaudeChatTab extends TabBase {
   sessionName?: string;
   /** A chat whose session is created by its first message; `sourceSessionId` is set once it exists. */
   newChat?: boolean;
+  developmentTaskId?: string;
   /** A new chat whose first message forks this session: all of it, or the part before the prompt `at`. */
   forkOf?: { sessionId: string; at?: string };
 }

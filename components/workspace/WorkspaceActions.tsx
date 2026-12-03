@@ -36,6 +36,7 @@ export interface ClaudeForkTarget extends ClaudeChatTarget {
  */
 export interface WorkspaceActions {
   refreshFiles(): void;
+  openDevelopmentTask(cwd: string, taskId?: string): void;
   isFileDirty(filePath: string): boolean;
   openTurnChanges(target: import("@/lib/turn-changes").TurnChangesTarget): void;
   openFile(filePath: string, options?: { sourceSessionId?: string | null }): void;

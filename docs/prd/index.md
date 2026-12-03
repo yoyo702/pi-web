@@ -6,6 +6,7 @@
 
 | 功能 | 状态 | 产品入口 | 文档 |
 | --- | --- | --- | --- |
+| 开发任务 | 已实现，持续优化 | 工具栏“任务” | [development-tasks.md](../product/development-tasks.md) |
 | 多项目工作区 | 迭代中 | 页面最左侧项目栏 | [multi-project-workspaces.md](./multi-project-workspaces.md) |
 | Agents 工作区 | 迭代中 | 左侧 Agents、中央工作区标签 | [agent-workspace.md](./agent-workspace.md) |
 | Workspace Explorer | 已实现，持续优化 | 左侧 Explorer | [workspace-explorer.md](./workspace-explorer.md) |
