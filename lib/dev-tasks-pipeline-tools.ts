@@ -596,7 +596,7 @@ export function createPipeline(deps: PipelineDeps) {
       // `git worktree add` (and leftover cleanup) runs one at a time per repository.
       let current = await withLock(`prepare:${real(repoRoot)}`, async () => {
         // A leftover that may hold work refuses (409) before the spec changes state.
-        removeLeftover(cwd, task, specBranch(task.id, spec.id), repoRoot);
+        removeLeftover(cwd, task, spec, specBranch(task.id, spec.id), repoRoot);
         const started = step(cwd, task, spec, "prepare_started");
         try { worktree = gitops().createSpecWorktree({ repoRoot, targetBranch: task.targetBranch!, taskId: branchKey(task.id), specId: spec.id }); }
         catch (error) { return step(cwd, started, spec, "prepare_failed", { reason: clip(`准备失败：${message(error)}`, 2000) }); }
@@ -626,9 +626,9 @@ export function createPipeline(deps: PipelineDeps) {
   }
   /**
    * Removes the spec branch's worktree left by an interrupted preparation. Only when no task record
-   * references it, it is clean and its branch has no commits beyond the target; otherwise 409.
+   * other than the spec itself references it, it is clean and its branch has no commits beyond the target; otherwise 409.
    */
-  function removeLeftover(cwd: string, task: Task, branch: string, repoRoot: string) {
+  function removeLeftover(cwd: string, task: Task, spec: Spec, branch: string, repoRoot: string) {
     let listing = "";
     try { listing = git(repoRoot, ["worktree", "list", "--porcelain"]); } catch { /* no worktree list: only the branch is checked */ }
     const entry = listing.split("\n\n").find((block) => block.split("\n").includes(`branch refs/heads/${branch}`));
@@ -639,7 +639,9 @@ export function createPipeline(deps: PipelineDeps) {
     try { git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]); } catch { branchExists = false; }
     if (!path && !branchExists) return;
     const where = path ?? branch;
+    // The spec being prepared may still carry its old record (a revision restarts it as pending without clearing it): not an owner.
     const owner = (call(() => core().list(cwd)).tasks as Task[]).find((record) => record.specs?.some((item) => item.worktree
+      && !(record.id === task.id && item.id === spec.id)
       && (item.worktree.branch === branch || (path !== undefined && real(item.worktree.path) === real(path)))));
     if (owner) throw new Error(`409：遗留的 ${where} 被任务 ${owner.id} 的记录引用，不会删除`);
     if (path && !gitops().isClean(path)) throw new Error(`409：遗留的 worktree ${path} 有未提交的修改，不会删除；请先处理`);

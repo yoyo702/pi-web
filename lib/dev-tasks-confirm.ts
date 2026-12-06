@@ -11,6 +11,18 @@ export interface ConfirmChoices {
   rulings: Record<string, string>;
 }
 
+/**
+ * A revision never lowers a door on its own (server `confirmation()` defaultDoor): a live spec that is
+ * one-way stays one-way even if the revised plan says two-way, unless the user lowers it explicitly.
+ * Returns the detail with those plan doors raised, so the view measures overrides from the same default.
+ */
+export function withLiveDoors<T extends Pick<DraftDetail, "plan">>(detail: T, live: { specs?: Array<{ id: string; door?: DevTaskDoor; status?: string }> } | null): T {
+  if (!detail.plan || !live?.specs?.length) return detail;
+  const oneWay = new Set(live.specs.filter((spec) => spec.door === "one-way" && spec.status !== "dropped" && spec.status !== "cancelled").map((spec) => spec.id));
+  if (!detail.plan.specs.some((spec) => oneWay.has(spec.id) && spec.door !== "one-way")) return detail;
+  return { ...detail, plan: { ...detail.plan, specs: detail.plan.specs.map((spec) => oneWay.has(spec.id) ? { ...spec, door: "one-way" as const } : spec) } };
+}
+
 export const EMPTY_CHOICES: ConfirmChoices = { doors: {}, ticks: {}, rulings: {} };
 
 export const finalDoor = (spec: PlanSpec, choices: ConfirmChoices): DevTaskDoor => choices.doors[spec.id] ?? spec.door;

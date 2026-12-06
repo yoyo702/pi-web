@@ -19,7 +19,7 @@ import {
   type Dispute, type DraftDetail, type DraftRecord, type DraftState, type PlanChecks, type PlanSpec, type Review, type TaskSpec, type TaskSpecJob,
   type TaskSpecIssueRecord, type TaskSpecJobPhase, type TaskSpecReviewIssue, type TaskV2Record, devTaskIssueCount,
 } from "@/lib/dev-tasks-types";
-import { EMPTY_CHOICES, allTicked, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, mergeChoicesAfterReload, tickedCount, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
+import { EMPTY_CHOICES, allTicked, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, mergeChoicesAfterReload, tickedCount, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
 import type { DevTasksSection, DevTasksTab as DevTasksTabState, DevTasksTarget } from "@/lib/workspace/tabs";
 import styles from "./DevTasksTab.module.css";
 
@@ -356,7 +356,7 @@ function DraftView({ cwd, draftId, listDraft, listLoaded, tasks, tick, runner, s
   const revision = draft.revisionOf ? <RevisionSummary taskId={draft.revisionOf} task={revisionTask} plan={detail.plan?.specs ?? null} tasksLoaded={tasks !== null} onOpenTask={() => onNavigate({ taskId: draft.revisionOf })} /> : null;
 
   if (draft.state === "awaiting_confirmation") {
-    return <ConfirmView key={draft.id} cwd={cwd} detail={detail} stale={stale} readError={readError} missing={missing} runner={runner} setDirty={setDirty} reload={load} onAbandon={abandon} onLeave={onLeave} onConfirmed={onConfirmed} revision={revision} />;
+    return <ConfirmView key={draft.id} cwd={cwd} detail={detail} stale={stale} readError={readError} missing={missing} runner={runner} setDirty={setDirty} reload={load} onAbandon={abandon} onLeave={onLeave} onConfirmed={onConfirmed} revision={revision} revisionTask={revisionTask} />;
   }
   return <div className={styles.stack}>
     <div className={styles.titleRow}>{OPEN_DRAFT_STATES.has(draft.state)
@@ -507,12 +507,15 @@ function ReviewRounds({ review }: { review: Review }) {
   </section>;
 }
 
-function ConfirmView({ cwd, detail, stale, readError, missing, runner, setDirty, reload, onAbandon, onLeave, onConfirmed, revision }: {
+function ConfirmView({ cwd, detail: rawDetail, stale, readError, missing, runner, setDirty, reload, onAbandon, onLeave, onConfirmed, revision, revisionTask }: {
   cwd: string; detail: DraftDetail; stale: boolean; readError: string | null; missing: boolean; runner: Runner; setDirty(dirty: boolean): void;
   reload(): Promise<DraftDetail | null>; onAbandon(): void; onLeave(target: Target): void; onConfirmed(task: TaskV2Record, revision?: RevisionResult): void;
   /** A revision draft's summary (RevisionSummary); null for a new task. */
   revision: ReactNode;
+  /** The task a revision draft revises (its live one-way doors stay one-way); null otherwise or while unloaded. */
+  revisionTask: TaskV2Record | null;
 }) {
+  const detail = withLiveDoors(rawDetail, revisionTask);
   const plan = detail.plan;
   const [choices, setChoices] = useState<ConfirmChoices>(EMPTY_CHOICES);
   /** Server message of the last 409, kept until a successful reload. */
@@ -539,7 +542,7 @@ function ConfirmView({ cwd, detail, stale, readError, missing, runner, setDirty,
     // A failed reload keeps the current plan and choices; DraftView reports the error in the banner below.
     const next = await reload();
     if (!next) return;
-    setChoices((current) => mergeChoicesAfterReload(current, next));
+    setChoices((current) => mergeChoicesAfterReload(current, withLiveDoors(next, revisionTask)));
     setConflict(null);
   };
   const confirm = () => {
