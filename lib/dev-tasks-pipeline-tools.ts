@@ -43,7 +43,8 @@ type Task = {
   targetBranch?: string; targetPath?: string; targetRelative?: string; checks?: Checks;
   paused?: { reason: string; draftId?: string } | null;
   budget?: { maxCalls: number | null; maxCost: number | null };
-  usage?: { calls: number };
+  usage?: { calls: number; cost?: number };
+  autoAdvance?: boolean;
   /** The whole-task final review (phase 4); absent on tasks confirmed before it (no final review, no gate). */
   finalReview?: FinalReview;
 };
@@ -1111,11 +1112,18 @@ export function createPipeline(deps: PipelineDeps) {
     return fixId ? result(next, fixId) : finalResult(next);
   }
 
-  function status(cwd: string, taskId: string) {
+  /**
+   * A pipeline task's status. By default the compact `summary` plus what decides whether to proceed
+   * (pause, budget, usage, auto-advance); `full` returns the whole record (steps, test cases, check
+   * logs, decisions) at about 2 KB per spec. Tasks without a pipeline always return their record:
+   * their steps and checklist are what the agent updates.
+   */
+  function status(cwd: string, taskId: string, full = false) {
     const task = sync(cwd, taskId);
     if (!isPipeline(task)) return { task };
     const final = finalNext(task);
-    return { task, next: Object.fromEntries(task.specs.map((spec) => [spec.id, nextStep(task, spec)])), ...(final ? { final } : {}) };
+    const shown = full ? task : { ...summary(task), paused: task.paused ?? null, autoAdvance: task.autoAdvance ?? false, budget: task.budget ?? null, usage: task.usage ? { calls: task.usage.calls, cost: task.usage.cost ?? 0 } : null };
+    return { task: shown, ...(full ? {} : { brief: true }), next: Object.fromEntries(task.specs.map((spec) => [spec.id, nextStep(task, spec)])), ...(final ? { final } : {}) };
   }
 
   return { sync, status, prepare, dispatch, jobEnded, redCheck, greenCheck, review, reviewRecord, merge, finalReview, finalReviewRecord, addFixSpec };

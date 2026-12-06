@@ -74,9 +74,9 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
     });
     pi.registerTool({ name: "dev_task_status", label: "Read task status",
       description: "Read the current on-disk state of a draft (with its plan and review) or a task. Without IDs, list this project's drafts and tasks. Read it when you need a version for a write, the full records, or are unsure of the state; the <dev-task-state> note already shows where you are.",
-      parameters: { type: "object", properties: { draftId: ID, taskId: ID }, additionalProperties: false },
+      parameters: { type: "object", properties: { draftId: ID, taskId: ID, full: { type: "boolean", description: "Pipeline tasks: return the whole record (steps, test cases, check logs, decisions) instead of the compact summary" } }, additionalProperties: false },
       async execute(_id, input, _signal, _update, ctx) {
-        const { draftId, taskId } = fields<{ draftId?: string; taskId?: string }>(input);
+        const { draftId, taskId, full } = fields<{ draftId?: string; taskId?: string; full?: boolean }>(input);
         // list() already carries the drafts.
         // The same note the per-turn hook sends: wake turns bypass that hook and read it here.
         const note = breadcrumbFor(ctx.cwd, sessionId());
@@ -85,7 +85,7 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
           ...(note ? { stateNote: note } : {}),
           ...(draftId ? { draft: core().loadDraft(ctx.cwd, draftId), plan: core().loadPlan(ctx.cwd, draftId) } : {}),
           // Pipeline tasks: settle ended jobs, mark lost ones interrupted, add per-spec next steps.
-          ...(taskId ? withRevision(ctx.cwd, pipeline.status(ctx.cwd, taskId)) : {}),
+          ...(taskId ? withRevision(ctx.cwd, pipeline.status(ctx.cwd, taskId, full === true)) : {}),
         })));
       },
     });

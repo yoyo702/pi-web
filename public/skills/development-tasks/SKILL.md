@@ -11,7 +11,7 @@ Records live in the ignored `dev-tasks/` folder: drafts in `dev-tasks/drafts/<dr
 
 Rules that always apply:
 
-- Disk state wins over chat memory. The `<dev-task-state>` note shows where you are; call `dev_task_status` (with `draftId` or `taskId`) when you need a `version` for a write, the full records, or the note is missing or looks outdated. Every write returns the new version.
+- Disk state wins over chat memory. The `<dev-task-state>` note shows where you are; call `dev_task_status` (with `draftId` or `taskId`) when you need a `version` for a write, the full records (`full: true`), or the note is missing or looks outdated. Every write returns the new version.
 - Only the user confirms a plan (Confirm in the card) and confirms completion (in the task tab). Never say a task is confirmed or completed; never change a draft to confirmed yourself.
 - Do not implement anything before the user has confirmed.
 - Never commit `dev-tasks/` or push.
