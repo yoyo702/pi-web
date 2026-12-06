@@ -70,7 +70,8 @@ test("a read Pi question stays visible in another workspace and can be explicitl
   await expect(reminder.locator("li")).toHaveCount(2);
   await expect(reminder.getByRole("button", { name: "Open conversation" })).toBeVisible();
   await page.getByRole("button", { name: "Workspace activity", exact: true }).first().click();
-  await expect(page.getByRole("button", { name: "Shadow · Pi session · Reply requested", exact: true })).toBeVisible();
+  // The waiting item, and the same conversation again under Recent conversations.
+  await expect(page.getByRole("button", { name: "Shadow · Pi session · Reply requested", exact: true }).first()).toBeVisible();
   await page.getByRole("button", { name: "Close workspace activity" }).click();
   await reminder.getByRole("button", { name: "Dismiss reminder" }).click();
   await expect.poll(() => readRequests.some((request) => (request as { resolveReplies?: boolean }).resolveReplies === true)).toBe(true);
@@ -93,7 +94,7 @@ test("a Recent notification for a closed project reopens it and opens its termin
   const mobile = testInfo.project.name.startsWith("mobile");
   const { readRequests } = await mockBackgroundWorkspaces(page, { terminals: [failedTerminal], notifications: [failedNotification()] });
   await page.goto("/");
-  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await page.locator('.center-workspace, .project-mobile-switcher, [aria-label="Mobile workspace header"]').getByRole("button", { name: "Workspace activity" }).click();
   const recent = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "Recent notifications" });
   const entry = recent.getByRole("button", { name: "Nightly build · Terminal · Failed · unread" });
   await expect(entry).toContainText("pi-web-bg-b · Terminal · Failed");

@@ -94,8 +94,8 @@ test("loads the TianForge workspace shell without authentication on loopback", a
   await expect(page.getByText("Pi", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("Get Started")).toBeVisible();
   await expect(page.locator(".center-workspace").getByRole("tab", { name: "TianForge pi" })).toBeHidden();
-  await expect(page.locator(".center-workspace").getByRole("button", { name: /^(Show|Hide) sidebar$/ })).toBeVisible();
-  await expect(page.locator(".center-workspace, .project-mobile-switcher").getByRole("button", { name: "Workspace activity" })).toBeVisible();
+  await expect(page.locator('.center-workspace, .project-mobile-switcher, [aria-label="Mobile workspace header"]').getByRole("button", { name: /^(Show|Hide) sidebar$/ })).toBeVisible();
+  await expect(page.locator('.center-workspace, .project-mobile-switcher, [aria-label="Mobile workspace header"]').getByRole("button", { name: "Workspace activity" })).toBeVisible();
 });
 
 test("clears the global text-selection lock when a resize loses window focus", async ({ page }, testInfo) => {

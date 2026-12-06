@@ -52,7 +52,7 @@ test("shows run time and tokens per CLI, project and session, and remembers the 
   await page.goto("/");
   await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeAttached();
 
-  const openActivity = () => page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  const openActivity = () => page.locator('.center-workspace, .project-mobile-switcher, [aria-label="Mobile workspace header"]').getByRole("button", { name: "Workspace activity" }).click();
   await openActivity();
   const usage = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "Usage" });
   // Collapsed at first: nothing is read.

@@ -187,7 +187,8 @@ test("Pi notices pause for hovering and selected text until reading ends", async
   await mockRunningSession(page);
   await emitPiEvent(page, { type: "prompt_error", errorMessage: "Keep this diagnostic readable" });
   const shelf = page.getByRole("region", { name: "Conversation notices" });
-  await shelf.dispatchEvent("pointerenter", { pointerType: "mouse" });
+  // A real pointer move: React derives onPointerEnter/Leave from pointerover/out, which a bare dispatched pointerenter does not trigger.
+  await shelf.hover();
   await page.clock.fastForward(6000);
   await expect(shelf).toBeVisible();
   await shelf.locator(".notice-shelf-message").evaluate((element) => {
@@ -198,7 +199,7 @@ test("Pi notices pause for hovering and selected text until reading ends", async
     selection.addRange(range);
     document.dispatchEvent(new Event("selectionchange"));
   });
-  await shelf.dispatchEvent("pointerleave", { pointerType: "mouse" });
+  await page.mouse.move(0, 0);
   await page.clock.fastForward(6000);
   await expect(shelf).toBeVisible();
   await page.evaluate(() => {

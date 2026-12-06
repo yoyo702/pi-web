@@ -42,7 +42,7 @@ test("lists the Git state of every open project, changes first, and opens Git Re
   await page.goto("/");
   await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeAttached();
 
-  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await page.locator('.center-workspace, .project-mobile-switcher, [aria-label="Mobile workspace header"]').getByRole("button", { name: "Workspace activity" }).click();
   const overview = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "Git overview" });
   const rows = overview.getByRole("button", { name: / · main · / });
   await expect(rows).toHaveCount(2);
@@ -72,7 +72,7 @@ test("a project folder holding several repositories lists each one and opens Git
   await page.goto("/");
   await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeAttached();
 
-  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await page.locator('.center-workspace, .project-mobile-switcher, [aria-label="Mobile workspace header"]').getByRole("button", { name: "Workspace activity" }).click();
   const overview = page.getByRole("dialog", { name: "Workspace activity" }).getByRole("region", { name: "Git overview" });
   const rows = overview.getByRole("button", { name: / · main · / });
   await expect(rows).toHaveCount(2);
@@ -87,7 +87,7 @@ test("a project folder holding several repositories lists each one and opens Git
 
   // With Git Review already open, picking the other repository switches it (on phones Git Review covers the center).
   if (isMobile) return;
-  await page.locator(".center-workspace").getByRole("button", { name: "Workspace activity" }).click();
+  await page.locator('.center-workspace, .project-mobile-switcher, [aria-label="Mobile workspace header"]').getByRole("button", { name: "Workspace activity" }).click();
   await rows.nth(1).click();
   await expect(panel.getByRole("combobox", { name: "Git repository" })).toHaveValue(join(folder, "api"));
   await expect(panel.getByRole("button", { name: "? new.txt" })).toHaveCount(0);
