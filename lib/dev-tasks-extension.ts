@@ -6,6 +6,7 @@ import { recordMainUsage } from "./dev-tasks-usage";
 import { notifyDraftChange, notifyTaskChange } from "./dev-tasks-notify";
 import { GUIDES, GUIDE_TOPICS } from "./dev-tasks-guides";
 import { stageBreadcrumb } from "./dev-tasks-breadcrumb";
+import { syncedDevTaskTools } from "./dev-tasks-tools";
 
 // Minimal local view of the dev-tasks core; shared TS types arrive with the API types.
 type RoleModel = { provider: string; model: string; thinkingLevel: ThinkingLevel };
@@ -66,7 +67,9 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       parameters: { type: "object", properties: { title: { type: "string", minLength: 1, maxLength: 120 } }, required: ["title"], additionalProperties: false },
       async execute(_id, input, _signal, _update, ctx) {
         const { title } = fields<{ title: string }>(input);
-        return response({ draft: call(() => core().startDraft(ctx.cwd, { title, mainSession: { engine: "pi", id: sessionId() } })) });
+        const draft = call(() => core().startDraft(ctx.cwd, { title, mainSession: { engine: "pi", id: sessionId() } }));
+        syncTools(ctx.cwd, true);
+        return response({ draft });
       },
     });
     pi.registerTool({ name: "dev_task_status", label: "Read task status",
@@ -199,7 +202,19 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
     // RESEND_EVERY prompts, in case compaction summarized the last one away). Read-only: it never
     // creates files, starts runtimes or settles jobs. Wake turns bypass this hook; they tell the
     // model to call dev_task_status, which carries the same text.
+    // Only chats that own an open draft or task carry the 18 flow tools; everyone else keeps the three entry tools.
+    const syncTools = (cwd: string, open?: boolean) => {
+      try {
+        const chat = sessionId();
+        const wantOpen = open ?? (() => { const work = openWork(cwd, chat); return work.drafts.length + work.tasks.length > 0; })();
+        const active = pi.getActiveTools();
+        const next = syncedDevTaskTools(active, pi.getAllTools().map((tool) => tool.name), wantOpen);
+        if (next.length !== active.length || next.some((name) => !active.includes(name))) pi.setActiveTools(next);
+      } catch { /* The tool set stays as it was; the flow still works with all tools active. */ }
+    };
+    pi.on("session_start", (_event, ctx) => { syncTools(ctx.cwd); });
     pi.on("before_agent_start", (_event, ctx) => {
+      syncTools(ctx.cwd);
       const text = breadcrumbFor(ctx.cwd, sessionId());
       const sent = (globalThis.__devTaskBreadcrumbs ??= new Map()).get(sessionId());
       if (!text) { globalThis.__devTaskBreadcrumbs!.delete(sessionId()); return; }
@@ -213,14 +228,25 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
 
 declare global { var __devTaskBreadcrumbs: Map<string, { text: string; prompts: number }> | undefined }
 const RESEND_EVERY = 10;
+/** This chat's open drafts and v2 tasks (read-only: never creates files). Empty on any read failure. */
+export function openWork(cwd: string, chatId: string): { drafts: unknown[]; tasks: unknown[] } {
+  try {
+    const listed = core().list(cwd) as { tasks?: Array<{ schemaVersion?: number; legacy?: boolean; status?: string; mainSession?: { id?: string } }>; drafts?: Array<{ state?: string; mainSession?: { id?: string } }> };
+    const own = <T extends { mainSession?: { id?: string } }>(items: T[] | undefined) => (items ?? []).filter((item) => item.mainSession?.id === chatId);
+    return {
+      drafts: own(listed.drafts).filter((draft) => OPEN_DRAFT_STATES.includes(draft.state ?? "")),
+      tasks: own(listed.tasks).filter((task) => task.schemaVersion === 2 && !task.legacy && !ENDED_TASK_STATUSES.includes(task.status ?? "")),
+    };
+  } catch { return { drafts: [], tasks: [] }; }
+}
+const OPEN_DRAFT_STATES = ["aligning", "planning", "reviewing", "awaiting_confirmation"];
+const ENDED_TASK_STATUSES = ["completed", "cancelled", "reverted"];
+
 /** The breadcrumb for the open drafts/tasks this chat owns; null when none or when the records cannot be read. */
 export function breadcrumbFor(cwd: string, chatId: string): string | null {
-  try {
-    const listed = core().list(cwd) as { tasks?: Array<{ schemaVersion?: number; legacy?: boolean; mainSession?: { id?: string } }>; drafts?: Array<{ mainSession?: { id?: string } }> };
-    const own = <T extends { mainSession?: { id?: string } }>(items: T[] | undefined) => (items ?? []).filter((item) => item.mainSession?.id === chatId);
-    const tasks = own(listed.tasks).filter((task) => task.schemaVersion === 2 && !task.legacy);
-    return stageBreadcrumb({ drafts: own(listed.drafts) as never, tasks: tasks as never, next: (task, spec) => nextStep(task as never, spec as never) });
-  } catch { return null; }
+  const { drafts, tasks } = openWork(cwd, chatId);
+  try { return stageBreadcrumb({ drafts: drafts as never, tasks: tasks as never, next: (task, spec) => nextStep(task as never, spec as never) }); }
+  catch { return null; }
 }
 
 /** A task under revision ("改需求"): its open revision draft with plan and review, read with the task. */

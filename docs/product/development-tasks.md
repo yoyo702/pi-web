@@ -96,6 +96,7 @@ Skill 在被调用时整份进入上下文，之后每一轮都带着，所以 `
 - **按需指南**：`dev_task_guide {topic}` 返回一个主题的完整规则（`align`、`plan`、`handover`、`implement`、`pipeline`、`control`、`closing`、`plan_contract`），文字在 `lib/dev-tasks-guides.ts`。
 - **方案编写角色**：`dev_task_run_role` 的 author 任务由服务器附上 `plan_contract`，不再要求读 Skill；`task` 因此最长约 13 KB，超出时明确报错。
 - **子 Spec 上下文清单**：方案里每个子 Spec 可带可选的 `context: [{path, reason}]`（最多 20 条，仓库内相对路径，不能在 `dev-tasks/` 下，可以以 `/` 结尾表示目录）。派发实施者和审查者时，服务器把这些文件内联进它们的任务说明：单文件最多 12 KB、合计最多 32 KB，目录只列名称，二进制、符号链接指到仓库外、不存在或超出预算的条目只留一行说明，不会悄悄丢掉。清单写进 `spec.md` 的“上下文”一节（改动会让该子 Spec 在修订时被视为已变更）；没有清单的旧方案行为不变。
+- **工具按聊天开启**：任务流程有 21 个工具，定义约 15 KB，每次请求都会发给模型。没有草稿或任务的聊天只带 3 个入口工具（`dev_task_draft_start`、`dev_task_status`、`dev_task_guide`）；聊天拥有未结束的草稿或任务后，其余 18 个才启用（`dev_task_draft_start` 成功后立即启用，同一轮可用；重启后的聊天在第一条提示前启用；草稿或任务结束后再关闭）。工具预设为“全关”的聊天不会被加回。`lib/dev-tasks-tools.ts` 定义入口集合，`rpc-manager.ts` 的默认扩展工具集也排除其余工具。一个新建的普通会话启用的工具定义从约 19.8 KB 降到约 5.8 KB。
 - **硬约束不变**：状态机、关卡和完成条件仍由服务器拒绝，提示只负责减少被拒绝的次数。
 - 提示文字里出现的每个工具名都由 `lib/dev-tasks-breadcrumb.test.mjs` 核对确实已注册；改工具名会让测试失败。
 
