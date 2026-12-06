@@ -95,6 +95,7 @@ Skill 在被调用时整份进入上下文，之后每一轮都带着，所以 `
 - **每轮状态提示**：隐藏的 Pi 扩展在 `before_agent_start` 为本聊天的未结束草稿或任务生成几行 `<dev-task-state>`（当前阶段、下一步、点名的指南主题；流水线任务列出未合并子 Spec 及其 `next`，最多 6 个）。内容变了才发，未变时每 10 次提示补发一次，避免被压缩掉。没有草稿或任务的聊天不注入，也不创建任何文件。`dev_task_status` 的返回里带同样的 `stateNote`，自动唤醒等绕过该钩子的回合靠它。
 - **按需指南**：`dev_task_guide {topic}` 返回一个主题的完整规则（`align`、`plan`、`handover`、`implement`、`pipeline`、`control`、`closing`、`plan_contract`），文字在 `lib/dev-tasks-guides.ts`。
 - **方案编写角色**：`dev_task_run_role` 的 author 任务由服务器附上 `plan_contract`，不再要求读 Skill；`task` 因此最长约 13 KB，超出时明确报错。
+- **子 Spec 上下文清单**：方案里每个子 Spec 可带可选的 `context: [{path, reason}]`（最多 20 条，仓库内相对路径，不能在 `dev-tasks/` 下，可以以 `/` 结尾表示目录）。派发实施者和审查者时，服务器把这些文件内联进它们的任务说明：单文件最多 12 KB、合计最多 32 KB，目录只列名称，二进制、符号链接指到仓库外、不存在或超出预算的条目只留一行说明，不会悄悄丢掉。清单写进 `spec.md` 的“上下文”一节（改动会让该子 Spec 在修订时被视为已变更）；没有清单的旧方案行为不变。
 - **硬约束不变**：状态机、关卡和完成条件仍由服务器拒绝，提示只负责减少被拒绝的次数。
 - 提示文字里出现的每个工具名都由 `lib/dev-tasks-breadcrumb.test.mjs` 核对确实已注册；改工具名会让测试失败。
 

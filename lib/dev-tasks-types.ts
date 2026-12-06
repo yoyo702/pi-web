@@ -106,6 +106,8 @@ export interface PlanSpec {
   interfaces: { consumes: string[]; produces: string[] };
   constraints: string[];
   reviewFocus: string[];
+  /** Files the sub-agents get inlined in their brief (bounded): conventions, interfaces, examples. */
+  context?: { path: string; reason: string }[];
   door: DevTaskDoor;
   doorReason: string;
   dependsOn: string[];
@@ -199,6 +201,8 @@ export interface TaskSpec {
   kind?: TaskSpecKind;
   /** Docs specs: the documentation paths they may change (plan.docs). */
   files?: { path: string; action: "create" | "modify" }[];
+  /** Plan `context`: repository files inlined into the implementer's and reviewers' briefs. */
+  context?: { path: string; reason: string }[];
   title: string;
   door: DevTaskDoor;
   doorSetBy: "ai" | "user";

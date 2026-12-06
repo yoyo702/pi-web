@@ -212,6 +212,11 @@ function normalizeSpec(value) {
     if (!FILE_ACTIONS.includes(file.action)) fail(400, "Invalid spec file action");
     return { path: text(file.path, "spec file path", 300), action: file.action };
   });
+  // Files inlined into the sub-agents' briefs (plan spec `context`).
+  if (value.context !== undefined) spec.context = bounded(value.context, "spec context", 20).map((item) => {
+    object(item, "spec context entry");
+    return { path: text(item.path, "context path", 300), reason: text(item.reason, "context reason", 300) };
+  });
   if (value.blockedReason !== undefined) spec.blockedReason = text(value.blockedReason, "blocked reason", 2000);
   // A block only the user lifts (spec-reject or a revision): MAX_UNUSABLE unusable review outputs.
   if (value.blockedBy !== undefined) {

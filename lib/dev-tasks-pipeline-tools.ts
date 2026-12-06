@@ -1,3 +1,4 @@
+import { contextBlock } from "./dev-tasks-context";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -26,6 +27,8 @@ type Spec = {
   id: string; title: string; status: string; door: string; dependsOn: string[]; testCases: { file: string }[];
   /** code (default), docs (the documentation sub-spec: no test gates) or fix. `files`: the docs paths. */
   kind?: "code" | "docs" | "fix"; files?: { path: string; action: string }[];
+  /** Plan `context`: files inlined into the implementer's and reviewers' briefs. */
+  context?: { path: string; reason: string }[];
   worktree: { path: string; branch: string; baseSha: string } | null; baseSha?: string; jobs: Job[];
   testGate: { redSha: string; redLog: string; redAt: string; reviewPassed: boolean } | null; reviews: Review[]; fixRounds: number;
   green?: { sha: string; log: string; at: string } | null;
@@ -671,6 +674,11 @@ export function createPipeline(deps: PipelineDeps) {
     call(() => core().checkTransition(task, spec.id, "dispatched", { role, phase, jobId: "preflight-check", ...extra }));
   const testFiles = (spec: Spec) => [...new Set(spec.testCases.map((item) => item.file))];
   const testCommand = (task: Task, spec: Spec) => task.checks!.test.replace(/\{files\}/g, testFiles(spec).map(quote).join(" "));
+  /** The spec's plan `context` files (read from the work directory's repository root), inlined within a byte budget. */
+  const contextParts = (_task: Task, spec: Spec, root: string): string[] => {
+    try { const block = contextBlock(root, spec.context); return block ? [block] : []; }
+    catch { return []; }
+  };
   function implementerText(cwd: string, task: Task, spec: Spec, phase: string, dir: string, note?: string) {
     const folder = specFolder(cwd, task, spec), trailer = `Dev-Task: ${task.id}/${spec.id}`;
     const files = testFiles(spec);
@@ -706,6 +714,7 @@ export function createPipeline(deps: PipelineDeps) {
       `你是开发任务 ${JSON.stringify(task.title)} 中子 Spec ${spec.id}（${spec.title}）的实施 Agent。`,
       `工作目录：${dir}。${writeRoot !== dir ? `只在 ${writeRoot} 内修改文件` : "只在这个目录内修改文件"}；bash 命令只在这个目录内运行，绝不修改目录外的任何文件。不要启动子 Agent，不要自审。`,
       `先读子 Spec：${join(folder, "spec.md")}（只读）。`,
+      ...(phase === "merge_target" ? [] : contextParts(task, spec, writeRoot)),
       work[phase],
       `每个提交都必须带尾注行，提交信息最后一行恰好是：\n${trailer}\n例如：git commit -m "<简短说明>" -m "${trailer}"。不要推送，不要提交 dev-tasks/。`,
       `结束前把报告写到 ${reportIn(dir, task, spec)}：做了什么、运行了哪些命令及结果、遗留问题。最后的回复简要说明结果。`,
@@ -821,6 +830,7 @@ export function createPipeline(deps: PipelineDeps) {
       `子 Spec：${join(folder, "spec.md")}`,
       standards.length ? `项目规范：${standards.join("、")}` : "项目没有 AGENTS.md/CLAUDE.md；按仓库现有代码风格判断规范。",
       `需要时在工作目录 ${dir} 中阅读相关代码。`,
+      ...contextParts(task, spec, writeRootOf(task, spec)),
       input.kind === "tests"
         ? [
           "审查测试：每个测试用例（Given/When/Then）是否被测试覆盖、测试是否真的验证验收标准、是否只写了测试没有实现。",

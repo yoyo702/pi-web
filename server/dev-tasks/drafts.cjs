@@ -254,6 +254,19 @@ function validatePlan(plan) {
     else for (const key of ["consumes", "produces"]) strings(spec.interfaces[key], `${name}.interfaces.${key}`, 0, 50, 500);
     strings(spec.constraints, `${name}.constraints`, 0, 50, 500);
     strings(spec.reviewFocus, `${name}.reviewFocus`, 0, 50, 500);
+    // Optional files the sub-agents get inlined (bounded) in their brief: conventions, interfaces, examples.
+    if (spec.context !== undefined && list(spec.context, `${name}.context`, 0, 20)) {
+      const seenContext = new Set();
+      spec.context.forEach((item, i) => {
+        if (!isObject(item)) { errors.push(`${name}.context[${i}] 需要 path 与 reason`); return; }
+        str(item.path, `${name}.context[${i}].path`, 300);
+        str(item.reason, `${name}.context[${i}].reason`, 300);
+        const bare = typeof item.path === "string" ? item.path.replace(/\/$/, "") : "";
+        if (typeof item.path === "string" && item.path.trim() && !docsPathOk(bare)) errors.push(`${name}.context[${i}].path 无效：需要仓库内的相对路径（不含 .、.. 或空段，不在 dev-tasks/ 下）`);
+        else if (seenContext.has(item.path)) errors.push(`${name}.context 路径 ${item.path} 重复`);
+        seenContext.add(item.path);
+      });
+    }
     if (!tasks.DOORS.includes(spec.door)) errors.push(`${name}.door 必须为 one-way 或 two-way`);
     str(spec.doorReason, `${name}.doorReason`, 500);
     list(spec.dependsOn, `${name}.dependsOn`, 0, 20);
@@ -489,6 +502,7 @@ function renderSpec(spec, door) {
     "## 文件", "", bullets(spec.files.map((file) => `\`${file.path}\`（${file.action}）`)), "",
     "## 接口", "", "### 依赖", "", bullets(spec.interfaces.consumes), "", "### 产出", "", bullets(spec.interfaces.produces), "",
     "## 约束", "", bullets(spec.constraints), "", "## 评审重点", "", bullets(spec.reviewFocus), "",
+    ...(spec.context?.length ? ["## 上下文", "", bullets(spec.context.map((item) => `\`${item.path}\`：${item.reason}`)), ""] : []),
     "## 测试用例", "", kindOf(spec) === "docs" ? "文档子 Spec 没有测试用例：不做红灯验证、测试审查与绿灯验证。" : cases.join("\n\n"), "",
   ].join("\n");
 }
@@ -583,6 +597,7 @@ function specRecord(spec, { doors, finalDoor, defaultDoor, live }, kind) {
   return {
     id: spec.id, kind, title: spec.title, door, doorSetBy,
     dependsOn: spec.dependsOn, status: "pending", ...(kind === "docs" ? { files: spec.files } : {}),
+    ...(Array.isArray(spec.context) && spec.context.length ? { context: spec.context.map((item) => ({ path: item.path, reason: item.reason })) } : {}),
     steps: spec.steps.map((item, i) => ({ id: `step-${i + 1}`, text: item, status: "pending" })),
     checklist: spec.acceptance.map((item, i) => ({ id: `acceptance-${i + 1}`, text: item, done: false })),
     testCases: spec.testCases,
