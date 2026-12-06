@@ -18,6 +18,10 @@ import { errorResponse } from "@/lib/http-error";
 import { invalidateSessionFileCache, openSessionForRead } from "@/lib/session-file-cache";
 import { assignSessionGroup, removeFavoriteConversation, setPiSessionArchived } from "@/lib/pi-web-archive";
 
+type DevTasksCore = { mainSessionTask(cwd: string, sessionId: string): { id: string; title: string } | null };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const devTasks = () => require("@/server/dev-tasks/index.cjs") as DevTasksCore;
+
 // BranchNavigator still traverses recursively, so keep the response tree shallow.
 const MAX_PROJECTED_TREE_DEPTH = 200;
 
@@ -237,7 +241,15 @@ export async function DELETE(
     }
 
     // Read only the bounded header before deleting.
-    const parentSessionPath = readSessionHeader(filePath)?.parentSession;
+    const header = readSessionHeader(filePath);
+    const parentSessionPath = header?.parentSession;
+
+    // The main chat of an open development task stays (archiving it is still allowed). Folders without
+    // dev-tasks records pay only a few stat() calls.
+    const owner = typeof header?.cwd === "string" ? devTasks().mainSessionTask(header.cwd, id) : null;
+    if (owner) {
+      return NextResponse.json({ error: `这个聊天是任务「${owner.title}」的主聊天，任务进行中不能删除：请先取消或完成任务。`, code: "dev_task_main_session", taskId: owner.id }, { status: 409 });
+    }
 
     // Re-attach direct children (forks in the same directory) to this
     // session's parent. Only headers are read to find them; only children are

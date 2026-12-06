@@ -12,7 +12,7 @@ import { NewAgentDialog } from "./agents/NewAgentDialog";
 import { dialogOverlayStyle } from "./agents/ConfirmDialog";
 import { useDialogEscape } from "./agents/use-dialog-escape";
 import { TabBar } from "./TabBar";
-import { claudeChatTabId, codexChatTabId, fileTabId, tabAgent, terminalTabId, DEV_TASKS_TAB_ID, GIT_REVIEW_TAB_ID, turnChangesTabId, type CenterTab, type ClaudeChatTab, type ClaudePermissionMode, type CodexChatTab, type Tab, type TabStatus, type TerminalTab } from "@/lib/workspace/tabs";
+import { claudeChatTabId, codexChatTabId, fileTabId, tabAgent, terminalTabId, DEV_TASKS_TAB_ID, GIT_REVIEW_TAB_ID, turnChangesTabId, type CenterTab, type DevTasksTarget, type ClaudeChatTab, type ClaudePermissionMode, type CodexChatTab, type Tab, type TabStatus, type TerminalTab } from "@/lib/workspace/tabs";
 import type { AgentRevealRequest } from "./agents/AgentsPanel";
 import { centerReducer, sideReducer, initialCenterState, initialSideState, type TerminalSplit } from "@/lib/workspace/panel-state";
 import { loadCenterState, saveCenterState, loadSideState, saveSideState, type SideSnapshotCache } from "@/lib/workspace/panel-storage";
@@ -72,7 +72,7 @@ const rightPanelToolMenuStyle: React.CSSProperties = { position: "absolute", zIn
 const rightPanelToolItemStyle: React.CSSProperties = { minHeight: 32, display: "flex", alignItems: "center", gap: 8, padding: "0 9px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer", font: "12px/1.2 inherit", textAlign: "left" };
 
 /** What to open in another project's side panel once it is active. */
-type SideOpenTarget = { kind: "file"; path: string } | { kind: "git" } | { kind: "dev-tasks"; taskId?: string; draftId?: string; specId?: string };
+type SideOpenTarget = { kind: "file"; path: string } | { kind: "git" } | ({ kind: "dev-tasks" } & DevTasksTarget);
 
 /** Settings the caller knows; merging an unknown one would wipe what an open tab saved. */
 function definedOnly<T extends Record<string, unknown>>(values: T): Partial<T> {
@@ -1099,18 +1099,19 @@ export function AppShell() {
   }, [activeCwd, activeFileTabId, confirmDiscardFileTab, isMobile]);
 
   const devTasksTab = side.tabs.find((tab) => tab.id === DEV_TASKS_TAB_ID);
-  const openDevTasks = useCallback((target: { taskId?: string; draftId?: string; specId?: string }) => {
+  const openDevTasks = useCallback((target: DevTasksTarget) => {
     const taskId = target.taskId || undefined;
     const draftId = taskId ? undefined : target.draftId || undefined;
     const specId = taskId ? target.specId || undefined : undefined;
+    const section = taskId ? target.section || undefined : undefined;
     // Pointing at another spec of the shown task keeps the same task view (and its unsaved edits).
     const same = devTasksTab?.kind === "dev-tasks" && devTasksTab.taskId === taskId && devTasksTab.draftId === draftId;
     // Retargeting the dev-tasks tab replaces what it shows, so its unsaved edits need the same check as switching tabs.
     if (activeFileTabId && !(activeFileTabId === DEV_TASKS_TAB_ID && same) && !confirmDiscardFileTab(activeFileTabId)) return;
-    dispatchSide({ type: "openDevTasks", ...(taskId ? { taskId, ...(specId ? { specId } : {}) } : draftId ? { draftId } : {}) });
+    dispatchSide({ type: "openDevTasks", ...(taskId ? { taskId, ...(specId ? { specId } : {}), ...(section ? { section } : {}) } : draftId ? { draftId } : {}) });
     if (isMobile) setSidebarOpen(false);
   }, [activeFileTabId, confirmDiscardFileTab, devTasksTab, isMobile]);
-  const navigateDevTasks = useCallback((target: { taskId?: string; draftId?: string; specId?: string }) => dispatchSide({ type: "openDevTasks", ...target }), []);
+  const navigateDevTasks = useCallback((target: DevTasksTarget) => dispatchSide({ type: "openDevTasks", ...target }), []);
   const handleDevTasksDirtyChange = useCallback((dirty: boolean) => handleFileTabDirtyChange(DEV_TASKS_TAB_ID, dirty), [handleFileTabDirtyChange]);
   /**
    * Puts text in front of a Pi composer and shows it; never sends. With `sessionId` only that chat
@@ -1347,7 +1348,7 @@ export function AppShell() {
   const [sideOpenIntent, setSideOpenIntent] = useState<{ target: SideOpenTarget; key: string; token: number | null } | null>(null);
   const openSideTarget = useCallback((target: SideOpenTarget) => {
     if (target.kind === "file") handleOpenFile(target.path, getFileName(target.path));
-    else if (target.kind === "dev-tasks") openDevTasks({ taskId: target.taskId, draftId: target.draftId, specId: target.specId });
+    else if (target.kind === "dev-tasks") openDevTasks({ taskId: target.taskId, draftId: target.draftId, specId: target.specId, section: target.section });
     else openGitReview();
   }, [handleOpenFile, openDevTasks, openGitReview]);
   const openInProject = useCallback((workspace: ProjectWorkspace, target: SideOpenTarget) => {
@@ -1512,7 +1513,7 @@ export function AppShell() {
   const latestWorkspaceActions: WorkspaceActions = {
     openDevelopmentTask: (cwd, target) => {
       setActivityCenterOpen(false);
-      const devTarget = { kind: "dev-tasks" as const, ...(target?.taskId ? { taskId: target.taskId, ...(target.specId ? { specId: target.specId } : {}) } : target?.draftId ? { draftId: target.draftId } : {}) };
+      const devTarget = { kind: "dev-tasks" as const, ...(target?.taskId ? { taskId: target.taskId, ...(target.specId ? { specId: target.specId } : {}), ...(target.section ? { section: target.section } : {}) } : target?.draftId ? { draftId: target.draftId } : {}) };
       const workspace = cwd === activeCwd ? null : notificationOpenWorkspace({ cwd }, projectWorkspaces).workspace;
       if (!workspace || workspace.id === activeProjectId) openDevTasks(target ?? {});
       else openInProject(workspace, devTarget);

@@ -4,13 +4,14 @@
 import type { ProductStatusId } from "./product-status";
 
 export type DevTaskThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-export const DEV_TASK_ROLES = ["author", "reviewer", "implementer", "codeReviewer"] as const;
+/** finalReviewer (phase 4): the whole-task final review; null follows the main chat (the strongest model is suggested, never chosen automatically). */
+export const DEV_TASK_ROLES = ["author", "reviewer", "implementer", "codeReviewer", "finalReviewer"] as const;
 export type DevTaskRole = typeof DEV_TASK_ROLES[number];
 /** `null` means "the main chat's current model". */
 export interface DevTaskRoleModel { provider: string; model: string; thinkingLevel: DevTaskThinkingLevel }
 export type DevTaskRoles = Record<DevTaskRole, DevTaskRoleModel | null>;
 export const DEV_TASK_THINKING_LEVELS: readonly DevTaskThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-export const DEV_TASK_ROLE_LABELS: Record<DevTaskRole, string> = { author: "方案作者", reviewer: "方案评审", implementer: "实施", codeReviewer: "代码审查" };
+export const DEV_TASK_ROLE_LABELS: Record<DevTaskRole, string> = { author: "方案作者", reviewer: "方案评审", implementer: "实施", codeReviewer: "代码审查", finalReviewer: "整体审查" };
 
 /**
  * Same rule as server/dev-tasks/config.cjs `sameModelWarning`: a `null` role resolves to `main`
@@ -115,7 +116,11 @@ export interface Plan {
   size: DevTaskSize;
   specs: PlanSpec[];
   conflicts: { path: string; specIds: string[]; note: string }[];
-  docs: { path: string; change: string }[];
+  /**
+   * Full tasks with docs get a synthetic `docs` sub-spec at confirmation. Paths are relative to the
+   * repository top level, never under dev-tasks/. `door` counts only outside AGENTS.md and docs/.
+   */
+  docs: { path: string; change: string; action?: "create" | "modify"; door?: DevTaskDoor }[];
   /** Optional on plans written before phase 2; copied into the task at confirmation. */
   checks?: PlanChecks;
 }
@@ -182,8 +187,16 @@ export interface DevelopmentTaskRecord extends DevelopmentTask {
 // ---- v2 tasks ----
 export interface TaskV2Step { id: string; text: string; status: "pending" | "in_progress" | "completed" }
 export interface TaskV2Checklist { id: string; text: string; done: boolean }
+/**
+ * code: an ordinary spec (older records load as code); docs: the documentation sub-spec appended at
+ * confirmation for full tasks with plan.docs (no test gates); fix: a final-review fix spec.
+ */
+export type TaskSpecKind = "code" | "docs" | "fix";
 export interface TaskSpec {
   id: string;
+  kind?: TaskSpecKind;
+  /** Docs specs: the documentation paths they may change (plan.docs). */
+  files?: { path: string; action: "create" | "modify" }[];
   title: string;
   door: DevTaskDoor;
   doorSetBy: "ai" | "user";
@@ -211,6 +224,8 @@ export interface TaskSpec {
    * status whose check (red for writing_tests, green otherwise) may run again after the user looked.
    */
   blockedFrom?: "writing_tests" | "implementing" | "fixing";
+  /** Set while `blocked` after three unusable review outputs: only the user's spec-reject (or a revision) lifts it. */
+  blockedBy?: "unusable_reviews";
   /** The latest test review (its issues go to the next tests dispatch). */
   testReview?: TaskSpecIssueRecord & { passed: boolean; at: string };
   /** Small specs: the target HEAD they started from. */
@@ -227,9 +242,10 @@ export interface TaskSpec {
    */
   checksLog?: { kind: string; file: string; exit: number | null; at: string; restored?: string[]; modified?: string[] }[];
 }
-export type TaskSpecJobPhase = "tests" | "implement" | "fix" | "merge_target" | "test_review" | "code_review";
+export type TaskSpecJobPhase = "tests" | "implement" | "fix" | "merge_target" | "test_review" | "code_review" | "final_review";
 export interface TaskSpecJob {
-  role: "implementer" | "codeReviewer";
+  /** finalReviewer/final_review: only the task's final review job (TaskFinalReview.job). */
+  role: "implementer" | "codeReviewer" | "finalReviewer";
   phase: TaskSpecJobPhase;
   jobId: string;
   status: "running" | "completed" | "failed" | "cancelled" | "timed_out" | "interrupted";
@@ -238,7 +254,7 @@ export interface TaskSpecJob {
   /** Code reviews: the commit their diff package ends at. */
   headSha?: string;
 }
-export interface TaskSpecReviewIssue { id: string; severity: ReviewSeverity; text: string; file?: string; line?: number }
+export interface TaskSpecReviewIssue { id: string; severity: ReviewSeverity; text: string; file?: string; line?: number; specId?: string }
 /**
  * A review's issues: in its own file (`issuesFile`, relative to the task folder; read through
  * `?review=<round>|tests`) with per-severity `counts`, or inline on records written before that.
@@ -264,7 +280,7 @@ export function devTaskIssueCount(record: TaskSpecIssueRecord): number {
   return record.counts ? record.counts.critical + record.counts.important + record.counts.minor : record.issues?.length ?? 0;
 }
 /** `sha`: an approval's reviewed commit. Phase 3 adds the task controls; "advance" is an autoAdvance toggle. */
-export type TaskDecisionKind = "door" | "tests" | "ruling" | "confirm" | "approve" | "reject" | "pause" | "resume" | "cancel" | "revert" | "budget" | "revise" | "advance";
+export type TaskDecisionKind = "door" | "tests" | "ruling" | "confirm" | "approve" | "reject" | "pause" | "resume" | "cancel" | "revert" | "budget" | "revise" | "advance" | "fix-spec" | "accept";
 export interface TaskDecision { at: string; kind: TaskDecisionKind; specId?: string; detail: string; by: "user" | "agent"; sha?: string }
 /** Why new work stopped: the user, the budget, or an open revision draft (`draftId`). */
 export interface TaskPause {
@@ -273,15 +289,37 @@ export interface TaskPause {
   prior?: { reason: "user" | "budget"; at: string } | null;
   at: string;
 }
-export const DEV_TASK_USAGE_ROLES = ["main", "author", "reviewer", "implementer", "codeReviewer"] as const;
+export const DEV_TASK_USAGE_ROLES = ["main", "author", "reviewer", "implementer", "codeReviewer", "finalReviewer"] as const;
 export type DevTaskUsageRole = typeof DEV_TASK_USAGE_ROLES[number];
 /**
  * Assistant messages counted for the task (cost: provider-reported total, 0 when unknown). Stored in
  * dev-tasks/<taskId>/usage.json, outside task.json, so it never changes the task version; attached on read.
  */
 export interface TaskUsage { calls: number; cost: number; byRole: Record<DevTaskUsageRole, { calls: number; cost: number }>; updatedAt?: string }
+/** One ruling of the main agent (tool dev_task_ruling); append-only, at most DEV_TASK_MAX_RULINGS. Mirrors tasks.cjs. */
+export interface TaskRuling { id: string; at: string; decision: string; reason: string; cost: string; specId?: string }
+export const DEV_TASK_MAX_RULINGS = 100;
 /** A whole-task revert: merge commits in revert order; a missing revertSha was not reverted (`empty`: the merge landed no commit, nothing to revert). */
 export interface TaskRevert { commits: { specId: string; sha: string; revertSha?: string; empty?: true }[]; at: string; partial: boolean }
+export type TaskFinalVerdict = "can_complete" | "cannot_complete" | "fix_then_complete";
+/** One recorded final review round; its issues are in `issuesFile` (final-review/round-<n>.json). */
+export interface TaskFinalReviewRound {
+  round: number; verdict: TaskFinalVerdict;
+  /** The target branch HEAD the reviewer saw: completion requires the target to still be there. */
+  reviewedHead: string; jobId: string; counts: Record<ReviewSeverity, number>; issuesFile: string; issuesTruncated?: number; at: string;
+}
+/**
+ * The whole-task final review (phase 4). A cycle (rounds numbered from `cycleStart`; a confirmed
+ * revision starts a new one) allows one fix spec (`fixSpecId`) and blocks the task at its second
+ * verdict that is not can_complete (`blockedReason`).
+ */
+export interface TaskFinalReview {
+  cycleStart: number; rounds: TaskFinalReviewRound[]; job: TaskSpecJob | null; fixSpecId?: string;
+  /** Set while the task is blocked by the final review (the source of truth, not task.status). */
+  blockedReason?: string;
+  /** The user accepted a blocked final review (accept-final-review) at this target HEAD; a later commit needs a new acceptance. */
+  acceptedBy?: "user"; acceptedHead?: string;
+}
 export interface TaskV2 {
   schemaVersion: 2;
   id: string;
@@ -307,6 +345,14 @@ export interface TaskV2 {
   /** Set on read when usage.json could not be read (usage then shows zeros until the next count rewrites it). */
   usageWarning?: string;
   revert: TaskRevert | null;
+  /** Pipeline tasks confirmed since phase 4: the final review that gates the user's completion. Absent on older tasks (no gate). */
+  finalReview?: TaskFinalReview;
+  /** The main agent's rulings (rulings.json, read-only view; outside the task version). Empty when none. */
+  rulings: TaskRuling[];
+  /** Set on read when rulings.json could not be read (shown empty until the next ruling rewrites it). */
+  rulingsWarning?: string;
+  /** summary.md differs from its generated template (tasks.cjs summaryWritten). Shown only; not a gate. */
+  summaryWritten: boolean;
   /** Added by the task list (GET) only: why auto-advance silently waits on the user. */
   wakeStatus?: DevTaskWakeStatus;
   specs: TaskSpec[];
@@ -334,13 +380,145 @@ export const DEV_TASK_STAGE_LABELS: Record<DevTaskStage, string> = {
   aligning: "对齐", reviewing: "方案评审", confirming: "确认", implementation: "实施", review: "审查", merge: "合并", docs: "文档", done: "完成",
 };
 
-/** Stage of a draft (from its state) or of a v2 task (its stored stage). Confirmed/abandoned drafts have none. */
-/** The user may confirm completion: the agents finished every spec (status review). Mirrors tasks.cjs completeTask. */
-export function devTaskCompletable(task: Pick<TaskV2Record, "status" | "specs">): boolean {
-  return task.status === "review" && task.specs.every((spec) => spec.status === "dropped" || (spec.status === "completed" || spec.status === "merged")
-    && spec.steps.every((step) => step.status === "completed") && spec.checklist.every((item) => item.done));
+type CompleteTask = Pick<TaskV2Record, "status" | "specs"> & Partial<Pick<TaskV2Record, "finalReview" | "revert">>;
+const specsFinished = (task: Pick<TaskV2Record, "specs">) => task.specs.every((spec) => spec.status === "dropped" || (spec.status === "completed" || spec.status === "merged")
+  && spec.steps.every((step) => step.status === "completed") && spec.checklist.every((item) => item.done));
+/** The rounds of the current final review cycle (tasks.cjs finalCycle). */
+export function devTaskFinalCycle(task: Partial<Pick<TaskV2, "finalReview">>): TaskFinalReviewRound[] {
+  const review = task.finalReview;
+  return review ? review.rounds.filter((item) => item.round >= (review.cycleStart ?? 1)) : [];
+}
+const FINAL_VERDICT_LABELS: Record<TaskFinalVerdict, string> = { can_complete: "可完成", cannot_complete: "不可完成", fix_then_complete: "修复后可完成" };
+export function devTaskFinalVerdictLabel(verdict: TaskFinalVerdict): string {
+  return FINAL_VERDICT_LABELS[verdict] ?? verdict;
+}
+/**
+ * The 确认完成 button: `show` once every spec is finished (status review, or blocked by the final
+ * review); `enabled` mirrors tasks.cjs finalReviewGate as far as the browser can (it cannot read the
+ * target HEAD: the server decides that), else `reason` says why not. Tasks without a final review
+ * record keep the phase-3 rule (status review and every spec finished).
+ */
+export function devTaskCompleteState(task: CompleteTask): { show: boolean; enabled: boolean; reason: string | null } {
+  const off = { show: false, enabled: false, reason: null };
+  if (DEV_TASK_ENDED.has(task.status) || !specsFinished(task)) return off;
+  const review = task.finalReview;
+  if (task.status !== "review" && !(review && task.status === "blocked")) return off;
+  const no = (reason: string) => ({ show: true, enabled: false, reason });
+  // completeTask refuses a partially reverted task first.
+  if (task.revert?.partial) return no("任务部分撤回：先处理未撤回的子 Spec，再确认完成");
+  if (!review) return { show: true, enabled: true, reason: null };
+  if (review.blockedReason) return no(`任务受阻：整体审查未通过（${review.blockedReason}）。可在任务标签中按现状接受，或改需求`);
+  if (review.job?.status === "running") return no("整体审查进行中，等它结束");
+  if (review.acceptedBy === "user") return { show: true, enabled: true, reason: null };
+  const latest = devTaskFinalCycle(task).at(-1);
+  if (!latest) return no("尚未整体审查：主 Agent 需要先完成整体审查");
+  if (latest.verdict !== "can_complete") return no(`整体审查未通过（第 ${latest.round} 轮：${devTaskFinalVerdictLabel(latest.verdict)}），等修复后重新审查`);
+  return task.status === "review" ? { show: true, enabled: true, reason: null } : no("任务尚未进入待验收");
+}
+/** The user may confirm completion (devTaskCompleteState().enabled). Mirrors tasks.cjs completeTask + finalReviewGate. */
+export function devTaskCompletable(task: CompleteTask): boolean {
+  return devTaskCompleteState(task).enabled;
+}
+/** A completion refused because the target branch moved after the review/acceptance: the hint shown under the server's message. */
+export function devTaskCompleteErrorHint(message: string): string | null {
+  // After an acceptance the server refuses new reviews (acceptedHead set): only a new acceptance helps.
+  if (/你接受整体审查结果之后目标分支有新提交/.test(message)) return "需要重新接受：目标分支在你接受之后有了新提交";
+  return /目标分支有新提交/.test(message) ? "需要重新审查：让主 Agent 重新整体审查当前的目标分支，通过后再确认完成" : null;
+}
+/**
+ * Which acceptance the tab offers (tasks.cjs acceptFinalReview): "accept" (按现状接受) while the final review
+ * blocks the task, "reaccept" (重新接受) after an earlier acceptance, which a later target commit invalidates.
+ * Null for ended tasks, a running final review, or nothing to accept.
+ */
+export function devTaskAcceptMode(task: Pick<TaskV2, "status"> & Partial<Pick<TaskV2, "finalReview">>): "accept" | "reaccept" | null {
+  const review = task.finalReview;
+  if (!review || DEV_TASK_ENDED.has(task.status) || review.job?.status === "running") return null;
+  return review.blockedReason ? "accept" : review.acceptedHead ? "reaccept" : null;
 }
 
+export interface DevTaskFinalReviewStatus {
+  label: string;
+  status: ProductStatusId;
+  /** 第 n 轮（本周期第 k 次）; null before the cycle's first round. */
+  round: string | null;
+  /** Issues of the latest round in the cycle (0 when none). */
+  issues: number;
+}
+/**
+ * The card's 整体审查 row: null for tasks without a final review record, and until every spec merged
+ * (unless the review already ran). Only the current cycle counts; the user's acceptance wins.
+ */
+export function devTaskFinalReviewStatus(task: Pick<TaskV2, "specs"> & Partial<Pick<TaskV2, "finalReview">>): DevTaskFinalReviewStatus | null {
+  const review = task.finalReview;
+  if (!review) return null;
+  const cycle = devTaskFinalCycle(task);
+  const merged = task.specs.every((spec) => spec.status === "dropped" || spec.status === "merged");
+  if (!merged && !cycle.length && !review.job && !review.acceptedHead) return null;
+  const latest = cycle.at(-1);
+  const round = latest ? `第 ${latest.round} 轮（本周期第 ${cycle.length} 次）` : null;
+  const issues = latest ? latest.counts.critical + latest.counts.important + latest.counts.minor : 0;
+  if (review.acceptedBy === "user") return { label: "已由你接受", status: "completed", round, issues };
+  if (review.job?.status === "running") return { label: "审查中", status: "running", round, issues };
+  if (!latest) return { label: "待审", status: "idle", round, issues };
+  if (latest.verdict === "can_complete") return { label: "通过", status: "completed", round, issues };
+  return { label: `不通过（${issues} 个问题）`, status: "failed", round, issues };
+}
+
+const SPEC_KIND_BADGES: Partial<Record<TaskSpecKind, string>> = { docs: "文档", fix: "修复" };
+/** The spec table badge: 文档 (the docs sub-spec), 修复 (a final-review fix spec); none for code specs. */
+export function devTaskSpecKindBadge(spec: Pick<TaskSpec, "kind">): string | null {
+  return (spec.kind && SPEC_KIND_BADGES[spec.kind]) ?? null;
+}
+/** The dependency line of a spec; the docs spec depends on every code spec. */
+export function devTaskSpecDependencyText(spec: Pick<TaskSpec, "dependsOn"> & Partial<Pick<TaskSpec, "kind">>): string | null {
+  if (spec.kind === "docs") return `依赖全部代码子 Spec（${spec.dependsOn.join("、") || "无"}）`;
+  return spec.dependsOn.length ? `依赖 ${spec.dependsOn.join("、")}` : null;
+}
+
+/** The suggestion shown next to a role that follows the main chat (never chosen automatically). */
+export function devTaskRoleHint(role: DevTaskRole): string | null {
+  return role === "finalReviewer" ? "建议最强模型" : null;
+}
+/** One read-only line per role (older records without a role follow the main chat). */
+export function devTaskRoleLines(roles: Partial<DevTaskRoles> | null | undefined): string[] {
+  return DEV_TASK_ROLES.map((role) => {
+    const value = roles?.[role];
+    const hint = devTaskRoleHint(role);
+    return `${DEV_TASK_ROLE_LABELS[role]}：${value ? `${value.provider}/${value.model} · ${value.thinkingLevel}` : `主聊天模型${hint ? `（${hint}）` : ""}`}`;
+  });
+}
+
+/** The rulings read warning with how to recover; null when rulings.json was read. */
+export function devTaskRulingsWarningText(task: Pick<TaskV2, "id"> & Partial<Pick<TaskV2, "rulingsWarning">>): string | null {
+  if (!task.rulingsWarning) return null;
+  return `裁定清单读取异常（${task.rulingsWarning}），暂时显示为空。删除或修复 dev-tasks/${task.id}/rulings.json 后恢复；文件无法读取时不能记录新的裁定。`;
+}
+export function devTaskSummaryText(task: Partial<Pick<TaskV2, "summaryWritten">>): string {
+  return task.summaryWritten ? "总结：已写" : "总结：未写";
+}
+const DECISION_LABELS: Partial<Record<TaskDecisionKind, { user?: string; agent?: string }>> = {
+  ruling: { user: "你的裁决", agent: "主 Agent 裁定" }, accept: { user: "你接受整体审查" }, "fix-spec": { agent: "Agent 追加修复子 Spec" },
+};
+/**
+ * Who made a decision, for the decision record. The user's confirm-time dispute rulings read 你的裁决,
+ * never mixed up with the main agent's rulings list (主 Agent 裁定清单).
+ */
+export function devTaskDecisionLabel(decision: Pick<TaskDecision, "kind" | "by">): string {
+  return DECISION_LABELS[decision.kind]?.[decision.by] ?? (decision.by === "user" ? "你" : "Agent");
+}
+export const DEV_TASK_ACCEPT_REASON_LIMIT = 500;
+/** accept-final-review needs a reason of 1–500 characters (route.ts / tasks.cjs acceptFinalReview). */
+export function devTaskAcceptReasonError(reason: string): string | null {
+  if (!reason.trim()) return "接受整体审查结果需要填写原因";
+  return reason.length > DEV_TASK_ACCEPT_REASON_LIMIT ? `原因最多 ${DEV_TASK_ACCEPT_REASON_LIMIT} 字` : null;
+}
+/** Markers for the collapsed (mobile) card summary: pause, then the final review and summary state once it shows. */
+export function devTaskSummaryMarkers(task: Pick<TaskV2, "paused" | "specs"> & Partial<Pick<TaskV2, "finalReview" | "summaryWritten">>): string[] {
+  const final = devTaskFinalReviewStatus(task);
+  return [devTaskPauseMarker(task), final ? `整体审查${final.label}` : null, final ? devTaskSummaryText(task) : null].filter((item): item is string => Boolean(item));
+}
+
+/** Stage of a draft (from its state) or of a v2 task (its stored stage). Confirmed/abandoned drafts have none. */
 export function stageOf(record: Pick<DraftRecord, "schemaVersion" | "state"> | Pick<TaskV2Record, "schemaVersion" | "stage">): DevTaskStage | null {
   if (record.schemaVersion === 2) return record.stage;
   if (record.state === "confirmed" || record.state === "abandoned") return null;
@@ -382,7 +560,7 @@ export function devTaskPlanningPrompt(): string {
   return "请使用 development-tasks Skill（先读取 dev-tasks/SKILL.md），围绕我在聊天中提出的需求开始对齐。每条消息只问我一个问题，能从代码查到的先自己查；开始时调用 dev_task_draft_start，把已定的决策随时写进 draft.md。方案由你和评审角色完成，只有我在卡片中确认后才会生成任务。现在先对齐，不要开始实现。";
 }
 
-type PromptSpec = Pick<TaskSpec, "id" | "title" | "status" | "dependsOn"> & Partial<Pick<TaskSpec, "jobs" | "fixRounds" | "blockedReason" | "blockedFrom" | "interruptedFrom" | "testGate">>;
+type PromptSpec = Pick<TaskSpec, "id" | "title" | "status" | "dependsOn"> & Partial<Pick<TaskSpec, "jobs" | "fixRounds" | "blockedReason" | "blockedFrom" | "blockedBy" | "interruptedFrom" | "testGate">>;
 const INTERRUPTED_NEXT: Record<NonNullable<TaskSpec["interruptedFrom"]>, string> = {
   preparing: "重新 dev_task_spec_prepare", writing_tests: "重新 dev_task_spec_dispatch phase=tests", test_review: "重新 dev_task_spec_review kind=tests",
   implementing: "重新 dev_task_spec_dispatch phase=implement", reviewing: "重新 dev_task_spec_review kind=code", fixing: "重新 dev_task_spec_dispatch phase=fix",
@@ -407,7 +585,9 @@ function specNextStep(spec: PromptSpec): string {
     case "merging": return "合并进行中：用 dev_task_status 确认结果";
     case "merged": return "已合并；继续其他子 Spec";
     case "conflict": return `合并冲突${reason}：dev_task_spec_dispatch phase=merge_target 合入目标分支解决冲突，然后 dev_task_spec_green_check、dev_task_spec_review kind=code`;
-    case "blocked": return spec.blockedFrom
+    case "blocked": return spec.blockedBy === "unusable_reviews"
+      ? `已阻塞${reason}：这要由我在任务标签中驳回后才能继续；先说明情况，等我处理，不要自行派发`
+      : spec.blockedFrom
       ? `已阻塞${reason}：检查运行期间已跟踪文件被改动，我确认后重新 ${spec.blockedFrom === "writing_tests" ? "dev_task_spec_red_check" : "dev_task_spec_green_check"}`
       : spec.testGate
       ? `已阻塞${reason}：先说明原因和你的处理办法，问题解决后 dev_task_spec_dispatch phase=fix`
@@ -432,7 +612,7 @@ export function devTaskContinuePrompt(task: { id: string; title: string; targetB
   const directory = `dev-tasks/${task.id}`;
   // Tasks locked to a target branch move through the server-gated pipeline tools.
   const work = task.targetBranch
-    ? `这是流水线任务（目标分支 ${task.targetBranch}）：按 dev-tasks/SKILL.md 的“实施流水线”一节，用 dev_task_spec_prepare、dev_task_spec_dispatch、dev_task_spec_job_ended、dev_task_spec_red_check、dev_task_spec_green_check、dev_task_spec_review、dev_task_spec_review_record、dev_task_spec_merge 推进每个子 Spec，并按工具返回的 next 继续。不要用 dev_task_spec_update 修改状态（它只能更新步骤和勾选验收）；验收只凭实际运行的证据勾选。不提交 dev-tasks/，不推送。`
+    ? `这是流水线任务（目标分支 ${task.targetBranch}）：按 dev-tasks/SKILL.md 的“实施流水线”一节，用 dev_task_spec_prepare、dev_task_spec_dispatch、dev_task_spec_job_ended、dev_task_spec_red_check、dev_task_spec_green_check、dev_task_spec_review、dev_task_spec_review_record、dev_task_spec_merge 推进每个子 Spec，并按工具返回的 next 继续。不要用 dev_task_spec_update 修改状态；合并后服务器会自动勾选该子 Spec 的步骤和验收项；不要手动勾选。所有子 Spec 合并后按“收尾”一节：dev_task_final_review 整体审查、dev_task_final_review_record 记录结论（记录之前不能重新审查），修复后可完成时用 dev_task_add_fix_spec 追加一个修复子 Spec；自己做的取舍用 dev_task_ruling 记录；整体审查通过（或用户接受结果）后写 summary.md，再请用户确认完成。不提交 dev-tasks/，不推送。`
     : "按子 Spec 的依赖顺序继续实施，用 dev_task_spec_update 更新步骤和验收；验收只凭实际运行的证据勾选。不提交 dev-tasks/，不推送。";
   return [
     `继续处理开发任务：${JSON.stringify(task.title)}`,
@@ -584,7 +764,8 @@ export function devTaskCancelText(jobs: { cancelled: string[]; left: string[] } 
 /** One "等你处理" item of a pipeline task. */
 export interface DevTaskWaitItem {
   key: string;
-  kind: "checks" | "approve" | "spec" | "budget" | "revision" | "revision-gone" | "dropped-merged" | "partial-revert";
+  /** final-review: the final review blocked the task (查看审查 opens the tab's final review section). */
+  kind: "checks" | "approve" | "spec" | "budget" | "revision" | "revision-gone" | "dropped-merged" | "partial-revert" | "final-review";
   text: string;
   specId?: string;
   /** A spec continuation prompt ("继续"). */
@@ -622,6 +803,7 @@ export function devTaskWaitItems(task: TaskV2Record, drafts?: Pick<DraftRecord, 
           : "需求修订中：确认或放弃修订草稿前，任务暂停" });
       }
     }
+    if (task.finalReview?.blockedReason) items.push({ key: "final-review", kind: "final-review", text: `整体审查未通过，任务受阻：${task.finalReview.blockedReason}` });
     if (task.targetBranch && !task.checks) items.push({ key: "checks", kind: "checks", text: "缺少检查命令：请在任务标签中补充" });
     task.specs.forEach((spec, index) => {
       const name = `${index + 1}. ${spec.title}`;
@@ -643,7 +825,7 @@ export function devTaskWaitItems(task: TaskV2Record, drafts?: Pick<DraftRecord, 
 }
 
 type DiffPlanSpec = Pick<PlanSpec, "id" | "title" | "door" | "dependsOn" | "steps" | "acceptance" | "testCases">;
-type DiffTaskSpec = Pick<TaskSpec, "id" | "title" | "door" | "dependsOn" | "steps" | "checklist" | "testCases" | "status"> & { merge?: unknown };
+type DiffTaskSpec = Pick<TaskSpec, "id" | "kind" | "title" | "door" | "dependsOn" | "steps" | "checklist" | "testCases" | "status"> & { merge?: unknown };
 const trim = (value: unknown) => typeof value === "string" ? value.trim() : value;
 const comparableCases = (cases: PlanTestCase[]) => cases.map((item) => [item.id, item.acceptance, trim(item.given), trim(item.when), trim(item.then), item.kind, trim(item.file)]);
 /**
@@ -651,6 +833,7 @@ const comparableCases = (cases: PlanTestCase[]) => cases.map((item) => [item.id,
  * the records the browser has: title, door, dependencies, steps, acceptance and test cases). Goal,
  * scope and file sections of spec.md are not compared here, so a "kept" spec may still restart.
  * `mergedChanged`: merged specs the plan changes, which the server refuses (drop and re-add instead).
+ * Docs sub-specs (kind docs) are maintained by the server from plan.docs and are left out.
  */
 export function devTaskRevisionDiff(plan: DiffPlanSpec[], specs: DiffTaskSpec[]): { kept: string[]; changed: string[]; added: string[]; removed: string[]; removedMerged: string[]; mergedChanged: string[] } {
   const existing = new Map(specs.map((spec) => [spec.id, spec]));
@@ -666,7 +849,7 @@ export function devTaskRevisionDiff(plan: DiffPlanSpec[], specs: DiffTaskSpec[])
     if (prior.status === "merged") diff.mergedChanged.push(spec.id);
   }
   for (const prior of specs) {
-    if (ids.has(prior.id) || prior.status === "dropped") continue;
+    if (ids.has(prior.id) || prior.status === "dropped" || prior.kind === "docs") continue;
     diff.removed.push(prior.id);
     if (prior.merge) diff.removedMerged.push(prior.id);
   }

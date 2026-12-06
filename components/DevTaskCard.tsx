@@ -12,6 +12,7 @@ import {
   DEV_TASK_STAGES, DEV_TASK_STAGE_LABELS, devTaskBudgetExceeded, devTaskBudgetRaise, devTaskBudgetText, devTaskControls, devTaskPauseMarker, devTaskWakeStatusText, devTaskReviewAxes,
   devTaskRevisionPrompt, devTaskSpecProductStatus, devTaskSpecStatusLabel, devTaskUnreverted, devTaskWaitItems, devTasksForPiChat, stageOf,
   devTaskCancelText, devTaskConfirmFor, devTaskListApply, devTaskPendingConfirm, type DevTaskConfirmKind, type DevTaskPendingConfirm,
+  devTaskCompleteErrorHint, devTaskCompleteState, devTaskFinalReviewStatus, devTaskRulingsWarningText, devTaskSpecDependencyText, devTaskSpecKindBadge, devTaskSummaryMarkers, devTaskSummaryText,
   type DevTaskConfig, type DevTaskDoor, type DevTaskList, type DevTaskRoleModel, type DevTaskRoles as Roles, type DraftDetail, type DraftRecord, type TaskV2Record,
 } from "@/lib/dev-tasks-types";
 import { recordTaskResult } from "@/lib/dev-tasks-last-result";
@@ -31,7 +32,11 @@ interface Props {
 const DOOR_LABEL: Record<DevTaskDoor, string> = { "one-way": "单向门", "two-way": "双向门" };
 const lastSegment = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
 
-interface SpecRow { id: string; title: string; done: number; total: number; door: DevTaskDoor; label: string; status: ProductStatusId; review: string | null; worktree: string | null }
+interface SpecRow {
+  id: string; title: string; done: number; total: number; door: DevTaskDoor; label: string; status: ProductStatusId; review: string | null; worktree: string | null;
+  /** 文档 / 修复 (devTaskSpecKindBadge); the docs spec's title says it depends on every code spec. */
+  badge: string | null; dependency: string | null;
+}
 
 const listUrl = (cwd: string) => `/api/development-tasks?cwd=${encodeURIComponent(cwd)}`;
 
@@ -240,14 +245,27 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
       done: spec.steps.filter((step) => step.status === "completed").length, total: spec.steps.length,
       label: devTaskSpecStatusLabel(spec), status: devTaskSpecProductStatus(spec.status),
       review: devTaskReviewAxes(spec), worktree: spec.worktree ? lastSegment(spec.worktree.path) : null,
+      badge: devTaskSpecKindBadge(spec), dependency: devTaskSpecDependencyText(spec),
     }))
     : (currentDetail?.plan?.specs ?? []).map((spec) => ({
       id: spec.id, title: spec.title, door: spec.door, done: 0, total: spec.steps.length,
       label: awaiting ? "待确认" : "评审中", status: awaiting ? "approval" as const : "running" as const, review: null, worktree: null,
+      badge: null, dependency: devTaskSpecDependencyText(spec),
     }));
+  const finalStatus = task ? devTaskFinalReviewStatus(task) : null;
+  const completeState = task ? devTaskCompleteState(task) : null;
+  const rulingsWarning = task ? devTaskRulingsWarningText(task) : null;
+  // The server's refusal stays verbatim; a target that moved after the review adds the re-review hint.
+  const completeHint = controlError ? devTaskCompleteErrorHint(controlError) : null;
+  const complete = () => void control<{ task: TaskV2Record }>({ action: "complete" }, (result) => {
+    // A completed task leaves this card: its result opens in the task tab.
+    recordTaskResult(result.task.id, "任务已确认完成。");
+    actions.openDevelopmentTask(cwd, { taskId: result.task.id });
+  });
 
   const marker = task ? devTaskPauseMarker(task) : null;
-  const summary = [record.title, stage ? DEV_TASK_STAGE_LABELS[stage] : null, marker, waiting ? `等你处理 ${waiting}` : null].filter(Boolean).join(" · ");
+  const markers = task ? devTaskSummaryMarkers(task) : [];
+  const summary = [record.title, stage ? DEV_TASK_STAGE_LABELS[stage] : null, ...markers, waiting ? `等你处理 ${waiting}` : null].filter(Boolean).join(" · ");
   const resumeTitle = task?.paused?.reason === "budget" ? "预算已用完：加预算后任务自动继续" : task?.paused?.reason === "revision" ? "需求修订中：确认或放弃修订草稿后任务继续" : undefined;
 
   return <section className={styles.root} aria-label="任务" data-expanded={expanded ? "true" : "false"}>
@@ -292,7 +310,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
           <button type="button" className={styles.link} disabled={busy} onClick={() => setPending(null)}>不撤回</button>
         </span>
       </div>}
-      {controlError && <div role="alert" className={styles.controlError}>{controlError}<button type="button" className={styles.link} onClick={() => setControlError(null)}>关闭</button></div>}
+      {controlError && <div role="alert" className={styles.controlError}>{controlError}{completeHint && <span className={styles.hint}>{completeHint}</span>}<button type="button" className={styles.link} onClick={() => setControlError(null)}>关闭</button></div>}
       <DevTaskRoles
         key={record.id}
         roles={record.roles}
@@ -316,7 +334,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
         <button type="button" className={styles.primary} onClick={() => actions.openDevelopmentTask(cwd, { draftId: draft!.id })}>查看并确认</button>
       </div>}
       {task && items.map((item) => {
-        const open = (target: { specId?: string } = {}) => actions.openDevelopmentTask(cwd, { taskId: task.id, ...target });
+        const open = (target: { specId?: string; section?: "final-review" } = {}) => actions.openDevelopmentTask(cwd, { taskId: task.id, ...target });
         let buttons;
         switch (item.kind) {
           case "approve": buttons = <button type="button" className={styles.primary} onClick={() => open({ specId: item.specId })}>查看并通过</button>; break;
@@ -337,6 +355,8 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
           case "revision-gone": buttons = <button type="button" className={styles.primary} disabled={busy} onClick={() => void control({ action: "resume" })}>继续</button>; break;
           case "dropped-merged": buttons = <button type="button" className={styles.primary} disabled={busy || !controls?.canRevert} onClick={() => askConfirm("revert")}>整体撤回</button>; break;
           case "partial-revert": buttons = <button type="button" className={styles.primary} disabled={busy || !controls?.canRevert} onClick={() => askConfirm("revert")}>继续撤回</button>; break;
+          // 按现状接受 needs a reason and a second confirmation: it lives in the task tab's final review section.
+          case "final-review": buttons = <button type="button" className={styles.primary} data-testid="dev-task-card-open-final-review" data-task-id={task.id} onClick={() => open({ section: "final-review" })}>查看审查</button>; break;
           default: buttons = <button type="button" className={styles.primary} onClick={() => open()}>处理</button>;
         }
         return <div key={item.key} className={styles.wait} role="status">
@@ -348,8 +368,10 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
       {rows.length > 0 && <div className={styles.specs}>
         <table>
           <thead><tr><th scope="col">子 Spec</th><th scope="col">步骤</th><th scope="col" title="最新一轮代码审查：Spec 符合度 / 代码规范">审查</th><th scope="col">门类</th><th scope="col">状态</th></tr></thead>
-          <tbody>{rows.map((row, index) => <tr key={row.id}>
-            <td className={styles.specName} title={row.title}>{index + 1}. {row.title}</td>
+          <tbody>{rows.map((row, index) => <tr key={row.id} data-spec-id={row.id}>
+            <td className={styles.specName} title={[row.title, row.dependency].filter(Boolean).join(" · ")}>
+              {row.badge && <span className={styles.kind} data-testid="dev-task-card-spec-kind" data-spec-id={row.id}>{row.badge}</span>}{index + 1}. {row.title}
+            </td>
             <td><span className={styles.bar} role="progressbar" aria-label={`${row.title} 步骤`} aria-valuemin={0} aria-valuemax={row.total} aria-valuenow={row.done}><i style={{ width: row.total ? `${row.done / row.total * 100}%` : 0 }} /></span><small>{row.done}/{row.total}</small></td>
             <td className={row.review ? undefined : styles.dim} title={row.review ? "最新一轮代码审查" : "还没有代码审查"}>{row.review ?? "—"}</td>
             <td><span className={styles.door} data-door={row.door}>{DOOR_LABEL[row.door]}</span></td>
@@ -357,6 +379,30 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
           </tr>)}</tbody>
         </table>
       </div>}
+      {task && finalStatus && <div className={styles.finalRow} role="group" aria-label="整体审查" data-testid="dev-task-card-final-review" data-task-id={task.id} data-final-status={finalStatus.status}>
+        <span className={styles.status}>
+          <b>整体审查</b><ProductStatusDot status={finalStatus.status} size={6} title={finalStatus.label} /><span>{finalStatus.label}</span>
+          {finalStatus.round && <small className={styles.dim}>{finalStatus.round}</small>}
+        </span>
+        <button type="button" className={styles.link} aria-label="查看整体审查记录" data-testid="dev-task-card-final-review-records" data-task-id={task.id}
+          onClick={() => actions.openDevelopmentTask(cwd, { taskId: task.id, section: "final-review" })}>审查记录</button>
+      </div>}
+      {/* Tasks without a final review keep completing from the task tab only, as before. */}
+      {task?.finalReview && completeState?.show && <div className={styles.completeRow} data-testid="dev-task-card-complete" data-task-id={task.id}>
+        <button type="button" className={styles.primary} disabled={busy || !completeState.enabled} onClick={complete}
+          aria-describedby={completeState.reason ? `${confirmId}-complete-reason` : undefined}>确认完成</button>
+        {completeState.reason && <span id={`${confirmId}-complete-reason`} className={styles.dim}>{completeState.reason}</span>}
+      </div>}
+      {task && (finalStatus || task.rulings?.length || rulingsWarning) && <details className={styles.extra} data-testid="dev-task-card-rulings" data-task-id={task.id}>
+        <summary>主 Agent 裁定清单（{task.rulings?.length ?? 0}）{finalStatus ? ` · ${devTaskSummaryText(task)}` : ""}</summary>
+        {rulingsWarning && <p className={styles.warning} role="note">{rulingsWarning}</p>}
+        {task.rulings?.length ? <ol className={styles.rulings}>{task.rulings.map((item) => <li key={item.id}>
+          <span className={styles.rulingText}>{item.decision}</span>
+          <span className={styles.dim}>理由：{item.reason}</span>
+          <span className={styles.dim}>代价：{item.cost}</span>
+        </li>)}</ol> : !rulingsWarning && <p className={styles.dim}>主 Agent 还没有记录裁定。</p>}
+        {finalStatus && <p className={styles.dim} data-summary-written={task.summaryWritten ? "true" : "false"}>{devTaskSummaryText(task)}（summary.md，在任务标签的“完结总结”中查看）</p>}
+      </details>}
       {!task && draft?.state === "planning" && !rows.length && <p className={styles.dim}>方案作者正在编写子 Spec…</p>}
     </div>
   </section>;

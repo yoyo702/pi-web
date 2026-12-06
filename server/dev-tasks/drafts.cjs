@@ -199,6 +199,12 @@ function validatePlan(plan) {
     if (typeof spec.id !== "string" || !SEGMENT.test(spec.id)) errors.push(`${at}.id 无效`);
     else if (ids.has(spec.id)) errors.push(`子 Spec ID ${spec.id} 重复`);
     else ids.add(spec.id);
+    // docs / docs-<n> belong to the server's documentation sub-spec, whatever the plan's docs.
+    if (typeof spec.id === "string" && DOCS_ID.test(spec.id)) errors.push(`子 Spec ID ${spec.id} 保留给服务器追加的文档子 Spec，请换一个`);
+    // final-fix / final-fix-<n> belong to the final review's fix spec (addFixSpec).
+    if (typeof spec.id === "string" && FIX_ID.test(spec.id)) errors.push(`子 Spec ID ${spec.id} 保留给整体审查的修复子 Spec，请换一个`);
+    // A spec's kind is assigned by the server (code; docs/fix specs are added by the server itself).
+    if (Object.hasOwn(spec, "kind")) errors.push(`${typeof spec.id === "string" ? spec.id : at}.kind 不能由方案指定：子 Spec 类型由服务器决定`);
     const name = typeof spec.id === "string" ? spec.id : at;
     str(spec.title, `${name}.title`, 120);
     str(spec.position, `${name}.position`, 500, true);
@@ -269,14 +275,69 @@ function validatePlan(plan) {
     str(item.path, `conflicts[${i}].path`, 300);
     str(item.note, `conflicts[${i}].note`, 2000, true);
   });
-  if (list(plan.docs, "docs", 0, 50)) plan.docs.forEach((item, i) => {
-    if (!isObject(item)) { errors.push(`docs[${i}] 需要 path 与 change`); return; }
-    str(item.path, `docs[${i}].path`, 300);
-    str(item.change, `docs[${i}].change`, 2000);
-  });
+  if (list(plan.docs, "docs", 0, 50)) {
+    const seen = new Set();
+    plan.docs.forEach((item, i) => {
+      if (!isObject(item)) { errors.push(`docs[${i}] 需要 path 与 change`); return; }
+      str(item.path, `docs[${i}].path`, 300);
+      if (typeof item.path === "string" && item.path.trim() && !docsPathOk(item.path)) errors.push(`docs[${i}].path 无效：需要仓库内的相对路径（不含 .、.. 或空段，不在 dev-tasks/ 下）`);
+      else if (seen.has(item.path)) errors.push(`docs 路径 ${item.path} 重复`);
+      seen.add(item.path);
+      str(item.change, `docs[${i}].change`, 2000);
+      if (item.door !== undefined && !tasks.DOORS.includes(item.door)) errors.push(`docs[${i}].door 必须为 one-way 或 two-way`);
+      if (item.action !== undefined && !DOCS_ACTIONS.includes(item.action)) errors.push(`docs[${i}].action 必须为 create 或 modify`);
+    });
+    // Full plans with docs get the synthetic docs sub-spec at confirmation (docsPlanSpec).
+    if (plan.size === "full" && plan.docs.length) {
+      if (plan.specs.length >= 20) errors.push("加上自动追加的文档子 Spec 后会超过 20 个子 Spec：请合并子 Spec 或减少 docs");
+    }
+  }
   // Optional: plans written before phase 2 have no checks (their tasks ask the user later).
   if (plan.checks !== undefined) errors.push(...tasks.checksErrors(plan.checks));
   return errors;
+}
+
+// ---- The documentation sub-spec (phase 4) ----
+// Full-size plans with docs get one more spec at confirmation: id `docs` (a revision that must
+// change a merged one adds `docs-2`, `docs-3`, …), depending on every other spec, without tests.
+const DOCS_ID = /^docs(-[0-9]+)?$/;
+const FIX_ID = /^final-fix(-[0-9]+)?$/;
+const DOCS_ACTIONS = ["create", "modify"];
+const DOCS_TITLE = "更新正式文档";
+// The docs sub-specs this module built (never a plan.json object): the only specs recorded as kind docs.
+const DOCS_SPECS = new WeakSet();
+const kindOf = (spec) => DOCS_SPECS.has(spec) ? "docs" : "code";
+/** A plan.docs path: relative to the repository top level, no ./../empty segments, not under dev-tasks/. */
+function docsPathOk(value) {
+  if (path.isAbsolute(value) || /^[A-Za-z]:/.test(value) || value.includes("\\")) return false;
+  const parts = value.split("/");
+  return parts.every((part) => part !== "" && part !== "." && part !== "..") && parts[0] !== "dev-tasks";
+}
+// AGENTS.md and docs/ are always two-way; another path's entry may ask for a one-way door explicitly.
+const standardDoc = (file) => file === "AGENTS.md" || file.endsWith("/AGENTS.md") || file.startsWith("docs/");
+const hasDocs = (plan) => plan.size === "full" && Array.isArray(plan.docs) && plan.docs.length > 0;
+const clipText = (value, max) => value.length > max ? `${value.slice(0, max - 1)}…` : value;
+/** The docs sub-spec in plan-spec shape (rendered and recorded like any other plan spec). */
+function docsPlanSpec(plan, id) {
+  const entries = plan.docs;
+  const oneWay = entries.filter((item) => !standardDoc(item.path) && item.door === "one-way").map((item) => item.path);
+  const spec = {
+    id, title: DOCS_TITLE,
+    position: "所有其他子 Spec 合并之后，按已合并的代码更新正式文档；不写测试。",
+    goal: "让正式文档与已合并的代码一致，完成方案中的每一条文档条目。",
+    scope: entries.map((item) => `- \`${item.path}\`（${item.action ?? "modify"}）：${item.change}`).join("\n"),
+    acceptance: entries.map((item) => clipText(`已更新 ${item.path}：${item.change}`, 500)),
+    steps: ["阅读已合并的代码与各子 Spec，核对文档要写的事实", "按文档条目逐个更新列出的文档路径（只改这些路径）", "提交文档改动"],
+    files: entries.map((item) => ({ path: item.path, action: item.action ?? "modify" })),
+    interfaces: { consumes: [], produces: [] },
+    constraints: ["只修改列出的文档路径，不改代码、测试或 dev-tasks/", "依据已合并的代码核对事实，不写未实现的行为", "遵循项目现有的文档写法与 AGENTS.md"],
+    reviewFocus: ["文档与合并后的代码一致", "每条文档条目都已覆盖", "符合项目文档写法"],
+    door: oneWay.length ? "one-way" : "two-way",
+    doorReason: oneWay.length ? `方案把这些文档标为单向门：${oneWay.join("、")}` : "只改文档，可以随时修改",
+    dependsOn: plan.specs.map((item) => item.id), testCases: [],
+  };
+  DOCS_SPECS.add(spec);
+  return spec;
 }
 
 function readPlan(base, id) {
@@ -394,7 +455,7 @@ function renderSpec(spec, door) {
     "## 文件", "", bullets(spec.files.map((file) => `\`${file.path}\`（${file.action}）`)), "",
     "## 接口", "", "### 依赖", "", bullets(spec.interfaces.consumes), "", "### 产出", "", bullets(spec.interfaces.produces), "",
     "## 约束", "", bullets(spec.constraints), "", "## 评审重点", "", bullets(spec.reviewFocus), "",
-    "## 测试用例", "", cases.join("\n\n"), "",
+    "## 测试用例", "", kindOf(spec) === "docs" ? "文档子 Spec 没有测试用例：不做红灯验证、测试审查与绿灯验证。" : cases.join("\n\n"), "",
   ].join("\n");
 }
 const SEVERITY_LABEL = { critical: "严重", important: "重要", minor: "次要" };
@@ -415,7 +476,7 @@ function renderReview(review, disputes, rulings) {
   }
   return out.join("\n") + "\n";
 }
-const DOCUMENT_TEMPLATES = { research: "# 调研\n", progress: "# 进度\n", summary: "# 总结\n" };
+const DOCUMENT_TEMPLATES = { research: "# 调研\n", progress: "# 进度\n", summary: tasks.SUMMARY_TEMPLATE };
 
 // ---- User confirmation: draft → v2 task ----
 function record(value, name, keys, check) {
@@ -480,12 +541,14 @@ function choiceDecisions({ plan, review, disputes, specIds, doors, approved, rul
 }
 /** A plan spec as a new (pending) task spec. */
 // doorSetBy: an unchanged door keeps who set it; a door the user chose (differing from the default) is the user's.
-function specRecord(spec, { doors, finalDoor, defaultDoor, live }) {
+// `kind` is the server's: kindOf(spec) for confirmed plans (plan.json cannot set it).
+function specRecord(spec, { doors, finalDoor, defaultDoor, live }, kind) {
+  if (!tasks.SPEC_KINDS.includes(kind)) fail(500, "Spec kind missing");
   const prior = live.get(spec.id), door = finalDoor(spec);
   const doorSetBy = prior && prior.door === door ? prior.doorSetBy : doors[spec.id] !== undefined && door !== defaultDoor(spec) ? "user" : "ai";
   return {
-    id: spec.id, title: spec.title, door, doorSetBy,
-    dependsOn: spec.dependsOn, status: "pending",
+    id: spec.id, kind, title: spec.title, door, doorSetBy,
+    dependsOn: spec.dependsOn, status: "pending", ...(kind === "docs" ? { files: spec.files } : {}),
     steps: spec.steps.map((item, i) => ({ id: `step-${i + 1}`, text: item, status: "pending" })),
     checklist: spec.acceptance.map((item, i) => ({ id: `acceptance-${i + 1}`, text: item, done: false })),
     testCases: spec.testCases,
@@ -502,6 +565,7 @@ function confirmDraft(base, id, version, input) {
     if (taskCount >= tasks.MAX_TASKS) fail(409, `This project has reached the ${tasks.MAX_TASKS}-task limit`);
 
     const now = new Date().toISOString();
+    const planned = hasDocs(plan) ? [...plan.specs, docsPlanSpec(plan, "docs")] : plan.specs;
     const decisions = [...choiceDecisions(checked, now), { at: now, kind: "confirm", detail: "用户确认方案", by: "user" }];
     const taskId = newId(current.title);
     // The caller (the web API) supplies the main chat cwd's current branch and real path; the
@@ -512,12 +576,14 @@ function confirmDraft(base, id, version, input) {
     // targetPath relative to its repository's top level: the same folder inside spec worktrees.
     if (input.targetRelative !== undefined) locked.targetRelative = input.targetRelative;
     if (plan.checks !== undefined) locked.checks = plan.checks;
+    // Pipeline tasks end with the whole-task final review, which gates the user's completion.
+    if (locked.targetBranch !== undefined) locked.finalReview = { cycleStart: 1, rounds: [], job: null };
     // Task control defaults from the project configuration (phase 3).
     const { autoAdvance, budget } = readConfig(base);
     const task = tasks.normalizeV2({
       schemaVersion: 2, id: taskId, title: current.title, status: "planned", stage: "implementation", mainSession: current.mainSession,
       size: plan.size, roles: current.roles, ...locked, autoAdvance, budget, paused: null, revert: null, decisions, createdAt: now, updatedAt: now,
-      specs: plan.specs.map((spec) => specRecord(spec, checked)),
+      specs: planned.map((spec) => specRecord(spec, checked, kindOf(spec))),
     }, taskId);
 
     // Build the folder under a transient name so a failure never leaves a half-made task.
@@ -531,7 +597,7 @@ function confirmDraft(base, id, version, input) {
       write("plan-review.md", renderReview(review, disputes, rulings));
       for (const [name, content] of Object.entries(DOCUMENT_TEMPLATES)) write(`${name}.md`, content);
       fs.mkdirSync(path.join(staging, "specs"), { mode: 0o700 });
-      for (const spec of plan.specs) {
+      for (const spec of planned) {
         fs.mkdirSync(path.join(staging, "specs", spec.id), { mode: 0o700 });
         write(path.join("specs", spec.id, "spec.md"), renderSpec(spec, finalDoor(spec)));
       }
@@ -569,6 +635,16 @@ function unchanged(prior, fresh, oldMarkdown, newMarkdown) {
   const sections = specSections(oldMarkdown);
   return comparable(prior) === comparable(fresh) && sections !== null && sections === specSections(newMarkdown);
 }
+/**
+ * A merged docs spec is unchanged when its doc entries (paths and change text: the acceptance items and
+ * the spec.md goal/scope sections) and files match. Its dependencies do not count: a revision that only
+ * adds or removes code specs keeps it as it is instead of adding a docs-<n> with nothing to write.
+ */
+function sameDocs(prior, fresh, oldMarkdown, newMarkdown) {
+  const entries = (spec) => JSON.stringify([spec.checklist.map((item) => trimmed(item.text)), (spec.files || []).map((file) => [file.path, file.action])]);
+  const sections = specSections(oldMarkdown);
+  return entries(prior) === entries(fresh) && sections !== null && sections === specSections(newMarkdown);
+}
 const BUSY = ["preparing", "merging"];
 /**
  * Applies a confirmed revision to its task (inside the lock). Specs are matched by id: unchanged ones
@@ -594,14 +670,17 @@ function applyRevision(base, checked, { cancelledJobs = [], dryRun = false } = {
   const settle = (spec) => ({ ...spec, jobs: spec.jobs.map((job) => job.status === "running" ? { ...job, status: stopped.has(job.jobId) ? "cancelled" : "interrupted", endedAt: now } : job) });
   const clearState = (spec) => {
     const next = { ...spec };
-    for (const key of ["blockedReason", "blockedFrom", "interruptedFrom", "testReview"]) delete next[key];
+    for (const key of ["blockedReason", "blockedFrom", "blockedBy", "interruptedFrom", "testReview"]) delete next[key];
     return next;
   };
   const existing = new Map(task.specs.map((spec) => [spec.id, spec]));
   const revision = { kept: [], changed: [], added: [], dropped: [], droppedMerged: [], stopJobs: [] };
   const restarted = [];
-  const specs = plan.specs.map((spec) => {
-    const fresh = specRecord(spec, checked);
+  const docs = revisionDocs(plan, task, checked, specFile);
+  const planned = [...plan.specs, ...docs.extra];
+  const ids = new Set([...planned.map((spec) => spec.id), ...docs.keep]);
+  const specs = planned.map((spec) => {
+    const fresh = specRecord(spec, checked, kindOf(spec));
     const prior = existing.get(spec.id);
     if (!prior) { revision.added.push(spec.id); return fresh; }
     if (unchanged(prior, fresh, readOptional(specFile(spec.id)), renderSpec(spec, finalDoor(spec)))) { revision.kept.push(spec.id); return prior; }
@@ -613,7 +692,12 @@ function applyRevision(base, checked, { cancelledJobs = [], dryRun = false } = {
     return { ...clearState(settle(prior)), ...fresh, testGate: null, green: null, reviews: [], fixRounds: 0 };
   });
   for (const prior of task.specs) {
-    if (checked.specIds.has(prior.id)) continue;
+    // A merged docs spec that stays as it is (unchanged docs, or replaced by a newer docs-<n>).
+    if (docs.keep.includes(prior.id)) { revision.kept.push(prior.id); specs.push(prior); continue; }
+    // A merged final-review fix spec is part of the code; an unmerged one is dropped below (the new
+    // review cycle decides again).
+    if (prior.kind === "fix" && prior.status === "merged") { revision.kept.push(prior.id); specs.push(prior); continue; }
+    if (ids.has(prior.id)) continue;
     if (prior.status === "dropped") { specs.push(prior); continue; }
     revision.dropped.push(prior.id);
     if (prior.merge) revision.droppedMerged.push(prior.id);
@@ -624,12 +708,15 @@ function applyRevision(base, checked, { cancelledJobs = [], dryRun = false } = {
   if (busy.length) fail(409, `子 Spec ${busy.map((spec) => spec.id).join("、")} 正在准备或合并，结束后再确认修订`);
   if (specs.length > 20) fail(400, "修订后的任务最多 20 个子 Spec（包括已删除的）");
   revision.stopJobs = restarted.flatMap((spec) => spec.jobs.filter((job) => job.status === "running").map((job) => job.jobId));
+  // The revision starts a new final review cycle: a running final review stops, a block ends.
+  const finalReview = task.finalReview ? nextCycle(task.finalReview, stopped, now) : undefined;
+  if (task.finalReview?.job?.status === "running") revision.stopJobs.push(task.finalReview.job.jobId);
 
   const named = (label, ids) => ids.length ? [`${label} ${ids.join("、")}`] : [];
   const summary = [...named("保留", revision.kept), ...named("重新开始", revision.changed), ...named("新增", revision.added), ...named("删除", revision.dropped),
     ...named("已合并的删除项（可整体撤回）", revision.droppedMerged)].join("；");
   const decisions = [...choiceDecisions(checked, now), { at: now, kind: "revise", detail: `用户确认需求修订：${summary}`, by: "user" }];
-  let next = { ...task, specs, checks: plan.checks ?? task.checks, paused: tasks.restorePause(task, now), status: tasks.taskStatus(task.status, specs) };
+  let next = { ...task, specs, checks: plan.checks ?? task.checks, paused: tasks.restorePause(task, now), status: tasks.taskStatus(task.status === "blocked" ? "in_progress" : task.status, specs), ...(finalReview ? { finalReview } : {}) };
   next = { ...next, decisions: decisions.reduce((all, item) => tasks.addDecision(all, item), task.decisions) };
   if (next.checks === undefined) delete next.checks;
   // Validated before any file changes.
@@ -643,7 +730,7 @@ function applyRevision(base, checked, { cancelledJobs = [], dryRun = false } = {
     write(path.join(folder, "requirements.md"), read(path.join(draftFolder(base, current.id), "draft.md"), true) ?? TEMPLATE);
     const reviewLog = read(path.join(folder, "plan-review.md"), true) ?? "";
     write(path.join(folder, "plan-review.md"), `${reviewLog}${reviewLog && !reviewLog.endsWith("\n") ? "\n" : ""}\n# 需求修订（${now.slice(0, 10)}，草稿 ${current.id}）\n\n${summary}\n\n${renderReview(review, disputes, rulings)}`);
-    for (const spec of plan.specs) {
+    for (const spec of planned) {
       for (const part of [path.join(folder, "specs"), path.join(folder, "specs", spec.id)]) safeDirectory(part, true);
       write(specFile(spec.id), renderSpec(spec, finalDoor(spec)));
     }
@@ -658,6 +745,116 @@ function applyRevision(base, checked, { cancelledJobs = [], dryRun = false } = {
   return { task: tasks.load(base, task.id), revision };
 }
 /**
+ * The docs sub-spec of a revised full-size plan: `extra` (the docs spec to match by id like a plan
+ * spec) and `keep` (merged docs specs that stay as they are). Without docs nothing is kept, so every
+ * docs spec is dropped. A merged docs spec never changes: if the docs differ, a new `docs-<n>` is
+ * added beside it; an unmerged one is matched by its own id (kept, or restarted when changed).
+ */
+function revisionDocs(plan, task, checked, specFile) {
+  if (!hasDocs(plan)) return { extra: [], keep: [] };
+  // The newest docs spec is the one with the highest sequence number (docs = 1, docs-<n> = n).
+  const sequence = (id) => { const match = DOCS_ID.exec(id); return match ? Number(match[1]?.slice(1) ?? 1) : 0; };
+  const live = task.specs.filter((spec) => spec.kind === "docs" && spec.status !== "dropped" && spec.status !== "cancelled").sort((a, b) => sequence(a.id) - sequence(b.id));
+  const current = live.at(-1);
+  // Older merged docs specs remain part of the task; an older unmerged one is dropped.
+  const keep = live.filter((spec) => spec !== current && spec.status === "merged").map((spec) => spec.id);
+  if (current && current.status !== "merged") return { extra: [docsPlanSpec(plan, current.id)], keep };
+  if (current) {
+    keep.push(current.id);
+    const fresh = docsPlanSpec(plan, current.id);
+    if (sameDocs(current, specRecord(fresh, checked, "docs"), readOptional(specFile(current.id)), renderSpec(fresh, checked.finalDoor(fresh)))) return { extra: [], keep };
+  }
+  // The first docs id that is free or held by a dropped docs spec that never merged.
+  for (let n = 1; n <= 21; n++) {
+    const id = n === 1 ? "docs" : `docs-${n}`;
+    const prior = task.specs.find((spec) => spec.id === id);
+    if (!prior || (prior.kind === "docs" && prior.status === "dropped" && !prior.merge)) return { extra: [docsPlanSpec(plan, id)], keep };
+  }
+  return fail(400, "文档子 Spec 的 id 已用完");
+}
+/** A new final review cycle after a confirmed revision: earlier rounds stay as history. */
+function nextCycle(finalReview, stopped, now) {
+  let job = finalReview.job && finalReview.job.status === "running" ? { ...finalReview.job, status: stopped.has(finalReview.job.jobId) ? "cancelled" : "interrupted", endedAt: now } : finalReview.job;
+  // A completed review never recorded belongs to the old requirements: superseded, so the new cycle
+  // neither owes nor records its verdict.
+  if (job && job.status === "completed" && !job.unusable && !finalReview.rounds.some((item) => item.jobId === job.jobId)) job = { ...job, superseded: true };
+  return { cycleStart: (finalReview.rounds.at(-1)?.round ?? finalReview.cycleStart - 1) + 1, rounds: finalReview.rounds, job };
+}
+
+// ---- The final review's fix spec (phase 4) ----
+const FIX_KEYS = ["title", "reason", "goal", "acceptance", "steps", "testCases"];
+/**
+ * After a fix_then_complete final review: adds the cycle's one fix spec (`kind:"fix"`, id final-fix or
+ * final-fix-<n>) that depends on every other live spec, takes the highest existing door and goes through
+ * the full pipeline gates. `input`: `{title, goal, acceptance[], steps[], testCases[]}`, validated like a
+ * plan spec. Agent-callable (dev_task_add_fix_spec); version-checked.
+ */
+function addFixSpec(base, id, version, input) {
+  if (!isObject(input) || Object.keys(input).some((key) => !FIX_KEYS.includes(key))) fail(400, `修复子 Spec 只接受 ${FIX_KEYS.join("、")}`);
+  // Why the fix spec is added (the final review issues it addresses): recorded as a decision.
+  if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 500) fail(400, "修复子 Spec 需要说明原因 reason（最多 500 字）");
+  if (!base.exists) fail(404, "Development task not found");
+  // Like tasks.mutateV2, but spec.md is written only together with a successful task.json save: a
+  // failed save removes the spec.md (and the spec folder) it wrote.
+  return lock(base, () => {
+    const current = tasks.load(base, id);
+    if (typeof version !== "string" || current.version !== version) fail(409, "任务已被其他会话修改，请刷新后重试；当前草稿仍保留。");
+    if (current.schemaVersion !== 2) fail(400, "Only v2 tasks have specs");
+    const { next, specId, markdown } = fixSpecChange(current, input);
+    const folder = tasks.taskDirectory(base, current.id);
+    const specs = path.join(folder, "specs"), specFolder = path.join(specs, specId), file = path.join(specFolder, "spec.md");
+    const created = !fs.existsSync(specFolder);
+    for (const part of [specs, specFolder]) safeDirectory(part, true);
+    atomic(file, markdown);
+    try { return tasks.saveV2(base, current.id, next); }
+    catch (error) {
+      try { if (created) fs.rmSync(specFolder, { recursive: true, force: true }); else fs.rmSync(file, { force: true }); } catch { /* best effort */ }
+      throw error;
+    }
+  });
+}
+/** The task with the cycle's fix spec added (no file writes): `{next, specId, markdown}` (its spec.md). */
+function fixSpecChange(current, input) {
+  tasks.requireOpen(current);
+  if (current.status === "completed") fail(409, "任务已完成");
+  if (!current.finalReview) fail(409, "这个任务没有整体审查，不能追加修复子 Spec");
+  const reasons = tasks.canProceed(current);
+  if (reasons.length) fail(409, `不能追加修复子 Spec：${reasons.join("；")}`);
+  if (current.finalReview.blockedReason || current.status === "blocked") fail(409, `任务已受阻，等你处理：${current.finalReview.blockedReason ?? "整体审查未通过"}`);
+  if (current.finalReview.acceptedHead) fail(409, "你已经接受了整体审查结果：不能再追加修复子 Spec");
+  const last = tasks.finalCycle(current).at(-1);
+  if (!last || last.verdict !== "fix_then_complete") fail(409, "只有整体审查结论为修复后可完成（fix_then_complete）时才能追加修复子 Spec");
+  if (current.finalReview.fixSpecId) fail(409, `这一轮整体审查已经追加过修复子 Spec ${current.finalReview.fixSpecId}：只允许一轮修复`);
+  if (current.finalReview.job?.status === "running") fail(409, "整体审查正在进行");
+  if (current.specs.length >= 20) fail(409, "任务已有 20 个子 Spec，不能再追加修复子 Spec");
+  const live = current.specs.filter((spec) => spec.status !== "dropped" && spec.status !== "cancelled");
+  const door = live.some((spec) => spec.door === "one-way") ? "one-way" : "two-way";
+  let n = 1;
+  while (current.specs.some((spec) => spec.id === (n === 1 ? "final-fix" : `final-fix-${n}`))) n++;
+  const specId = n === 1 ? "final-fix" : `final-fix-${n}`;
+  const shape = {
+    id: specId, title: input.title, position: "整体审查之后的修复：在所有其他子 Spec 合并之后修复整体审查发现的问题。",
+    goal: input.goal, scope: input.goal, acceptance: input.acceptance, steps: input.steps, files: [],
+    interfaces: { consumes: [], produces: [] }, constraints: ["只修复整体审查指出的问题，不扩大范围"], reviewFocus: ["整体审查问题已修复", "没有破坏已合并的子 Spec"],
+    door, doorReason: door === "one-way" ? "任务中有单向门子 Spec：修复取已有的最高门类" : "修复取已有的最高门类（双向门）",
+    dependsOn: live.map((spec) => spec.id), testCases: input.testCases,
+  };
+  // Validated like a plan spec (placeholder id: the real one is the server's).
+  const errors = validatePlan({ schemaVersion: 1, size: "small", specs: [{ ...shape, id: "fix", dependsOn: [] }], conflicts: [], docs: [] });
+  if (errors.length) fail(400, `修复子 Spec 无效：${errors.join("；")}`);
+  const spec = {
+    id: specId, kind: "fix", title: shape.title, door, doorSetBy: "ai", dependsOn: shape.dependsOn, status: "pending",
+    steps: shape.steps.map((item, i) => ({ id: `step-${i + 1}`, text: item, status: "pending" })),
+    checklist: shape.acceptance.map((item, i) => ({ id: `acceptance-${i + 1}`, text: item, done: false })),
+    testCases: shape.testCases,
+  };
+  const specs = [...current.specs, spec];
+  const decision = { at: new Date().toISOString(), kind: "fix-spec", specId, detail: `追加修复子 Spec「${clipText(shape.title, 120)}」（第 ${last.round} 轮整体审查：修复后可完成）：${input.reason.trim()}`, by: "agent" };
+  const next = { ...current, specs, status: tasks.taskStatus(current.status, specs), finalReview: { ...current.finalReview, fixSpecId: specId }, decisions: tasks.addDecision(current.decisions, decision) };
+  return { next, specId, markdown: renderSpec(shape, door) };
+}
+
+/**
  * The user's confirmation of a revision draft (web PATCH only, the same rules as confirmDraft):
  * `{task, revision: {kept, changed, added, dropped, droppedMerged, stopJobs}}`. `options`:
  * `{cancelledJobs?, dryRun?}` (see applyRevision); the caller stops `stopJobs` between a dry run and
@@ -671,4 +868,4 @@ function confirmRevision(base, id, version, input, options = {}) {
   });
 }
 
-module.exports = { DRAFT_STATES, startDraft, startRevision, listDrafts: list, loadDraft: load, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, confirmDraft, confirmRevision };
+module.exports = { DRAFT_STATES, addFixSpec, startDraft, startRevision, listDrafts: list, loadDraft: load, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, confirmDraft, confirmRevision };

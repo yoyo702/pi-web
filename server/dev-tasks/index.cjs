@@ -4,7 +4,8 @@
 // Public entry of the development-task core (also copied to <project>/dev-tasks/tool/).
 // Every `cwd` argument may be a path or a `locateBase()` result, so a request resolves it once.
 const fs = require("node:fs");
-const { fail, lock } = require("./fsutil.cjs");
+const path = require("node:path");
+const { fail, lock, safeDirectory } = require("./fsutil.cjs");
 const { resolveRoot, locateBase, install, excludeArtifacts } = require("./root.cjs");
 const tasks = require("./tasks.cjs");
 const config = require("./config.cjs");
@@ -102,7 +103,20 @@ const confirmRevision = (cwd, id, version, input, options) => drafts.confirmRevi
 const updateSpec = (cwd, id, version, specId, patch, by) => tasks.updateSpec(required(cwd), id, version, specId, patch, by);
 const setSpecDoor = (cwd, id, version, specId, door, by) => tasks.setSpecDoor(required(cwd), id, version, specId, door, by);
 // The user's final acceptance: web PATCH only, deliberately absent from the CLI and the Pi extension.
-const completeTask = (cwd, id, version) => tasks.completeTask(required(cwd), id, version);
+// `gate.targetHead`: the target branch's current HEAD (the caller reads it; the core stays git-free).
+const completeTask = (cwd, id, version, gate) => tasks.completeTask(required(cwd), id, version, gate);
+// The whole-task final review (phase 4): server-side steps of the Pi extension's final review tools.
+const { finalReviewCheck } = pipeline;
+const { finalReviewGate } = tasks;
+const finalReviewDispatched = (cwd, id, version, data) => pipeline.finalReviewDispatched(required(cwd), id, version, data);
+const finalReviewJobEnded = (cwd, id, version, data) => pipeline.finalReviewJobEnded(required(cwd), id, version, data);
+const recordFinalReview = (cwd, id, version, data) => pipeline.recordFinalReview(required(cwd), id, version, data);
+const finalReviewUnusable = (cwd, id, version, data) => pipeline.finalReviewUnusable(required(cwd), id, version, data);
+const readFinalReviewIssues = (cwd, id, round) => tasks.readFinalReviewIssues(required(cwd), id, round);
+// After a fix_then_complete verdict: the cycle's one fix spec (agent-callable, version-checked).
+const addFixSpec = (cwd, id, version, input) => drafts.addFixSpec(required(cwd), id, version, input);
+// The user's escape from a blocked final review: web PATCH only (never the CLI or the Pi extension).
+const acceptFinalReview = (cwd, id, version, input) => tasks.acceptFinalReview(required(cwd), id, version, input);
 // The user's check commands (web PATCH only, like completeTask).
 const setChecks = (cwd, id, version, checks) => tasks.setChecks(required(cwd), id, version, checks);
 // Read-only spec artifacts for the web tab: check logs and review diff packages.
@@ -125,8 +139,63 @@ const cancelTask = (cwd, id, version, reason) => tasks.cancelTask(required(cwd),
 const recordRevert = (cwd, id, version, result) => tasks.recordRevert(required(cwd), id, version, result);
 // Server-side usage counter (not version-checked); pauses the task at its budget.
 const addUsage = (cwd, id, usage) => tasks.addUsage(required(cwd), id, usage);
+// The main agent's rulings: append-only, not version-checked, stored outside the task version.
+const addRuling = (cwd, id, ruling) => tasks.addRuling(required(cwd), id, ruling);
 // Server-side pipeline bookkeeping (Pi extension and API read paths), not exposed to the CLI.
+/**
+ * Cheap check (stat calls only, no git): records could belong to `cwd` — a `dev-tasks` folder in it or
+ * an ancestor up to its repository top, or a linked worktree (a `.git` file) whose main repository
+ * may hold them. A missing cwd or a folder outside any such place answers false.
+ */
+/**
+ * A `.git` file (linked worktree or submodule) at `top`: whether the main repository may hold records,
+ * read with plain fs (`.git` → gitdir → commondir), no process. A common dir named `.git` puts the
+ * main repository at its parent: records exist only if `<parent>/dev-tasks` does. Otherwise (a
+ * submodule: the records would be at `top`, already checked) none. Unreadable layouts answer true,
+ * leaving the decision to locateBase.
+ */
+function linkedRecords(top) {
+  try {
+    const match = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(path.join(top, ".git"), "utf8"));
+    if (!match) return true;
+    const gitDir = path.resolve(top, match[1]);
+    let common = gitDir;
+    try { common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, "commondir"), "utf8").trim()); } catch (error) { if (error.code !== "ENOENT") return true; }
+    try { common = fs.realpathSync(common); } catch { /* keep the unresolved path */ }
+    if (path.basename(common) !== ".git") return false;
+    return fs.existsSync(path.join(path.dirname(common), "dev-tasks"));
+  } catch { return true; }
+}
+function mayHoldRecords(cwd) {
+  let current;
+  try { current = path.resolve(cwd); if (!fs.statSync(current).isDirectory()) return false; } catch { return false; }
+  for (;;) {
+    if (fs.existsSync(path.join(current, "dev-tasks"))) return true;
+    let dotGit = null;
+    try { dotGit = fs.lstatSync(path.join(current, ".git")); } catch { /* not a repository top */ }
+    if (dotGit) return dotGit.isFile() ? linkedRecords(current) : false;
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+/**
+ * The open (not completed/cancelled/reverted) v2 task whose main chat is `sessionId`, among the records
+ * of `cwd`'s project: `{id, title}` or null. Read-only (no migration, no folder creation); folders
+ * without records cost only mayHoldRecords().
+ */
+function mainSessionTask(cwd, sessionId) {
+  if (typeof cwd !== "string" || typeof sessionId !== "string" || !mayHoldRecords(cwd)) return null;
+  const where = locateBase(cwd);
+  const directory = path.join(where.base, "dev-tasks");
+  let exists = false;
+  try { exists = safeDirectory(directory); } catch { /* not a real folder: no usable records */ }
+  if (!exists) return null;
+  const found = tasks.list({ cwd: where.actual, base: where.base, directory, exists: true }).tasks
+    .find((task) => task.schemaVersion === 2 && !tasks.ENDED.includes(task.status) && task.mainSession?.id === sessionId);
+  return found ? { id: found.id, title: found.title } : null;
+}
 const markInterrupted = (cwd, id, activeJobIds, activeOperations) => pipeline.markInterrupted(required(cwd), id, activeJobIds, activeOperations);
 const recordCheck = (cwd, id, specId, entry) => pipeline.recordCheck(required(cwd), id, specId, entry);
 
-module.exports = { locateBase, resolveRoot, excludeArtifacts, readConfig, writeConfig, sameModelWarning, ROLES, DRAFT_STATES, startDraft, listDrafts, loadDraft, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, loadReview, confirmDraft, startRevision, confirmRevision, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, transition, checkTransition, markInterrupted, canProceed, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, recordCheck, approveSpec, rejectSpec, canMerge, deriveStage, list, show, update, readDocument, writeDocument, linkSession, prepare, setup };
+module.exports = { mainSessionTask, addRuling, acceptFinalReview, finalReviewCheck, finalReviewGate, finalReviewDispatched, finalReviewJobEnded, recordFinalReview, finalReviewUnusable, readFinalReviewIssues, addFixSpec, locateBase, resolveRoot, excludeArtifacts, readConfig, writeConfig, sameModelWarning, ROLES, DRAFT_STATES, startDraft, listDrafts, loadDraft, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, loadReview, confirmDraft, startRevision, confirmRevision, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, transition, checkTransition, markInterrupted, canProceed, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, recordCheck, approveSpec, rejectSpec, canMerge, deriveStage, list, show, update, readDocument, writeDocument, linkSession, prepare, setup };

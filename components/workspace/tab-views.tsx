@@ -25,7 +25,7 @@ export function DevTasksTabView(props: {
   tab: import("@/lib/workspace/tabs").DevTasksTab;
   cwd: string | null;
   visible: boolean;
-  onNavigate(target: { taskId?: string; draftId?: string; specId?: string }): void;
+  onNavigate(target: import("@/lib/workspace/tabs").DevTasksTarget): void;
   onInsertPiDraft(prompt: string, sessionId?: string): Promise<string | null>;
   onDirtyChange(dirty: boolean): void;
 }) {

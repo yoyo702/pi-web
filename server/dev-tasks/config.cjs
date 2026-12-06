@@ -5,7 +5,8 @@
 const path = require("node:path");
 const { fail, hash, text, read, atomic, lock } = require("./fsutil.cjs");
 
-const ROLES = ["author", "reviewer", "implementer", "codeReviewer"];
+// finalReviewer (phase 4): the whole-task final review; null (the default) follows the main chat.
+const ROLES = ["author", "reviewer", "implementer", "codeReviewer", "finalReviewer"];
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 function roleModel(value) {

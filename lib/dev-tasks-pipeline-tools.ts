@@ -15,8 +15,8 @@ import { enqueueWake, MAX_FAILED_JOB_WAKES, noteJobEnd } from "./dev-tasks-wake"
 // rounds, and squash merge. Every gate is decided by the core state machine (server/dev-tasks/pipeline.cjs).
 
 type RoleModel = { provider: string; model: string; thinkingLevel: ThinkingLevel };
-type Job = { role: string; phase: string; jobId: string; status: string; startedAt: string; endedAt?: string; headSha?: string };
-type Issue = { id: string; severity: string; text: string; file?: string; line?: number };
+type Job = { role: string; phase: string; jobId: string; status: string; startedAt: string; endedAt?: string; headSha?: string; unusable?: boolean; superseded?: boolean };
+type Issue = { id: string; severity: string; text: string; file?: string; line?: number; specId?: string };
 type Counts = { critical: number; important: number; minor: number };
 // Since the final review wave, issues live in their own file and the record keeps counts; older records keep them inline.
 type IssueRecord = { issues?: Issue[]; counts?: Counts; issuesFile?: string; issuesTruncated?: number };
@@ -24,11 +24,13 @@ type Review = IssueRecord & { round: number; jobId: string; reviewedSha?: string
 type CheckEntry = { kind: string; file: string; exit: number | null; at: string; restored?: string[]; modified?: string[] };
 type Spec = {
   id: string; title: string; status: string; door: string; dependsOn: string[]; testCases: { file: string }[];
+  /** code (default), docs (the documentation sub-spec: no test gates) or fix. `files`: the docs paths. */
+  kind?: "code" | "docs" | "fix"; files?: { path: string; action: string }[];
   worktree: { path: string; branch: string; baseSha: string } | null; baseSha?: string; jobs: Job[];
   testGate: { redSha: string; redLog: string; redAt: string; reviewPassed: boolean } | null; reviews: Review[]; fixRounds: number;
   green?: { sha: string; log: string; at: string } | null;
   testReview?: IssueRecord & { passed: boolean; at: string };
-  blockedReason?: string; blockedFrom?: string; interruptedFrom?: string; merge: unknown; checksLog: CheckEntry[];
+  blockedReason?: string; blockedFrom?: string; blockedBy?: string; interruptedFrom?: string; merge: unknown; checksLog: CheckEntry[];
 };
 type Checks = { install?: string; baseline: string[]; test: string; postMerge: string[]; timeoutSeconds?: number; linkDependencies?: boolean };
 type Decision = { at: string; kind: string; specId?: string; detail: string; by: string; sha?: string };
@@ -39,7 +41,15 @@ type Task = {
   paused?: { reason: string; draftId?: string } | null;
   budget?: { maxCalls: number | null; maxCost: number | null };
   usage?: { calls: number };
+  /** The whole-task final review (phase 4); absent on tasks confirmed before it (no final review, no gate). */
+  finalReview?: FinalReview;
 };
+type FinalRound = { round: number; verdict: FinalVerdict; reviewedHead: string; jobId: string; counts: Counts; issuesFile: string; issuesTruncated?: number; at: string };
+type FinalReview = { cycleStart: number; rounds: FinalRound[]; job: Job | null; unusable?: number; fixSpecId?: string; blockedReason?: string; acceptedHead?: string };
+type FinalVerdict = "can_complete" | "cannot_complete" | "fix_then_complete";
+type PipelineRole = "implementer" | "codeReviewer" | "finalReviewer";
+/** The target as observed right before a final review: its HEAD, cleanliness and branch (like the merge gates). */
+type FinalTarget = { headSha: string; targetClean: boolean; currentBranch: string; dirty?: string[] };
 export type PipelineCore = {
   show(cwd: string, id: string): unknown;
   resolveRoot(cwd: string, options?: { create?: boolean }): { directory: string };
@@ -50,14 +60,21 @@ export type PipelineCore = {
   recordCheck(cwd: string, id: string, specId: string, entry: { kind: string; file: string; exit: number | null; restored?: string[]; modified?: string[] }): unknown;
   checkTransition(task: unknown, specId: string, event: string, data?: unknown): void;
   list(cwd: string): { tasks: unknown[] };
-  canMerge(task: unknown, specId: string, target: { targetClean: boolean; currentBranch: string; headSha: string }): string[];
+  canMerge(task: unknown, specId: string, target: { targetClean: boolean; currentBranch: string; headSha: string; changedFiles?: string[] }): string[];
   readSpecArtifact(cwd: string, id: string, specId: string, kind: "review", name: string): unknown;
   addUsage(cwd: string, id: string, usage: { calls: number; cost: number; role: DevTaskUsageRole }): unknown;
+  finalReviewCheck(task: unknown, data: FinalTarget): void;
+  finalReviewDispatched(cwd: string, id: string, version: string, data: FinalTarget & { jobId: string }): unknown;
+  finalReviewJobEnded(cwd: string, id: string, version: string, data: { jobId: string; status: string }): unknown;
+  recordFinalReview(cwd: string, id: string, version: string, data: { jobId: string; verdict: FinalVerdict; issues: Issue[] }): unknown;
+  finalReviewUnusable(cwd: string, id: string, version: string, data: { jobId: string }): unknown;
+  readFinalReviewIssues(cwd: string, id: string, round: number): unknown;
+  addFixSpec(cwd: string, id: string, version: string, input: Record<string, unknown>): unknown;
 };
 type GitOps = {
   createSpecWorktree(input: { repoRoot: string; targetBranch: string; taskId: string; specId: string }): { path: string; branch: string; baseSha: string };
   linkDependencies(input: { repoRoot: string; worktree: string; relative?: string; enabled?: boolean }): "linked" | "skipped" | "next" | "disabled";
-  diffPackage(input: { cwd: string; baseSha: string; head: string; outFile: string }): unknown;
+  diffPackage(input: { cwd: string; baseSha: string; head: string; outFile: string }): { truncated?: boolean } | undefined;
   isClean(cwd: string): boolean;
   currentBranch(cwd: string): string;
   squashMerge(input: { targetPath: string; specBranch: string; expectedBranch: string; message: string; hiddenRef: string; expectedSha?: string }): { commitSha?: string; conflict?: boolean; files?: string[]; empty?: boolean };
@@ -86,7 +103,7 @@ const gitops = (): GitOps => gitLoaded ??= require("@/server/dev-tasks/gitops.cj
 const runner = (): Runner => runLoaded ??= require("@/server/dev-tasks/run.cjs") as Runner;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-declare global { var __devTasksPipelineOps: Set<string> | undefined; var __devTasksPipelineLocks: Map<string, Promise<void>> | undefined; }
+declare global { var __devTasksPipelineOps: Set<string> | undefined; var __devTasksPipelineLocks: Map<string, Promise<void>> | undefined; var __devTasksSpawning: Map<string, number> | undefined; }
 // Prepare/red-check/green-check/merge operations in flight in this process, keyed `<taskId>/<specId>`.
 const operations = () => globalThis.__devTasksPipelineOps ??= new Set();
 /**
@@ -117,7 +134,8 @@ const branchKey = (taskId: string) => specBranch(taskId, "x").split("/")[1];
 
 const ID = { type: "string", minLength: 1, maxLength: 90 } as const;
 const VERSION = { type: "string", minLength: 1, maxLength: 64 } as const;
-const IMPLEMENTER = "实施者", REVIEWER = "代码审查者";
+const IMPLEMENTER = "实施者", REVIEWER = "代码审查者", FINAL_REVIEWER = "整体审查者";
+const AGENT_NAMES: Record<PipelineRole, string> = { implementer: IMPLEMENTER, codeReviewer: REVIEWER, finalReviewer: FINAL_REVIEWER };
 const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
 const THINKING: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 const ENDED = ["completed", "failed", "cancelled", "timed_out"];
@@ -128,6 +146,14 @@ const INSTALL_NEEDED = "需要安装依赖：请在检查命令中填写 install
 const git = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 }).trim();
 /** True when the git command exits 0 (`diff --quiet`: no differences). */
 const gitQuiet = (cwd: string, args: string[]) => { try { git(cwd, args); return true; } catch { return false; } };
+/**
+ * Repository-relative paths changed between two commits: NUL-separated and never trimmed, so names
+ * stay exact (a file named " AGENTS.md" is not "AGENTS.md").
+ */
+export function changedPaths(cwd: string, from: string, to: string): string[] {
+  const out = execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", from, to], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
+  return out.split("\0").filter((name) => name !== "");
+}
 const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 const clip = (value: string, max: number) => value.length > max ? `${value.slice(0, max - 1)}…` : value;
 const short = (sha: string) => sha.slice(0, 12);
@@ -141,16 +167,33 @@ export function raiseThinking(level: ThinkingLevel): ThinkingLevel {
 const MAX_JOB_TURNS = 200;
 /**
  * The turn limit of a new pipeline job within the task's call budget: the remaining calls shared
- * between the running jobs and the new one (each job counts one call per turn), at least 1 while
- * calls remain, at most 200; 0 when the call budget is used up. No call limit: 200.
+ * between the running jobs, the `reserved` other spawns still in flight and the new one (each job
+ * counts one call per turn), at least 1 while calls remain, at most 200; 0 when the call budget is
+ * used up. No call limit: 200.
  */
-export function budgetTurns(task: Pick<Task, "budget" | "usage"> & { specs: { jobs?: { status: string }[] }[] }): number {
+export function budgetTurns(task: Pick<Task, "budget" | "usage"> & { specs: { jobs?: { status: string }[] }[]; finalReview?: { job?: { status: string } | null } | null }, reserved = 0): number {
   const max = task.budget?.maxCalls;
   if (max === null || max === undefined) return MAX_JOB_TURNS;
   const remaining = max - (task.usage?.calls ?? 0);
   if (remaining <= 0) return 0;
-  const running = task.specs.reduce((count, spec) => count + (spec.jobs ?? []).filter((job) => job.status === "running").length, 0);
-  return Math.min(MAX_JOB_TURNS, Math.max(1, Math.floor(remaining / (running + 1))));
+  const running = task.specs.reduce((count, spec) => count + (spec.jobs ?? []).filter((job) => job.status === "running").length, 0)
+    + (task.finalReview?.job?.status === "running" ? 1 : 0);
+  return Math.min(MAX_JOB_TURNS, Math.max(1, Math.floor(remaining / (running + reserved + 1))));
+}
+// Pipeline spawns in flight per task in this process (on globalThis, shared by HMR copies): reserved
+// before the turn limit is computed, released once the job is recorded running or the spawn failed.
+const spawning = () => globalThis.__devTasksSpawning ??= new Map<string, number>();
+/** Spawns of the task currently reserved (diagnostics and tests). */
+export function inFlightSpawns(taskId: string): number { return spawning().get(taskId) ?? 0; }
+function reserveSpawn(taskId: string): () => void {
+  spawning().set(taskId, inFlightSpawns(taskId) + 1);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const left = inFlightSpawns(taskId) - 1;
+    if (left > 0) spawning().set(taskId, left); else spawning().delete(taskId);
+  };
 }
 /** `<type>: <title>` — feat unless the title already starts with a conventional type word. */
 export function commitSubject(title: string): string {
@@ -167,13 +210,16 @@ const runningJob = (spec: Spec) => spec.jobs.find((job) => job.status === "runni
 const phaseOf = (spec: Spec) => spec.status === "blocked" && spec.blockedFrom ? spec.blockedFrom : spec.status;
 const issueCount = (record: IssueRecord) => record.counts ? record.counts.critical + record.counts.important + record.counts.minor : record.issues?.length ?? 0;
 /** The user's latest rejection of a spec (the reason a fix after `rejected` must address). */
-export function rejection(task: Pick<Task, "decisions">, spec: Pick<Spec, "id" | "reviews">): string | null {
-  const after = spec.reviews.at(-1)?.at ?? "";
+export function rejection(task: Pick<Task, "decisions">, spec: Pick<Spec, "id" | "reviews">, since?: string): string | null {
+  const after = since ?? spec.reviews.at(-1)?.at ?? "";
   return task.decisions.filter((item) => item.kind === "reject" && item.specId === spec.id && item.at >= after).at(-1)?.detail ?? null;
 }
 
-/** After finished implementation work: the green check, a failed one's retry, or the code review. */
+const isDocs = (spec: Pick<Spec, "kind">) => spec.kind === "docs";
+const NO_TESTS = (spec: Spec) => `子 Spec ${spec.id} 是文档子 Spec，没有测试：不做红灯验证、测试审查与绿灯验证，实施或修复后直接 dev_task_spec_review kind=code`;
+/** After finished implementation work: the green check, a failed one's retry, or the code review (docs: the review). */
 function afterWork(spec: Spec, work: Job, retry: string): string {
+  if (isDocs(spec)) return "dev_task_spec_review kind=code";
   if (spec.green && spec.green.at > (work.endedAt ?? work.startedAt)) return "dev_task_spec_review kind=code";
   const green = spec.checksLog.filter((item) => item.kind === "green").at(-1);
   if (green && green.at > (work.endedAt ?? work.startedAt)) return `绿灯验证失败（测试没有通过）：${retry}，note 说明失败的测试（日志 ${green.file}），之后重新 dev_task_spec_green_check`;
@@ -187,13 +233,16 @@ export function nextStep(task: Task, spec: Spec): string {
   // The user is revising the requirements: the revision draft goes through plan and review first.
   if (task.paused?.reason === "revision") return `需求修订中（草稿 ${task.paused.draftId ?? "未知"}）：按修订草稿走方案与评审（dev_task_status {draftId}），用户确认或放弃修订前不要推进子 Spec`;
   const tests = lastJob(spec, "tests"), latestReview = spec.reviews.at(-1);
+  // The docs spec has no green check: after a fix it goes straight back to the code review.
+  const recheck = isDocs(spec) ? "" : "dev_task_spec_green_check、";
   switch (spec.status) {
     case "pending": {
       const waiting = spec.dependsOn.filter((id) => task.specs.find((item) => item.id === id)?.status !== "merged");
-      return waiting.length ? `等待依赖合并：${waiting.join("、")}` : "dev_task_spec_prepare";
+      if (waiting.length) return isDocs(spec) ? `文档子 Spec：等所有其他子 Spec 合并后再开始（尚未合并：${waiting.join("、")}）` : `等待依赖合并：${waiting.join("、")}`;
+      return "dev_task_spec_prepare";
     }
     case "preparing": return "准备进行中，等待 dev_task_spec_prepare 返回";
-    case "ready": return "dev_task_spec_dispatch phase=tests";
+    case "ready": return isDocs(spec) ? "dev_task_spec_dispatch phase=implement（文档子 Spec 没有测试阶段）" : "dev_task_spec_dispatch phase=tests";
     case "writing_tests": {
       if (!tests || tests.status !== "completed") return "dev_task_spec_dispatch phase=tests";
       const after = tests.endedAt ?? tests.startedAt;
@@ -204,14 +253,17 @@ export function nextStep(task: Task, spec: Spec): string {
     }
     case "test_review": {
       const review = lastJob(spec, "test_review");
-      return review?.status === "completed" && spec.testGate && review.startedAt > spec.testGate.redAt
-        ? "读取审查结果后 dev_task_spec_review_record kind=tests" : "dev_task_spec_review kind=tests";
+      return review?.status === "completed" && !review.unusable && spec.testGate && review.startedAt > spec.testGate.redAt
+        ? "读取审查结果后 dev_task_spec_review_record kind=tests（记录之前不能重新审查）" : "dev_task_spec_review kind=tests";
     }
     case "implementing": {
       const work = lastJob(spec, "implement");
       return work?.status === "completed" ? afterWork(spec, work, "dev_task_spec_dispatch phase=implement") : "dev_task_spec_dispatch phase=implement";
     }
-    case "reviewing": return lastJob(spec, "code_review")?.status === "completed" ? "读取审查结果后 dev_task_spec_review_record kind=code" : "dev_task_spec_review kind=code";
+    case "reviewing": {
+      const review = lastJob(spec, "code_review");
+      return review?.status === "completed" && !review.unusable ? "读取审查结果后 dev_task_spec_review_record kind=code（记录之前不能重新审查）" : "dev_task_spec_review kind=code";
+    }
     case "fixing": {
       const work = lastWork(spec);
       const retry = work?.phase === "merge_target" ? "dev_task_spec_dispatch phase=merge_target" : "dev_task_spec_dispatch phase=fix";
@@ -224,15 +276,17 @@ export function nextStep(task: Task, spec: Spec): string {
     case "merging": return "合并进行中，等待 dev_task_spec_merge 返回";
     case "dropped": return "已被需求修订删除，不再推进";
     case "merged": return task.specs.every((item) => item.status === "merged" || item.status === "dropped")
-      ? "所有子 Spec 已合并：写 summary.md，请用户在任务标签中确认完成" : "已合并；继续其他子 Spec（依赖它的子 Spec 现在可以准备）";
-    case "conflict": return `停下交给用户：${spec.blockedReason ?? "合并冲突"}。用户同意后可 dev_task_spec_dispatch phase=merge_target，然后 dev_task_spec_green_check、dev_task_spec_review kind=code`;
-    case "blocked": return spec.blockedFrom
+      ? finalNext(task) ?? "所有子 Spec 已合并：写 summary.md，请用户在任务标签中确认完成" : "已合并；继续其他子 Spec（依赖它的子 Spec 现在可以准备）";
+    case "conflict": return `停下交给用户：${spec.blockedReason ?? "合并冲突"}。用户同意后可 dev_task_spec_dispatch phase=merge_target，然后 ${recheck}dev_task_spec_review kind=code`;
+    case "blocked": return spec.blockedBy === "unusable_reviews"
+      ? `停下交给用户：${spec.blockedReason ?? "审查输出多次无法使用"}。只有用户在任务标签中驳回后才能继续（驳回后按 next 继续）`
+      : spec.blockedFrom
       ? `停下交给用户：${spec.blockedReason ?? "检查不可信"}。用户确认这些文件后重新 ${spec.blockedFrom === "writing_tests" ? "dev_task_spec_red_check" : "dev_task_spec_green_check"}`
-      : spec.testGate
+      : spec.testGate || (isDocs(spec) && spec.jobs.length)
       ? `停下交给用户：${spec.blockedReason ?? "已阻塞"}。用户同意后 dev_task_spec_dispatch phase=fix`
       : `停下交给用户：${spec.blockedReason ?? "已阻塞"}。问题解决后重新 dev_task_spec_prepare`;
     case "review_failed": return "停下交给用户：5 轮修复后代码审查仍未通过，需要用户决定";
-    case "rejected": return "用户驳回：dev_task_spec_dispatch phase=fix（驳回理由会自动带给实施者），然后 dev_task_spec_green_check、dev_task_spec_review kind=code";
+    case "rejected": return `用户驳回：dev_task_spec_dispatch phase=fix（驳回理由会自动带给实施者），然后 ${recheck}dev_task_spec_review kind=code`;
     case "interrupted": return ({
       preparing: "中断于准备：重新 dev_task_spec_prepare", writing_tests: "中断于写测试：重新 dev_task_spec_dispatch phase=tests",
       test_review: "中断于测试审查：重新 dev_task_spec_review kind=tests", implementing: "中断于实施：重新 dev_task_spec_dispatch phase=implement",
@@ -244,6 +298,32 @@ export function nextStep(task: Task, spec: Spec): string {
   }
 }
 
+const FINAL_LABEL: Record<FinalVerdict, string> = { can_complete: "可完成", cannot_complete: "不可完成", fix_then_complete: "修复后可完成" };
+/**
+ * The next whole-task step once every spec is merged (null while specs still have work): the final
+ * review, its record, the one fix spec, or the user's completion. Tasks without a final review: the
+ * user's completion.
+ */
+export function finalNext(task: Task): string | null {
+  if (!task.specs.every((item) => item.status === "merged" || item.status === "dropped")) return null;
+  const review = task.finalReview;
+  if (!review) return "所有子 Spec 已合并：写 summary.md，请用户在任务标签中确认完成";
+  if (review.blockedReason || task.status === "blocked") return `停下交给用户：${review.blockedReason ?? "整体审查未通过"}。任务受阻，等用户处理（修订需求，或在任务标签中接受整体审查结果）`;
+  if (review.acceptedHead) return "用户已接受整体审查结果：写 summary.md，请用户在任务标签中确认完成";
+  const job = review.job;
+  const cycle = review.rounds.filter((item) => item.round >= review.cycleStart);
+  const last = cycle.at(-1);
+  if (job?.status === "running") return `等待整体审查：tianforge_subagent_result {id: "${job.jobId}", waitSeconds: 30}，结束后 dev_task_final_review_record`;
+  if (job?.status === "completed" && job.unusable) return "上一次整体审查的输出无法使用：重新 dev_task_final_review";
+  if (job?.status === "completed" && job.superseded) return "需求已修订，之前的整体审查作废：dev_task_final_review（整体审查，结论由审查子 Agent 给出）";
+  if (job?.status === "completed" && !review.rounds.some((item) => item.jobId === job.jobId)) return "读取整体审查结果后 dev_task_final_review_record（记录之前不能重新整体审查）";
+  if (job && job.status !== "completed" && !review.rounds.some((item) => item.jobId === job.jobId)) return `整体审查子 Agent 没有正常结束（${job.status}）：重新 dev_task_final_review`;
+  if (!last) return "所有子 Spec 已合并：dev_task_final_review（整体审查，结论由审查子 Agent 给出）";
+  if (last.verdict === "can_complete") return "整体审查已通过：写 summary.md，请用户在任务标签中确认完成（之后目标分支再有新提交需要重新 dev_task_final_review）";
+  if (last.verdict === "fix_then_complete" && !review.fixSpecId) return `整体审查结论：修复后可完成（第 ${last.round} 轮）。读取问题后 dev_task_add_fix_spec 追加一个修复子 Spec（只允许一轮修复），再按流水线推进它`;
+  return `修复子 Spec 已合并：dev_task_final_review（第二次整体审查；再不通过任务会受阻）`;
+}
+
 function summary(task: Task) {
   return { id: task.id, version: task.version, title: task.title, status: task.status, stage: task.stage, size: task.size, targetBranch: task.targetBranch,
     specs: task.specs.map((spec) => ({ id: spec.id, title: spec.title, status: spec.status, door: spec.door, dependsOn: spec.dependsOn, fixRounds: spec.fixRounds,
@@ -253,7 +333,10 @@ function summary(task: Task) {
       green: spec.green ? { sha: spec.green.sha } : null,
       latestReview: spec.reviews.at(-1) ? { round: spec.reviews.at(-1)!.round, specAxis: spec.reviews.at(-1)!.specAxis, standardsAxis: spec.reviews.at(-1)!.standardsAxis,
         reviewedSha: spec.reviews.at(-1)!.reviewedSha ?? null, issues: issueCount(spec.reviews.at(-1)!) } : null,
-      merge: spec.merge })) };
+      merge: spec.merge })),
+    ...(task.finalReview ? { finalReview: { cycleStart: task.finalReview.cycleStart, job: task.finalReview.job ? { jobId: task.finalReview.job.jobId, status: task.finalReview.job.status, headSha: task.finalReview.job.headSha } : null,
+      rounds: task.finalReview.rounds.map(({ round, verdict, reviewedHead, counts }) => ({ round, verdict, reviewedHead, counts })),
+      ...(task.finalReview.fixSpecId ? { fixSpecId: task.finalReview.fixSpecId } : {}), ...(task.finalReview.blockedReason ? { blockedReason: task.finalReview.blockedReason } : {}) } } : {}) };
 }
 
 export function createPipeline(deps: PipelineDeps) {
@@ -312,6 +395,15 @@ export function createPipeline(deps: PipelineDeps) {
       task = call(() => core().transition(cwd, taskId, task.version, spec.id, "job_ended", { jobId: job.jobId, status: record.status })) as Task;
       notifyTaskChange(prior, task, { cwd });
       collectReport(cwd, task, spec);
+    }
+    const final = task.finalReview?.job;
+    if (final?.status === "running") {
+      const record = runtime.get(final.jobId);
+      if (record && ENDED.includes(record.status)) {
+        const prior = task;
+        task = call(() => core().finalReviewJobEnded(cwd, taskId, task.version, { jobId: final.jobId, status: record.status })) as Task;
+        notifyTaskChange(prior, task, { cwd });
+      }
     }
     const active = runtime.list().filter((job) => job.status === "running").map((job) => job.id);
     const prefix = `${taskId}/`;
@@ -384,26 +476,49 @@ export function createPipeline(deps: PipelineDeps) {
     const reason = untrusted ? `检查运行期间这些已跟踪文件被改动：${modified.slice(0, 20).join("、")}，请确认后重新运行（${kind} 检查日志：${run.logFile}）` : "";
     return { ...run, ok, restored, modified, untrusted, reason, describe: `${kind} 检查${run.timedOut ? "超时" : `退出码 ${run.exit ?? "无"}`}：${command}；日志：${run.logFile}${notes}` };
   }
-  function roleModel(task: Task, role: "implementer" | "codeReviewer", ctx: ExtensionContext): RoleModel {
+  function roleModel(task: Task, role: PipelineRole, ctx: ExtensionContext): RoleModel {
     const configured = task.roles?.[role] ?? null;
     if (configured && !ctx.modelRegistry.find(configured.provider, configured.model)) throw new Error(`Model for role ${role} not found: ${configured.provider}/${configured.model}`);
     const selected = configured ?? deps.mainModel(ctx);
     if (!selected) throw new Error(`Select a model before running the ${role} role`);
     return selected;
   }
-  async function spawnFor(cwd: string, task: Task, spec: Spec, ctx: ExtensionContext, signal: AbortSignal | undefined,
-    input: { role: "implementer" | "codeReviewer"; phase: string; text: string; thinkingLevel?: ThinkingLevel; tools?: string[]; dir: string; writeRoot?: string; dispatch?: Record<string, unknown> }) {
+  type SpawnInput = { role: PipelineRole; phase: string; text: string; thinkingLevel?: ThinkingLevel; tools?: string[]; dir: string; writeRoot?: string; dispatch?: Record<string, unknown> };
+  // How a spawned job is recorded (the spec's `dispatched`, or the task's final review) and settled.
+  type SpawnHooks = { record(jobId: string): Task; ended(jobId: string, status: string, turnLimit: boolean): void };
+  const specHooks = (cwd: string, task: Task, spec: Spec, input: SpawnInput): SpawnHooks => ({
+    record: (jobId) => step(cwd, task, spec, "dispatched", { role: input.role, phase: input.phase, jobId, ...input.dispatch }),
+    ended: (jobId, status, turnLimit) => jobEndedByServer(cwd, task.id, spec.id, jobId, status, input.role, input.phase, turnLimit),
+  });
+  async function spawnFor(cwd: string, task: Task, spec: Spec | null, ctx: ExtensionContext, signal: AbortSignal | undefined, input: SpawnInput, hooks?: SpawnHooks) {
     const selected = roleModel(task, input.role, ctx);
-    // The caller flushed the usage batch before its precheck; the latest record bounds this job.
-    const maxTurns = budgetTurns(load(cwd, task.id));
-    if (!maxTurns) throw new Error("409：预算已用完（模型调用次数），不能派发新的子 Agent；请用户加预算后再继续");
-    const job = await runtime.spawn({ agent: input.role === "implementer" ? IMPLEMENTER : REVIEWER, task: clip(input.text, MAX_TEXT), tools: input.tools,
+    const settle = hooks ?? specHooks(cwd, task, spec!, input);
+    // Reserve a share before computing the limit, then yield one macrotask so dispatches started in
+    // the same tool batch (parallel tool calls) all hold their reservation before any computes its
+    // share: parallel spawns cannot each take the whole remaining budget. Released once recorded.
+    const release = reserveSpawn(task.id);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      // The caller flushed the usage batch before its precheck; the latest record bounds this job.
+      const maxTurns = budgetTurns(load(cwd, task.id), inFlightSpawns(task.id) - 1);
+      if (!maxTurns) throw new Error("409：预算已用完（模型调用次数），不能派发新的子 Agent；请用户加预算后再继续");
+      return await spawnRecorded(cwd, task, ctx, signal, input, selected, maxTurns, settle);
+    } finally { release(); }
+  }
+  async function spawnRecorded(cwd: string, task: Task, ctx: ExtensionContext, signal: AbortSignal | undefined,
+    input: SpawnInput, selected: RoleModel, maxTurns: number, hooks: SpawnHooks) {
+    const job = await runtime.spawn({ agent: AGENT_NAMES[input.role], task: clip(input.text, MAX_TEXT), tools: input.tools,
       provider: selected.provider, model: selected.model, thinkingLevel: input.thinkingLevel ?? selected.thinkingLevel,
       maxTurns, timeoutSeconds: 3600, cwd: input.dir, ...(input.writeRoot ? { writeRoot: input.writeRoot } : {}),
       // The job → task/role mapping is bound here, at spawn, so no assistant message can arrive unattributed.
       onUsage: (_job, usage) => recordTaskUsage(core(), { cwd, taskId: task.id, role: input.role }, { cost: { total: usage.cost } }),
-      onEnd: (ended) => { flushDevTaskUsage(); jobEndedByServer(cwd, task.id, spec.id, ended.id, ended.status, input.role, input.phase); } }, ctx, signal);
-    try { return { job, task: step(cwd, task, spec, "dispatched", { role: input.role, phase: input.phase, jobId: job.id, ...input.dispatch }) }; }
+      onEnd: (ended) => {
+        flushDevTaskUsage();
+        // A stop at the job's own turn limit (status cancelled) is a budget stop, not the user's cancel.
+        const turnLimit = ended.status === "cancelled" && (ended.turns ?? 0) >= maxTurns;
+        hooks.ended(ended.id, ended.status, turnLimit);
+      } }, ctx, signal);
+    try { return { job, task: hooks.record(job.id) }; }
     catch (error) { await runtime.cancel(job.id).catch(() => undefined); throw error; }
   }
 
@@ -411,8 +526,10 @@ export function createPipeline(deps: PipelineDeps) {
    * A pipeline job ended (completed, failed, cancelled — also on runtime disposal — or timed out):
    * the server records job_ended itself and wakes the main chat (auto-advance). A job the main agent
    * or sync() already settled is left as it is; the wake is still queued once for this end.
+   * A job stopped by a cancel (the user's task cancel or revert, the main agent's own cancel) is only
+   * recorded: a cancelled/reverted task, or a cancelled job other than a turn-limit stop, queues no wake.
    */
-  function jobEndedByServer(cwd: string, taskId: string, specId: string, jobId: string, status: string, role: string, phase: string) {
+  function jobEndedByServer(cwd: string, taskId: string, specId: string, jobId: string, status: string, role: string, phase: string, turnLimit = false) {
     let task: Task | undefined;
     try { task = load(cwd, taskId); } catch { return; }
     // The runtime ended under the job (shutdown, session deletion): not a job end the core should
@@ -433,6 +550,7 @@ export function createPipeline(deps: PipelineDeps) {
       }
     }
     if (!task.mainSession?.id) return;
+    if (task.status === "cancelled" || task.status === "reverted" || (status === "cancelled" && !turnLimit)) return;
     const failures = noteJobEnd(taskId, status);
     if (failures > MAX_FAILED_JOB_WAKES) {
       console.warn(`[dev-tasks wakes] task ${taskId}: ${failures} failed sub-agents in a row, not waking its chat until the user acts or a job completes`);
@@ -554,11 +672,14 @@ export function createPipeline(deps: PipelineDeps) {
   function implementerText(cwd: string, task: Task, spec: Spec, phase: string, dir: string, note?: string) {
     const folder = specFolder(cwd, task, spec), trailer = `Dev-Task: ${task.id}/${spec.id}`;
     const files = testFiles(spec);
-    const rejected = phase === "fix" ? rejection(task, spec) : null;
+    // A rejected test-review block sends the spec back to writing_tests: the reason reaches the next tests dispatch too.
+    const rejected = phase === "fix" ? rejection(task, spec)
+      : phase === "tests" ? rejection(task, spec, spec.jobs.filter((job) => job.phase === "tests").at(-1)?.startedAt ?? "") : null;
     const testIssues = spec.testReview && !spec.testReview.passed ? issuesOf(cwd, task, spec, spec.testReview, "tests") : [];
     const work: Record<string, string> = {
       tests: `本阶段只写测试：按 spec.md 的测试用例在这些文件中写测试：${files.join("、")}。不要写任何实现代码。测试现在应当失败（实现还不存在）。把测试单独提交（一个或多个只含测试的提交）。`
-        + (spec.testReview && !spec.testReview.passed ? `\n上一轮测试审查没有通过，问题：\n${formatIssues(testIssues)}\n按这些问题改写测试。` : ""),
+        + (spec.testReview && !spec.testReview.passed ? `\n上一轮测试审查没有通过，问题：\n${formatIssues(testIssues)}\n按这些问题改写测试。` : "")
+        + (rejected ? `\n用户驳回理由：\n${rejected}\n按驳回理由重写测试。` : ""),
       implement: `本阶段实现：让已提交的测试通过（测试命令：${testCommand(task, spec)}）。不要削弱或删除测试。实现完成后提交。`,
       fix: rejected
         ? `本阶段处理用户的驳回。用户驳回理由：\n${rejected}\n按驳回理由修改实现（必要时同时处理下面最新一轮审查问题），修改后提交。\n最新一轮审查问题：\n${formatIssues(latestIssues(cwd, task, spec))}`
@@ -566,6 +687,19 @@ export function createPipeline(deps: PipelineDeps) {
       merge_target: `本阶段解决合并冲突：在工作目录内运行 \`git merge ${task.targetBranch}\`，解决冲突，确认测试通过后提交合并（提交信息同样带尾注）。`,
     };
     const writeRoot = writeRootOf(task, spec);
+    if (isDocs(spec)) {
+      // The documentation sub-spec: only the listed paths (relative to the repository top level).
+      const paths = (spec.files ?? []).map((file) => `- ${file.path}（${file.action === "create" ? "新建" : "修改"}）`).join("\n") || "- （spec.md 中列出的文档路径）";
+      work.implement = [
+        `本阶段更新正式文档。工作目录已包含所有已合并的代码子 Spec。只修改下面这些文档路径（相对于仓库根目录 ${writeRoot}），不要改代码、测试或 dev-tasks/：`,
+        paths,
+        `依据已合并的代码核对每一个事实（读代码、各子 Spec 的 spec.md 与 ${join(records(cwd, task), "specs")}），不写未实现的行为；遵循项目现有的文档写法与 AGENTS.md（若存在）。不写测试。完成后提交。`,
+      ].join("\n");
+      work.fix = rejected
+        ? `本阶段处理用户的驳回。用户驳回理由：\n${rejected}\n按驳回理由修改文档（只改上面的文档路径），修改后提交。\n最新一轮审查问题：\n${formatIssues(latestIssues(cwd, task, spec))}`
+        : `本阶段修复文档审查问题（第 ${spec.fixRounds}/5 轮），只改列出的文档路径：\n${paths}\n最新一轮审查问题：\n${formatIssues(latestIssues(cwd, task, spec))}\n逐条修复或在报告中说明理由，修复后提交。`;
+      work.merge_target = `本阶段解决合并冲突：在工作目录内运行 \`git merge ${task.targetBranch}\`，解决冲突后提交合并（提交信息同样带尾注）。`;
+    }
     return [
       `你是开发任务 ${JSON.stringify(task.title)} 中子 Spec ${spec.id}（${spec.title}）的实施 Agent。`,
       `工作目录：${dir}。${writeRoot !== dir ? `只在 ${writeRoot} 内修改文件` : "只在这个目录内修改文件"}；bash 命令只在这个目录内运行，绝不修改目录外的任何文件。不要启动子 Agent，不要自审。`,
@@ -608,6 +742,7 @@ export function createPipeline(deps: PipelineDeps) {
 
   async function redCheck(cwd: string, input: { taskId: string; specId: string }) {
     const task = pipelineTask(cwd, input.taskId), spec = specOf(task, input.specId);
+    if (isDocs(spec)) throw new Error(NO_TESTS(spec));
     if (phaseOf(spec) !== "writing_tests") throw new Error(`子 Spec ${spec.id} 当前状态为 ${spec.status}，只有写测试阶段可以做红灯验证`);
     if (lastJob(spec, "tests")?.status !== "completed") throw new Error("还没有完成的写测试子 Agent：先 dev_task_spec_dispatch phase=tests");
     const { dir, head } = committedHead(task, spec, "测试");
@@ -626,6 +761,7 @@ export function createPipeline(deps: PipelineDeps) {
   /** Green: the spec's tests pass (exit 0) on the commit the latest implement/fix/merge_target work left. */
   async function greenCheck(cwd: string, input: { taskId: string; specId: string }) {
     const task = pipelineTask(cwd, input.taskId), spec = specOf(task, input.specId);
+    if (isDocs(spec)) throw new Error(NO_TESTS(spec));
     if (!["implementing", "fixing"].includes(phaseOf(spec))) throw new Error(`子 Spec ${spec.id} 当前状态为 ${spec.status}，只有实施或修复之后可以做绿灯验证`);
     const work = lastAnyWork(spec);
     if (runningJob(spec) || work?.status !== "completed") throw new Error("还没有完成的实施或修复子 Agent：先 dev_task_spec_dispatch phase=implement（或 fix/merge_target），等它结束");
@@ -646,8 +782,10 @@ export function createPipeline(deps: PipelineDeps) {
     flushDevTaskUsage();
     const task = pipelineTask(cwd, input.taskId), spec = specOf(task, input.specId);
     const dir = workdir(task, spec), base = baseOf(spec);
+    const docs = isDocs(spec);
+    if (docs && input.kind === "tests") throw new Error(NO_TESTS(spec));
     if (!base) throw new Error(`子 Spec ${spec.id} 还没有准备好`);
-    let head: string, diffBase: string;
+    let head: string, diffBase: string, reviewExtra: Record<string, unknown> = {};
     if (input.kind === "tests") {
       precheck(task, spec, "codeReviewer", "test_review");
       if (!spec.testGate) throw new Error(`子 Spec ${spec.id} 还没有红灯验证：先 dev_task_spec_red_check`);
@@ -656,12 +794,15 @@ export function createPipeline(deps: PipelineDeps) {
     } else {
       if (!gitops().isClean(dir)) throw new Error(`工作目录 ${dir} 有未提交的修改：审查只看已提交的改动，先让实施 Agent 提交`);
       head = git(dir, ["rev-parse", "HEAD"]);
-      // The reviewed commit must be the one the green check passed on (the core enforces it too).
-      if (!spec.green) throw new Error(`子 Spec ${spec.id} 还没有绿灯验证：先 dev_task_spec_green_check`);
-      if (spec.green.sha !== head) throw new Error(`子 Spec ${spec.id} 在绿灯验证之后有新提交：先重新 dev_task_spec_green_check`);
-      precheck(task, spec, "codeReviewer", "code_review", { headSha: head });
+      // The reviewed commit must be the one the green check passed on (the core enforces it too); the
+      // docs spec has no green check: the review binds the current HEAD (reviewedSha) instead.
+      if (!docs && !spec.green) throw new Error(`子 Spec ${spec.id} 还没有绿灯验证：先 dev_task_spec_green_check`);
+      if (!docs && spec.green!.sha !== head) throw new Error(`子 Spec ${spec.id} 在绿灯验证之后有新提交：先重新 dev_task_spec_green_check`);
       // Full tasks diff against the merge base with the target branch, so target commits brought in by merge_target stay out.
       diffBase = spec.worktree ? gitops().mergeBase(dir, task.targetBranch!) : base;
+      // Docs write guard: the core refuses (409) a docs review whose change touches unlisted paths.
+      reviewExtra = { headSha: head, ...(docs ? { changedFiles: changedPaths(dir, diffBase, head) } : {}) };
+      precheck(task, spec, "codeReviewer", "code_review", reviewExtra);
     }
     const folder = specFolder(cwd, task, spec);
     mkdirSync(folder, { recursive: true });
@@ -684,12 +825,14 @@ export function createPipeline(deps: PipelineDeps) {
           `红灯运行日志：${join(records(cwd, task), spec.testGate!.redLog)}（看结尾部分）。判断测试是否因为正确的原因失败（实现还不存在或行为还不对）；如果失败来自环境问题（依赖缺失、命令写错、语法或导入错误、端口占用等），pass 必须为 false，并在 issues 中说明。`,
           "以上都满足时 pass 为 true。",
         ].join("\n")
+        : docs
+        ? `这是文档子 Spec（只改文档）。按两个轴审查：Spec 轴（文档与合并后的代码一致——在工作目录中核对代码，不写未实现的行为——并覆盖 spec.md 的每一条文档条目，只改了列出的文档路径：${(spec.files ?? []).map((file) => file.path).join("、") || "见 spec.md"}；无法判断时为 unknown）与规范轴（符合项目现有的文档写法与项目规范）。只报告实际问题，不提风格偏好。`
         : "按两个轴审查：Spec 轴（是否实现了 spec.md 的目标、范围与验收，不多不少；无法判断时为 unknown）与规范轴（是否符合项目规范与代码质量）。只报告实际问题，不提风格偏好。",
       `最后的回复只输出一个 JSON 对象，格式：${format}`,
     ].join("\n\n");
     const tools = runtime.enabledTools().filter((tool) => READ_ONLY_TOOLS.includes(tool));
     const { job, task: next } = await spawnFor(cwd, task, spec, ctx, signal, { role: "codeReviewer", phase: input.kind === "tests" ? "test_review" : "code_review", text, tools, dir,
-      ...(input.kind === "code" ? { dispatch: { headSha: head } } : {}) });
+      ...(input.kind === "code" ? { dispatch: reviewExtra } : {}) });
     return result(next, spec.id, { job, diff: outFile });
   }
 
@@ -700,12 +843,23 @@ export function createPipeline(deps: PipelineDeps) {
     const phase = input.kind === "tests" ? "test_review" : "code_review";
     const reviewer = spec.jobs.filter((job) => job.phase === phase && job.status === "completed").at(-1);
     if (!reviewer) throw new Error(`子 Spec ${spec.id} 没有完成的${input.kind === "tests" ? "测试" : "代码"}审查子 Agent：先 dev_task_spec_review kind=${input.kind}，等它结束`);
+    if (reviewer.unusable) throw new Error(`409：审查子 Agent ${reviewer.jobId} 的输出已标记为无法使用，请重新运行 dev_task_spec_review kind=${input.kind}`);
     const record = runtime.get(reviewer.jobId);
+    // No usable verdict: the job is marked unusable (only the owed review; the core checks it), so the
+    // review may run again — the third such output blocks the spec for the user.
+    const refuse = (why: string): never => {
+      let after = "";
+      try {
+        const marked = specOf(step(cwd, task, spec, "review_unusable", { jobId: reviewer.jobId }), spec.id);
+        after = marked.status === "blocked" ? `。子 Spec 已受阻：${marked.blockedReason ?? "审查输出多次无法使用"}；停下交给用户` : "。这次输出已标记为无法使用";
+      } catch { /* not the owed review: nothing to mark */ }
+      throw new Error(`409：${why}${after}`);
+    };
     // A cut-off output may have lost its real verdict; an earlier object must not stand in for it.
-    if (record?.truncated) throw new Error(`409：审查子 Agent ${reviewer.jobId} 的输出被截断，结论不可信；请重新运行 dev_task_spec_review kind=${input.kind}，要求最后的回复只输出结论 JSON`);
+    if (record?.truncated) refuse(`审查子 Agent ${reviewer.jobId} 的输出被截断，结论不可信；请重新运行 dev_task_spec_review kind=${input.kind}，要求最后的回复只输出结论 JSON`);
     const output = record?.result ?? "";
     const verdict = parseVerdict(output, input.kind);
-    if (!verdict) throw new Error(`409：审查子 Agent ${reviewer.jobId} 的输出里没有可解析的结论 JSON，请重新运行 dev_task_spec_review kind=${input.kind}`);
+    if (!verdict || verdict.kind === "final") return refuse(`审查子 Agent ${reviewer.jobId} 的输出里没有可解析的结论 JSON，请重新运行 dev_task_spec_review kind=${input.kind}`);
     const ignored = input.result !== undefined ? { ignoredResult: "result 参数不参与结论；已记录审查子 Agent 自己输出的结论" } : {};
     if (verdict.kind === "tests") {
       return result(step(cwd, task, spec, "test_review_recorded", { passed: verdict.pass, issues: verdict.issues }), spec.id, { verdict, reviewer: reviewer.jobId, ...ignored });
@@ -724,7 +878,9 @@ export function createPipeline(deps: PipelineDeps) {
       // Every gate is the core's (canMerge), including a clean target on the locked branch and the
       // reviewed commit (spec branch tip; small tasks: the target HEAD); merge_started re-checks it.
       const headSha = spec.worktree ? git(target, ["rev-parse", "--verify", `refs/heads/${spec.worktree.branch}^{commit}`]) : git(target, ["rev-parse", "HEAD"]);
-      const observed = { targetClean: gitops().isClean(target), currentBranch: gitops().currentBranch(target), headSha };
+      // Docs specs: the paths the reviewed commit changes since its merge base with the target branch (write guard).
+      const changedFiles = isDocs(spec) ? changedPaths(target, git(target, ["merge-base", `refs/heads/${task.targetBranch}`, headSha]), headSha) : undefined;
+      const observed = { targetClean: gitops().isClean(target), currentBranch: gitops().currentBranch(target), headSha, ...(changedFiles ? { changedFiles } : {}) };
       const missing = core().canMerge(task, spec.id, observed);
       if (missing.length) throw new Error(`409：不能合并子 Spec ${spec.id}：${missing.join("；")}`);
       let current = step(cwd, task, spec, "merge_started", observed);
@@ -760,7 +916,8 @@ export function createPipeline(deps: PipelineDeps) {
         return { done: true, text: `已回退到 ${short(preHead)}（worktree 保留）${leftovers}` };
       };
       const body = specSummary(join(specFolder(cwd, task, spec), "spec.md"));
-      const commitMessage = `${commitSubject(spec.title)}\n\n${body ? `${body}\n\n` : ""}${trailer}\n`;
+      // The docs spec lands as one `docs: …` commit.
+      const commitMessage = `${commitSubject(isDocs(spec) ? `docs: ${spec.title}` : spec.title)}\n\n${body ? `${body}\n\n` : ""}${trailer}\n`;
       try {
         let note: string | undefined;
         if (task.size === "small") {
@@ -808,12 +965,148 @@ export function createPipeline(deps: PipelineDeps) {
     }));
   }
 
-  function status(cwd: string, taskId: string) {
-    const task = sync(cwd, taskId);
-    return isPipeline(task) ? { task, next: Object.fromEntries(task.specs.map((spec) => [spec.id, nextStep(task, spec)])) } : { task };
+  // ---- Whole-task final review (phase 4) ----
+  /** One server-side final-review write against the latest version, with notifications. */
+  const finalStep = (cwd: string, taskId: string, write: (version: string) => unknown) => {
+    const latest = load(cwd, taskId);
+    const next = call(() => write(latest.version)) as Task;
+    notifyTaskChange(latest, next, { cwd });
+    return next;
+  };
+  const finalResult = (task: Task, extra: Record<string, unknown> = {}) => deps.response({ ...extra, task: summary(task), next: finalNext(task) ?? "还有子 Spec 没有合并：按各子 Spec 的 next 继续" });
+  /**
+   * The final review job ended: recorded by the server itself, then the main chat is woken (as for
+   * spec jobs). A cancelled job other than a turn-limit stop, or a cancelled/reverted task, only records.
+   */
+  function finalEndedByServer(cwd: string, taskId: string, jobId: string, status: string, turnLimit: boolean) {
+    let task: Task | undefined;
+    try { task = load(cwd, taskId); } catch { return; }
+    const interrupted = status === "interrupted";
+    for (let attempt = 0; !interrupted && attempt < 3; attempt++) {
+      try {
+        if (attempt) task = load(cwd, taskId);
+        const job = task.finalReview?.job;
+        if (!job || job.jobId !== jobId || job.status !== "running") break;
+        const prior = task;
+        task = core().finalReviewJobEnded(cwd, taskId, task.version, { jobId, status }) as Task;
+        notifyTaskChange(prior, task, { cwd });
+        break;
+      } catch (error) { if ((error as { status?: unknown } | null)?.status !== 409) break; }
+    }
+    if (!task.mainSession?.id || task.status === "cancelled" || task.status === "reverted" || (status === "cancelled" && !turnLimit)) return;
+    const failures = noteJobEnd(taskId, status);
+    if (failures > MAX_FAILED_JOB_WAKES) return;
+    enqueueWake({ cwd, taskId, sessionId: task.mainSession.id,
+      reason: interrupted ? `整体审查子 Agent（${jobId}）因运行时结束（服务器重启或会话关闭）而中断` : `整体审查子 Agent（${jobId}）已结束：${status}，记录结论用 dev_task_final_review_record` });
+  }
+  /** The merge base every merged spec started from: the task's starting point on the target branch. */
+  function taskBase(task: Task, head: string): string {
+    const bases = [...new Set(task.specs.filter((spec) => spec.status === "merged").map(baseOf).filter((value): value is string => Boolean(value)))];
+    if (!bases.length) throw new Error("409：找不到任务的起始提交（子 Spec 没有记录 baseSha），不能生成整体 diff");
+    return bases.length === 1 ? git(task.targetPath!, ["merge-base", bases[0], head]) : git(task.targetPath!, ["merge-base", "--octopus", ...bases]);
+  }
+  async function finalReview(cwd: string, ctx: ExtensionContext, signal: AbortSignal | undefined, input: { taskId: string; note?: string }) {
+    flushDevTaskUsage();
+    const task = pipelineTask(cwd, input.taskId);
+    const target = task.targetPath!;
+    let head: string;
+    try { head = git(target, ["rev-parse", "--verify", `refs/heads/${task.targetBranch}^{commit}`]); }
+    catch (error) { throw new Error(`409：读不到目标分支 ${task.targetBranch} 的提交：${message(error)}`); }
+    // The core decides whether the final review may start now (every spec merged, nothing running, a
+    // clean target on the locked branch…).
+    excludeArtifacts(task);
+    const targetClean = gitops().isClean(target);
+    const observed: FinalTarget = { headSha: head, targetClean, currentBranch: gitops().currentBranch(target), ...(targetClean ? {} : { dirty: gitops().dirtyPaths(target, 20) }) };
+    try { call(() => core().finalReviewCheck(task, observed)); }
+    catch (error) { throw new Error(`409：${message(error)}`); }
+    const base = taskBase(task, head);
+    const folder = join(records(cwd, task), "final-review");
+    mkdirSync(folder, { recursive: true });
+    const count = readdirSync(folder).filter((name) => /^review-\d+\.diff$/.test(name)).length;
+    const outFile = join(folder, `review-${count + 1}.diff`);
+    const diffTruncated = Boolean(gitops().diffPackage({ cwd: target, baseSha: base, head, outFile })?.truncated);
+    const live = task.specs.filter((spec) => spec.status !== "dropped");
+    const merges = live.map((spec) => `- ${spec.id}${spec.kind && spec.kind !== "code" ? `（${spec.kind === "docs" ? "文档" : "修复"}）` : ""}「${spec.title}」：${(spec.merge as { commitSha?: string } | null)?.commitSha ? short((spec.merge as { commitSha: string }).commitSha) : "无合并提交"}；子 Spec：${join(specFolder(cwd, task, spec), "spec.md")}`);
+    let root = target;
+    try { root = git(target, ["rev-parse", "--show-toplevel"]); } catch { /* the target itself */ }
+    const standards = [...new Set([target, root])].flatMap((dir) => ["AGENTS.md", "CLAUDE.md"].map((name) => join(dir, name))).filter((file) => existsSync(file));
+    const review = task.finalReview!;
+    const previous = review.rounds.filter((item) => item.round >= review.cycleStart).at(-1);
+    const format = `{"verdict": "can_complete"|"cannot_complete"|"fix_then_complete", "issues": [{"id": "...", "severity": "critical|important|minor", "text": "...", "file": "...", "line": 1, "specId": "..."}]}`;
+    const text = [
+      `你是开发任务 ${JSON.stringify(task.title)} 的整体审查 Agent：所有子 Spec 都已合并到目标分支 ${task.targetBranch}，你判断整个任务能否完成。只读：不要修改任何文件，不要运行会改动文件的命令。`,
+      `工作目录（目标工作区）：${target}，当前提交 ${short(head)}。`,
+      `任务需求：${join(records(cwd, task), "requirements.md")}`,
+      `各子 Spec（目标、范围、验收标准在各自的 spec.md 中）与合并提交：\n${merges.join("\n")}`,
+      `整体改动包（${short(base)}..${short(head)} 的提交列表、统计与 diff）：${outFile}`,
+      ...(diffTruncated ? [`注意：整体改动包超过大小上限，diff 已被截断。改动包开头的提交列表是完整的：逐个提交审查——用只读工具阅读各提交涉及的文件（工作目录 ${target}），不要只依据截断的 diff 下结论。`] : []),
+      standards.length ? `项目规范：${standards.join("、")}` : "项目没有 AGENTS.md/CLAUDE.md；按仓库现有代码与文档写法判断。",
+      ...(previous ? [`上一轮整体审查（第 ${previous.round} 轮，${FINAL_LABEL[previous.verdict]}）的问题：${join(records(cwd, task), previous.issuesFile)}；逐条确认是否已修复。`] : []),
+      [
+        "审查整个任务，而不是单个子 Spec：",
+        "1. 跨子 Spec 的集成：各部分是否真正连在一起工作（接口、调用、配置、数据流），没有遗漏的衔接；",
+        "2. 验收覆盖：需求与每个子 Spec 的验收标准是否都被实现，没有缺失或只做了一半；",
+        "3. 文档与代码一致：正式文档（AGENTS.md、docs/ 等）描述的行为与已合并的代码一致。",
+        "结论：can_complete（可以完成，最多只有不影响完成的小问题）；fix_then_complete（有需要修复的问题，修复后可完成——只允许一轮修复）；cannot_complete（有无法通过一轮修复解决的问题，需要用户处理）。",
+        "需要时在工作目录中阅读代码核对。只报告实际问题，不提风格偏好；issues 中能对应到子 Spec 时写 specId。",
+      ].join("\n"),
+      `最后的回复只输出一个 JSON 对象，格式：${format}`,
+      ...(input.note ? [`主 Agent 补充说明：\n${input.note}`] : []),
+    ].join("\n\n");
+    const tools = runtime.enabledTools().filter((tool) => READ_ONLY_TOOLS.includes(tool));
+    const spawn: SpawnInput = { role: "finalReviewer", phase: "final_review", text, tools, dir: target };
+    const { job, task: next } = await spawnFor(cwd, task, null, ctx, signal, spawn, {
+      record: (jobId) => finalStep(cwd, task.id, (version) => core().finalReviewDispatched(cwd, task.id, version, { jobId, ...observed })),
+      ended: (jobId, status, turnLimit) => finalEndedByServer(cwd, task.id, jobId, status, turnLimit),
+    });
+    return finalResult(next, { job, diff: outFile, reviewedHead: head, ...(diffTruncated ? { diffTruncated } : {}) });
+  }
+  // The verdict is the final reviewer child's own last JSON object; the main agent never asserts it.
+  function finalReviewRecord(cwd: string, input: { taskId: string; version: string; result?: unknown }) {
+    if (load(cwd, input.taskId).version !== input.version) throw new Error("任务已被其他会话修改，请先 dev_task_status 读取最新 version 再重试");
+    const task = pipelineTask(cwd, input.taskId);
+    const job = task.finalReview?.job;
+    if (!task.finalReview || !job) throw new Error("还没有整体审查子 Agent：先 dev_task_final_review");
+    if (job.status === "running") throw new Error(`整体审查子 Agent ${job.jobId} 仍在运行：用 tianforge_subagent_result {id: "${job.jobId}", waitSeconds: 30} 等它结束后再记录`);
+    if (task.finalReview.rounds.some((item) => item.jobId === job.jobId)) throw new Error(`409：整体审查子 Agent ${job.jobId} 的结论已经记录过`);
+    if (job.status !== "completed") throw new Error(`409：整体审查子 Agent ${job.jobId} 没有正常结束（${job.status}），请重新运行 dev_task_final_review`);
+    const record = runtime.get(job.jobId);
+    // No usable verdict: the job is marked unusable so the review may run again; the third such output
+    // in a cycle blocks the task for the user.
+    const refuse = (why: string): never => {
+      let after = "";
+      try {
+        const marked = finalStep(cwd, task.id, (version) => core().finalReviewUnusable(cwd, task.id, version, { jobId: job.jobId }));
+        after = marked.finalReview?.blockedReason ? `。任务已受阻：${marked.finalReview.blockedReason}；停下交给用户` : "。这次输出已标记为无法使用";
+      } catch { /* already marked or not the owed review */ }
+      throw new Error(`409：${why}${after}`);
+    };
+    if (job.unusable) throw new Error(`409：整体审查子 Agent ${job.jobId} 的输出已标记为无法使用，请重新运行 dev_task_final_review`);
+    if (job.superseded) throw new Error(`409：整体审查子 Agent ${job.jobId} 审查的是修订之前的需求，结论不再记录：请重新运行 dev_task_final_review`);
+    if (record?.truncated) refuse(`整体审查子 Agent ${job.jobId} 的输出被截断，结论不可信；请重新运行 dev_task_final_review，要求最后的回复只输出结论 JSON`);
+    const verdict = parseVerdict(record?.result ?? "", "final");
+    if (!verdict || verdict.kind !== "final") return refuse(`整体审查子 Agent ${job.jobId} 的输出里没有可解析的结论 JSON，请重新运行 dev_task_final_review`);
+    const next = finalStep(cwd, task.id, (version) => core().recordFinalReview(cwd, task.id, version, { jobId: job.jobId, verdict: verdict.verdict, issues: verdict.issues }));
+    const ignored = input.result !== undefined ? { ignoredResult: "result 参数不参与结论；已记录整体审查子 Agent 自己输出的结论" } : {};
+    return finalResult(next, { verdict, reviewer: job.jobId, ...ignored });
+  }
+  function addFixSpec(cwd: string, input: { taskId: string; version: string } & Record<string, unknown>) {
+    const { taskId, version, ...fields } = input;
+    if (load(cwd, taskId).version !== version) throw new Error("任务已被其他会话修改，请先 dev_task_status 读取最新 version 再重试");
+    const task = pipelineTask(cwd, taskId);
+    const next = finalStep(cwd, task.id, (latest) => core().addFixSpec(cwd, task.id, latest, fields));
+    const fixId = next.finalReview?.fixSpecId;
+    return fixId ? result(next, fixId) : finalResult(next);
   }
 
-  return { sync, status, prepare, dispatch, jobEnded, redCheck, greenCheck, review, reviewRecord, merge };
+  function status(cwd: string, taskId: string) {
+    const task = sync(cwd, taskId);
+    if (!isPipeline(task)) return { task };
+    const final = finalNext(task);
+    return { task, next: Object.fromEntries(task.specs.map((spec) => [spec.id, nextStep(task, spec)])), ...(final ? { final } : {}) };
+  }
+
+  return { sync, status, prepare, dispatch, jobEnded, redCheck, greenCheck, review, reviewRecord, merge, finalReview, finalReviewRecord, addFixSpec };
 }
 
 // Untracked (not ignored) paths, NUL-separated so unusual names stay exact.
@@ -822,7 +1115,9 @@ function untracked(cwd: string): Set<string> {
   return new Set(out.split("\0").filter((entry) => entry.startsWith("?? ")).map((entry) => entry.slice(3)));
 }
 
-type Verdict = { kind: "tests"; pass: boolean; issues: Issue[] } | { kind: "code"; specAxis: string; standardsAxis: string; issues: Issue[] };
+type Verdict = { kind: "tests"; pass: boolean; issues: Issue[] } | { kind: "code"; specAxis: string; standardsAxis: string; issues: Issue[] }
+  | { kind: "final"; verdict: FinalVerdict; issues: Issue[] };
+const FINAL_VERDICTS: FinalVerdict[] = ["can_complete", "cannot_complete", "fix_then_complete"];
 const SEVERITIES = ["critical", "important", "minor"];
 // Reviewer issues as the core accepts them; entries without text are dropped.
 function reviewIssues(value: unknown): Issue[] {
@@ -832,7 +1127,8 @@ function reviewIssues(value: unknown): Issue[] {
     const id = typeof item.id === "string" && item.id.trim() ? clip(item.id.trim(), 90) : `issue-${index + 1}`;
     return [{ id, severity: SEVERITIES.includes(item.severity) ? item.severity : "important", text: clip(item.text.trim(), 1000),
       ...(typeof item.file === "string" && item.file.trim() ? { file: clip(item.file.trim(), 300) } : {}),
-      ...(Number.isSafeInteger(item.line) && item.line >= 1 ? { line: item.line } : {}) }];
+      ...(Number.isSafeInteger(item.line) && item.line >= 1 ? { line: item.line } : {}),
+      ...(typeof item.specId === "string" && item.specId.trim() ? { specId: clip(item.specId.trim(), 90) } : {}) }];
   });
 }
 // End index of the balanced JSON object starting at `start` (string-aware), or -1.
@@ -856,7 +1152,7 @@ function objectEnd(text: string, start: number): number {
  * The last outermost JSON object in a reviewer's output that has this kind's verdict shape, or null.
  * Objects nested inside another object (an issue entry, say) never count.
  */
-export function parseVerdict(text: string, kind: "tests" | "code"): Verdict | null {
+export function parseVerdict(text: string, kind: "tests" | "code" | "final"): Verdict | null {
   const outermost: [number, number][] = [];
   for (let index = 0; index < text.length; index++) {
     if (text[index] !== "{") continue;
@@ -870,6 +1166,7 @@ export function parseVerdict(text: string, kind: "tests" | "code"): Verdict | nu
     if (!value || typeof value !== "object" || Array.isArray(value)) continue;
     const record = value as Record<string, unknown>;
     if (kind === "tests" && typeof record.pass === "boolean") return { kind, pass: record.pass, issues: reviewIssues(record.issues) };
+    if (kind === "final" && typeof record.verdict === "string" && (FINAL_VERDICTS as string[]).includes(record.verdict)) return { kind, verdict: record.verdict as FinalVerdict, issues: reviewIssues(record.issues) };
     if (kind === "code" && typeof record.specAxis === "string" && ["pass", "fail", "unknown"].includes(record.specAxis)
       && typeof record.standardsAxis === "string" && ["pass", "fail"].includes(record.standardsAxis)) {
       return { kind, specAxis: record.specAxis, standardsAxis: record.standardsAxis, issues: reviewIssues(record.issues) };
@@ -928,19 +1225,49 @@ export function registerPipelineTools(pi: ExtensionAPI, deps: PipelineDeps, pipe
     },
   });
   pi.registerTool({ name: "dev_task_spec_review", label: "Dispatch reviewer",
-    description: "Write the sub-spec's diff package and start the read-only code reviewer: kind tests reviews the red test commit (with the red run's log), kind code reviews the green commit against its merge base with the target branch. Returns the job; record its JSON verdict with dev_task_spec_review_record.",
+    description: "Write the sub-spec's diff package and start the read-only code reviewer: kind tests reviews the red test commit (with the red run's log), kind code reviews the green commit against its merge base with the target branch. Returns the job; record its JSON verdict with dev_task_spec_review_record. A finished review must be recorded before another review of the same kind starts (409 otherwise), unless its output was unusable.",
     parameters: { type: "object", properties: { ...base, kind: { type: "string", enum: ["tests", "code"] } }, required: ["taskId", "specId", "kind"], additionalProperties: false },
     async execute(_id, input, signal, _update, ctx) {
       return pipeline.review(ctx.cwd, ctx, signal, fields<{ taskId: string; specId: string; kind: "tests" | "code" }>(input));
     },
   });
   pi.registerTool({ name: "dev_task_spec_review_record", label: "Record review",
-    description: "Record the latest completed reviewer's verdict, read from that sub-agent's own final output (its last JSON object: tests {pass, issues}, code {specAxis, standardsAxis, issues}). A missing or unparsable verdict is refused (409): run the review again. A failing code review starts a fix round (at most 5); a passing one makes the spec ready to merge (two-way) or waits for the user's approval (one-way).",
+    description: "Record the latest completed reviewer's verdict, read from that sub-agent's own final output (its last JSON object: tests {pass, issues}, code {specAxis, standardsAxis, issues}). A missing, unparsable or truncated verdict is refused (409) and marks that output unusable, so the review may run again; the third unusable output blocks the spec until the user rejects it (spec-reject) or revises the task. A failing code review starts a fix round (at most 5); a passing one makes the spec ready to merge (two-way) or waits for the user's approval (one-way).",
     parameters: { type: "object", properties: { ...base, version: VERSION, kind: { type: "string", enum: ["tests", "code"] },
       result: { type: "object", description: "Ignored: the verdict always comes from the reviewer sub-agent's output." } },
     required: ["taskId", "version", "specId", "kind"], additionalProperties: false },
     async execute(_id, input, _signal, _update, ctx) {
       return pipeline.reviewRecord(ctx.cwd, fields<{ taskId: string; version: string; specId: string; kind: "tests" | "code"; result: Record<string, unknown> }>(input));
+    },
+  });
+  pi.registerTool({ name: "dev_task_final_review", label: "Final review",
+    description: "Once every sub-spec of a pipeline task is merged and nothing runs: write the whole-task diff package (task start..target HEAD) and start the read-only final reviewer (finalReviewer role) in the target workspace with the requirements, every spec.md, the merged commits and AGENTS.md. Returns the job; wait with tianforge_subagent_result, then record its verdict with dev_task_final_review_record. A second review needs a new commit on the target (after the fix spec merged). A finished review must be recorded with dev_task_final_review_record before another starts (409 otherwise), unless its output was unusable.",
+    parameters: { type: "object", properties: { taskId: ID, note: { type: "string", maxLength: 4000 } }, required: ["taskId"], additionalProperties: false },
+    async execute(_id, input, signal, _update, ctx) {
+      return pipeline.finalReview(ctx.cwd, ctx, signal, fields<{ taskId: string; note?: string }>(input));
+    },
+  });
+  pi.registerTool({ name: "dev_task_final_review_record", label: "Record final review",
+    description: "Record the final reviewer's verdict, read from that sub-agent's own final output (its last JSON object {verdict: can_complete|cannot_complete|fix_then_complete, issues}). A missing, unparsable or truncated verdict is refused (409) and marks that output unusable, so dev_task_final_review may run again; the third unusable output in a cycle blocks the task. cannot_complete, or a second verdict that is not can_complete, blocks the task for the user; fix_then_complete allows one fix spec (dev_task_add_fix_spec).",
+    parameters: { type: "object", properties: { taskId: ID, version: VERSION,
+      result: { type: "object", description: "Ignored: the verdict always comes from the final reviewer sub-agent's output." } },
+    required: ["taskId", "version"], additionalProperties: false },
+    async execute(_id, input, _signal, _update, ctx) {
+      return pipeline.finalReviewRecord(ctx.cwd, fields<{ taskId: string; version: string; result?: unknown }>(input));
+    },
+  });
+  const text = (maxLength: number) => ({ type: "string", minLength: 1, maxLength }) as const;
+  pi.registerTool({ name: "dev_task_add_fix_spec", label: "Add fix spec",
+    description: "After a fix_then_complete final review: add the one fix sub-spec of this review cycle (kind fix, depends on every other spec, the highest existing door, full pipeline gates: tests first, red/green checks, reviews, merge). Validated like a plan spec; test cases refer to acceptance items by index. Then run it through the pipeline and call dev_task_final_review again.",
+    parameters: { type: "object", properties: { taskId: ID, version: VERSION, title: text(120), reason: { ...text(500), description: "Why: the final review issues this fix addresses (recorded as a decision)." }, goal: text(4000),
+      acceptance: { type: "array", minItems: 1, maxItems: 50, items: text(500) },
+      steps: { type: "array", minItems: 1, maxItems: 100, items: text(500) },
+      testCases: { type: "array", minItems: 1, maxItems: 100, items: { type: "object", properties: { id: ID, acceptance: { type: "integer", minimum: 0 },
+        given: text(500), when: text(500), then: text(500), kind: { type: "string", enum: ["unit", "api", "browser"] }, file: text(300) },
+      required: ["id", "acceptance", "given", "when", "then", "kind", "file"], additionalProperties: false } } },
+    required: ["taskId", "version", "title", "reason", "goal", "acceptance", "steps", "testCases"], additionalProperties: false },
+    async execute(_id, input, _signal, _update, ctx) {
+      return pipeline.addFixSpec(ctx.cwd, fields<{ taskId: string; version: string } & Record<string, unknown>>(input));
     },
   });
   pi.registerTool({ name: "dev_task_spec_merge", label: "Merge spec", executionMode: "sequential",

@@ -9,6 +9,8 @@ type SpecLike = { id?: string; title?: string; status?: string; blockedReason?: 
 type TaskLike = {
   id?: string; title?: string; status?: string; mainSession?: { engine?: string; id?: string }; paused?: { reason?: string } | null; specs?: SpecLike[];
   revert?: { commits?: { specId?: string; revertSha?: string; empty?: boolean }[] } | null;
+  /** The whole-task final review (phase 4); tasks without it have no final review gate. */
+  finalReview?: { cycleStart?: number; rounds?: { round?: number; verdict?: string }[]; blockedReason?: string; acceptedHead?: string } | null;
 };
 type DraftLike = { id?: string; title?: string; state?: string; mainSession?: { engine?: string; id?: string } };
 
@@ -48,8 +50,24 @@ function statesOf(task: TaskLike): Map<string, Notice> {
     }
   }
   if (task.paused?.reason === "budget") states.set(`${prefix}task|budget`, { event: "approval", detail: "任务预算已用完，已暂停，等你决定是否追加预算" });
-  if (task.status === "review") states.set(`${prefix}task|review`, { event: "completed", detail: "所有子 Spec 已完成，等你确认任务完成" });
+  // A task with a final review asks for the user's completion only once the review passed.
+  if (task.status === "review" && finalPassed(task)) states.set(`${prefix}task|review`, { event: "completed", detail: completedDetail(task) });
+  if (task.status === "blocked") states.set(`${prefix}task|blocked`, { event: "failed", detail: `任务受阻，需要你处理：${task.finalReview?.blockedReason ?? "整体审查未通过"}` });
   return states;
+}
+
+/** A review the user accepted over a failing verdict is not one that passed. */
+function completedDetail(task: TaskLike): string {
+  if (!task.finalReview) return "所有子 Spec 已完成，等你确认任务完成";
+  return task.finalReview.acceptedHead ? "整体审查已由你接受，等你确认任务完成" : "整体审查已通过，等你确认任务完成";
+}
+
+/** No final review record (older tasks, tasks without a target), or the current cycle's latest round passed. */
+function finalPassed(task: TaskLike): boolean {
+  const review = task.finalReview;
+  if (!review || review.acceptedHead) return true;
+  const latest = (review.rounds ?? []).filter((item) => (item.round ?? 0) >= (review.cycleStart ?? 1)).at(-1);
+  return latest?.verdict === "can_complete";
 }
 
 function emit(prefix: string, before: Map<string, Notice> | null, after: Map<string, Notice>, send: (notice: Notice) => void) {

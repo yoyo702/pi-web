@@ -42,7 +42,7 @@ export interface WorkspaceActions {
    */
   insertPiDraft(prompt: string, sessionId?: string): Promise<string | null>;
   /** Opens the project's dev-tasks side tab on a task, a draft, or the list; activates `cwd`'s project first. */
-  openDevelopmentTask(cwd: string, target?: { taskId?: string; draftId?: string; specId?: string }): void;
+  openDevelopmentTask(cwd: string, target?: import("@/lib/workspace/tabs").DevTasksTarget): void;
   isFileDirty(filePath: string): boolean;
   openTurnChanges(target: import("@/lib/turn-changes").TurnChangesTarget): void;
   openFile(filePath: string, options?: { sourceSessionId?: string | null }): void;

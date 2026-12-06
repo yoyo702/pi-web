@@ -8,19 +8,21 @@ import { useWorkspaceActions } from "@/components/workspace/WorkspaceActions";
 import { ProductStatusDot } from "@/components/ProductStatus";
 import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import {
-  DEV_TASK_ENDED, DEV_TASK_ROLES, DEV_TASK_ROLE_LABELS, DEV_TASK_SPEC_STATUS_LABELS, DEV_TASK_STAGE_LABELS, DEV_TASK_STATUS_LABELS as STATUS_LABELS, DEV_TASK_USAGE_ROLES,
+  DEV_TASK_ACCEPT_REASON_LIMIT, devTaskAcceptMode, devTaskAcceptReasonError, devTaskCompleteErrorHint, devTaskCompleteState, devTaskDecisionLabel, devTaskFinalCycle, devTaskFinalReviewStatus, devTaskFinalVerdictLabel,
+  devTaskRoleLines, devTaskRulingsWarningText, devTaskSpecDependencyText, devTaskSpecKindBadge, devTaskSummaryText, type TaskFinalReviewRound,
+  DEV_TASK_ENDED, DEV_TASK_ROLE_LABELS, DEV_TASK_SPEC_STATUS_LABELS, DEV_TASK_STAGE_LABELS, DEV_TASK_STATUS_LABELS as STATUS_LABELS, DEV_TASK_USAGE_ROLES,
   devTaskBudgetExceeded, devTaskBudgetRaise, devTaskCancelText, devTaskConfirmFor, devTaskPendingConfirm, type DevTaskConfirmKind, type DevTaskPendingConfirm,
-  devTaskBudgetText, devTaskCompletable, devTaskContinuePrompt, devTaskControls, devTaskFormatCost, devTaskParseBudget, devTaskPauseMarker, devTaskPlanningPrompt, devTaskReviewAxes,
+  devTaskBudgetText, devTaskContinuePrompt, devTaskControls, devTaskFormatCost, devTaskParseBudget, devTaskPauseMarker, devTaskPlanningPrompt, devTaskReviewAxes,
   devTaskRevisionDiff, devTaskRevisionPrompt, devTaskSpecProductStatus, devTaskSpecPrompt, devTaskSpecStatusLabel, devTaskStatusProductStatus, devTaskUnreverted, devTaskWaitItems, devTaskWakeStatusText, stageOf,
   type DevTaskDoor, type DevTaskList, type DevTaskRecord, type DevTaskRoles, type DevTaskStatus, type DevelopmentTaskRecord,
   type Dispute, type DraftDetail, type DraftRecord, type DraftState, type PlanChecks, type PlanSpec, type Review, type TaskSpec, type TaskSpecJob,
   type TaskSpecIssueRecord, type TaskSpecJobPhase, type TaskSpecReviewIssue, type TaskV2Record, devTaskIssueCount,
 } from "@/lib/dev-tasks-types";
 import { EMPTY_CHOICES, allTicked, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, mergeChoicesAfterReload, tickedCount, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
-import type { DevTasksTab as DevTasksTabState } from "@/lib/workspace/tabs";
+import type { DevTasksSection, DevTasksTab as DevTasksTabState, DevTasksTarget } from "@/lib/workspace/tabs";
 import styles from "./DevTasksTab.module.css";
 
-type Target = { taskId?: string; draftId?: string; specId?: string };
+type Target = DevTasksTarget;
 interface DocumentFile { path: string; content: string; version: string }
 
 class RequestError extends Error {
@@ -55,10 +57,7 @@ type DocumentName = typeof DOCUMENTS[number];
 const DOCUMENT_LABELS: Record<DocumentName, string> = { requirements: "需求与验收", "plan-review": "方案评审", research: "调查与方案", progress: "进度与验证", summary: "完结总结" };
 const OPEN_DRAFT_STATES: ReadonlySet<DraftState> = new Set(["aligning", "planning", "reviewing", "awaiting_confirmation"]);
 
-const roleText = (roles: DevTaskRoles | undefined) => DEV_TASK_ROLES.map((role) => {
-  const value = roles?.[role];
-  return `${DEV_TASK_ROLE_LABELS[role]}：${value ? `${value.provider}/${value.model} · ${value.thinkingLevel}` : "主聊天模型"}`;
-});
+const roleText = (roles: DevTaskRoles | undefined) => devTaskRoleLines(roles);
 
 /** Shared mutation lifecycle: list reads pause while a write is in flight, then resume with a fresh read. */
 interface Runner { busy: boolean; run(action: () => Promise<void>): Promise<void> }
@@ -145,7 +144,7 @@ function DevTasks({ tab, cwd, visible, onNavigate, onInsertPiDraft, onDirtyChang
     controller.current?.abort(); controller.current = null; seq.current++;
     try { await action(); }
     catch (cause) { if (alive.current) setError(messageOf(cause)); }
-    finally { mutating.current = false; if (alive.current) { setBusy(false); void refresh(); } }
+    finally { mutating.current = false; try { if (alive.current) await refresh(); } finally { if (alive.current) setBusy(false); } }
   }, [refresh]);
   const runner: Runner = { busy, run };
 
@@ -207,7 +206,7 @@ function DevTasks({ tab, cwd, visible, onNavigate, onInsertPiDraft, onDirtyChang
           else void insertPi(devTaskContinuePrompt(created), `需求修订已确认：${summary}。接续提示已放入该任务主聊天的 Pi 输入框，由你发送。`, created.mainSession.id);
         }} />}
       {tab.taskId && (task
-        ? <TaskView key={task.id} cwd={cwd} task={task} drafts={list?.drafts} focusSpec={tab.specId} tick={tick} runner={runner} setDirty={setDirty}
+        ? <TaskView key={task.id} cwd={cwd} task={task} drafts={list?.drafts} focusSpec={tab.specId} focusSection={tab.section} tick={tick} runner={runner} setDirty={setDirty}
           onOpenDraft={(draftId) => navigate({ draftId })}
           onRevised={(record, draftId) => {
             go({ draftId });
@@ -263,7 +262,9 @@ function taskSummary(task: DevTaskRecord): string {
     const stage = stageOf(task);
     const done = task.specs.filter((spec) => spec.status === "completed" || spec.status === "merged").length;
     const waiting = task.specs.filter((spec) => spec.status === "awaiting_approval").length;
-    return [STATUS_LABELS[task.status], stage ? DEV_TASK_STAGE_LABELS[stage] : null, devTaskPauseMarker(task), `子 Spec ${done}/${task.specs.length}`, waiting ? `等你审 ${waiting}` : null].filter(Boolean).join(" · ");
+    const final = DEV_TASK_ENDED.has(task.status) ? null : devTaskFinalReviewStatus(task);
+    return [STATUS_LABELS[task.status], stage ? DEV_TASK_STAGE_LABELS[stage] : null, devTaskPauseMarker(task), `子 Spec ${done}/${task.specs.length}`, waiting ? `等你审 ${waiting}` : null,
+      final ? `整体审查${final.label}` : null].filter(Boolean).join(" · ");
   }
   const done = task.checklist.filter((item) => item.done).length;
   return `${STATUS_LABELS[task.status]} · ${task.checklist.length ? `${done}/${task.checklist.length} 项通过` : "待 AI 梳理"} · 旧版任务${task.legacy ? " · 只读" : ""}`;
@@ -592,8 +593,8 @@ function ConfirmView({ cwd, detail, stale, readError, missing, runner, setDirty,
 
 // ---- Tasks ----
 
-function TaskView({ cwd, task, drafts, focusSpec, tick, runner, setDirty, onContinue, onContinueSpec, onOpenDraft, onRevised }: {
-  cwd: string; task: DevTaskRecord; drafts: DraftRecord[] | undefined; focusSpec?: string; tick: number; runner: Runner; setDirty(dirty: boolean): void;
+function TaskView({ cwd, task, drafts, focusSpec, focusSection, tick, runner, setDirty, onContinue, onContinueSpec, onOpenDraft, onRevised }: {
+  cwd: string; task: DevTaskRecord; drafts: DraftRecord[] | undefined; focusSpec?: string; focusSection?: DevTasksSection; tick: number; runner: Runner; setDirty(dirty: boolean): void;
   onContinue(task: TaskV2Record): void; onContinueSpec(task: TaskV2Record, spec: TaskSpec): void;
   onOpenDraft(draftId: string): void; onRevised(task: TaskV2Record, draftId: string): void;
 }) {
@@ -617,11 +618,14 @@ function TaskView({ cwd, task, drafts, focusSpec, tick, runner, setDirty, onCont
     after?.(data);
   });
   const readOnly = task.schemaVersion === 1 && task.legacy === true;
+  // 完结总结 opened from the final review section (a request the documents section follows once).
+  const [documentRequest, setDocumentRequest] = useState<{ name: DocumentName; seq: number } | null>(null);
+  const completeHint = conflict ? devTaskCompleteErrorHint(conflict) : null;
   return <div className={styles.stack}>
     <div className={styles.titleRow}><h2>{task.title}</h2>
       <span className={styles.badge}>{task.schemaVersion === 2 && <ProductStatusDot status={devTaskStatusProductStatus(task.status)} size={6} title={STATUS_LABELS[task.status]} />} {STATUS_LABELS[task.status]}</span>
     </div>
-    {conflict && <p className={styles.conflict} role="alert">{conflict}</p>}
+    {conflict && <div className={styles.conflict} role="alert"><span>{conflict}</span>{completeHint && <span className={styles.warning} data-testid="dev-task-complete-hint">{completeHint}</span>}</div>}
     {readOnly && <p className={styles.warning} role="note">这个任务位于未能迁移的旧 dev-notes 目录中，只读显示；迁移或合并到 dev-tasks 后才能修改。</p>}
     {task.schemaVersion === 2 && <ControlSection key={task.id} task={task} drafts={drafts} busy={runner.busy} control={control} onOpenDraft={onOpenDraft}
       onRevise={() => {
@@ -632,10 +636,13 @@ function TaskView({ cwd, task, drafts, focusSpec, tick, runner, setDirty, onCont
         });
       }} />}
     {task.schemaVersion === 2
-      ? <TaskV2Details cwd={cwd} task={task} focusSpec={focusSpec} busy={runner.busy} write={write} setChecksDirty={setChecksDirty}
-        onComplete={() => write({ action: "complete", id: task.id, version: task.version })} onContinue={() => onContinue(task)} onContinueSpec={(spec) => onContinueSpec(task, spec)} />
+      ? <TaskV2Details cwd={cwd} task={task} focusSpec={focusSpec} focusSection={focusSection} busy={runner.busy} write={write} control={control} setChecksDirty={setChecksDirty}
+        // Completion refusals (the final review gate, a target that moved) are shown verbatim.
+        onComplete={() => control({ action: "complete", id: task.id, version: task.version }, () => recordTaskResult(task.id, "任务已确认完成。"))}
+        onOpenSummary={() => setDocumentRequest((current) => ({ name: "summary", seq: (current?.seq ?? 0) + 1 }))}
+        onContinue={() => onContinue(task)} onContinueSpec={(spec) => onContinueSpec(task, spec)} />
       : <TaskV1Details task={task} busy={runner.busy || readOnly} onPatch={(patch) => write({ id: task.id, version: task.version, patch })} />}
-    <Documents cwd={cwd} task={task} tick={tick} runner={runner} setDirty={setDocumentDirty} readOnly={readOnly} />
+    <Documents cwd={cwd} task={task} tick={tick} runner={runner} setDirty={setDocumentDirty} readOnly={readOnly} request={documentRequest} />
   </div>;
 }
 
@@ -782,29 +789,128 @@ function ControlSection({ task, drafts, busy, control, onOpenDraft, onRevise }: 
   </section>;
 }
 
-function TaskV2Details({ cwd, task, focusSpec, busy, write, setChecksDirty, onComplete, onContinue, onContinueSpec }: {
-  cwd: string; task: TaskV2Record; focusSpec?: string; busy: boolean; write: Write; setChecksDirty(dirty: boolean): void;
-  onComplete(): void; onContinue(): void; onContinueSpec(spec: TaskSpec): void;
+function TaskV2Details({ cwd, task, focusSpec, focusSection, busy, write, control, setChecksDirty, onComplete, onOpenSummary, onContinue, onContinueSpec }: {
+  cwd: string; task: TaskV2Record; focusSpec?: string; focusSection?: DevTasksSection; busy: boolean; write: Write; control: Control; setChecksDirty(dirty: boolean): void;
+  onComplete(): void; onOpenSummary(): void; onContinue(): void; onContinueSpec(spec: TaskSpec): void;
 }) {
   const stage = stageOf(task);
-  const completable = devTaskCompletable(task);
+  const complete = devTaskCompleteState(task);
   return <>
     <p className={styles.dim}>{[stage ? `阶段：${DEV_TASK_STAGE_LABELS[stage]}` : null, `规模：${SIZE_LABELS[task.size] ?? task.size}`, task.targetBranch ? `目标分支：${task.targetBranch}` : null].filter(Boolean).join(" · ")}</p>
-    <ul className={styles.plainList}>{roleText(task.roles).map((line) => <li key={line}>{line}</li>)}</ul>
-    {completable && <p className={styles.dim}>所有子 Spec 已完成、验收项全部通过，等你确认完成。</p>}
-    {!DEV_TASK_ENDED.has(task.status) && <div className={styles.actions}>
-      {completable && <button type="button" className={styles.primary} disabled={busy} onClick={onComplete}>确认完成</button>}
-      <button type="button" className={completable ? undefined : styles.primary} disabled={busy} onClick={onContinue}>在 Pi 中继续</button>
+    <ul className={styles.plainList} aria-label="角色">{roleText(task.roles).map((line) => <li key={line}>{line}</li>)}</ul>
+    {complete.enabled && <p className={styles.dim}>{task.finalReview
+      ? "所有子 Spec 已合并，整体审查已通过（或已由你接受），等你确认完成；服务器会核对目标分支仍停在审查时的提交。"
+      : "所有子 Spec 已完成、验收项全部通过，等你确认完成。"}</p>}
+    {!DEV_TASK_ENDED.has(task.status) && <div className={styles.actions} data-testid="dev-task-tab-complete" data-task-id={task.id}>
+      {complete.show && <button type="button" className={styles.primary} disabled={busy || !complete.enabled} onClick={onComplete}>确认完成</button>}
+      <button type="button" className={complete.enabled ? undefined : styles.primary} disabled={busy} onClick={onContinue}>在 Pi 中继续</button>
     </div>}
+    {complete.show && complete.reason && <p className={styles.warning} data-testid="dev-task-tab-complete-reason">{complete.reason}</p>}
     {task.targetBranch && <ChecksSection key={task.id} task={task} busy={busy} write={write} setDirty={setChecksDirty} />}
     {task.specs.map((spec, index) => <SpecCard key={spec.id} cwd={cwd} task={task} spec={spec} index={index} focused={focusSpec === spec.id} busy={busy} write={write} onContinue={onContinueSpec} />)}
-    {task.decisions.length > 0 && <details className={styles.details}><summary>决策记录（{task.decisions.length}）</summary><ul className={styles.plainList}>{task.decisions.map((item, index) => <li key={`${item.at}:${index}`}>{new Date(item.at).toLocaleString()} · {item.by === "user" ? "你" : "Agent"}{item.specId ? ` · ${item.specId}` : ""}：{item.detail}</li>)}</ul></details>}
+    {task.finalReview && <FinalReviewSection key={task.id} cwd={cwd} task={task} focused={focusSection === "final-review"} busy={busy} control={control} />}
+    <RulingsSection task={task} busy={busy} onOpenSummary={onOpenSummary} />
+    {task.decisions.length > 0 && <details className={styles.details}><summary>决策记录（{task.decisions.length}）</summary><ul className={styles.plainList}>{task.decisions.map((item, index) => <li key={`${item.at}:${index}`}>{new Date(item.at).toLocaleString()} · {devTaskDecisionLabel(item)}{item.specId ? ` · ${item.specId}` : ""}：{item.detail}</li>)}</ul></details>}
   </>;
+}
+
+/**
+ * The whole-task final review: every recorded round (issues read on click through ?finalReview=<n>),
+ * the running job, and the user's 按现状接受 escape while the review blocks the task.
+ */
+function FinalReviewSection({ cwd, task, focused, busy, control }: { cwd: string; task: TaskV2Record; focused: boolean; busy: boolean; control: Control }) {
+  const review = task.finalReview!;
+  const status = devTaskFinalReviewStatus(task);
+  const acceptMode = devTaskAcceptMode(task);
+  const cycle = new Set(devTaskFinalCycle(task).map((item) => item.round));
+  const ref = useRef<HTMLElement>(null);
+  const formId = useId();
+  useEffect(() => { if (focused) ref.current?.scrollIntoView?.({ block: "start" }); }, [focused]);
+  const base = `${listUrl(cwd)}&id=${encodeURIComponent(task.id)}`;
+  const rounds = [...review.rounds].reverse();
+  const roundTitle = (item: TaskFinalReviewRound) => `第 ${item.round} 轮 · ${devTaskFinalVerdictLabel(item.verdict)} · 审查提交 ${shortSha(item.reviewedHead)} · ${time(item.at)}${cycle.has(item.round) ? "" : " · 之前的周期"}`;
+  return <section ref={ref} className={styles.section} aria-label="整体审查" data-testid="dev-task-final-review" data-task-id={task.id} data-focused={focused ? "true" : undefined}>
+    <h3>整体审查</h3>
+    <p className={styles.specStatus}>
+      {status ? <><ProductStatusDot status={status.status} size={7} title={status.label} /><strong>{status.label}</strong>{status.round && <span className={styles.dim}>{status.round}</span>}</>
+        : <span className={styles.dim}>所有子 Spec 合并后由主 Agent 发起整体审查。</span>}
+    </p>
+    {review.job?.status === "running" && <p className={styles.dim} role="status">整体审查子 Agent {review.job.jobId} 正在审查目标分支提交 {review.job.headSha ? shortSha(review.job.headSha) : ""}（{time(review.job.startedAt)} 开始）。</p>}
+    {review.fixSpecId && <p className={styles.dim}>本周期的修复子 Spec：{review.fixSpecId}</p>}
+    {review.acceptedBy === "user" && review.acceptedHead && <p className={styles.dim}>你已按现状接受整体审查结果（目标提交 <code>{shortSha(review.acceptedHead)}</code>）；之后不再整体审查。目标分支有了新提交时，需要重新接受才能确认完成。</p>}
+    {acceptMode && <AcceptFinalReview key={`${task.id}:${acceptMode}:${review.blockedReason ?? review.acceptedHead}`} task={task} mode={acceptMode} formId={formId} busy={busy} control={control} />}
+    {rounds.length ? rounds.map((item) => <IssueList key={item.round} title={roundTitle(item)} record={item} query={`finalReview=${item.round}`} base={base} />)
+      : <p className={styles.dim}>还没有整体审查记录。</p>}
+  </section>;
+}
+
+/**
+ * 按现状接受 (blocked) or 重新接受 (an earlier acceptance, invalidated by a later target commit): a reason
+ * (1–500) and an explicit second confirmation, recorded as the user's decision. Same PATCH either way.
+ */
+function AcceptFinalReview({ task, mode, formId, busy, control }: { task: TaskV2Record; mode: "accept" | "reaccept"; formId: string; busy: boolean; control: Control }) {
+  const action = mode === "accept" ? "按现状接受" : "重新接受";
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const reasonError = devTaskAcceptReasonError(reason);
+  const submit = () => {
+    if (reasonError) { setError(reasonError); return; }
+    if (!confirmed) { setError("请先勾选确认"); return; }
+    setError(null);
+    control({ action: "accept-final-review", id: task.id, version: task.version, reason, confirm: true }, () => {
+      setOpen(false); setReason(""); setConfirmed(false);
+      recordTaskResult(task.id, `已${action}整体审查结果（绑定目标分支当前的提交），作为你的决定记录在任务中；现在可以确认完成。`);
+    });
+  };
+  return <div className={styles.conflict} role="group" aria-labelledby={`${formId}-accept`} data-testid="dev-task-accept-final-review" data-task-id={task.id} data-mode={mode}>
+    <span id={`${formId}-accept`}>{mode === "accept"
+      ? <>整体审查未通过，任务受阻：{task.finalReview?.blockedReason}。可以修订需求，或按现状接受审查结果。</>
+      : <>如果确认完成被拒绝（目标分支在你接受之后有了新提交），可以按目标分支当前的提交重新接受。</>}</span>
+    {!open ? <div className={styles.actions}><button type="button" disabled={busy} onClick={() => setOpen(true)}>{action}…</button></div>
+      : <div className={styles.rejectForm}>
+        <label className={styles.field}>接受原因（必填，最多 {DEV_TASK_ACCEPT_REASON_LIMIT} 字）
+          <textarea rows={3} maxLength={DEV_TASK_ACCEPT_REASON_LIMIT} value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} />
+        </label>
+        <label className={styles.check}>
+          <input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />
+          <span>我确认：{action}后，即使整体审查者反对，任务也可以确认完成；这会作为我的决定记录在任务中，并绑定目标分支当前的提交（之后有新提交需要重新接受）。</span>
+        </label>
+        {error && <p className={styles.error} role="alert">{error}</p>}
+        <div className={styles.actions}>
+          <button type="button" className={styles.danger} disabled={busy || Boolean(reasonError) || !confirmed} onClick={submit}>{action}</button>
+          <button type="button" disabled={busy} onClick={() => { setOpen(false); setReason(""); setConfirmed(false); setError(null); }}>取消</button>
+        </div>
+      </div>}
+  </div>;
+}
+
+/** The main agent's rulings (read-only plain text) and whether summary.md was written. */
+function RulingsSection({ task, busy, onOpenSummary }: { task: TaskV2Record; busy: boolean; onOpenSummary(): void }) {
+  const rulings = task.rulings ?? [];
+  const warning = devTaskRulingsWarningText(task);
+  if (!rulings.length && !warning && !task.finalReview) return null;
+  return <section className={styles.section} aria-label="主 Agent 裁定清单" data-testid="dev-task-rulings" data-task-id={task.id}>
+    <h3>主 Agent 裁定清单（{rulings.length}）</h3>
+    <p className={styles.dim}>主 Agent 在实施中自行做出的取舍，只能阅读；你在确认方案时的裁决见决策记录中的“你的裁决”。</p>
+    {warning && <p className={styles.warning} role="note">{warning}</p>}
+    {rulings.length ? <ol className={styles.plainList}>{rulings.map((item) => <li key={item.id} className={styles.ruling}>
+      <strong>{item.decision}</strong>
+      <span>理由：{item.reason}</span>
+      <span>代价：{item.cost}</span>
+      <small className={styles.dim}>{time(item.at)}{item.specId ? ` · ${item.specId}` : ""}</small>
+    </li>)}</ol> : !warning && <p className={styles.dim}>主 Agent 还没有记录裁定。</p>}
+    <div className={styles.actions}>
+      <span data-summary-written={task.summaryWritten ? "true" : "false"}>{devTaskSummaryText(task)}</span>
+      <button type="button" className={styles.link} disabled={busy} onClick={onOpenSummary}>查看 summary.md</button>
+    </div>
+  </section>;
 }
 
 // Specs the user handles from the tab: "继续" puts a spec-specific prompt in the task's main chat.
 const HANDLE_STATUSES: ReadonlySet<TaskSpec["status"]> = new Set(["blocked", "conflict", "interrupted", "review_failed", "rejected"]);
-const PHASE_LABELS: Record<TaskSpecJobPhase, string> = { tests: "写测试", implement: "实施", fix: "修复", merge_target: "合入目标分支", test_review: "测试审查", code_review: "代码审查" };
+const PHASE_LABELS: Record<TaskSpecJobPhase, string> = { tests: "写测试", implement: "实施", fix: "修复", merge_target: "合入目标分支", test_review: "测试审查", code_review: "代码审查", final_review: "整体审查" };
 const JOB_STATUS_LABELS: Record<TaskSpecJob["status"], string> = { running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", timed_out: "超时", interrupted: "已中断" };
 const REJECT_LIMIT = 500;
 const time = (value: string | undefined) => value ? new Date(value).toLocaleString() : "";
@@ -830,7 +936,11 @@ function SpecCard({ cwd, task, spec, index, focused, busy, write, onContinue }: 
   const checks = spec.checklist.filter((item) => item.done).length;
   const axes = devTaskReviewAxes(spec);
   const label = devTaskSpecStatusLabel(spec);
+  const kindBadge = devTaskSpecKindBadge(spec);
+  const dependency = devTaskSpecDependencyText(spec);
   const pipelineRecords = Boolean(task.targetBranch) || Boolean(spec.jobs?.length);
+  // Stopped after unusable review outputs: only the user's rejection lets the pipeline go on.
+  const unusableBlock = spec.status === "blocked" && spec.blockedBy === "unusable_reviews";
   const reject = () => {
     const text = reason.trim();
     if (!text) return;
@@ -838,6 +948,7 @@ function SpecCard({ cwd, task, spec, index, focused, busy, write, onContinue }: 
   };
   return <section ref={ref} className={styles.card} aria-label={`子 Spec ${spec.title}`} data-focused={focused ? "true" : undefined}>
     <div className={styles.titleRow}><h4>{index + 1}. {spec.title}</h4>
+      {kindBadge && <span className={styles.badge} data-kind={spec.kind} data-testid="dev-task-spec-kind" data-spec-id={spec.id}>{kindBadge}</span>}
       <label className={styles.inline}>门类<select aria-label={`${spec.title} 门类`} value={spec.door} disabled={busy || DEV_TASK_ENDED.has(task.status)} onChange={(event) => write({ action: "spec-door", id: task.id, version: task.version, specId: spec.id, door: event.target.value as DevTaskDoor })}><option value="one-way">单向门</option><option value="two-way">双向门</option></select></label>
     </div>
     <p className={styles.specStatus}>
@@ -847,12 +958,13 @@ function SpecCard({ cwd, task, spec, index, focused, busy, write, onContinue }: 
       <span className={styles.dim}>审查 {axes ?? "—"}</span>
       {spec.worktree && <code title={spec.worktree.path}>{baseName(spec.worktree.path)}</code>}
     </p>
-    <p className={styles.dim}>步骤 {steps}/{spec.steps.length} · 验收 {checks}/{spec.checklist.length} · 门类由{spec.doorSetBy === "user" ? "你" : " AI "}设定{spec.dependsOn.length ? ` · 依赖 ${spec.dependsOn.join("、")}` : ""}</p>
+    <p className={styles.dim}>步骤 {steps}/{spec.steps.length} · 验收 {checks}/{spec.checklist.length} · 门类由{spec.doorSetBy === "user" ? "你" : " AI "}设定{dependency ? ` · ${dependency}` : ""}</p>
+    {spec.kind === "docs" && <p className={styles.dim}>文档子 Spec：只修改列出的文档{spec.files?.length ? `（${spec.files.map((file) => file.path).join("、")}）` : ""}，依据已合并的代码核对；没有测试关卡。</p>}
     {spec.blockedReason && <p className={styles.warning}>{spec.blockedReason}</p>}
-    {spec.status === "awaiting_approval" && <div className={styles.conflict} role="group" aria-label={`${spec.title} 单向门审批`}>
-      <span>单向门：测试关卡与代码审查都已通过，等你审。通过后主聊天才能合并；驳回会让实施 Agent 按你的理由修复。</span>
+    {(spec.status === "awaiting_approval" || unusableBlock) && <div className={styles.conflict} role="group" aria-label={unusableBlock ? `${spec.title} 审查受阻` : `${spec.title} 单向门审批`}>
+      <span>{unusableBlock ? "审查子 Agent 多次没有给出可解析的结论，这个子 Spec 停下等你处理。驳回后主聊天才能继续：代码审查之后按你的理由修复，测试审查之后重写测试。" : "单向门：测试关卡与代码审查都已通过，等你审。通过后主聊天才能合并；驳回会让实施 Agent 按你的理由修复。"}</span>
       {!rejecting ? <div className={styles.actions}>
-        <button type="button" className={styles.primary} disabled={busy} onClick={() => write({ action: "spec-approve", id: task.id, version: task.version, specId: spec.id }, () => setApproved(true))}>通过</button>
+        {!unusableBlock && <button type="button" className={styles.primary} disabled={busy} onClick={() => write({ action: "spec-approve", id: task.id, version: task.version, specId: spec.id }, () => setApproved(true))}>通过</button>}
         <button type="button" className={styles.danger} disabled={busy} onClick={() => setRejecting(true)}>驳回</button>
       </div> : <div className={styles.rejectForm}>
         <label className={styles.field}>驳回原因（必填，最多 {REJECT_LIMIT} 字）<textarea rows={3} maxLength={REJECT_LIMIT} value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
@@ -995,6 +1107,7 @@ function IssueList({ title, record, query, base }: { title: string; record: Task
     {error && <p className={styles.error} role="alert">{error}</p>}
     {issues && issues.length > 0 && <ul className={styles.plainList}>{issues.map((issue) => <li key={issue.id}>
       <span className={styles.tag} data-severity={issue.severity}>{SEVERITY_LABELS[issue.severity]}</span>
+      {issue.specId && <span className={styles.dim} data-spec-id={issue.specId}>{issue.specId} · </span>}
       {issue.file && <code>{issue.file}{issue.line ? `:${issue.line}` : ""}</code>} {issue.text}
     </li>)}</ul>}
     {truncated ? <p className={styles.dim}>另有 {truncated} 个较轻的问题未记录。</p> : null}
@@ -1066,7 +1179,11 @@ function TaskV1Details({ task, busy, onPatch }: { task: DevelopmentTaskRecord; b
   </>;
 }
 
-function Documents({ cwd, task, tick, runner, setDirty, readOnly = false }: { cwd: string; task: DevTaskRecord; tick: number; runner: Runner; setDirty(dirty: boolean): void; readOnly?: boolean }) {
+function Documents({ cwd, task, tick, runner, setDirty, readOnly = false, request = null }: {
+  cwd: string; task: DevTaskRecord; tick: number; runner: Runner; setDirty(dirty: boolean): void; readOnly?: boolean;
+  /** Show this document (e.g. 完结总结 from the rulings section); a new `seq` asks again. */
+  request?: { name: DocumentName; seq: number } | null;
+}) {
   const actions = useWorkspaceActions();
   const names = DOCUMENTS.filter((name) => name !== "plan-review" || task.schemaVersion === 2);
   const [name, setName] = useState<DocumentName>("requirements");
@@ -1076,7 +1193,26 @@ function Documents({ cwd, task, tick, runner, setDirty, readOnly = false }: { cw
   const [error, setError] = useState<string | null>(null);
   const controller = useRef<AbortController | null>(null);
   const alive = useRef(true);
+  const section = useRef<HTMLElement>(null);
   const dirty = editing && file !== null && draft !== file.content;
+  /** Shows `item`; false when the user kept unsaved edits of the current document. */
+  const select = (item: DocumentName): boolean => {
+    if (item === name) return true;
+    if (dirty && !window.confirm("放弃当前文档的未保存修改？")) return false;
+    controller.current?.abort(); controller.current = null;
+    setName(item); setEditing(false); setFile(null); setError(null);
+    return true;
+  };
+  const handledRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!request || handledRequest.current === request.seq) return;
+    handledRequest.current = request.seq;
+    // A write in flight, or a declined discard, leaves the documents as they are.
+    if (runner.busy || !select(request.name)) return;
+    section.current?.scrollIntoView?.({ block: "start" });
+    // Only a new request (seq) selects; `select` changes every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; controller.current?.abort(); }; }, []);
   useEffect(() => { setDirty(dirty); }, [dirty, setDirty]);
   useEffect(() => () => setDirty(false), [setDirty]);
@@ -1116,13 +1252,9 @@ function Documents({ cwd, task, tick, runner, setDirty, readOnly = false }: { cw
     });
   };
 
-  return <section className={styles.section} aria-label="开发文档">
+  return <section ref={section} className={styles.section} aria-label="开发文档">
     <h3>文档</h3>
-    <div className={styles.documentTabs} role="tablist" aria-label="开发文档">{names.map((item) => <button type="button" role="tab" key={item} aria-selected={item === name} disabled={runner.busy} onClick={() => {
-      if (item === name || (dirty && !window.confirm("放弃当前文档的未保存修改？"))) return;
-      controller.current?.abort(); controller.current = null;
-      setName(item); setEditing(false); setFile(null); setError(null);
-    }}>{DOCUMENT_LABELS[item]}</button>)}</div>
+    <div className={styles.documentTabs} role="tablist" aria-label="开发文档">{names.map((item) => <button type="button" role="tab" key={item} aria-selected={item === name} disabled={runner.busy} onClick={() => select(item)}>{DOCUMENT_LABELS[item]}</button>)}</div>
     <div role="tabpanel" aria-label={DOCUMENT_LABELS[name]}>
       {error && <p className={styles.error} role="alert">{error}</p>}
       {!file && !error && <p className={styles.dim} role="status">正在读取文档…</p>}

@@ -73,6 +73,7 @@ export const TAB_KINDS: { [K in Tab["kind"]]: TabKindDefinition<Extract<Tab, { k
       if (typeof raw.taskId === "string" && raw.taskId) {
         tab.taskId = raw.taskId;
         if (typeof raw.specId === "string" && raw.specId) tab.specId = raw.specId;
+        if (raw.section === "final-review") tab.section = raw.section;
       } else if (typeof raw.draftId === "string" && raw.draftId) tab.draftId = raw.draftId;
       return tab;
     },

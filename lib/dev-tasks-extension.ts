@@ -22,6 +22,7 @@ type Core = PipelineCore & {
   updateSpec(cwd: string, id: string, version: string, specId: string, patch: unknown, by: "agent"): unknown;
   setSpecDoor(cwd: string, id: string, version: string, specId: string, door: string, by: "agent"): unknown;
   sameModelWarning(roles: Roles, main: RoleModel | null): string | null;
+  addRuling(cwd: string, id: string, ruling: { decision: string; reason: string; cost: string; specId?: string }): { ruling: unknown; duplicate: boolean; count: number };
 };
 // Loaded on first tool use so plain importers of rpc-manager (tests without the @/ alias) still load.
 let loaded: Core | undefined;
@@ -132,7 +133,7 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       },
     });
     pi.registerTool({ name: "dev_task_spec_update", label: "Update task spec",
-      description: "Update a confirmed task's sub-spec status, steps or acceptance ticks. On pipeline tasks (with a target branch) only steps and acceptance ticks: their status moves through the dev_task_spec_* pipeline tools. Acceptance items are the user's: send the existing items unchanged except `done`. When every spec is finished the task waits in review for the user to confirm completion.",
+      description: "Update a confirmed task's sub-spec status, steps or acceptance ticks. On pipeline tasks (with a target branch) the status moves through the dev_task_spec_* pipeline tools, and the server ticks every step and acceptance item when the spec merges (do not tick them yourself; a merged spec cannot be unticked). Acceptance items are the user's: send the existing items unchanged except `done`. When every spec is finished the task waits in review for the user to confirm completion.",
       promptGuidelines: ["任务的最终完成只能由用户在任务标签中确认；不要声称任务已完成。"],
       parameters: { type: "object", properties: { taskId: ID, version: VERSION, specId: ID,
         patch: { type: "object", properties: { status: { type: "string" }, steps: { type: "array" }, checklist: { type: "array" } }, additionalProperties: false } },
@@ -152,6 +153,16 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       async execute(_id, input, _signal, _update, ctx) {
         const { taskId, version, specId, door } = fields<{ taskId: string; version: string; specId: string; door: string }>(input);
         return response({ task: call(() => core().setSpecDoor(ctx.cwd, taskId, version, specId, door, "agent")) });
+      },
+    });
+    pi.registerTool({ name: "dev_task_ruling", label: "Record ruling",
+      description: "Record one of your own rulings on an open task (a call you made without asking the user): the decision, why, and what it costs. Append-only; an identical ruling is not recorded twice; at most 100 per task (merge wording when full). Needs no version and does not change the task version.",
+      promptGuidelines: ["裁定只记录你自己的决定；需要用户拍板的事项要问用户，不要用裁定代替。"],
+      parameters: { type: "object", properties: { taskId: ID, decision: { type: "string", minLength: 1, maxLength: 300 }, reason: { type: "string", minLength: 1, maxLength: 500 },
+        cost: { type: "string", minLength: 1, maxLength: 300 }, specId: ID }, required: ["taskId", "decision", "reason", "cost"], additionalProperties: false },
+      async execute(_id, input, _signal, _update, ctx) {
+        const { taskId, ...ruling } = fields<{ taskId: string; decision: string; reason: string; cost: string; specId?: string }>(input);
+        return response(call(() => core().addRuling(ctx.cwd, taskId, ruling)));
       },
     });
     registerPipelineTools(pi, deps, pipeline);

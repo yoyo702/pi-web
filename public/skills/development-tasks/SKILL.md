@@ -47,7 +47,7 @@ Rules that always apply:
 ## 5. Implement (after the user confirmed)
 
 - The card gives you `taskId`. Read `dev-tasks/<taskId>/task.json`, `requirements.md`, `plan-review.md` and each `specs/<specId>/spec.md`.
-- If `task.json` has a `targetBranch`, it is a pipeline task: follow section 6 instead of the rest of this section. Its spec statuses move only through the pipeline tools; `dev_task_spec_update` may only update steps and tick acceptance there (a `status` is refused with 409).
+- If `task.json` has a `targetBranch`, it is a pipeline task: follow section 6 instead of the rest of this section. Its spec statuses move only through the pipeline tools (a `status` through `dev_task_spec_update` is refused with 409). 合并后服务器会自动勾选该子 Spec 的步骤和验收项；不要手动勾选（an agent cannot untick a merged spec either).
 - Work in the main workspace, spec by spec in `dependsOn` order. Write the tests listed in each spec's test cases first, watch them fail, then implement.
 - Update progress with `dev_task_spec_update {taskId, version, specId, patch}` where patch holds `status` (`pending|in_progress|completed|blocked`), `steps` (`{id,text,status}`) and/or `checklist` (`{id,text,done}`). Keep step ids stable; changed step text resets the step.
 - Acceptance items were confirmed by the user: send the existing checklist with the same ids and texts and only toggle `done`. Adding, removing or rewriting an item is refused (403); if one is wrong, ask the user.
@@ -66,11 +66,13 @@ Per sub-spec, in this order:
 1. `dev_task_spec_prepare {taskId, specId}` — dependencies must be merged first. Creates the worktree, links or installs dependencies (Next.js projects and `checks.linkDependencies: false` always install; without `checks.install` they are blocked) and runs the baseline checks. Small tasks run the baseline in the target workspace, which must have no uncommitted changes: on a 409 ask the user to commit or stash, never do it yourself.
 2. `dev_task_spec_dispatch {taskId, specId, phase: "tests"}` — the implementer writes only the tests and commits them. Wait with `tianforge_subagent_result {id: job.id, waitSeconds: 30}` until it ends, then `dev_task_spec_job_ended {taskId, specId, jobId}`.
 3. `dev_task_spec_red_check {taskId, specId}` — the tests must fail before the implementation. If they pass, dispatch `tests` again with a `note` saying so.
-4. `dev_task_spec_review {taskId, specId, kind: "tests"}` — wait, job_ended, then `dev_task_spec_review_record {taskId, version, specId, kind: "tests"}`. The server reads the verdict from the reviewer's own output (its last JSON object); you do not pass or restate it. If the output has no verdict (409), run the review again. Rejected tests go back to step 2; the review issues are passed to the implementer automatically.
+4. `dev_task_spec_review {taskId, specId, kind: "tests"}` — wait, job_ended, then `dev_task_spec_review_record {taskId, version, specId, kind: "tests"}`. The server reads the verdict from the reviewer's own output (its last JSON object); you do not pass or restate it. Record every finished review before starting another one of the same kind: a new review is refused (409) while a finished one is unrecorded, so a verdict you dislike cannot be replaced. If the output has no usable verdict (409, unparsable or truncated), it is marked unusable and you run the review again; the third unusable output blocks the spec (`blockedBy: "unusable_reviews"`): stop and tell the user; only the user's rejection in the dev-tasks tab lets it go on (a revision frees it only for a spec it restarts or drops), never dispatch it yourself. Rejected tests go back to step 2; the review issues are passed to the implementer automatically.
 5. `dev_task_spec_dispatch {phase: "implement"}` — wait, job_ended.
 6. `dev_task_spec_green_check {taskId, specId}` — the spec's tests must pass (exit 0) on the committed HEAD. If they fail, dispatch the same phase again with a `note` naming the failing tests. Code reviews only review the green commit.
 7. `dev_task_spec_review {kind: "code"}` — wait, job_ended, then `dev_task_spec_review_record {taskId, version, specId, kind: "code"}` (verdict read from the reviewer's output, as in step 4). A failing review starts a fix round: `dev_task_spec_dispatch {phase: "fix"}` (the latest issues are passed automatically), then green check and review again. At most 5 fix rounds; rounds 4–5 use one higher thinking level.
-8. `dev_task_spec_merge {taskId, specId}` — squash-merges the reviewed commit into the target branch and runs the post-merge checks. A commit after the review needs a new green check and review (and a new approval for one-way doors). A failing check rolls the target back only if nothing else changed there; otherwise the merge commit stays and the user decides (revert or keep).
+8. `dev_task_spec_merge {taskId, specId}` — squash-merges the reviewed commit into the target branch and runs the post-merge checks. A commit after the review needs a new green check and review (and a new approval for one-way doors). A failing check rolls the target back only if nothing else changed there; otherwise the merge commit stays and the user decides (revert or keep). 合并后服务器会自动勾选该子 Spec 的步骤和验收项；不要手动勾选.
+
+Documentation sub-spec (`kind: "docs"`, id `docs`, or `docs-2`, `docs-3`, … after a revision that changes a merged one): full tasks whose plan has `docs` get it automatically; it depends on every other spec. After all code specs are merged, run it in this order: `dev_task_spec_prepare` → `dev_task_spec_dispatch {phase: "implement"}` (the implementer updates only the listed doc paths against the merged code) → `dev_task_spec_review {kind: "code"}` + `dev_task_spec_review_record` → `dev_task_spec_merge` (one `docs: …` commit). It has no tests: skip the tests dispatch, red check, test review and green check (the server refuses them). Its change may only touch the listed doc paths: the review and the merge are refused (409, naming the other paths) otherwise. Fix rounds, one-way approval and the merge gates work as for other specs.
 
 Parallel work: specs without unmerged dependencies may be prepared and dispatched at the same time, but at most 2 sub-agents run per chat (4 across the server); start the next one when a job ends. Merge one spec at a time.
 
@@ -82,14 +84,40 @@ Stop and hand over to the user (explain the reason and the log path) when a spec
 - `awaiting_approval` — a one-way door passed review and waits for the user's approval in the dev-tasks tab, then merge;
 - `rejected` — the user rejected it; dispatch `fix` (the user's reason is passed to the implementer automatically).
 
-`interrupted` means a sub-agent or step was lost (for example a server restart); `next` names the step to repeat. Re-dispatching starts a new sub-agent; the worktree is kept. When every spec is merged the task waits in `review`: write `summary.md` and ask the user to confirm completion in the dev-tasks tab.
+`interrupted` means a sub-agent or step was lost (for example a server restart); `next` names the step to repeat. Re-dispatching starts a new sub-agent; the worktree is kept. When every spec (the docs spec included) is merged the task waits in `review`: continue with section 8.
 
 ## 7. 自动推进、暂停、预算与修订
 
 - A user message that begins with `【自动推进】` is an automatic wake (the task's `autoAdvance` is on): call `dev_task_status {taskId}` first, then continue the pipeline only for the listed reasons (specs and events). Stop for anything the user must decide.
 - When `dev_task_status` shows the task paused (`paused.reason` `user`, `budget` or `revision`), over budget, `cancelled` or `reverted`, stop and tell the user why. Do not prepare, dispatch, review or merge; the server refuses it anyway. Cancelled and reverted tasks are read-only.
 - Pause, resume, cancel, budget changes, 整体撤回 (revert), 改需求 (revise), approvals and the auto-advance switch are user actions in the card or tab only. Never do them yourself or claim they were done.
-- During a revision (`paused.reason: "revision"`), `dev_task_status {taskId}` also returns the open revision draft (`revision: {draft, plan}`). Follow sections 1–4 on that draft (`dev_task_status {draftId}`); `draft.md` starts as the task's current requirements. In the revised `plan.json`, keep spec ids, copy the task's current `size` and each live spec's current `door` (a revision never lowers a door), remove dropped specs and add new ones with new ids. A merged spec cannot be changed: drop it and add the change under a new id. The user confirms the revision in the card; only the user can abandon it, never you.
+- During a revision (`paused.reason: "revision"`), `dev_task_status {taskId}` also returns the open revision draft (`revision: {draft, plan}`). Follow sections 1–4 on that draft (`dev_task_status {draftId}`); `draft.md` starts as the task's current requirements. In the revised `plan.json`, keep spec ids, copy the task's current `size` and each live spec's current `door` (a revision never lowers a door), remove dropped specs and add new ones with new ids. A merged spec cannot be changed: drop it and add the change under a new id. Never list the docs sub-spec in `specs`: edit `docs` instead and the server keeps, restarts, re-adds (as `docs-<n>` when the old one is merged) or drops it. The user confirms the revision in the card; only the user can abandon it, never you.
+
+## 8. 收尾：整体审查、裁定与总结 (pipeline tasks)
+
+Final review, once every spec is merged, nothing runs and the target workspace is clean on the locked branch:
+
+1. `dev_task_final_review {taskId}` — starts the read-only `finalReviewer` on the whole task diff. Wait with `tianforge_subagent_result {id: job.id, waitSeconds: 30}` until it ends.
+2. `dev_task_final_review_record {taskId, version}` — the server reads the verdict (`can_complete`, `cannot_complete`, `fix_then_complete`) from the reviewer's own output. Never state, pass or guess a verdict. Record every finished final review before running another: step 1 is refused (409) while a finished review is unrecorded. On a 409 without a usable verdict (unparsable or truncated) the output is marked unusable: run step 1 again; the third unusable output in a cycle blocks the task.
+3. `fix_then_complete`: add exactly ONE fix spec with `dev_task_add_fix_spec {taskId, version, title, reason, goal, acceptance, steps, testCases}` (`reason` names the review issues it fixes). When an issue is a stale or missing document, the fix spec may update that documentation too (list it in its steps and acceptance). Run it through the full pipeline of section 6 (tests, red check, test review, implement, green check, code review, merge), then call `dev_task_final_review` again. One fix round per review cycle.
+4. `cannot_complete`, or a second verdict that is not `can_complete`, blocks the task (`finalReview.blockedReason`). Stop and tell the user why, with the issue list: only the user can accept the result as it is (按现状接受) or revise the requirements (改需求). Do not add fix specs, re-review or work around it.
+5. A new commit on the target after a passing review needs a new final review before completion (after a user acceptance, a new acceptance).
+
+Rulings: for every non-trivial call you make on the user's behalf without asking (a scope interpretation, a trade-off, a skipped option), record `dev_task_ruling {taskId, decision, reason, cost}` — what you decided, why, and what it costs if it is wrong. At most 100 per task; merge wording when full. Questions that need the user stay questions: a ruling never replaces asking.
+
+Summary: after a `can_complete` verdict, or after the user accepted a blocked final review (按现状接受), and before telling the user the task is ready, write `summary.md` (`node dev-tasks/task.cjs write TASK_ID summary --version V --file F`) with these sections:
+
+```
+# 总结
+## 最终行为        what the feature does now, for the user
+## 关键决定        main design decisions and why
+## 代码入口        files and functions to start reading from
+## 验证证据        checks and tests run, with their results
+## 遗留限制        known gaps and follow-ups
+## 裁定清单        every ruling: decision, reason, cost
+```
+
+Then tell the user: "请在任务标签中确认完成". Only the user presses 确认完成.
 
 ## plan.json contract
 
@@ -111,7 +139,11 @@ The author writes this to `dev-tasks/drafts/<draftId>/plan.json`:
     "testCases": [1-100 of {"id": segment, "acceptance": index into acceptance, "given","when","then": ≤500,
                  "kind": "unit"|"api"|"browser", "file": ≤300}] } ],
   "conflicts": [0-50 of {"path": ≤300, "specIds": [existing ids], "note": ≤2000}],
-  "docs": [0-50 of {"path": ≤300, "change": ≤2000}],
+  "docs": [0-50 of {"path": ≤300, "change": ≤2000,   // path relative to the repository top level, unique, not under dev-tasks/
+             "action": "modify"|"create",          // optional, default modify
+             "door": "one-way"|"two-way"}],        // optional; only counts outside AGENTS.md and docs/
+                                                    // spec ids docs / docs-<n> are always reserved for the server; specs never carry a "kind";
+                                                    // full plans with docs: at most 19 specs
   "checks": {                           // commands the pipeline runs, each ≤2000 characters
     "install": "npm ci",                 // optional: installs dependencies in a new worktree
     "baseline": [0-10 commands],         // must pass before any work, e.g. "npm run lint"

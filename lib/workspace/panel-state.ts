@@ -134,7 +134,7 @@ export type SideAction =
   | ({ type: "openTurnChanges" } & import("../turn-changes").TurnChangesTarget)
   | { type: "openGitReview" }
   /** Open the project's single dev-tasks tab, retargeting it to a task, a draft, or the list. */
-  | { type: "openDevTasks"; taskId?: string; draftId?: string; specId?: string }
+  | ({ type: "openDevTasks" } & import("./tabs").DevTasksTarget)
   | { type: "activate"; id: string }
   | { type: "close"; ids: string[] }
   | { type: "toggleLock"; id: string }
@@ -174,7 +174,9 @@ export function sideReducer(state: SideState, action: SideAction): SideState {
       return { tabs, activeId: GIT_REVIEW_TAB_ID, open: true };
     }
     case "openDevTasks": {
-      const target = action.taskId ? { taskId: action.taskId, ...(action.specId ? { specId: action.specId } : {}) } : action.draftId ? { draftId: action.draftId } : {};
+      const target = action.taskId
+        ? { taskId: action.taskId, ...(action.specId ? { specId: action.specId } : {}), ...(action.section ? { section: action.section } : {}) }
+        : action.draftId ? { draftId: action.draftId } : {};
       const tab = { id: DEV_TASKS_TAB_ID, label: "任务", kind: "dev-tasks" as const, ...target };
       const existing = state.tabs.find((item) => item.id === DEV_TASKS_TAB_ID);
       const tabs = !existing

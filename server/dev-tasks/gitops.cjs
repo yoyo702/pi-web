@@ -119,13 +119,14 @@ function diffPackage({ cwd, baseSha, head = "HEAD", outFile }) {
   const stat = read(cwd, ["diff", "--stat", range]);
   const diff = read(cwd, ["diff", "-U10", range]);
   let text = `# Commits (${range})\n${log}\n# Stat\n${stat}\n# Diff\n${diff}`;
-  if (Buffer.byteLength(text) > DIFF_LIMIT) {
+  const truncated = Buffer.byteLength(text) > DIFF_LIMIT;
+  if (truncated) {
     const note = "\n[truncated: diff package exceeded 4 MiB]\n";
     text = Buffer.from(text).subarray(0, DIFF_LIMIT - Buffer.byteLength(note)).toString("utf8") + note;
   }
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, text);
-  return { file: outFile, bytes: Buffer.byteLength(text), commits };
+  return { file: outFile, bytes: Buffer.byteLength(text), commits, truncated };
 }
 
 function commitWithMessage(cwd, message) {

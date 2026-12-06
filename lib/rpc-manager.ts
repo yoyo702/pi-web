@@ -195,10 +195,19 @@ export class AgentSessionWrapper {
   /** Dev-task wake prompts accepted and not yet settled: user prompts racing one are queued behind it. */
   private wakePrompts = 0;
   /**
-   * The current run was started by a dev-task wake and no user prompt joined it: its plain
-   * "completed" notice is skipped (failures and reply hints stay). Reset when the run settles.
+   * The next run is started by a dev-task wake and no user prompt joined it: moved into runByWake at
+   * the run's first agent_start. Any user prompt, steer or follow-up clears it.
    */
   private wakeRun = false;
+  /**
+   * The open (started, not yet settled) run was started by a wake and no user prompt joined it: its
+   * plain "completed" notice is skipped (failures and reply hints stay). Captured at the run's first
+   * agent_start (retries and continuations keep it), so a wake that becomes the owner after
+   * agent_end but before agent_settled cannot silence the user's run. Reset when the run settles.
+   */
+  private runByWake = false;
+  /** An agent_start was seen and its agent_settled not yet. */
+  private runOpen = false;
   /** The sequence of a wake that started the current run, until its user message is marked. */
   private wakeMark: number | undefined;
   private memoryPressureReleased = false;
@@ -222,7 +231,7 @@ export class AgentSessionWrapper {
   get turnChangesVersion(): number { return 3; }
   get usageRecordingVersion(): number { return 2; }
   get contextMeterVersion(): number { return 2; }
-  get devTasksVersion(): number { return 6; }
+  get devTasksVersion(): number { return 8; }
 
   get sessionId(): string {
     return this.inner.sessionId;
@@ -291,7 +300,10 @@ export class AgentSessionWrapper {
         this.deferredContextFailure.push(event);
         return;
       }
-      if (event.type === "agent_start") this.deferredContextFailure = [];
+      if (event.type === "agent_start") {
+        this.deferredContextFailure = [];
+        if (!this.runOpen) { this.runOpen = true; this.runByWake = this.wakeRun; this.wakeRun = false; }
+      }
       if (event.type === "tool_execution_start") {
         const id = typeof event.toolCallId === "string" ? event.toolCallId : "";
         if (id) {
@@ -328,12 +340,16 @@ export class AgentSessionWrapper {
         this.captureFileMtime();
         // Pi may still retry the run or compact and continue; the notification waits for agent_settled.
         this.lastRunEnd = event;
-      } else if (event.type === "agent_settled" && this.lastRunEnd) {
-        for (const pending of this.deferredContextFailure) this.emit(pending);
-        this.deferredContextFailure = [];
-        this.recordRunNotification(this.lastRunEnd, this.wakeRun);
-        this.lastRunEnd = null;
-        this.wakeRun = false;
+      }
+      if (event.type === "agent_settled") {
+        if (this.lastRunEnd) {
+          for (const pending of this.deferredContextFailure) this.emit(pending);
+          this.deferredContextFailure = [];
+          this.recordRunNotification(this.lastRunEnd, this.runByWake);
+          this.lastRunEnd = null;
+        }
+        this.runOpen = false;
+        this.runByWake = false;
       }
       // System prompt/tool messages are model context only; forwarding them
       // made the client append one between its optimistic user bubble and the
@@ -708,7 +724,8 @@ export class AgentSessionWrapper {
         if (owner) this.promptRunning = true;
         const promptSequence = ++this.promptSequence;
         // Any user prompt makes the run the user's; a wake that starts a run marks it (see wakeRun).
-        if (!wake) this.wakeRun = false;
+        // A user prompt queued into a running run makes that run the user's too.
+        if (!wake) { this.wakeRun = false; if (!owner) this.runByWake = false; }
         else if (owner) { this.wakeRun = true; this.wakeMark = promptSequence; }
         // A wake is not the user's answer: it never clears a pending-reply reminder.
         if (!wake && !String(command.message ?? "").trimStart().startsWith("/")) notifications.resolveReplies?.({ kind: "pi", targetId: this.sessionId });
@@ -969,6 +986,7 @@ export class AgentSessionWrapper {
 
       case "steer": {
         this.wakeRun = false;
+        this.runByWake = false;
         noteWakeUserAction(this.sessionId, "prompt");
         const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         await this.inner.steer(command.message as string, steerImages?.length ? steerImages : undefined);
@@ -977,6 +995,7 @@ export class AgentSessionWrapper {
 
       case "follow_up": {
         this.wakeRun = false;
+        this.runByWake = false;
         noteWakeUserAction(this.sessionId, "prompt");
         const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         await this.inner.followUp(command.message as string, followImages?.length ? followImages : undefined);
@@ -1569,7 +1588,7 @@ export async function getOrStartRpcSession(sessionId: string): Promise<AgentSess
   // Next HMR keeps the old registry and wrapper class alive. Reopen an idle
   // pre-fix wrapper so Recover context and the next prompt actually use the
   // guard; never replace a wrapper that is still running a foreground turn.
-  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 15 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 6)
+  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 15 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 8)
     && !existing.getPendingUiRequests?.().length && !(existing.inner.pendingMessageCount > 0)) {
     await stopRpcSession(sessionId);
     return getOrStartRpcSession(sessionId);

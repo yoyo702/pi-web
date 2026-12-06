@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { ModelListEntry } from "@/lib/model-display";
-import { DEV_TASK_ROLES, DEV_TASK_ROLE_LABELS, DEV_TASK_THINKING_LEVELS, devTaskSameModelWarning, type DevTaskRole, type DevTaskRoleModel, type DevTaskRoles as Roles, type DevTaskThinkingLevel } from "@/lib/dev-tasks-types";
+import { DEV_TASK_ROLES, DEV_TASK_ROLE_LABELS, DEV_TASK_THINKING_LEVELS, devTaskRoleHint, devTaskSameModelWarning, type DevTaskRole, type DevTaskRoleModel, type DevTaskRoles as Roles, type DevTaskThinkingLevel } from "@/lib/dev-tasks-types";
 import styles from "./DevTaskCard.module.css";
 
 const FOLLOW = "";
@@ -47,7 +47,11 @@ export function DevTaskRoles({ roles, editable, models, thinkingLevels, mainMode
   if (!editing) {
     const chips = DEV_TASK_ROLES.map((role) => {
       const value = roles[role];
-      return <span key={role} className={styles.roleChip}><b>{DEV_TASK_ROLE_LABELS[role]}</b> {value ? `${nameOf(value)} · ${value.thinkingLevel}` : "跟随主聊天"}</span>;
+      // Older records may lack a role (finalReviewer): it follows the main chat.
+      const hint = devTaskRoleHint(role);
+      return <span key={role} className={styles.roleChip} data-role={role} title={!value && hint ? `跟随主聊天；${hint}（不会自动选择）` : undefined}>
+        <b>{DEV_TASK_ROLE_LABELS[role]}</b> {value ? `${nameOf(value)} · ${value.thinkingLevel}` : "跟随主聊天"}
+      </span>;
     });
     return <div className={styles.roles}>
       {editable
@@ -72,7 +76,7 @@ export function DevTaskRoles({ roles, editable, models, thinkingLevels, mainMode
             const thinkingLevel = value && levels.includes(value.thinkingLevel) ? value.thinkingLevel : levels.includes("medium") ? "medium" : levels[levels.length - 1];
             change(role, { provider, model, thinkingLevel });
           }}>
-            <option value={FOLLOW}>跟随主聊天</option>
+            <option value={FOLLOW}>跟随主聊天{devTaskRoleHint(role) ? `（${devTaskRoleHint(role)}）` : ""}</option>
             {value && !known && <option value={keyOf(value.provider, value.model)}>{value.provider}/{value.model}</option>}
             {models.map((item) => <option key={keyOf(item.provider, item.id)} value={keyOf(item.provider, item.id)}>{item.name || item.id} · {item.provider}</option>)}
           </select>

@@ -2,7 +2,8 @@
 import { NextResponse } from "next/server";
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { promisify } from "node:util";
 import { badRequest, errorResponse, HttpError } from "@/lib/http-error";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
@@ -13,6 +14,7 @@ import { classifyTargetFailure, targetFailureMessage } from "@/lib/dev-tasks-tar
 import { notifyTaskChange } from "@/lib/dev-tasks-notify";
 import { devTaskWakeStatuses, enqueueWake, noteWakeUserAction, resetJobFailures, retryWakes } from "@/lib/dev-tasks-wake";
 import { abandonRevisionDraft, cancelTaskJobs, revertTask, revisionDraftOf, runningJobs } from "@/lib/dev-tasks-control";
+import { withLock } from "@/lib/dev-tasks-pipeline-tools";
 
 const { isSameOrigin } = require("@/server/auth.cjs") as { isSameOrigin(request: Request): boolean };
 const gitops = require("@/server/dev-tasks/gitops.cjs") as { deleteHiddenRefs(cwd: string, taskId: string): string[] };
@@ -37,12 +39,14 @@ const store = require("@/server/development-tasks.cjs") as {
   abandonDraft(cwd: Project, id: unknown, version: unknown): Loose;
   confirmDraft(cwd: Project, id: unknown, version: unknown, input: Loose): Loose;
   setSpecDoor(cwd: Project, id: unknown, version: unknown, specId: unknown, door: unknown, by: string): Loose;
-  completeTask(cwd: Project, id: unknown, version: unknown): Loose;
+  completeTask(cwd: Project, id: unknown, version: unknown, gate?: { targetHead: string | null | (() => string | null) }): Loose;
+  acceptFinalReview(cwd: Project, id: unknown, version: unknown, input: { reason: unknown; targetHead: string | null }): Loose;
   approveSpec(cwd: Project, id: unknown, version: unknown, specId: unknown): Loose;
   rejectSpec(cwd: Project, id: unknown, version: unknown, specId: unknown, reason: unknown): Loose;
   setChecks(cwd: Project, id: unknown, version: unknown, checks: unknown): Loose;
   readSpecArtifact(cwd: Project, id: unknown, specId: unknown, kind: "log" | "diff" | "review", name: unknown): Loose;
   listSpecArtifacts(cwd: Project, id: unknown, specId: unknown): Loose;
+  readFinalReviewIssues(cwd: Project, id: unknown, round: unknown): Loose;
   markInterrupted(cwd: Project, id: unknown, activeJobIds: string[]): Loose;
   show(cwd: Project, id: unknown): Loose;
   pauseTask(cwd: Project, id: unknown, version: unknown): Loose;
@@ -89,6 +93,45 @@ async function targetOf(project: Project): Promise<{ targetBranch?: string; targ
   if (!branch || branch === "HEAD") throw new HttpError(409, "当前处于分离的 HEAD，没有分支可以锁定为合并目标：请先切换到目标分支再确认");
   return { targetBranch: branch, targetPath: project.actual, targetRelative: prefix.replace(/\/+$/, "") };
 }
+/**
+ * The target branch's current HEAD for the completion gate (tasks with a final review must still be
+ * at the reviewed commit); null when unreadable, which the gate refuses. Other tasks need none.
+ */
+async function finalReviewHead(task: Loose): Promise<string | null> {
+  if (!task.finalReview || typeof task.targetPath !== "string" || typeof task.targetBranch !== "string") return null;
+  try { return (await gitIn(task.targetPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${task.targetBranch}^{commit}`])).stdout.trim() || null; }
+  catch { return null; }
+}
+/** The target branch's HEAD read synchronously (inside the core's task lock); null when unreadable. */
+function targetHeadNow(task: Loose): string | null {
+  if (typeof task.targetPath !== "string" || typeof task.targetBranch !== "string") return null;
+  try { return execFileSync("git", ["--no-optional-locks", "-C", task.targetPath, "rev-parse", "--verify", "--quiet", `refs/heads/${task.targetBranch}^{commit}`], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" } }).trim() || null; }
+  catch { return null; }
+}
+/**
+ * The user's completion. Tasks with a final review: the target HEAD is read inside the core's task
+ * lock, and the step runs in the target's merge queue, so a pipeline merge cannot land between the
+ * check and the record.
+ */
+async function completeTask(cwd: Project, input: Loose): Promise<Loose> {
+  const task = store.show(cwd, input.id);
+  if (!task.finalReview || typeof task.targetPath !== "string") return store.completeTask(cwd, input.id, input.version);
+  let key = task.targetPath;
+  try { key = realpathSync(task.targetPath); } catch { /* the path as recorded */ }
+  return withLock(`merge:${key}`, async () => store.completeTask(cwd, input.id, input.version, { targetHead: () => targetHeadNow(task) }));
+}
+/**
+ * The user's escape from a blocked final review (same-origin PATCH only; never the CLI or the Pi
+ * extension): `{id, version, reason (1–500), confirm: true}`, bound to the target's current HEAD.
+ */
+async function acceptFinalReview(cwd: Project, input: Loose): Promise<Loose> {
+  if (input.confirm !== true) throw badRequest("接受整体审查结果需要确认（confirm: true）");
+  if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 500) throw badRequest("接受整体审查结果需要填写原因（最多 500 字）");
+  const before = store.show(cwd, input.id);
+  const task = store.acceptFinalReview(cwd, input.id, input.version, { reason: input.reason, targetHead: await finalReviewHead(before) });
+  notifyTaskChange(before as never, task as never, { cwd: cwd.actual });
+  return { task };
+}
 /** After the user completes a pipeline task: its hidden refs (refs/dev-tasks/<id>/*) are no longer needed. */
 function deleteHiddenRefs(task: Loose): Loose {
   if (typeof task.targetPath !== "string" || typeof task.id !== "string") return {};
@@ -104,7 +147,7 @@ function failure(error: unknown) {
   return errorResponse(error);
 }
 type ListedSpec = { jobs?: { jobId: string; status: string }[] };
-type ListedTask = { id: string; schemaVersion: number; status: string; legacy?: boolean; targetBranch?: string; mainSession?: { id: string }; specs?: ListedSpec[] };
+type ListedTask = { id: string; schemaVersion: number; status: string; legacy?: boolean; targetBranch?: string; mainSession?: { id: string }; specs?: ListedSpec[]; finalReview?: { job?: { status: string } | null } };
 const SETTLED = ["completed", "failed", "cancelled", "timed_out"];
 /**
  * Job IDs the task's main-chat runtime still knows: a live runtime's running or ended jobs (ended ones
@@ -121,7 +164,7 @@ function withInterruptions(cwd: Project, listed: Loose): Loose {
   if (!Array.isArray(listed.tasks)) return listed;
   const tasks = (listed.tasks as ListedTask[]).map((task) => {
     if (task.schemaVersion !== 2 || task.legacy || !task.targetBranch || task.status === "completed" || !task.mainSession?.id) return task;
-    if (!task.specs?.some((spec) => spec.jobs?.some((job) => job.status === "running"))) return task;
+    if (!task.specs?.some((spec) => spec.jobs?.some((job) => job.status === "running")) && task.finalReview?.job?.status !== "running") return task;
     // A failed reconciliation (e.g. a concurrent write) leaves the record as read; the next read retries.
     try { const settled = store.markInterrupted(cwd, task.id, knownJobs(task.mainSession.id)); notifyTaskChange(task as never, settled as never, { cwd: cwd.actual }); return settled; } catch { return task; }
   });
@@ -242,6 +285,8 @@ export async function GET(request: Request) {
     const draftId = params.get("draftId");
     if (draftId) return NextResponse.json({ draft: store.loadDraft(cwd, draftId), ...store.loadPlan(cwd, draftId) }, { headers });
     if (params.get("config")) return NextResponse.json(store.readConfig(cwd), { headers });
+    // A final review round's issues (final-review/round-<n>.json), read only on request.
+    if (id && params.has("finalReview")) return NextResponse.json(store.readFinalReviewIssues(cwd, id, params.get("finalReview")), { headers });
     const specId = params.get("specId");
     if (id && specId !== null) {
       // Pipeline artifacts, read only on request: a bare check log name, a diff package number, or a
@@ -273,8 +318,9 @@ async function mutate(request: Request) {
       wake(cwd, task, "用户确认了方案，任务已创建");
       return NextResponse.json({ task });
     }
+    if (input.action === "accept-final-review") return NextResponse.json(await acceptFinalReview(cwd, input));
     if (input.action === "complete") {
-      const task = store.completeTask(cwd, input.id, input.version);
+      const task = await completeTask(cwd, input);
       return NextResponse.json({ task, ...deleteHiddenRefs(task) });
     }
     // The user's pipeline decisions: approve a one-way spec, or reject it with a reason.

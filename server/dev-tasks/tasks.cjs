@@ -102,15 +102,21 @@ const AGENT_SPEC_STATUSES = ["pending", "in_progress", "completed", "blocked"];
 // A spec whose work is finished: phase-1 completion or a phase-2 merge.
 const FINISHED_SPEC = ["completed", "merged"];
 const TEST_KINDS = ["unit", "api", "browser"];
+// Spec kinds (phase 4): code (the default, also for older records); docs, the synthetic documentation
+// sub-spec appended at confirmation (no test gates); fix, a final-review fix spec (full gates).
+const SPEC_KINDS = ["code", "docs", "fix"];
+const FILE_ACTIONS = ["create", "modify"];
 // Phase 3 adds the user's task controls; "advance" records an autoAdvance toggle.
-const DECISION_KINDS = ["door", "tests", "ruling", "confirm", "approve", "reject", "pause", "resume", "cancel", "revert", "budget", "revise", "advance"];
+// Phase 4: "fix-spec" (the agent added the final review's fix spec), "accept" (the user accepted a blocked final review).
+const DECISION_KINDS = ["door", "tests", "ruling", "confirm", "approve", "reject", "pause", "resume", "cancel", "revert", "budget", "revise", "advance", "fix-spec", "accept"];
 const PAUSE_REASONS = ["user", "budget", "revision"];
 // Who spent the usage: the main chat or one of the task's sub-agent roles.
-const USAGE_ROLES = ["main", "author", "reviewer", "implementer", "codeReviewer"];
+const USAGE_ROLES = ["main", "author", "reviewer", "implementer", "codeReviewer", "finalReviewer"];
 const MAX_REVERT_COMMITS = 20;
 const STAGES = ["implementation", "review", "merge", "docs", "done"];
-const JOB_ROLES = ["implementer", "codeReviewer"];
-const JOB_PHASES = ["tests", "implement", "fix", "merge_target", "test_review", "code_review"];
+// finalReviewer/final_review: the whole-task final review job (task.finalReview.job, phase 4).
+const JOB_ROLES = ["implementer", "codeReviewer", "finalReviewer"];
+const JOB_PHASES = ["tests", "implement", "fix", "merge_target", "test_review", "code_review", "final_review"];
 const JOB_STATUSES = ["running", "completed", "failed", "cancelled", "timed_out", "interrupted"];
 // Statuses an interrupted spec remembers in interruptedFrom (pipeline.cjs ACTIVE).
 // "merge_target" marks a fixing spec whose latest work was a merge_target run (pipeline.cjs resumeMarker).
@@ -121,6 +127,9 @@ const MAX_JOBS = 50, MAX_REVIEWS = 6, MAX_ISSUES = 20, MAX_FIX_ROUNDS = 5, MAX_C
 // Records still load with up to MAX_JOBS / MAX_CHECKS_LOG entries; new writes keep only the newest
 // KEEP_JOBS jobs and KEEP_CHECKS check runs per spec (older rounds stay in their review summaries).
 const KEEP_JOBS = 8, KEEP_CHECKS = 20;
+// Unusable review outputs (no parsable verdict) allowed: the last one blocks the spec (per review
+// phase, since its latest work) or the task (per final review cycle).
+const MAX_UNUSABLE = 3;
 const SHA = /^[a-f0-9]{40,64}$/;
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
 const object = (value, name) => { if (!value || typeof value !== "object" || Array.isArray(value)) fail(400, `Invalid ${name}`); return value; };
@@ -169,18 +178,20 @@ function normalizeTestCase(value) {
 function normalizeSpec(value) {
   object(value, "spec");
   if (!DOORS.includes(value.door) || !["ai", "user"].includes(value.doorSetBy) || !SPEC_STATUSES.includes(value.status)) fail(400, "Invalid spec");
+  const kind = value.kind ?? "code";
+  if (!SPEC_KINDS.includes(kind)) fail(400, "Invalid spec kind");
   if (!Array.isArray(value.dependsOn) || value.dependsOn.length > 20 || !Array.isArray(value.testCases) || value.testCases.length > 100) fail(400, "Invalid spec");
   const checklist = normalizeChecklist(value.checklist, 50);
   const testCases = value.testCases.map(normalizeTestCase);
   // Each test case covers one confirmed acceptance item (by index), as validatePlan required.
   if (testCases.some((item) => item.acceptance >= checklist.length)) fail(400, "A test case refers to a missing acceptance item");
   const spec = {
-    id: segment(value.id), title: text(value.title, "spec title", 120), door: value.door, doorSetBy: value.doorSetBy,
+    id: segment(value.id), kind, title: text(value.title, "spec title", 120), door: value.door, doorSetBy: value.doorSetBy,
     dependsOn: value.dependsOn.map(segment), status: value.status,
     steps: normalizeSteps(value.steps), checklist, testCases,
     // Pipeline records, written by the server only; phase-1 tasks load with these defaults.
     worktree: normalizeWorktree(value.worktree),
-    jobs: bounded(value.jobs, "jobs", MAX_JOBS).map(normalizeJob),
+    jobs: bounded(value.jobs, "jobs", MAX_JOBS).map(specJob),
     testGate: normalizeTestGate(value.testGate),
     // The latest passing test run on the implementation (dev_task_spec_green_check); new work clears it.
     green: normalizeGreen(value.green),
@@ -190,7 +201,23 @@ function normalizeSpec(value) {
     checksLog: bounded(value.checksLog, "checks log", MAX_CHECKS_LOG).map(normalizeCheckLog),
   };
   if (!Number.isSafeInteger(spec.fixRounds) || spec.fixRounds < 0 || spec.fixRounds > MAX_FIX_ROUNDS) fail(400, "Invalid fix rounds");
+  // Unusable review outputs since the latest work (pipeline.cjs review_unusable); new work clears it.
+  if (value.unusableReviews !== undefined) {
+    if (!Number.isSafeInteger(value.unusableReviews) || value.unusableReviews < 1 || value.unusableReviews > MAX_UNUSABLE) fail(400, "Invalid unusable review count");
+    spec.unusableReviews = value.unusableReviews;
+  }
+  // The paths a docs spec may change (its plan.docs entries).
+  if (value.files !== undefined) spec.files = bounded(value.files, "spec files", 50).map((file) => {
+    object(file, "spec file");
+    if (!FILE_ACTIONS.includes(file.action)) fail(400, "Invalid spec file action");
+    return { path: text(file.path, "spec file path", 300), action: file.action };
+  });
   if (value.blockedReason !== undefined) spec.blockedReason = text(value.blockedReason, "blocked reason", 2000);
+  // A block only the user lifts (spec-reject or a revision): MAX_UNUSABLE unusable review outputs.
+  if (value.blockedBy !== undefined) {
+    if (value.blockedBy !== "unusable_reviews" || value.status !== "blocked") fail(400, "Invalid blocked cause");
+    spec.blockedBy = value.blockedBy;
+  }
   // The latest test review (its issues feed the next tests dispatch).
   if (value.testReview !== undefined && value.testReview !== null) spec.testReview = normalizeTestReview(value.testReview);
   // Small specs have no worktree: the target HEAD they started from.
@@ -219,6 +246,23 @@ function normalizeJob(value) {
   if (value.endedAt !== undefined) job.endedAt = date(value.endedAt, "job");
   // Code reviews: the commit their diff package ends at.
   if (value.headSha !== undefined) job.headSha = sha(value.headSha, "reviewed commit");
+  // A completed review job whose output held no usable verdict (unparsable or truncated): it records
+  // nothing, and a new review of the same phase may be dispatched.
+  if (value.unusable !== undefined) {
+    if (value.unusable !== true || job.status !== "completed") fail(400, "Invalid unusable job");
+    job.unusable = true;
+  }
+  // A completed final review left unrecorded when a revision started a new cycle: never recorded, never owed.
+  if (value.superseded !== undefined) {
+    if (value.superseded !== true || job.status !== "completed") fail(400, "Invalid superseded job");
+    job.superseded = true;
+  }
+  return job;
+}
+// Spec jobs never take the final review's role or phase (those live only on task.finalReview.job).
+function specJob(value) {
+  const job = normalizeJob(value);
+  if (job.role === "finalReviewer" || job.phase === "final_review") fail(400, "Invalid job: the final review job is not a spec job");
   return job;
 }
 function normalizeTestGate(value) {
@@ -241,6 +285,8 @@ function normalizeIssue(value) {
     if (!Number.isSafeInteger(value.line) || value.line < 1) fail(400, "Invalid review issue line");
     issue.line = value.line;
   }
+  // Final review issues may name the spec they concern.
+  if (value.specId !== undefined) issue.specId = text(value.specId, "review issue spec", 90);
   return issue;
 }
 // Review issues live in their own files (specs/<specId>/reviews/round-<n>.json, test-review.json);
@@ -328,6 +374,9 @@ function deriveStage(task) {
   const specs = task.specs || [];
   // A blocked or interrupted spec that already had a code review stays in the review stage.
   const reviewed = (spec) => REVIEWED.has(spec.status) || (["blocked", "interrupted"].includes(spec.status) && Array.isArray(spec.reviews) && spec.reviews.length > 0);
+  // Every other spec settled and only docs specs still at work: the docs stage.
+  const docsOpen = specs.some((spec) => spec.kind === "docs" && !settled(spec) && spec.status !== "cancelled");
+  if (docsOpen && specs.every((spec) => spec.kind === "docs" || settled(spec))) return "docs";
   if (!specs.length || !specs.every(reviewed)) return "implementation";
   if (specs.every(settled)) return "review";
   return specs.some((spec) => spec.status === "awaiting_approval" || spec.status === "merging") ? "merge" : "review";
@@ -370,7 +419,84 @@ function normalizeV2(value, id) {
   task.budget = value.budget === undefined ? { ...DEFAULT_BUDGET } : normalizeBudget(value.budget);
   task.usage = normalizeUsage(value.usage);
   task.revert = normalizeRevert(value.revert);
+  // The whole-task final review (phase 4): pipeline tasks confirmed since then carry it (and its gate).
+  if (value.finalReview !== undefined && value.finalReview !== null) task.finalReview = normalizeFinalReview(value.finalReview);
   return { ...task, createdAt: value.createdAt, updatedAt: value.updatedAt };
+}
+// ---- Whole-task final review (phase 4) ----
+const FINAL_VERDICTS = ["can_complete", "cannot_complete", "fix_then_complete"];
+// Rounds kept in task.json (older summaries drop out; their issue files stay).
+const MAX_FINAL_ROUNDS = 10;
+const FINAL_ISSUES_FILE = /^final-review\/round-[1-9][0-9]{0,5}\.json$/;
+/**
+ * `{cycleStart, rounds, job, fixSpecId?, blockedReason?}`. A cycle is the run of rounds since the task
+ * was confirmed or last revised (rounds numbered from cycleStart); each cycle allows one fix spec and
+ * blocks at its second verdict that is not can_complete. `job`: the latest final-review job.
+ */
+function normalizeFinalReview(value) {
+  object(value, "final review");
+  const cycleStart = value.cycleStart ?? 1;
+  if (!Number.isSafeInteger(cycleStart) || cycleStart < 1) fail(400, "Invalid final review cycle");
+  const rounds = bounded(value.rounds, "final review rounds", MAX_FINAL_ROUNDS).map((item) => {
+    object(item, "final review round");
+    if (!Number.isSafeInteger(item.round) || item.round < 1 || !FINAL_VERDICTS.includes(item.verdict)) fail(400, "Invalid final review round");
+    const round = { round: item.round, verdict: item.verdict, reviewedHead: sha(item.reviewedHead, "reviewed head"), jobId: jobId(item.jobId) };
+    if (typeof item.issuesFile !== "string" || !FINAL_ISSUES_FILE.test(item.issuesFile)) fail(400, "Invalid final review issues file");
+    const counts = object(item.counts, "final review counts");
+    for (const key of SEVERITIES) if (!Number.isSafeInteger(counts[key]) || counts[key] < 0) fail(400, "Invalid final review counts");
+    round.counts = { critical: counts.critical, important: counts.important, minor: counts.minor };
+    round.issuesFile = item.issuesFile;
+    if (item.issuesTruncated !== undefined) {
+      if (!Number.isSafeInteger(item.issuesTruncated) || item.issuesTruncated < 1) fail(400, "Invalid truncated issue count");
+      round.issuesTruncated = item.issuesTruncated;
+    }
+    round.at = date(item.at, "final review");
+    return round;
+  });
+  if (rounds.some((item, i) => i && item.round <= rounds[i - 1].round)) fail(400, "Invalid final review rounds");
+  let job = null;
+  if (value.job !== undefined && value.job !== null) {
+    job = normalizeJob(value.job);
+    if (job.role !== "finalReviewer" || job.phase !== "final_review" || !job.headSha) fail(400, "Invalid final review job");
+  }
+  const record = { cycleStart, rounds, job };
+  // Unusable final review outputs in this cycle (a revision's new cycle starts again from none).
+  if (value.unusable !== undefined) {
+    if (!Number.isSafeInteger(value.unusable) || value.unusable < 1 || value.unusable > MAX_UNUSABLE) fail(400, "Invalid unusable final review count");
+    record.unusable = value.unusable;
+  }
+  if (value.fixSpecId !== undefined) record.fixSpecId = segment(value.fixSpecId);
+  if (value.blockedReason !== undefined) record.blockedReason = text(value.blockedReason, "blocked reason", 2000);
+  // The user accepted a blocked final review (accept-final-review) at this target HEAD.
+  if (value.acceptedHead !== undefined) {
+    if (value.acceptedBy !== "user" || record.blockedReason) fail(400, "Invalid final review acceptance");
+    record.acceptedBy = "user";
+    record.acceptedHead = sha(value.acceptedHead, "accepted head");
+  } else if (value.acceptedBy !== undefined) fail(400, "Invalid final review acceptance");
+  return record;
+}
+/** The rounds of the current final review cycle. */
+const finalCycle = (task) => task.finalReview ? task.finalReview.rounds.filter((item) => item.round >= task.finalReview.cycleStart) : [];
+/**
+ * Why the user may not complete a task with a final review record now (empty when they may):
+ * the latest round of the current cycle passed (can_complete) on `targetHead`, the target branch's
+ * current HEAD read by the caller. Tasks without the record have no such gate.
+ */
+function finalReviewGate(task, targetHead) {
+  if (!task.finalReview) return [];
+  // The block is the record's, whatever task.status says: only a revision's new cycle or the user's acceptance lifts it.
+  if (task.finalReview.blockedReason) return [`整体审查未通过，任务受阻：${task.finalReview.blockedReason}（修订需求，或由你接受整体审查结果）`];
+  if (task.finalReview.job?.status === "running") return ["整体审查正在进行，等它结束"];
+  if (task.finalReview.acceptedHead) {
+    if (typeof targetHead !== "string" || !SHA.test(targetHead)) return ["无法读取目标分支当前的提交，不能核对你接受的整体审查"];
+    return targetHead === task.finalReview.acceptedHead ? [] : ["你接受整体审查结果之后目标分支有新提交，需要重新接受"];
+  }
+  const latest = finalCycle(task).at(-1);
+  if (!latest) return ["还没有整体审查：主 Agent 需要先 dev_task_final_review 并记录结论"];
+  if (latest.verdict !== "can_complete") return [`最近一次整体审查（第 ${latest.round} 轮）结论不是可完成`];
+  if (typeof targetHead !== "string" || !SHA.test(targetHead)) return ["无法读取目标分支当前的提交，不能核对整体审查"];
+  if (targetHead !== latest.reviewedHead) return ["整体审查之后目标分支有新提交，需要重新整体审查"];
+  return [];
 }
 function normalizePaused(value) {
   if (value === undefined || value === null) return null;
@@ -510,7 +636,11 @@ function load(base, id) {
     const record = normalizeV2(parsed, id);
     // The version covers task.json only; usage is a read-only view attached from usage.json.
     const usage = readUsageState(base, id);
-    return { ...record, usage: usage.usage ?? record.usage, ...(usage.warning ? { usageWarning: usage.warning } : {}), version: hash(content) };
+    // So are the rulings (rulings.json) and the summary marker (summary.md); normalizeV2 drops all
+    // three on the next save, so task.json never stores them.
+    const rulings = readRulingsState(base, id);
+    return { ...record, usage: usage.usage ?? record.usage, ...(usage.warning ? { usageWarning: usage.warning } : {}),
+      rulings: rulings.rulings, ...(rulings.warning ? { rulingsWarning: rulings.warning } : {}), summaryWritten: summaryWritten(base, id), version: hash(content) };
   }
   return { ...normalize(parsed, id), version: hash(content) };
 }
@@ -596,7 +726,9 @@ function mutateV2(base, id, version, change) {
 }
 // Writes a changed v2 task (inside the lock): validated, stage derived, updatedAt stamped.
 function save(base, id, next) {
-  const task = normalizeV2({ ...next, stage: deriveStage(next), updatedAt: new Date().toISOString() }, id);
+  // A blocked final review blocks the task (open tasks only) until its reason is cleared.
+  const status = next.finalReview?.blockedReason && !ENDED.includes(next.status) ? "blocked" : next.status;
+  const task = normalizeV2({ ...next, status, stage: deriveStage(next), updatedAt: new Date().toISOString() }, id);
   // Inline usage of an older record moves to usage.json before task.json drops it.
   if (usedAny(task.usage) && readUsage(base, id) === null) writeUsage(base, id, task.usage);
   atomic(path.join(taskDirectory(base, id), "task.json"), serialize(task));
@@ -623,10 +755,12 @@ function updateSpec(base, id, version, specId, patch, by) {
     const index = specIndex(current, specId);
     const previous = current.specs[index];
     // Pipeline tasks (locked to a branch): the pipeline owns every spec status; agents tick steps and acceptance only.
-    if (Object.hasOwn(patch, "status") && current.targetBranch) fail(409, "这个任务的子 Spec 状态由流水线推进，Agent 只能更新步骤和勾选验收项");
+    if (Object.hasOwn(patch, "status") && current.targetBranch) fail(409, "这个任务的子 Spec 状态由流水线推进；合并后服务器会自动勾选步骤和验收项");
     if (Object.hasOwn(patch, "status") && patch.status !== previous.status && !AGENT_SPEC_STATUSES.includes(previous.status)) fail(409, "这个子 Spec 由流水线推进，不能直接修改状态");
     // Confirmed acceptance belongs to the user: an agent may only tick existing items.
     if (by === "agent" && Object.hasOwn(patch, "checklist")) frozenChecklist(previous.checklist, patch.checklist);
+    // The server ticked a merged spec at its merge (pipeline.cjs `merged`): an agent cannot untick it.
+    if (by === "agent" && previous.status === "merged") mergedTicks(previous, patch);
     const spec = applyEditRules(previous, normalizeSpec({ ...previous, ...patch }), patch);
     // Changed work or acceptance invalidates an earlier completion.
     if (previous.status === "completed" && !Object.hasOwn(patch, "status") && unfinished(spec)) spec.status = "in_progress";
@@ -640,9 +774,16 @@ function updateSpec(base, id, version, specId, patch, by) {
 // Cancelled and reverted tasks keep their status; dropped specs are no longer part of the task.
 function taskStatus(status, specs) {
   if (CLOSED.includes(status)) return status;
+  // blocked (a failed final review) comes from task.finalReview.blockedReason, applied by save().
   if (specs.filter((item) => item.status !== "dropped").every((item) => FINISHED_SPEC.includes(item.status) && !unfinished(item))) return status === "completed" ? "completed" : "review";
-  if (status === "completed" || status === "review" || (status === "planned" && specs.some((item) => item.status !== "pending"))) return "in_progress";
+  if (status === "completed" || status === "review" || status === "blocked" || (status === "planned" && specs.some((item) => item.status !== "pending"))) return "in_progress";
   return status;
+}
+function mergedTicks(previous, patch) {
+  const message = `子 Spec ${previous.id} 已合并：合并时服务器已勾选它的步骤和验收项，Agent 不能取消`;
+  const was = (list, id) => list.find((item) => item.id === id);
+  if (Object.hasOwn(patch, "checklist") && patch.checklist.some((item) => !item.done && was(previous.checklist, item.id)?.done)) fail(409, message);
+  if (Object.hasOwn(patch, "steps") && Array.isArray(patch.steps) && patch.steps.some((item) => item?.status !== "completed" && was(previous.steps, item?.id)?.status === "completed")) fail(409, message);
 }
 function frozenChecklist(previous, next) {
   const message = "验收项由用户确认，Agent 只能勾选或取消已有验收项，不能修改、增加或删除";
@@ -654,14 +795,41 @@ function frozenChecklist(previous, next) {
     seen.add(item.id);
   }
 }
-// The user's final acceptance of a task the agents finished (status review).
-function completeTask(base, id, version) {
+// The user's final acceptance of a task the agents finished (status review). `gate.targetHead`: the
+// target branch's current HEAD (read by the caller), checked against a passing final review.
+function completeTask(base, id, version, gate = {}) {
   return mutateV2(base, id, version, (current) => {
     if (current.status !== "review") fail(400, "只有待验收的任务可以确认完成");
     if (current.revert?.partial) fail(409, "任务部分撤回：先处理未撤回的子 Spec，再确认完成");
     if (current.specs.some((spec) => spec.status !== "dropped" && (!FINISHED_SPEC.includes(spec.status) || unfinished(spec)))) fail(400, "确认完成前，所有子 Spec 需要完成且验收项全部通过");
+    // targetHead may be a callback: then the target's HEAD is read here, inside the task lock.
+    const head = current.finalReview && typeof gate?.targetHead === "function" ? gate.targetHead() : gate?.targetHead;
+    const missing = finalReviewGate(current, head);
+    if (missing.length) fail(409, `不能确认完成：${missing.join("；")}`);
     const decision = { at: new Date().toISOString(), kind: "confirm", detail: "用户确认任务完成", by: "user" };
     return { ...current, status: "completed", stage: "done", decisions: addDecision(current.decisions, decision) };
+  });
+}
+/**
+ * The user's escape from a blocked final review (web PATCH only, never the CLI or the Pi extension):
+ * `{reason (1–500), targetHead}` (the target branch's current HEAD, read by the caller). Records an
+ * `accept` decision, lifts the block and lets completion pass while the target stays at that HEAD; a
+ * later commit needs a new acceptance. Allowed while blocked, or to renew an earlier acceptance.
+ */
+function acceptFinalReview(base, id, version, input) {
+  object(input, "acceptance");
+  if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 500) fail(400, "接受整体审查结果需要填写原因（最多 500 字）");
+  const head = sha(input.targetHead, "target head");
+  return mutateV2(base, id, version, (current) => {
+    if (ENDED.includes(current.status)) fail(409, `${closedMessage(current)}，不能再修改`);
+    const review = current.finalReview;
+    if (!review || !(review.blockedReason || review.acceptedHead)) fail(409, "只有整体审查未通过而受阻的任务可以接受整体审查结果");
+    if (review.job?.status === "running") fail(409, "整体审查正在进行，等它结束");
+    const detail = `用户接受整体审查结果（${review.blockedReason ?? "重新接受"}，目标提交 ${head.slice(0, 12)}）：${input.reason.trim()}`;
+    const finalReview = { ...review, acceptedBy: "user", acceptedHead: head };
+    delete finalReview.blockedReason;
+    const next = { ...current, finalReview, decisions: addDecision(current.decisions, userDecision("accept", detail)) };
+    return { ...next, status: taskStatus(current.status, current.specs) };
   });
 }
 function setSpecDoor(base, id, version, specId, door, by) {
@@ -783,6 +951,7 @@ function cancelTask(base, id, version, reason) {
       const next = { ...spec, status: "cancelled" };
       delete next.blockedReason;
       delete next.blockedFrom;
+      delete next.blockedBy;
       delete next.interruptedFrom;
       return next;
     });
@@ -846,6 +1015,119 @@ function addUsage(base, id, input) {
   });
 }
 
+// ---- Rulings (phase 4): the main agent's own calls, `{id, at, decision, reason, cost, specId?}` ----
+// Appended by the agent (never edited or deleted; the user only reads them) to <task>/rulings.json,
+// outside task.json like usage.json, so recording one never changes the task version.
+const MAX_RULINGS = 100;
+// The record cap of fsutil read()/atomic().
+const MAX_RULINGS_BYTES = 128 * 1024;
+const RULING_FIELDS = ["decision", "reason", "cost", "specId"];
+const RULING_ID = /^r[1-9][0-9]{0,3}$/;
+const RULINGS_WARNING = "裁定记录 rulings.json 已损坏，暂按空清单显示；下次记录裁定时原文件改存为 rulings.damaged-<时间>.json 并重新开始";
+const RULINGS_UNREADABLE = "裁定记录 rulings.json 暂时无法读取（文件未改动），暂按空清单显示；恢复可读后才能记录新的裁定";
+const rulingsFile = (base, id) => path.join(taskDirectory(base, id), "rulings.json");
+function rulingFields(value) {
+  object(value, "ruling");
+  if (Object.keys(value).some((key) => !RULING_FIELDS.includes(key))) fail(400, "Invalid ruling");
+  const ruling = { decision: text(value.decision, "ruling decision", 300), reason: text(value.reason, "ruling reason", 500), cost: text(value.cost, "ruling cost", 300) };
+  if (value.specId !== undefined && value.specId !== null) ruling.specId = segment(value.specId);
+  return ruling;
+}
+function normalizeRuling(value) {
+  object(value, "ruling");
+  if (typeof value.id !== "string" || !RULING_ID.test(value.id)) fail(400, "Invalid ruling ID");
+  const { id, at, ...fields } = value;
+  return { id, at: date(at, "ruling"), ...rulingFields(fields) };
+}
+// Fail-soft like usage.json: an unreadable or invalid file reads as an empty list with a warning.
+function readRulingsState(base, id) {
+  let content;
+  // Not readable (I/O error, not a regular file, over the record cap): the content may be fine, so
+  // it is never `damaged` and never moved aside; addRuling refuses until it reads again.
+  try { content = read(rulingsFile(base, id), true); }
+  catch { return { rulings: [], warning: RULINGS_UNREADABLE }; }
+  if (content === null) return { rulings: [] };
+  try {
+    const parsed = JSON.parse(content);
+    if (!parsed || !Array.isArray(parsed.rulings) || parsed.rulings.length > MAX_RULINGS) fail(400, "Invalid rulings");
+    const rulings = parsed.rulings.map(normalizeRuling);
+    if (new Set(rulings.map((item) => item.id)).size !== rulings.length) fail(400, "Duplicate ruling ID");
+    return { rulings };
+  } catch {
+    // Read, but invalid: damaged. The next ruling sets it aside (setAsideDamaged) and starts afresh.
+    return { rulings: [], warning: RULINGS_WARNING, damaged: true };
+  }
+}
+// Damaged rulings files are kept as rulings.damaged-<time>-<n>.json, never overwritten; the newest
+// MAX_DAMAGED stay (older ones are removed only when a new one is added).
+const MAX_DAMAGED = 5;
+const DAMAGED_NAME = /^rulings\.damaged-[0-9TZ-]+-[0-9]{3}\.json$/;
+function setAsideDamaged(base, id) {
+  const folder = taskDirectory(base, id);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  let n = 1;
+  const name = () => path.join(folder, `rulings.damaged-${stamp}-${String(n).padStart(3, "0")}.json`);
+  while (fs.existsSync(name())) n += 1;
+  fs.renameSync(rulingsFile(base, id), name());
+  const kept = fs.readdirSync(folder).filter((item) => DAMAGED_NAME.test(item)).sort();
+  for (const old of kept.slice(0, Math.max(0, kept.length - MAX_DAMAGED))) fs.rmSync(path.join(folder, old), { force: true });
+}
+const sameRuling = (a, b) => a.decision === b.decision && a.reason === b.reason && a.cost === b.cost && (a.specId ?? null) === (b.specId ?? null);
+/**
+ * Records one ruling `{decision ≤300, reason ≤500, cost ≤300, specId?}` of the main agent on an open
+ * v2 task. Append-only and not version-checked (applied to the latest record inside the lock). An
+ * identical ruling already recorded is returned instead (`duplicate: true`); a full list refuses.
+ */
+function addRuling(base, id, input) {
+  const ruling = rulingFields(input);
+  if (!base.exists) fail(404, "Development task not found");
+  return lock(base, () => {
+    const current = load(base, id);
+    if (current.schemaVersion !== 2) fail(400, "Only v2 tasks record rulings");
+    if (ENDED.includes(current.status)) fail(409, current.status === "completed" ? "任务已完成，裁定清单只读" : closedMessage(current));
+    if (ruling.specId && !current.specs.some((spec) => spec.id === ruling.specId)) fail(400, `Unknown spec ${ruling.specId}`);
+    const existing = current.rulings.find((item) => sameRuling(item, ruling));
+    if (existing) return { ruling: existing, duplicate: true, count: current.rulings.length };
+    if (current.rulings.length >= MAX_RULINGS) fail(409, `裁定记录已满：请合并措辞（最多 ${MAX_RULINGS} 条）`);
+    const used = new Set(current.rulings.map((item) => item.id));
+    let n = current.rulings.length + 1;
+    while (used.has(`r${n}`)) n += 1;
+    const record = { id: `r${n}`, at: new Date().toISOString(), ...ruling };
+    // One ruling per line. 100 rulings at full length can exceed the record cap (128 KiB, CJK text
+    // is 3 bytes a character): the list is full then too, before the file would become unreadable.
+    const content = layout({ rulings: [...current.rulings, record] }, "") + "\n";
+    if (Buffer.byteLength(content) > MAX_RULINGS_BYTES) fail(409, `裁定记录已满：请合并措辞（裁定记录最多 ${MAX_RULINGS_BYTES / 1024} KiB）`);
+    // Re-read for the damaged flag (load() only exposes the warning).
+    const state = readRulingsState(base, id);
+    if (state.warning && !state.damaged) fail(409, RULINGS_UNREADABLE);
+    if (state.damaged) setAsideDamaged(base, id);
+    atomic(rulingsFile(base, id), content);
+    return { ruling: record, duplicate: false, count: current.rulings.length + 1 };
+  });
+}
+
+// ---- summary.md ----
+// Created at confirmation (drafts.cjs); the main agent writes it before the user confirms completion.
+const SUMMARY_TEMPLATE = "# 总结\n\n## 裁定清单\n\n（收尾时由主 Agent 依据裁定记录写入：决定、理由、代价。）\n";
+const plain = (content) => content.replace(/\r\n/g, "\n").trim();
+// The template of earlier tasks ("# 总结") counts as unwritten too.
+const SUMMARY_TEMPLATES = new Set([SUMMARY_TEMPLATE, "# 总结\n"].map(plain));
+const TEMPLATE_BYTES = 4096;
+/** summary.md differs from a generated template (line endings and outer whitespace aside). Missing or unreadable: false. Not a gate. */
+function summaryWritten(base, id) {
+  try {
+    const file = path.join(taskDirectory(base, id), "summary.md");
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile()) return false;
+    // Far larger than any template (possibly beyond the 128 KiB record cap): written, never read.
+    if (stat.size > TEMPLATE_BYTES) return true;
+    const content = read(file, true);
+    return content !== null && !SUMMARY_TEMPLATES.has(plain(content));
+  } catch {
+    return false;
+  }
+}
+
 // Pipeline artifacts of one spec, read-only: check logs in specs/<specId>/checks/ and the
 // review-<n>.diff packages in specs/<specId>/. Every level must be a real directory and every
 // file a regular file (no symbolic links); only the last 64 KiB of a file is returned.
@@ -897,6 +1179,30 @@ function readReviewIssues(folder, name) {
   if (Number.isSafeInteger(parsed.issuesTruncated) && parsed.issuesTruncated > 0) result.issuesTruncated = parsed.issuesTruncated;
   return result;
 }
+/** Writes one final review round's issues to final-review/round-<n>.json (inside the task lock). */
+function writeFinalReviewIssues(base, id, round, record) {
+  if (!Number.isSafeInteger(round) || round < 1) fail(400, "Invalid final review round");
+  const folder = path.join(taskDirectory(base, id), "final-review");
+  safeDirectory(folder, true);
+  atomic(path.join(folder, `round-${round}.json`), JSON.stringify(record, null, 2) + "\n");
+  return `final-review/round-${round}.json`;
+}
+/** `{issues, issuesTruncated?}` of one final review round (a regular file inside final-review/). */
+function readFinalReviewIssues(base, id, name) {
+  if (!DIFF_NUMBER.test(String(name))) fail(400, "Invalid final review round");
+  if (!base.exists) fail(404, "Development task not found");
+  const folder = path.join(taskDirectory(base, id), "final-review");
+  if (!safeDirectory(folder)) fail(404, "Final review not found");
+  let content;
+  try { content = read(path.join(folder, `round-${Number(name)}.json`)); }
+  catch (error) { if (error && (error.code === "ENOENT" || error.code === "ELOOP")) fail(404, "Final review not found"); throw error; }
+  let parsed;
+  try { parsed = JSON.parse(content); } catch { fail(400, "Final review issues file is not valid JSON"); }
+  object(parsed, "final review issues file");
+  const result = { issues: bounded(parsed.issues, "final review issues", MAX_ISSUES).map(normalizeIssue) };
+  if (Number.isSafeInteger(parsed.issuesTruncated) && parsed.issuesTruncated > 0) result.issuesTruncated = parsed.issuesTruncated;
+  return result;
+}
 function readTail(file) {
   let fd;
   try {
@@ -944,4 +1250,4 @@ function listSpecArtifacts(base, id, specId) {
   return { logs, diffs };
 }
 
-module.exports = { addDecision, saveV2: save, restorePause, ENDED, closedMessage, PAUSE_TEXT, STATUSES, TASK_STATUSES, CLOSED, USAGE_ROLES, DECISION_KINDS, SPEC_STATUSES, canProceed, budgetReasons, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, FINISHED_SPEC, MAX_JOBS, MAX_CHECKS_LOG, MAX_CHECK_PATHS, KEEP_JOBS, KEEP_CHECKS, MAX_REVIEWS, MAX_ISSUES, MAX_FIX_ROUNDS, DOCUMENTS, MAX_TASKS, DOORS, TEST_KINDS, checksErrors, deriveStage, taskStatus, mutateV2, specIndex, normalize, normalizeV2, serialize, load, list, update, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, writeReviewIssues, readDocument, writeDocument, linkSession, taskDirectory };
+module.exports = { MAX_UNUSABLE, addRuling, MAX_RULINGS, SUMMARY_TEMPLATE, summaryWritten, acceptFinalReview, FINAL_VERDICTS, MAX_FINAL_ROUNDS, finalCycle, finalReviewGate, writeFinalReviewIssues, readFinalReviewIssues, requireOpen, addDecision, saveV2: save, restorePause, ENDED, closedMessage, PAUSE_TEXT, STATUSES, TASK_STATUSES, CLOSED, USAGE_ROLES, DECISION_KINDS, SPEC_STATUSES, canProceed, budgetReasons, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, FINISHED_SPEC, MAX_JOBS, MAX_CHECKS_LOG, MAX_CHECK_PATHS, KEEP_JOBS, KEEP_CHECKS, MAX_REVIEWS, MAX_ISSUES, MAX_FIX_ROUNDS, DOCUMENTS, MAX_TASKS, DOORS, TEST_KINDS, SPEC_KINDS, checksErrors, deriveStage, taskStatus, mutateV2, specIndex, normalize, normalizeV2, serialize, load, list, update, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, writeReviewIssues, readDocument, writeDocument, linkSession, taskDirectory };

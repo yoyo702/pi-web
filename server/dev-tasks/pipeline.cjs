@@ -8,7 +8,7 @@
 const { fail, text } = require("./fsutil.cjs");
 const tasks = require("./tasks.cjs");
 
-const EVENTS = ["prepare_started", "prepared", "prepare_failed", "dispatched", "job_ended", "red_verified", "red_failed", "green_verified", "check_blocked", "test_review_recorded", "code_review_recorded", "approved", "rejected", "merge_started", "merged", "merge_conflict", "merge_failed", "interrupted"];
+const EVENTS = ["prepare_started", "prepared", "prepare_failed", "dispatched", "job_ended", "red_verified", "red_failed", "green_verified", "check_blocked", "test_review_recorded", "code_review_recorded", "review_unusable", "approved", "rejected", "merge_started", "merged", "merge_conflict", "merge_failed", "interrupted"];
 // Statuses with work in flight; a restart or a lost job turns them into `interrupted`.
 const ACTIVE = ["preparing", "writing_tests", "test_review", "implementing", "reviewing", "fixing", "merging"];
 const PHASE_ROLE = { tests: "implementer", implement: "implementer", fix: "implementer", merge_target: "implementer", test_review: "codeReviewer", code_review: "codeReviewer" };
@@ -23,6 +23,29 @@ const DISPATCH = {
   // After a squash conflict: merge the target branch into the spec worktree, then review again.
   merge_target: { from: ["conflict"], to: "fixing", gate: "passed", resumes: "merge_target" },
 };
+// The docs sub-spec (kind "docs", phase 4) has no tests: it is implemented straight from `ready`, and
+// no phase waits for a test gate. Its code review still binds the reviewed commit (headSha).
+const DOCS_DISPATCH = {
+  implement: { from: ["ready", "implementing"], to: "implementing", resumes: "implementing" },
+  code_review: { from: ["implementing", "fixing", "reviewing"], to: "reviewing", resumes: "reviewing" },
+  fix: DISPATCH.fix,
+  merge_target: DISPATCH.merge_target,
+};
+// Test-gate events a docs spec never takes.
+const TEST_EVENTS = ["red_verified", "red_failed", "green_verified", "test_review_recorded", "check_blocked"];
+const isDocs = (spec) => spec.kind === "docs";
+/**
+ * Docs write guard: the changed paths (repository-relative, from the caller's `git diff --name-only`
+ * between the merge base with the target branch and the reviewed commit) a docs spec has outside its
+ * listed files; null when the caller passed no valid list.
+ */
+function docsOutside(spec, changed) {
+  if (!Array.isArray(changed) || changed.length > 10000 || changed.some((file) => typeof file !== "string")) return null;
+  const allowed = new Set((spec.files || []).map((file) => file.path));
+  return changed.filter((file) => !allowed.has(file));
+}
+const NO_DOCS_CHANGE = "文档子 Spec 没有任何改动";
+const outsideText = (spec, outside) => `文档子 Spec ${spec.id} 改动了未列出的路径：${outside.slice(0, 20).join("、")}${outside.length > 20 ? ` 等 ${outside.length} 个` : ""}（只能改 ${(spec.files || []).map((file) => file.path).join("、") || "列出的文档"}）`;
 const JOB_END = ["completed", "failed", "cancelled", "timed_out"];
 // Events that start new work: refused while tasks.canProceed() reports a reason (paused, over budget,
 // cancelled, reverted, completed). Every other event still lets work already in flight settle.
@@ -86,6 +109,22 @@ function capJobs(jobs) {
   }
   return next;
 }
+const WORK = ["implement", "fix", "merge_target"];
+const REVIEW_TEXT = { test_review: "测试", code_review: "代码" };
+/**
+ * The latest review job of `phase` (test_review / code_review) whose verdict is still owed: completed,
+ * not marked unusable and not yet recorded. Code reviews count after the latest implementation work;
+ * test reviews after the red run that started the current test review (recording moves the spec on).
+ */
+function unrecordedReview(spec, phase) {
+  const job = spec.jobs.filter((item) => item.phase === phase).at(-1);
+  if (!job || job.status !== "completed" || job.unusable) return null;
+  if (phase === "test_review") return spec.status === "test_review" && spec.testGate && job.startedAt > spec.testGate.redAt ? job : null;
+  const work = spec.jobs.filter((item) => WORK.includes(item.phase)).at(-1);
+  if (work && job.startedAt <= (work.endedAt ?? work.startedAt)) return null;
+  return spec.reviews.some((review) => review.jobId === job.jobId) ? null : job;
+}
+const reviewKind = (phase) => phase === "test_review" ? "tests" : "code";
 // Pipeline tasks (locked to a branch) only count merged dependencies; phase-1 tasks keep `completed`.
 const depDone = (task, other) => Boolean(other) && (task.targetBranch ? other.status === "merged" : tasks.FINISHED_SPEC.includes(other.status));
 
@@ -100,7 +139,14 @@ function canMerge(task, specId, target) {
   const { targetClean, currentBranch, headSha } = target || {};
   const missing = [];
   const gate = spec.testGate;
-  if (!gate || !gate.redSha) missing.push("测试关卡未通过：没有红灯验证（测试需要在实现前先失败）");
+  // A docs spec has no test gate; every other gate below applies to it too.
+  if (isDocs(spec)) {
+    // No tests; instead the merged change may only touch the listed documentation paths.
+    const outside = docsOutside(spec, target?.changedFiles);
+    if (outside === null) missing.push(`文档子 Spec ${spec.id} 需要核对改动的文件列表`);
+    else if (!target.changedFiles.length) missing.push(NO_DOCS_CHANGE);
+    else if (outside.length) missing.push(outsideText(spec, outside));
+  } else if (!gate || !gate.redSha) missing.push("测试关卡未通过：没有红灯验证（测试需要在实现前先失败）");
   else if (!gate.reviewPassed) missing.push("测试关卡未通过：测试审查还没有通过");
   const latest = (spec.reviews || []).at(-1);
   const passed = latest && latest.specAxis === "pass" && latest.standardsAxis === "pass";
@@ -160,11 +206,19 @@ function step(task, spec, event, data, now) {
   const next = { ...spec, jobs: [...spec.jobs] };
   delete next.blockedReason;
   delete next.blockedFrom;
+  delete next.blockedBy;
   delete next.interruptedFrom;
+  if (isDocs(spec) && TEST_EVENTS.includes(event)) fail(400, `子 Spec ${spec.id} 是文档子 Spec，没有测试关卡：不能执行 ${event}`);
+  // The docs spec writes about the merged code: it starts only once every dependency is merged.
+  if (isDocs(spec) && (event === "prepare_started" || event === "dispatched")) {
+    const waiting = spec.dependsOn.filter((dep) => !depDone(task, task.specs.find((item) => item.id === dep)));
+    if (waiting.length) fail(409, `文档子 Spec ${spec.id} 要等依赖全部合并后才能开始（尚未合并：${waiting.join("、")}）`);
+  }
   switch (event) {
     case "prepare_started":
-      // A blocked spec may be prepared again only if it never got past preparation.
-      if (!(["pending", "in_progress"].includes(spec.status) || (spec.status === "blocked" && !spec.testGate && !spec.blockedFrom))) expectOrResume(spec, event, [], "preparing");
+      // A blocked spec may be prepared again only if it never got past preparation (docs: no job yet).
+      if (!(["pending", "in_progress"].includes(spec.status) || (spec.status === "blocked" && !spec.testGate && !spec.blockedFrom && !(isDocs(spec) && spec.jobs.length))))
+        expectOrResume(spec, event, [], "preparing");
       idle(spec, event);
       if (!task.targetBranch) fail(409, "需要 Git 仓库：任务没有锁定目标分支，不能准备子 Spec");
       if (!task.checks) fail(409, "缺少检查命令：请先为任务补充 checks");
@@ -183,16 +237,35 @@ function step(task, spec, event, data, now) {
       expect(spec, event, ["preparing"]);
       return { ...next, status: "blocked", blockedReason: text(data.reason, "blocked reason", 2000) };
     case "dispatched": {
-      const rule = DISPATCH[data.phase];
+      const docs = isDocs(spec);
+      const rule = docs ? DOCS_DISPATCH[data.phase] : DISPATCH[data.phase];
+      if (docs && DISPATCH[data.phase] && !rule) fail(400, `子 Spec ${spec.id} 是文档子 Spec，没有测试阶段：不能派发 ${data.phase}`);
       if (!rule || PHASE_ROLE[data.phase] !== data.role) fail(400, "Invalid dispatch: role and phase do not match");
+      if (spec.blockedBy === "unusable_reviews") fail(409, `子 Spec ${spec.id} 因审查输出多次无法使用而受阻，等用户在任务标签中驳回后才能继续`);
       expectOrResume(spec, `${event}(${data.phase})`, rule.from, rule.resumes);
       idle(spec, event);
       if (task.size === "full" && !spec.worktree) fail(400, `子 Spec ${spec.id} 还没有准备好的 worktree，不能派发子 Agent`);
-      if (rule.gate === "red" && !spec.testGate) fail(400, `子 Spec ${spec.id} 还没有红灯验证，不能派发测试审查`);
-      if (rule.gate === "passed" && !spec.testGate?.reviewPassed) fail(400, `子 Spec ${spec.id} 的测试关卡还没有通过，不能派发 ${data.phase}`);
+      if (!docs && rule.gate === "red" && !spec.testGate) fail(400, `子 Spec ${spec.id} 还没有红灯验证，不能派发测试审查`);
+      if (!docs && rule.gate === "passed" && !spec.testGate?.reviewPassed) fail(400, `子 Spec ${spec.id} 的测试关卡还没有通过，不能派发 ${data.phase}`);
       if (spec.jobs.some((job) => job.jobId === data.jobId)) fail(400, "Duplicate job ID");
+      // No verdict shopping: a finished review's verdict is recorded before another review of that
+      // phase runs (an unusable output, marked by review_unusable, may be reviewed again).
+      if (data.phase === "test_review" || data.phase === "code_review") {
+        const owed = unrecordedReview(spec, data.phase);
+        if (owed) fail(409, `上一次${REVIEW_TEXT[data.phase]}审查的结果还没有记录：请先调用 dev_task_spec_review_record kind=${reviewKind(data.phase)}（审查子 Agent ${owed.jobId}）`);
+      } else delete next.unusableReviews;
       const job = { role: data.role, phase: data.phase, jobId: data.jobId, status: "running", startedAt: now };
-      if (data.phase === "code_review") {
+      if (docs && data.phase === "code_review") {
+        // No green check: the review follows finished docs work and names the commit it reviews.
+        const work = spec.jobs.filter((item) => ["implement", "fix", "merge_target"].includes(item.phase)).at(-1);
+        if (!work || work.status !== "completed") fail(409, `文档子 Spec ${spec.id} 还没有完成的实施或修复：审查要在它结束之后`);
+        if (typeof data.headSha !== "string") fail(400, `文档子 Spec ${spec.id} 的代码审查需要记录被审查的提交 headSha`);
+        const outside = docsOutside(spec, data.changedFiles);
+        if (outside === null) fail(400, `文档子 Spec ${spec.id} 的代码审查需要改动的文件列表 changedFiles`);
+        if (!data.changedFiles.length) fail(409, `${NO_DOCS_CHANGE}：实施或修复没有提交任何文档改动`);
+        if (outside.length) fail(409, outsideText(spec, outside));
+        job.headSha = data.headSha;
+      } else if (data.phase === "code_review") {
         // A code review reviews the commit the green check passed on (headSha: HEAD of its diff package).
         if (!spec.green) fail(409, `子 Spec ${spec.id} 还没有绿灯验证：先 dev_task_spec_green_check`);
         if (data.headSha !== spec.green.sha) fail(409, `子 Spec ${spec.id} 在绿灯验证之后有新提交，需要重新 dev_task_spec_green_check`);
@@ -211,6 +284,7 @@ function step(task, spec, event, data, now) {
       next.jobs[index] = { ...spec.jobs[index], status, endedAt: now };
       if (spec.blockedReason !== undefined) next.blockedReason = spec.blockedReason;
       if (spec.blockedFrom !== undefined) next.blockedFrom = spec.blockedFrom;
+      if (spec.blockedBy !== undefined) next.blockedBy = spec.blockedBy;
       if (spec.interruptedFrom !== undefined) next.interruptedFrom = spec.interruptedFrom;
       return next;
     }
@@ -244,9 +318,9 @@ function step(task, spec, event, data, now) {
       expect(spec, event, ["test_review"]);
       idle(spec, event);
       if (!spec.testGate || typeof data.passed !== "boolean") illegal(spec, event);
-      // Only a test reviewer that ran after this red run may decide the gate.
-      const reviewed = spec.jobs.some((job) => job.phase === "test_review" && job.status === "completed" && job.startedAt > spec.testGate.redAt);
-      if (!reviewed) fail(409, `子 Spec ${spec.id} 还没有在红灯验证之后完成的测试审查`);
+      // Only the latest test reviewer, run after this red run with a usable output, may decide the gate.
+      if (!unrecordedReview(spec, "test_review")) fail(409, `子 Spec ${spec.id} 还没有在红灯验证之后完成、结论可用的测试审查`);
+      delete next.unusableReviews;
       // The latest test review's issues stay on the spec, so the next tests dispatch can carry them.
       next.testReview = { passed: data.passed, ...trimIssues(data.issues), counts: countIssues(data.issues), at: now };
       // Rejected tests are rewritten and need a new red run.
@@ -261,6 +335,8 @@ function step(task, spec, event, data, now) {
       if (!work || !reviewer || reviewer.phase !== "code_review" || reviewer.status !== "completed" || reviewer.startedAt <= (work.endedAt ?? work.startedAt)) {
         fail(409, `子 Spec ${spec.id} 的代码审查需要来自最近一次实施或修复之后完成的 code_review 任务`);
       }
+      if (reviewer.unusable) fail(409, `审查子 Agent ${reviewer.jobId} 的输出已标记为无法使用，不能记录结论`);
+      delete next.unusableReviews;
       const round = (spec.reviews.at(-1)?.round ?? 0) + 1;
       // reviewedSha: the commit the reviewer's diff package ended at (recorded at its dispatch).
       const review = { round, jobId: data.jobId, ...(reviewer.headSha ? { reviewedSha: reviewer.headSha } : {}), specAxis: data.specAxis, standardsAxis: data.standardsAxis,
@@ -269,6 +345,23 @@ function step(task, spec, event, data, now) {
       if (data.specAxis === "pass" && data.standardsAxis === "pass") return { ...next, status: spec.door === "one-way" ? "awaiting_approval" : "ready_to_merge" };
       if (spec.fixRounds >= tasks.MAX_FIX_ROUNDS) return { ...next, status: "review_failed" };
       return { ...next, status: "fixing", fixRounds: spec.fixRounds + 1 };
+    }
+    case "review_unusable": {
+      // The completed reviewer's output held no usable verdict (unparsable or truncated, decided by the
+      // tool that read it): the job records nothing and the review may run again; the MAX_UNUSABLE-th
+      // in a row stops the spec for the user.
+      idle(spec, event);
+      const job = spec.jobs.find((item) => item.jobId === data.jobId);
+      if (!job || !REVIEW_TEXT[job.phase]) fail(400, `子 Spec ${spec.id} 没有审查子 Agent ${String(data.jobId)}`);
+      if (job.unusable) fail(409, `审查子 Agent ${job.jobId} 的输出已经标记为无法使用`);
+      if (unrecordedReview(spec, job.phase) !== job) fail(409, `审查子 Agent ${job.jobId} 不是最近一次完成且尚未记录的${REVIEW_TEXT[job.phase]}审查`);
+      next.jobs = spec.jobs.map((item) => item === job ? { ...item, unusable: true } : item);
+      const count = (spec.unusableReviews ?? 0) + 1;
+      if (count < tasks.MAX_UNUSABLE) return { ...next, unusableReviews: count };
+      delete next.unusableReviews;
+      const reason = `${REVIEW_TEXT[job.phase]}审查子 Agent 连续 ${count} 次没有给出可解析的结论（输出无法解析或被截断），需要你处理`;
+      // A stop for the user: no agent step resumes it; the user's spec-reject does (rejectSpec) or a revision.
+      return { ...next, status: "blocked", blockedBy: "unusable_reviews", blockedReason: `${reason}：在任务标签中驳回这个子 Spec（写明理由）后才能继续` };
     }
     case "merge_started": {
       // An interrupted merge restarts only through the same gate evaluation (a clean target included).
@@ -280,6 +373,10 @@ function step(task, spec, event, data, now) {
     }
     case "merged":
       expect(spec, event, ["merging"]);
+      // The merged spec passed its gates (tests, the two-axis review whose Spec axis checks the
+      // acceptance, the user's approval for one-way doors): the server ticks its steps and acceptance.
+      next.steps = spec.steps.map((item) => ({ ...item, status: "completed" }));
+      next.checklist = spec.checklist.map((item) => ({ ...item, done: true }));
       return { ...next, status: "merged", merge: { commitSha: data.commitSha, hiddenRef: data.hiddenRef, mergedAt: now, ...(data.note === undefined ? {} : { note: data.note }) } };
     case "merge_conflict":
       expect(spec, event, ["merging"]);
@@ -357,11 +454,14 @@ function markInterrupted(base, id, activeJobIds, activeOperations) {
   // A cancelled spec keeps its status; only its lost jobs are marked.
   const lost = (spec) => (spec.status === "cancelled" && orphan(spec)) || (ACTIVE.includes(spec.status) && (orphan(spec)
     || (operations !== null && ["preparing", "merging"].includes(spec.status) && !running(spec).length && !operations.has(spec.id))));
+  // The final review job (task-level): only the job itself is marked.
+  const finalLost = (task) => task.finalReview?.job?.status === "running" && !active.has(task.finalReview.job.jobId);
   return latest(base, id, (current) => {
-    if (current.schemaVersion !== 2 || current.status === "completed" || !current.specs.some(lost)) return current;
+    if (current.schemaVersion !== 2 || current.status === "completed" || !(current.specs.some(lost) || finalLost(current))) return current;
     return tasks.mutateV2(base, id, current.version, (task) => {
       const specs = task.specs.map((spec) => lost(spec) ? step(task, spec, "interrupted", {}, after(spec)) : spec);
-      return { ...task, specs, status: tasks.taskStatus(task.status, specs) };
+      const finalReview = finalLost(task) ? { ...task.finalReview, job: { ...task.finalReview.job, status: "interrupted", endedAt: new Date().toISOString() } } : task.finalReview;
+      return { ...task, specs, status: tasks.taskStatus(task.status, specs), ...(finalReview ? { finalReview } : {}) };
     });
   });
 }
@@ -380,6 +480,126 @@ function recordCheck(base, id, specId, entry) {
   }));
 }
 
+// ---- Whole-task final review (phase 4) ----
+// Every spec merged (dropped ones are out of the task), nothing running, the task free to start work:
+// the main agent may dispatch the final reviewer on the target branch's HEAD (`headSha`).
+const FINAL_TEXT = { can_complete: "可完成", cannot_complete: "不可完成", fix_then_complete: "修复后可完成" };
+const finalJob = (task) => task.finalReview?.job ?? null;
+/** The latest final review job when it completed with its verdict still owed (not recorded, not unusable). */
+function owedFinal(task) {
+  const job = finalJob(task);
+  return job && job.status === "completed" && !job.unusable && !job.superseded && !task.finalReview.rounds.some((item) => item.jobId === job.jobId) ? job : null;
+}
+/** Throws (409/400) when the final review may not start now; writes nothing. */
+function finalReviewCheck(task, data) {
+  const input = object(data);
+  if (!task || task.schemaVersion !== 2 || !task.targetBranch) fail(409, "只有锁定了目标分支的流水线任务有整体审查");
+  if (!task.finalReview) fail(409, "这个任务创建于整体审查之前，不需要整体审查：请用户在任务标签中确认完成");
+  guard(task, "dispatched");
+  if (task.finalReview.blockedReason || task.status === "blocked") fail(409, `任务已受阻，等你处理：${task.finalReview.blockedReason ?? "整体审查未通过"}`);
+  if (task.finalReview.acceptedHead) fail(409, "你已经接受了整体审查结果：不再整体审查");
+  const open = task.specs.filter((spec) => spec.status !== "dropped" && spec.status !== "merged");
+  if (open.length) fail(409, `还有子 Spec 没有合并：${open.map((spec) => `${spec.id}（${spec.status}）`).join("、")}；全部合并后才能整体审查`);
+  const busy = task.specs.flatMap((spec) => running(spec).map((job) => job.jobId));
+  if (finalJob(task)?.status === "running") busy.push(finalJob(task).jobId);
+  if (busy.length) fail(409, `仍有子 Agent 在运行（${busy.join("、")}），结束后再整体审查`);
+  // No verdict shopping: the latest completed review's verdict is recorded first (an unusable output,
+  // marked by finalReviewUnusable, may be reviewed again).
+  if (owedFinal(task)) fail(409, "上一次整体审查的结果还没有记录：请先调用 dev_task_final_review_record");
+  if (typeof input.headSha !== "string" || !/^[a-f0-9]{40,64}$/.test(input.headSha)) fail(400, "整体审查需要目标分支当前的提交 headSha");
+  // The reviewer reads the target workspace: it must be the locked branch with nothing uncommitted (as for a merge).
+  if (input.targetClean !== true) {
+    const dirty = Array.isArray(input.dirty) ? input.dirty.filter((item) => typeof item === "string").slice(0, 20) : [];
+    fail(409, `目标工作区有未提交的修改${dirty.length ? `（${dirty.join("、")}）` : "（或有进行中的合并/变基）"}，先提交或暂存后再整体审查`);
+  }
+  if (input.currentBranch !== task.targetBranch) fail(409, `目标工作区当前分支是 ${typeof input.currentBranch === "string" && input.currentBranch ? input.currentBranch : "未知"}，不是任务锁定的 ${task.targetBranch}`);
+  const cycle = tasks.finalCycle(task);
+  const last = cycle.at(-1);
+  // A fix spec merged after the last round may have landed no commit (an empty merge): it still earns a re-review.
+  const fix = task.finalReview.fixSpecId ? task.specs.find((spec) => spec.id === task.finalReview.fixSpecId) : null;
+  const fixedSince = Boolean(last && fix && fix.status === "merged" && fix.merge && fix.merge.mergedAt > last.at);
+  if (last && last.reviewedHead === input.headSha && !fixedSince) fail(409, `目标分支自第 ${last.round} 轮整体审查（${FINAL_TEXT[last.verdict]}）以来没有新提交，不需要重审`);
+  if (last && last.verdict === "fix_then_complete" && !task.finalReview.fixSpecId) fail(409, "上一轮整体审查要求先修复：先 dev_task_add_fix_spec 并让修复子 Spec 走完流水线合并");
+}
+function changeFinal(base, id, version, change) {
+  return tasks.mutateV2(base, id, version, (current) => {
+    if (current.schemaVersion !== 2 || !current.finalReview) fail(409, "这个任务没有整体审查记录");
+    return change(current);
+  });
+}
+/** Server-side: the final reviewer job `{jobId, headSha}` was spawned (the same checks as finalReviewCheck). */
+function finalReviewDispatched(base, id, version, data) {
+  const input = object(data);
+  return changeFinal(base, id, version, (current) => {
+    finalReviewCheck(current, input);
+    const job = { role: "finalReviewer", phase: "final_review", jobId: text(input.jobId, "job ID", 200), status: "running", startedAt: new Date().toISOString(), headSha: input.headSha };
+    return { ...current, finalReview: { ...current.finalReview, job } };
+  });
+}
+/** Server-side: the final review job ended (also on cancelled/reverted tasks: it only settles the job). */
+function finalReviewJobEnded(base, id, version, data) {
+  const input = object(data);
+  const status = input.status ?? "completed";
+  if (!JOB_END.includes(status)) fail(400, "Invalid job status");
+  return changeFinal(base, id, version, (current) => {
+    const job = finalJob(current);
+    if (!job || job.jobId !== input.jobId || job.status !== "running") fail(400, `没有运行中的整体审查 ${String(input.jobId)}`);
+    return { ...current, finalReview: { ...current.finalReview, job: { ...job, status, endedAt: new Date().toISOString() } } };
+  });
+}
+/**
+ * Server-side: records the verdict the final reviewer job `{jobId}` itself output (`verdict`, `issues`).
+ * Issues go to final-review/round-<n>.json; task.json keeps the round summary. cannot_complete, or a
+ * second verdict in the cycle that is not can_complete, blocks the task (the user resolves it).
+ */
+function recordFinalReview(base, id, version, data) {
+  const input = object(data);
+  if (!tasks.FINAL_VERDICTS.includes(input.verdict)) fail(400, "Invalid final review verdict");
+  return changeFinal(base, id, version, (current) => {
+    guard(current, "final_review_recorded");
+    if (current.finalReview.blockedReason || current.status === "blocked") fail(409, "任务已受阻：不能再记录整体审查");
+    if (current.finalReview.acceptedHead) fail(409, "你已经接受了整体审查结果：不再记录整体审查");
+    const job = finalJob(current);
+    if (!job || job.jobId !== input.jobId) fail(409, "整体审查结论需要来自最近一次派发的整体审查子 Agent");
+    if (job.status !== "completed") fail(409, `整体审查子 Agent ${job.jobId} ${job.status === "running" ? "仍在运行" : `没有正常结束（${job.status}）`}，需要重新 dev_task_final_review`);
+    if (job.unusable) fail(409, `整体审查子 Agent ${job.jobId} 的输出已标记为无法使用，需要重新 dev_task_final_review`);
+    if (job.superseded) fail(409, `整体审查子 Agent ${job.jobId} 审查的是修订之前的需求，结论不再记录：需要重新 dev_task_final_review`);
+    if (current.finalReview.rounds.some((item) => item.jobId === job.jobId)) fail(409, `整体审查子 Agent ${job.jobId} 的结论已经记录过`);
+    const round = (current.finalReview.rounds.at(-1)?.round ?? 0) + 1;
+    const { issues, issuesTruncated } = trimIssues(input.issues);
+    const issuesFile = tasks.writeFinalReviewIssues(base, current.id, round, { issues, ...(issuesTruncated ? { issuesTruncated } : {}) });
+    const summary = { round, verdict: input.verdict, reviewedHead: job.headSha, jobId: job.jobId, counts: countIssues(input.issues), issuesFile, ...(issuesTruncated ? { issuesTruncated } : {}), at: new Date().toISOString() };
+    const failed = tasks.finalCycle(current).filter((item) => item.verdict !== "can_complete").length;
+    const finalReview = { ...current.finalReview, rounds: [...current.finalReview.rounds, summary].slice(-tasks.MAX_FINAL_ROUNDS) };
+    let blockedReason = null;
+    if (input.verdict === "cannot_complete") blockedReason = `整体审查结论：不可完成（第 ${round} 轮）`;
+    else if (input.verdict === "fix_then_complete" && failed >= 1) blockedReason = `整体审查第二次仍未通过（第 ${round} 轮：修复后可完成），只允许一轮修复`;
+    if (!blockedReason) return { ...current, finalReview };
+    return { ...current, status: "blocked", finalReview: { ...finalReview, blockedReason } };
+  });
+}
+
+/**
+ * Server-side: the latest completed final review job `{jobId}` gave no usable verdict (its output was
+ * unparsable or truncated, decided by the tool that read it). The job is marked `unusable` so a new
+ * review may be dispatched; the MAX_UNUSABLE-th in a cycle blocks the task for the user.
+ */
+function finalReviewUnusable(base, id, version, data) {
+  const input = object(data);
+  return changeFinal(base, id, version, (current) => {
+    guard(current, "final_review_unusable");
+    if (current.finalReview.blockedReason || current.status === "blocked") fail(409, "任务已受阻：不能再标记整体审查");
+    const job = finalJob(current);
+    if (!job || job.jobId !== input.jobId) fail(409, "只能标记最近一次派发的整体审查子 Agent");
+    if (job.unusable) fail(409, `整体审查子 Agent ${job.jobId} 的输出已经标记为无法使用`);
+    if (owedFinal(current) !== job) fail(409, `整体审查子 Agent ${job.jobId} 不是已完成且尚未记录的整体审查`);
+    const count = (current.finalReview.unusable ?? 0) + 1;
+    const finalReview = { ...current.finalReview, job: { ...job, unusable: true }, unusable: count };
+    if (count < tasks.MAX_UNUSABLE) return { ...current, finalReview };
+    return { ...current, status: "blocked", finalReview: { ...finalReview, blockedReason: `整体审查子 Agent 连续 ${count} 次没有给出可解析的结论（输出无法解析或被截断）` } };
+  });
+}
+
 // The user's decisions: web PATCH only, never exposed to the CLI or the Pi extension.
 function approveSpec(base, id, version, specId) {
   return changeSpec(base, id, version, specId, "approved", (task, spec, now) => {
@@ -394,11 +614,16 @@ function approveSpec(base, id, version, specId) {
 function rejectSpec(base, id, version, specId, reason) {
   const detail = text(reason, "rejection reason", 2000);
   return changeSpec(base, id, version, specId, "rejected", (task, spec, now) => {
-    expect(spec, "rejected", ["awaiting_approval", "ready_to_merge", "review_failed", "conflict"]);
-    const next = { ...spec, status: "rejected" };
+    // A spec stopped by unusable review outputs is the user's to reject too: a code review goes on with
+    // a fix round (rejected); a test review with the tests written again (writing_tests, test gate cleared).
+    const unusable = spec.status === "blocked" && spec.blockedBy === "unusable_reviews";
+    if (!unusable) expect(spec, "rejected", ["awaiting_approval", "ready_to_merge", "review_failed", "conflict"]);
+    const tests = unusable && !spec.testGate?.reviewPassed && !isDocs(spec);
+    const next = tests ? { ...spec, status: "writing_tests", testGate: null } : { ...spec, status: "rejected" };
     delete next.blockedReason;
+    delete next.blockedBy;
     return { spec: next, decision: { at: now, kind: "reject", specId: spec.id, detail, by: "user" } };
   });
 }
 
-module.exports = { EVENTS, ACTIVE, NEW_WORK, SETTLING, transition, checkTransition, markInterrupted, recordCheck, canMerge, approveSpec, rejectSpec, deriveStage: tasks.deriveStage };
+module.exports = { EVENTS, ACTIVE, NEW_WORK, SETTLING, finalReviewCheck, finalReviewDispatched, finalReviewJobEnded, recordFinalReview, finalReviewUnusable, transition, checkTransition, markInterrupted, recordCheck, canMerge, approveSpec, rejectSpec, deriveStage: tasks.deriveStage };

@@ -12,6 +12,8 @@ type Task = {
   id: string; schemaVersion: number; status: string; size?: string; legacy?: boolean; version: string; targetBranch?: string; targetPath?: string;
   mainSession?: { id?: string }; specs: Spec[]; revert?: { commits: { specId: string; revertSha?: string; empty?: true }[] } | null;
   paused?: { reason: string; draftId?: string } | null;
+  /** The whole-task final review (phase 4): its job runs beside the spec jobs. */
+  finalReview?: { job?: { jobId: string; status: string } | null } | null;
 };
 type Reverted = { sha: string; revertSha: string; already?: boolean };
 type Stopped = { sha: string; files: string[]; message: string };
@@ -34,15 +36,17 @@ type JobRuntime = { get(id: string): { status: string } | undefined; cancel(id: 
 type LiveChat = { isAlive(): boolean; subagents?: JobRuntime };
 export type CancelJobs = { cancelled: string[]; left: string[] };
 const CANCEL_WAIT_MS = 10_000;
-/** Job IDs the task's records still show running. */
-export function runningJobs(task: Pick<Task, "specs">): string[] {
-  return task.specs.flatMap((spec) => (spec.jobs ?? []).filter((job) => job.status === "running").map((job) => job.jobId));
+/** Job IDs the task's records still show running (spec jobs and the final review job). */
+export function runningJobs(task: Pick<Task, "specs" | "finalReview">): string[] {
+  const final = task.finalReview?.job?.status === "running" ? [task.finalReview.job.jobId] : [];
+  return [...task.specs.flatMap((spec) => (spec.jobs ?? []).filter((job) => job.status === "running").map((job) => job.jobId)), ...final];
 }
 /**
  * Stops the cancelled task's running jobs through its main chat's live runtime (they settle as
  * cancelled and their job_ended events reach the task). Never starts a runtime: without a live main
  * chat, or for jobs it no longer knows, the jobs are `left` for the interruption check on read.
- * Each stop waits at most ten seconds for the job to end; a job still ending is reported cancelled.
+ * Each stop waits at most ten seconds for the job to end; only a job the runtime then reports ended
+ * counts as cancelled — one still ending is `left`.
  */
 export async function cancelTaskJobs(task: Task, lookup: (id: string) => LiveChat | undefined = getRpcSession as never, waitMs = CANCEL_WAIT_MS): Promise<CancelJobs> {
   const ids = runningJobs(task);
@@ -56,7 +60,8 @@ export async function cancelTaskJobs(task: Task, lookup: (id: string) => LiveCha
     try {
       if (!runtime || runtime.get(id)?.status !== "running") { result.left.push(id); return; }
       await Promise.race([runtime.cancel(id), new Promise((resolve) => { timer = setTimeout(resolve, waitMs); })]);
-      result.cancelled.push(id);
+      const status = runtime.get(id)?.status;
+      if (status && status !== "running") result.cancelled.push(id); else result.left.push(id);
     } catch { result.left.push(id); }
     finally { if (timer) clearTimeout(timer); }
   }));
@@ -99,18 +104,18 @@ const STALE = "任务已被其他会话修改，请刷新后重试";
 const emptyMerge = (spec: Spec) => spec.merge?.note === "子 Spec 没有需要合并的改动" || /no new commits to squash/.test(spec.merge?.note ?? "");
 /**
  * The task (v2, at `version`) and the merged specs still to revert, newest merge first; throws why not.
- * `stopped`: jobs the revert itself cancelled (their records may not show the end yet); null skips the
- * running-job check (before the revert stops them).
+ * `jobs` false skips the running-job check (before the revert stops them).
  */
-function revertable(task: Task, version: unknown, stopped: Set<string> | null = new Set()): { target: string; branch: string; specs: Spec[] } {
+function revertable(task: Task, version: unknown, jobs = true): { target: string; branch: string; specs: Spec[] } {
   if (task.schemaVersion !== 2 || task.legacy) throw new HttpError(400, "只有流水线任务可以整体撤回");
   if (task.version !== version) throw new HttpError(409, STALE);
   if (task.status === "reverted") throw new HttpError(409, "任务已整体撤回");
   if (!task.targetPath || !task.targetBranch) throw new HttpError(409, "任务没有锁定的合并目标，无法撤回");
   const busy = task.specs.filter((spec) => spec.status === "merging" || spec.status === "preparing");
   if (busy.length) throw new HttpError(409, `子 Spec ${busy.map((spec) => spec.id).join("、")} 正在准备或合并，结束后再撤回`);
-  // Small tasks work (and commit) in the target itself: no revert while one of their jobs runs.
-  if (stopped && task.size === "small" && runningJobs(task).some((id) => !stopped.has(id))) throw new HttpError(409, "小任务的子 Agent 正在目标工作区运行，结束或取消后再撤回");
+  // Small tasks work (and commit) in the target itself: no revert while the record shows one of
+  // their jobs running, even one the revert just stopped (its end is recorded before the stop returns).
+  if (jobs && task.size === "small" && runningJobs(task).length) throw new HttpError(409, "小任务的子 Agent 正在目标工作区运行，结束或取消后再撤回");
   const done = new Set((task.revert?.commits ?? []).filter((item) => item.revertSha || item.empty).map((item) => item.specId));
   // Every spec with a merge record: merged ones, and merged ones a confirmed revision later dropped.
   const specs = task.specs.filter((spec) => spec.merge && !done.has(spec.id))
@@ -119,6 +124,37 @@ function revertable(task: Task, version: unknown, stopped: Set<string> | null = 
   return { target: task.targetPath, branch: task.targetBranch, specs };
 }
 const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+// What a job's end may change in the record: a running job's status and end time, usage (and the
+// budget pause it causes), version and timestamps. Anything else (a spec status, a new job, a
+// decision…) is another change the user has not seen.
+function withoutJobEnds(task: Task, confirmed: Task): unknown {
+  const before = new Map(confirmed.specs.map((spec) => [spec.id, spec]));
+  const rest: Record<string, unknown> = { ...task };
+  for (const key of ["version", "updatedAt", "stage", "usage", "usageWarning"]) delete rest[key];
+  const budgetPause = task.paused?.reason === "budget" && (!confirmed.paused || confirmed.paused.reason === "budget");
+  // The final review job ending is a job end too.
+  const finalJob = task.finalReview?.job;
+  if (finalJob && confirmed.finalReview?.job?.jobId === finalJob.jobId && confirmed.finalReview.job.status === "running") {
+    const kept: Record<string, unknown> = { ...finalJob, status: "running" };
+    delete kept.endedAt;
+    rest.finalReview = { ...task.finalReview, job: kept };
+  }
+  return { ...rest, paused: budgetPause ? confirmed.paused ?? null : task.paused ?? null, specs: task.specs.map((spec) => ({ ...spec,
+    jobs: (spec.jobs ?? []).map((job): Record<string, unknown> => {
+      const was = before.get(spec.id)?.jobs?.find((item) => item.jobId === job.jobId);
+      if (was?.status !== "running") return job;
+      const kept: Record<string, unknown> = { ...job, status: "running" };
+      delete kept.endedAt;
+      return kept;
+    }) })) };
+}
+const canonical = (value: unknown): string => JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
+  ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, (item as Record<string, unknown>)[key]])) : item);
+/** True when `task` differs from the user's confirmed record only by job ends (see withoutJobEnds). */
+export function onlyJobEnds(confirmed: Task, task: Task): boolean {
+  if (task.version === confirmed.version) return true;
+  return canonical(withoutJobEnds(task, confirmed)) === canonical(withoutJobEnds(confirmed, confirmed));
+}
 /**
  * Reverts every merged spec of the task not yet reverted, including merged specs a revision later
  * dropped (one-way door: the caller requires the
@@ -130,7 +166,8 @@ const real = (path: string) => { try { return realpathSync(path); } catch { retu
 export async function revertTask(cwd: unknown, id: unknown, version: unknown,
   lookup: (id: string) => LiveChat | undefined = getRpcSession as never, waitMs = CANCEL_WAIT_MS): Promise<RevertOutcome> {
   const first = store().show(cwd, id);
-  const { target: firstTarget } = revertable(first, version, null);
+  // The user's confirmed version is checked before any job is stopped.
+  const { target: firstTarget } = revertable(first, version, false);
   const draftId = revisionDraftOf(first);
   const key = `${real(firstTarget)}\0${first.id}`;
   const running = globalThis.__devTasksReverting ??= new Set();
@@ -138,25 +175,25 @@ export async function revertTask(cwd: unknown, id: unknown, version: unknown,
   running.add(key);
   try {
     // Running sub-agents first (they may still commit, or keep costing): stopped like a cancel; one
-    // that cannot be stopped refuses the revert before any repository change.
+    // not confirmed ended refuses the revert before any repository change.
     let jobs: CancelJobs = { cancelled: [], left: [] };
     if (runningJobs(first).length) {
       try { jobs = await cancelTaskJobs(first, lookup, waitMs); }
       catch { jobs = { cancelled: [], left: runningJobs(first) }; }
-      if (jobs.left.length) throw new HttpError(409, `子 Agent ${jobs.left.join("、")} 仍在运行且无法停止（主聊天未运行或停止失败），请在主聊天停止它们或刷新后重试撤回`);
+      if (jobs.left.length) throw new HttpError(409, `子 Agent ${jobs.left.join("、")} 仍在运行或未确认结束（主聊天未运行或停止失败），请在主聊天停止它们或刷新后重试撤回`);
     }
-    // Stopped jobs settle into the record (a new version): the user's confirmed version was checked above.
-    const checked = jobs.cancelled.length ? null : version;
     // The same queue as pipeline merges into this target (dev-tasks-pipeline-tools.ts): a merge awaiting
-    // its post-merge checks is never interleaved with reverts. The task is re-read and re-checked inside.
-    const outcome = await withLock(`merge:${real(firstTarget)}`, async () => doRevert(cwd, id, checked, new Set(jobs.cancelled)));
+    // its post-merge checks is never interleaved with reverts. The task is re-read inside and may
+    // differ from the user's confirmed record only by job ends.
+    const outcome = await withLock(`merge:${real(firstTarget)}`, async () => doRevert(cwd, id, first));
     if (abandonRevisionDraft(cwd, draftId)) { try { outcome.task = store().show(cwd, id); } catch { /* the revert is recorded */ } }
     return jobs.cancelled.length ? { ...outcome, jobs } : outcome;
   } finally { running.delete(key); }
 }
-function doRevert(cwd: unknown, id: unknown, version: unknown, stopped: Set<string>): RevertOutcome {
+function doRevert(cwd: unknown, id: unknown, confirmed: Task): RevertOutcome {
   const task = store().show(cwd, id);
-  const { target, branch, specs } = revertable(task, version ?? task.version, stopped);
+  if (!onlyJobEnds(confirmed, task)) throw new HttpError(409, STALE);
+  const { target, branch, specs } = revertable(task, task.version);
   const ops = gitops();
   const plan: Plan[] = specs.map((spec) => ({ specId: spec.id, sha: spec.merge!.commitSha,
     commits: ops.specCommits({ cwd: target, sha: spec.merge!.commitSha, baseSha: spec.worktree?.baseSha ?? spec.baseSha, trailer: `Dev-Task: ${task.id}/${spec.id}` }) }));
