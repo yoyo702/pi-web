@@ -1,0 +1,101 @@
+"use strict";
+/* eslint-disable @typescript-eslint/no-require-imports */
+
+// Public entry of the development-task core (also copied to <project>/dev-tasks/tool/).
+// Every `cwd` argument may be a path or a `locateBase()` result, so a request resolves it once.
+const fs = require("node:fs");
+const { fail, lock } = require("./fsutil.cjs");
+const { resolveRoot, locateBase, install } = require("./root.cjs");
+const tasks = require("./tasks.cjs");
+const config = require("./config.cjs");
+const drafts = require("./drafts.cjs");
+
+const existing = (cwd) => resolveRoot(cwd);
+function required(cwd) {
+  const base = cwd && typeof cwd === "object" && typeof cwd.directory === "string" ? cwd : existing(cwd);
+  if (!base.exists) fail(404, "Development task not found");
+  return base;
+}
+const taskExists = (base, id) => { try { tasks.taskDirectory(base, id); return true; } catch { return false; } };
+// A not-migrated dev-notes folder holding `id` (only when dev-tasks has no task of that id).
+function legacyBase(root, id) {
+  if (root.exists && taskExists(root, id)) return null;
+  for (const directory of root.legacyDirectories ?? []) {
+    const legacy = { directory, exists: true };
+    if (taskExists(legacy, id)) return legacy;
+  }
+  return null;
+}
+// v1 tasks of not-migrated dev-notes folders, marked read-only.
+function legacyTasks(root, known) {
+  const found = [];
+  for (const directory of root.legacyDirectories ?? []) {
+    let entries;
+    try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries.filter((item) => item.isDirectory() && !item.name.startsWith(".")).slice(0, tasks.MAX_TASKS)) {
+      if (known.has(entry.name)) continue;
+      try {
+        const task = tasks.load({ directory, exists: true }, entry.name);
+        if (task.schemaVersion !== 1) continue;
+        known.add(task.id);
+        found.push({ ...task, legacy: true });
+      } catch { /* not a task folder; the migration warning already explains the folder */ }
+    }
+  }
+  return found;
+}
+function list(cwd) {
+  const base = existing(cwd);
+  const result = tasks.list(base);
+  const legacy = legacyTasks(base, new Set(result.tasks.map((item) => item.id)));
+  const all = [...result.tasks, ...legacy].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+  return { ...result, tasks: all, warnings: [...base.warnings, ...result.warnings] };
+}
+function show(cwd, id) {
+  const base = existing(cwd);
+  const legacy = legacyBase(base, id);
+  return legacy ? { ...tasks.load(legacy, id), legacy: true } : tasks.load(base, id);
+}
+const update = (cwd, id, version, patch) => tasks.update(required(cwd), id, version, patch);
+function readDocument(cwd, id, name) {
+  const base = existing(cwd);
+  return tasks.readDocument(legacyBase(base, id) ?? required(base), id, name);
+}
+const writeDocument = (cwd, id, name, content, version) => tasks.writeDocument(required(cwd), id, name, content, version);
+const linkSession = (cwd, id, session) => tasks.linkSession(required(cwd), id, session);
+function setup(cwd) {
+  const base = resolveRoot(cwd, { create: true });
+  return lock(base, () => {
+    const installed = install(base);
+    return { directory: base.directory, skillPath: installed.skillPaths[0] };
+  });
+}
+function prepare(cwd, id) {
+  const base = required(cwd);
+  return lock(base, () => { tasks.load(base, id); install(base); return tasks.load(base, id); });
+}
+
+const { ROLES, sameModelWarning } = config;
+const { DRAFT_STATES } = drafts;
+const readConfig = (cwd) => config.readConfig(existing(cwd));
+const writeConfig = (cwd, roles, version) => config.writeConfig(resolveRoot(cwd, { create: true }), roles, version);
+const startDraft = (cwd, input) => drafts.startDraft(resolveRoot(cwd, { create: true }), input);
+const listDrafts = (cwd) => drafts.listDrafts(existing(cwd));
+const loadDraft = (cwd, id) => drafts.loadDraft(required(cwd), id);
+const setDraftState = (cwd, id, version, state) => drafts.setDraftState(required(cwd), id, version, state);
+const setDraftRoles = (cwd, id, version, roles) => drafts.setDraftRoles(required(cwd), id, version, roles);
+const abandonDraft = (cwd, id, version) => drafts.abandonDraft(required(cwd), id, version);
+
+const { validatePlan } = drafts;
+const recordReview = (cwd, id, version, round) => drafts.recordReview(required(cwd), id, version, round);
+const planReady = (cwd, id, version) => drafts.planReady(required(cwd), id, version);
+// { plan|null, planVersion, errors, review, disputes } for the confirmation view.
+const loadPlan = (cwd, id) => drafts.loadPlan(required(cwd), id);
+const loadReview = loadPlan;
+const confirmDraft = (cwd, id, version, input) => drafts.confirmDraft(required(cwd), id, version, input);
+const updateSpec = (cwd, id, version, specId, patch, by) => tasks.updateSpec(required(cwd), id, version, specId, patch, by);
+const setSpecDoor = (cwd, id, version, specId, door, by) => tasks.setSpecDoor(required(cwd), id, version, specId, door, by);
+// The user's final acceptance: web PATCH only, deliberately absent from the CLI and the Pi extension.
+const completeTask = (cwd, id, version) => tasks.completeTask(required(cwd), id, version);
+
+module.exports = { locateBase, resolveRoot, readConfig, writeConfig, sameModelWarning, ROLES, DRAFT_STATES, startDraft, listDrafts, loadDraft, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, loadReview, confirmDraft, updateSpec, setSpecDoor, completeTask, list, show, update, readDocument, writeDocument, linkSession, prepare, setup };

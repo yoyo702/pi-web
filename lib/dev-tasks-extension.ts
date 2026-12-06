@@ -1,0 +1,143 @@
+import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { PiSubagentRuntime } from "./pi-subagent-runtime";
+
+// Minimal local view of the dev-tasks core; shared TS types arrive with the API types.
+type RoleModel = { provider: string; model: string; thinkingLevel: ThinkingLevel };
+type Roles = Record<string, RoleModel | null>;
+type Draft = { id: string; version: string; state: string; roles: Roles };
+type Session = { engine: "pi"; id: string };
+type Core = {
+  startDraft(cwd: string, input: { title: string; mainSession: Session }): Draft;
+  loadDraft(cwd: string, id: string): Draft;
+  setDraftState(cwd: string, id: string, version: string, state: string): Draft;
+  recordReview(cwd: string, id: string, version: string, round: unknown): Draft;
+  planReady(cwd: string, id: string, version: string): { draft: Draft; errors: string[]; disputes: unknown[] };
+  loadPlan(cwd: string, id: string): unknown;
+  list(cwd: string): unknown;
+  show(cwd: string, id: string): unknown;
+  updateSpec(cwd: string, id: string, version: string, specId: string, patch: unknown, by: "agent"): unknown;
+  setSpecDoor(cwd: string, id: string, version: string, specId: string, door: string, by: "agent"): unknown;
+  sameModelWarning(roles: Roles, main: RoleModel | null): string | null;
+};
+// Loaded on first tool use so plain importers of rpc-manager (tests without the @/ alias) still load.
+let loaded: Core | undefined;
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const core = (): Core => loaded ??= require("@/server/dev-tasks/index.cjs") as Core;
+const fields = <T,>(input: unknown) => input as T;
+
+const response = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], details: value });
+// Core failures carry an HTTP-like status: surface only their message as the tool error.
+function call<T>(fn: () => T): T {
+  try { return fn(); }
+  catch (error) {
+    if (error && typeof error === "object" && "status" in error) throw new Error(error instanceof Error ? error.message : String(error));
+    throw error;
+  }
+}
+
+const ID = { type: "string", minLength: 1, maxLength: 90 } as const;
+const VERSION = { type: "string", minLength: 1, maxLength: 64 } as const;
+const AGENTS = { author: "方案作者", reviewer: "方案评审" } as const;
+// The reviewer judges plan.json; it must not be able to edit it (or anything else).
+const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
+
+export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: () => string): InlineExtension {
+  return { name: "tianforge-dev-tasks", hidden: true, factory(pi) {
+    pi.registerTool({ name: "dev_task_draft_start", label: "Start task draft",
+      description: "Start a development-task alignment draft for this project, owned by this chat. Returns the draft and its version.",
+      promptGuidelines: ["确认只能由用户在卡片中完成；不要声称任务已确认。"],
+      parameters: { type: "object", properties: { title: { type: "string", minLength: 1, maxLength: 120 } }, required: ["title"], additionalProperties: false },
+      async execute(_id, input, _signal, _update, ctx) {
+        const { title } = fields<{ title: string }>(input);
+        return response({ draft: call(() => core().startDraft(ctx.cwd, { title, mainSession: { engine: "pi", id: sessionId() } })) });
+      },
+    });
+    pi.registerTool({ name: "dev_task_status", label: "Read task status",
+      description: "Read the current on-disk state of a draft (with its plan and review) or a task. Without IDs, list this project's drafts and tasks. Read it at the start of every turn.",
+      parameters: { type: "object", properties: { draftId: ID, taskId: ID }, additionalProperties: false },
+      async execute(_id, input, _signal, _update, ctx) {
+        const { draftId, taskId } = fields<{ draftId?: string; taskId?: string }>(input);
+        // list() already carries the drafts.
+        if (!draftId && !taskId) return response(call(() => core().list(ctx.cwd)));
+        return response(call(() => ({
+          ...(draftId ? { draft: core().loadDraft(ctx.cwd, draftId), plan: core().loadPlan(ctx.cwd, draftId) } : {}),
+          ...(taskId ? { task: core().show(ctx.cwd, taskId) } : {}),
+        })));
+      },
+    });
+    pi.registerTool({ name: "dev_task_draft_state", label: "Move task draft",
+      description: "Move a draft to planning or reviewing, or abandon it. Submitting for confirmation uses dev_task_plan_ready; only the user confirms.",
+      parameters: { type: "object", properties: { draftId: ID, version: VERSION, state: { type: "string", enum: ["planning", "reviewing", "abandoned"] } }, required: ["draftId", "version", "state"], additionalProperties: false },
+      async execute(_id, input, _signal, _update, ctx) {
+        const { draftId, version, state } = fields<{ draftId: string; version: string; state: string }>(input);
+        return response({ draft: call(() => core().setDraftState(ctx.cwd, draftId, version, state)) });
+      },
+    });
+    pi.registerTool({ name: "dev_task_run_role", label: "Run plan role",
+      description: "Start the draft's plan author or plan reviewer as a background sub-agent with the role's configured model (the current chat model when unset). Returns the job and a warning when author and reviewer share a model.",
+      parameters: { type: "object", properties: { draftId: ID, role: { type: "string", enum: ["author", "reviewer"] }, task: { type: "string", minLength: 1, maxLength: 16000 } }, required: ["draftId", "role", "task"], additionalProperties: false },
+      async execute(_id, input, signal, _update, ctx) {
+        const { draftId, role, task } = fields<{ draftId: string; role: "author" | "reviewer"; task: string }>(input);
+        const draft = call(() => core().loadDraft(ctx.cwd, draftId));
+        if (draft.state === "confirmed" || draft.state === "abandoned") throw new Error("This draft is closed");
+        const main = mainModel(ctx);
+        const configured = draft.roles[role] ?? null;
+        if (configured && !ctx.modelRegistry.find(configured.provider, configured.model)) throw new Error(`Model for role ${role} not found: ${configured.provider}/${configured.model}`);
+        const selected = configured ?? main;
+        if (!selected) throw new Error(`Select a model before running the ${role} role`);
+        const warning = core().sameModelWarning(draft.roles, main);
+        const tools = role === "reviewer" ? runtime.enabledTools().filter((tool) => READ_ONLY_TOOLS.includes(tool)) : undefined;
+        const job = await runtime.spawn({ agent: AGENTS[role], task, tools, provider: selected.provider, model: selected.model, thinkingLevel: selected.thinkingLevel, maxTurns: 80, timeoutSeconds: 1800 }, ctx, signal);
+        return response({ job, warning });
+      },
+    });
+    pi.registerTool({ name: "dev_task_plan_review_record", label: "Record plan review",
+      description: "Record one plan review round (at most 3) for a draft under review: verdicts on earlier issues, new issues and the author's replies.",
+      parameters: { type: "object", properties: {
+        draftId: ID, version: VERSION, round: { type: "integer", minimum: 1, maximum: 3 },
+        verdicts: { type: "array", maxItems: 200, items: { type: "object", properties: { issueId: { type: "string" }, resolved: { type: "boolean" } }, required: ["issueId", "resolved"], additionalProperties: false } },
+        issues: { type: "array", maxItems: 100, items: { type: "object", properties: {
+          id: { type: "string" }, severity: { type: "string", enum: ["critical", "important", "minor"] }, target: { type: "string", enum: ["plan", "tests"] },
+          specId: { type: "string" }, text: { type: "string", maxLength: 2000 } }, required: ["id", "severity", "target", "text"], additionalProperties: false } },
+        replies: { type: "array", maxItems: 200, items: { type: "object", properties: { issueId: { type: "string" }, action: { type: "string", enum: ["changed", "rebutted"] }, note: { type: "string", maxLength: 2000 } }, required: ["issueId", "action", "note"], additionalProperties: false } },
+      }, required: ["draftId", "version", "round", "verdicts", "issues"], additionalProperties: false },
+      async execute(_id, input, _signal, _update, ctx) {
+        const { draftId, version, ...round } = fields<{ draftId: string; version: string; round: number; verdicts: unknown[]; issues: unknown[]; replies?: unknown[] }>(input);
+        return response({ draft: call(() => core().recordReview(ctx.cwd, draftId, version, round)) });
+      },
+    });
+    pi.registerTool({ name: "dev_task_plan_ready", label: "Submit plan for confirmation",
+      description: "Validate the reviewed plan and, when it has no errors, hand it to the user for confirmation in the card. Returns validation errors and unresolved disputes.",
+      parameters: { type: "object", properties: { draftId: ID, version: VERSION }, required: ["draftId", "version"], additionalProperties: false },
+      async execute(_id, input, _signal, _update, ctx) {
+        const { draftId, version } = fields<{ draftId: string; version: string }>(input);
+        return response(call(() => core().planReady(ctx.cwd, draftId, version)));
+      },
+    });
+    pi.registerTool({ name: "dev_task_spec_update", label: "Update task spec",
+      description: "Update a confirmed task's sub-spec status, steps or acceptance ticks. Acceptance items are the user's: send the existing items unchanged except `done`. When every spec is finished the task waits in review for the user to confirm completion.",
+      promptGuidelines: ["任务的最终完成只能由用户在开发任务标签中确认；不要声称任务已完成。"],
+      parameters: { type: "object", properties: { taskId: ID, version: VERSION, specId: ID,
+        patch: { type: "object", properties: { status: { type: "string" }, steps: { type: "array" }, checklist: { type: "array" } }, additionalProperties: false } },
+      required: ["taskId", "version", "specId", "patch"], additionalProperties: false },
+      async execute(_id, input, _signal, _update, ctx) {
+        const { taskId, version, specId, patch } = fields<{ taskId: string; version: string; specId: string; patch: unknown }>(input);
+        return response({ task: call(() => core().updateSpec(ctx.cwd, taskId, version, specId, patch, "agent")) });
+      },
+    });
+    pi.registerTool({ name: "dev_task_spec_door", label: "Raise spec door",
+      description: "Raise a sub-spec from a two-way to a one-way door. Only the user can lower a one-way door.",
+      parameters: { type: "object", properties: { taskId: ID, version: VERSION, specId: ID, door: { type: "string", enum: ["one-way", "two-way"] } }, required: ["taskId", "version", "specId", "door"], additionalProperties: false },
+      async execute(_id, input, _signal, _update, ctx) {
+        const { taskId, version, specId, door } = fields<{ taskId: string; version: string; specId: string; door: string }>(input);
+        return response({ task: call(() => core().setSpecDoor(ctx.cwd, taskId, version, specId, door, "agent")) });
+      },
+    });
+  } };
+}
+
+function mainModel(ctx: ExtensionContext): RoleModel | null {
+  if (!ctx.model) return null;
+  return { provider: ctx.model.provider, model: ctx.model.id, thinkingLevel: ctx.thinkingLevel ?? "medium" };
+}

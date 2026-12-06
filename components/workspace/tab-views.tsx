@@ -18,6 +18,19 @@ const ClaudeChatPanel = dynamic(() => import("../agents/claude/ClaudeChatPanel")
 const FileViewer = dynamic(() => import("../FileViewer").then((m) => m.FileViewer), { ssr: false });
 const GitReviewPanel = dynamic(() => import("../GitReviewPanel").then((m) => m.GitReviewPanel), { ssr: false });
 const TurnChangesPanel = dynamic(() => import("../TurnChangesPanel").then((m) => m.TurnChangesPanel), { ssr: false });
+const DevTasksPanel = dynamic(() => import("../DevTasksTab").then((m) => m.DevTasksTab), { ssr: false });
+
+/** Project dev-tasks: list, documents and plan confirmation. `onNavigate` retargets the single tab. */
+export function DevTasksTabView(props: {
+  tab: import("@/lib/workspace/tabs").DevTasksTab;
+  cwd: string | null;
+  visible: boolean;
+  onNavigate(target: { taskId?: string; draftId?: string }): void;
+  onInsertPiDraft(prompt: string, sessionId?: string): Promise<string | null>;
+  onDirtyChange(dirty: boolean): void;
+}) {
+  return <DevTasksPanel {...props} />;
+}
 
 export function TurnChangesTabView({ tab }: { tab: import("@/lib/workspace/tabs").TurnChangesTab }) {
   return <TurnChangesPanel key={tab.id} tab={tab} />;
@@ -111,7 +124,6 @@ export function CodexChatTabView({
     <CodexChatPanel
       terminal={terminal ? { ...terminal, model: tab.model ?? terminal.model, reasoningEffort: tab.reasoningEffort, serviceTier: tab.serviceTier, approvalPolicy: tab.approvalPolicy, sessionName: tab.sessionName } : { cwd: tab.cwd ?? activeCwd ?? "", model: tab.model, sourceSessionId: tab.sourceSessionId, reasoningEffort: tab.reasoningEffort, serviceTier: tab.serviceTier, approvalPolicy: tab.approvalPolicy, sessionName: tab.sessionName }}
       active={active}
-      developmentTaskId={tab.developmentTaskId}
       workspaceTabId={tab.id}
       newChat={!terminal && tab.newChat}
       onCreated={onCreated}
@@ -153,7 +165,6 @@ export function ClaudeChatTabView({
       permissionMode={tab.permissionMode ?? "default"}
       forkOf={tab.sourceSessionId ? undefined : tab.forkOf}
       active={active}
-      developmentTaskId={tab.developmentTaskId}
       workspaceTabId={tab.id}
       onCreated={onCreated}
       onStatusChange={onStatusChange}

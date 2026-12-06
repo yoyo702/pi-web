@@ -1,5 +1,5 @@
 import { getFileName } from "../file-paths";
-import { GIT_REVIEW_TAB_ID, PI_TAB, fileTabId, terminalTabId, turnChangesTabId, type CenterTab, type ClaudeChatTab, type CodexChatTab, type SideTab, type TerminalTab } from "./tabs";
+import { DEV_TASKS_TAB_ID, GIT_REVIEW_TAB_ID, PI_TAB, fileTabId, terminalTabId, turnChangesTabId, type CenterTab, type ClaudeChatTab, type CodexChatTab, type SideTab, type TerminalTab } from "./tabs";
 
 export interface TerminalSplit {
   primaryTabId: string;
@@ -133,6 +133,8 @@ export type SideAction =
   | { type: "openFile"; filePath: string; label: string; sourceSessionId?: string | null }
   | ({ type: "openTurnChanges" } & import("../turn-changes").TurnChangesTarget)
   | { type: "openGitReview" }
+  /** Open the project's single dev-tasks tab, retargeting it to a task, a draft, or the list. */
+  | { type: "openDevTasks"; taskId?: string; draftId?: string }
   | { type: "activate"; id: string }
   | { type: "close"; ids: string[] }
   | { type: "toggleLock"; id: string }
@@ -170,6 +172,15 @@ export function sideReducer(state: SideState, action: SideAction): SideState {
         ? state.tabs
         : [...state.tabs, { id: GIT_REVIEW_TAB_ID, label: "Git Review", kind: "git" as const }];
       return { tabs, activeId: GIT_REVIEW_TAB_ID, open: true };
+    }
+    case "openDevTasks": {
+      const target = action.taskId ? { taskId: action.taskId } : action.draftId ? { draftId: action.draftId } : {};
+      const tab = { id: DEV_TASKS_TAB_ID, label: "开发任务", kind: "dev-tasks" as const, ...target };
+      const existing = state.tabs.find((item) => item.id === DEV_TASKS_TAB_ID);
+      const tabs = !existing
+        ? [...state.tabs, tab]
+        : state.tabs.map((item) => item.id === DEV_TASKS_TAB_ID ? { ...tab, ...(item.locked ? { locked: true } : {}) } : item);
+      return { tabs, activeId: DEV_TASKS_TAB_ID, open: true };
     }
     case "activate":
       return state.activeId === action.id ? state : { ...state, activeId: action.id };

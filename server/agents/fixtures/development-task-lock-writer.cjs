@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const [modulePath, givenCwd, id, version, name] = process.argv.slice(2);
 const cwd = fs.realpathSync(givenCwd);
-const notes = path.join(cwd, "dev-notes");
+const notes = path.join(cwd, "dev-tasks");
 const signal = (suffix) => fs.writeFileSync(path.join(cwd, `${name}-${suffix}`), "ready");
 const wait = (suffix) => {
   const until = Date.now() + 8000;

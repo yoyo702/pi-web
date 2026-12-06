@@ -1,6 +1,5 @@
 "use client";
 
-import { DevelopmentTaskCards } from "@/components/DevelopmentTaskCards";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TerminalSession } from "@/lib/agents/terminal";
 import { CodexAssistantThread } from "./CodexAssistantThread";
@@ -81,7 +80,7 @@ function turnOrderOf(turns: ThreadTurn[], events: AppEvent[] = []): string[] {
   return order;
 }
 
-export function CodexChatPanel({ active = true, developmentTaskId, terminal, workspaceTabId, newChat = false, onCreated, onOpenFork, onOpenFile, onStatusChange, onConfigurationChange }: { active?: boolean; developmentTaskId?: string; terminal: Pick<TerminalSession, "cwd" | "model" | "sourceSessionId"> & { reasoningEffort?: string; serviceTier?: string; approvalPolicy?: "untrusted" | "on-request" | "never"; sessionName?: string }; workspaceTabId: string; newChat?: boolean; onCreated?: (tabId: string, cwd: string, threadId: string, title: string) => void; /** Opens a fork of this chat in its own tab. */ onOpenFork?: (target: CodexChatTarget) => void; onOpenFile?: (filePath: string) => void; onStatusChange?: (tabId: string, status: "idle" | "running" | "approval") => void; onConfigurationChange?: (tabId: string, configuration: { model?: string; reasoningEffort?: string; serviceTier?: string; approvalPolicy?: "untrusted" | "on-request" | "never" }) => void }) {
+export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCreated, onOpenFork, onOpenFile, onStatusChange, onConfigurationChange }: { active?: boolean; terminal: Pick<TerminalSession, "cwd" | "model" | "sourceSessionId"> & { reasoningEffort?: string; serviceTier?: string; approvalPolicy?: "untrusted" | "on-request" | "never"; sessionName?: string }; workspaceTabId: string; newChat?: boolean; onCreated?: (tabId: string, cwd: string, threadId: string, title: string) => void; /** Opens a fork of this chat in its own tab. */ onOpenFork?: (target: CodexChatTarget) => void; onOpenFile?: (filePath: string) => void; onStatusChange?: (tabId: string, status: "idle" | "running" | "approval") => void; onConfigurationChange?: (tabId: string, configuration: { model?: string; reasoningEffort?: string; serviceTier?: string; approvalPolicy?: "untrusted" | "on-request" | "never" }) => void }) {
   const [items, setItems] = useState<CodexConversationItem[]>([]);
   const [turnOrder, setTurnOrder] = useState<string[]>([]);
   const [approvals, setApprovals] = useState<CodexServerRequest[]>([]);
@@ -452,7 +451,7 @@ export function CodexChatPanel({ active = true, developmentTaskId, terminal, wor
     <div style={{ flex: 1, minHeight: 0 }}>
       <CodexAssistantThread
         changeSource={threadId ? { provider: "codex", sessionId: threadId } : undefined}
-        aboveComposer={<><DevelopmentTaskCards cwd={terminal.cwd} engine="codex" sessionId={threadId ?? null} taskId={developmentTaskId} active={active} /><SubAgentStatusBar key={threadId ?? workspaceTabId} agents={subAgents} /></>}
+        aboveComposer={<SubAgentStatusBar key={threadId ?? workspaceTabId} agents={subAgents} />}
         items={items}
         running={sending || runState === "working" || runState === "approval"}
         loaded={connection !== "loading"}

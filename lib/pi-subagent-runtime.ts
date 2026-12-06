@@ -13,6 +13,8 @@ export interface PiSubagentRequest {
   thinkingLevel?: ThinkingLevel;
   tools?: string[];
   timeoutSeconds?: number;
+  /** Internal only (dev-task role runs); never part of the public spawn tool schema. */
+  maxTurns?: number;
 }
 export interface PiChildOptions { ctx: ExtensionContext; model: Model<Api>; thinkingLevel: ThinkingLevel; tools: string[]; name: string; signal: AbortSignal }
 export type PiChildSession = Pick<AgentSession, "model" | "thinkingLevel" | "subscribe" | "prompt" | "abort" | "dispose" | "getLastAssistantText" | "extensionRunner">;
@@ -35,6 +37,8 @@ export class PiSubagentRuntime {
   }) { this.jobs = interruptedPiSubagents(sessionId); }
   attach(change: (jobs: PiSubagent[]) => void, settled: (job: PiSubagentResult) => void) { this.change = change; this.settled = settled; }
   list(): PiSubagent[] { return this.jobs.map(piSubagentSummary); }
+  /** Built-in tools a child may receive (the parent's enabled built-ins). */
+  enabledTools(): string[] { return [...this.options.allowedTools()]; }
   get(id: string): PiSubagentResult | undefined {
     const job = this.jobs.find((item) => item.id === id);
     return job ? { ...job, tools: [...job.tools], ...(job.steps ? { steps: job.steps.map((step) => ({ ...step })) } : {}) } : undefined;
@@ -70,6 +74,8 @@ export class PiSubagentRuntime {
     if (tools.some((tool) => !allowed.includes(tool))) throw new Error("Child tools must be enabled built-in tools of the parent session");
     const timeoutSeconds = args.timeoutSeconds ?? 600;
     if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 1800) throw new Error("timeoutSeconds must be between 1 and 1800");
+    const maxTurns = args.maxTurns ?? 20;
+    if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 200) throw new Error("maxTurns must be between 1 and 200");
     await this.options.beforeStart?.();
     if (this.closed || signal?.aborted) throw new Error("Sub-agent launch cancelled");
     if (this.executions.size >= 2 || slots().size >= 4) throw new Error("Sub-agent limit reached (2 per session, 4 across the server)");
@@ -87,12 +93,12 @@ export class PiSubagentRuntime {
     const initialized = new Promise<void>((resolve) => { ready = resolve; });
     const execution: Execution = { abort: new AbortController(), done: Promise.resolve(), ready };
     this.executions.set(id, execution); slots().add(id); (globalThis.__piWebActiveSubagentOwners ??= new Set()).add(this.sessionId); this.publish();
-    execution.done = this.run(job, execution, ctx, model, job.thinkingLevel as ThinkingLevel);
+    execution.done = this.run(job, execution, ctx, model, job.thinkingLevel as ThinkingLevel, maxTurns);
     // Creation resolves after SDK capabilities have clamped thinking, before returning the tool result.
     await initialized;
     return piSubagentSummary(job);
   }
-  private async run(job: PiSubagentResult, execution: Execution, ctx: ExtensionContext, model: Model<Api>, thinkingLevel: ThinkingLevel) {
+  private async run(job: PiSubagentResult, execution: Execution, ctx: ExtensionContext, model: Model<Api>, thinkingLevel: ThinkingLevel, maxTurns: number) {
     const signal = execution.abort.signal;
     let unsubscribe: (() => void) | undefined;
     let lastProgress = 0;
@@ -145,7 +151,7 @@ export class PiSubagentRuntime {
           const active = job.steps!.findLast((step) => step.status === "running");
           job.activity = active ? `Running ${active.tool}` : event.isError ? `Failed ${clean(event.toolName, 80)}` : "Working";
         }
-        if (event.type === "turn_end" && ++job.turns >= 20 && event.message.role === "assistant" && event.message.content.some((block) => block.type === "toolCall")) { job.error = "Sub-agent reached its 20-turn limit"; this.stop(job.id, "cancelled"); }
+        if (event.type === "turn_end" && ++job.turns >= maxTurns && event.message.role === "assistant" && event.message.content.some((block) => block.type === "toolCall")) { job.error = `Sub-agent reached its ${maxTurns}-turn limit`; this.stop(job.id, "cancelled"); }
         if (event.type === "message_end" && event.message.role === "assistant") {
           if (event.message.provider) job.provider = clean(event.message.provider, 200);
           job.model = clean(event.message.responseModel ?? event.message.model ?? job.model, 200);

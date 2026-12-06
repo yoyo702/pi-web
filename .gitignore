@@ -49,6 +49,7 @@ next-env.d.ts
 
 # Local development records
 /dev-notes/
+/dev-tasks/
 
 # Local development workflow
 /.agents/skills/development-tasks/

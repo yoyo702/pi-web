@@ -1,6 +1,5 @@
 "use client";
 
-import { DevelopmentTaskCards } from "@/components/DevelopmentTaskCards";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { claudeActivity, claudeConversationItems, type ClaudeRecord } from "@/lib/agents/claude-conversation";
 import { formatRunDuration } from "@/lib/run-duration";
@@ -51,7 +50,7 @@ function TurnClock({ startedAt, lastEventAt }: { startedAt: number; lastEventAt:
   return <>{formatRunDuration(now - startedAt)}{quiet >= 10_000 ? ` · last update ${formatRunDuration(quiet)} ago` : ""}</>;
 }
 
-export function ClaudeChatPanel({ active = true, developmentTaskId, sessionId: initialSessionId, cwd, sessionName, model: initialModel, permissionMode: initialPermissionMode, workspaceTabId, forkOf, onCreated, onFork, onOpenFile, onStatusChange, onConfigurationChange }: { active?: boolean; developmentTaskId?: string; sessionId: string | null; cwd: string; sessionName?: string; model: string; permissionMode: ClaudePermissionMode; workspaceTabId: string; forkOf?: { sessionId: string; at?: string }; onCreated?: (tabId: string, cwd: string, sessionId: string, title: string) => void; onFork?: (target: ClaudeForkTarget) => void; onOpenFile?: (filePath: string) => void; onStatusChange?: (tabId: string, status: "idle" | "running" | "approval") => void; onConfigurationChange?: (tabId: string, configuration: { model?: string; permissionMode?: ClaudePermissionMode }) => void }) {
+export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName, model: initialModel, permissionMode: initialPermissionMode, workspaceTabId, forkOf, onCreated, onFork, onOpenFile, onStatusChange, onConfigurationChange }: { active?: boolean; sessionId: string | null; cwd: string; sessionName?: string; model: string; permissionMode: ClaudePermissionMode; workspaceTabId: string; forkOf?: { sessionId: string; at?: string }; onCreated?: (tabId: string, cwd: string, sessionId: string, title: string) => void; onFork?: (target: ClaudeForkTarget) => void; onOpenFile?: (filePath: string) => void; onStatusChange?: (tabId: string, status: "idle" | "running" | "approval") => void; onConfigurationChange?: (tabId: string, configuration: { model?: string; permissionMode?: ClaudePermissionMode }) => void }) {
   const [sessionId, setSessionId] = useState(initialSessionId);
   const [title, setTitle] = useState(sessionName ?? "");
   const [history, setHistory] = useState<ClaudeRecord[]>([]);
@@ -465,7 +464,6 @@ export function ClaudeChatPanel({ active = true, developmentTaskId, sessionId: i
     <div style={{ flex: 1, minHeight: 0 }}><ClaudeAgentContext.Provider value={agents}>
       <CodexAssistantThread
         changeSource={sessionId ? { provider: "claude", sessionId } : undefined}
-        aboveComposer={<DevelopmentTaskCards cwd={cwd} engine="claude" sessionId={sessionId} taskId={developmentTaskId} active={active} />}
         items={items}
         // Base64 grows it to the API's 5 MB image limit.
         maxImageBytes={3_750_000}

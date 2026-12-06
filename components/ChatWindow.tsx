@@ -10,7 +10,8 @@ import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { countToolCallBlocks, getDisplayableAssistantBlocks, splitFinalAssistantBlocks } from "@/lib/message-display";
 import { MessageView } from "./MessageView";
 import { SubAgentModels } from "./SubAgentModel";
-import { DevelopmentTaskCards } from "@/components/DevelopmentTaskCards";
+import { DevTaskCard } from "@/components/DevTaskCard";
+import type { DevTaskRoleModel } from "@/lib/dev-tasks-types";
 import { PiSubAgents } from "./PiSubAgents";
 import { currentPiSubAgentModels } from "@/lib/sub-agent-model";
 import { TurnChanges } from "./TurnChanges";
@@ -562,6 +563,13 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
     ? (modelThinkingLevels[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
     : null;
 
+  // `null` roles follow the chat's model; with "auto" thinking the level is unknown, so only explicit roles are compared.
+  const devTaskMainModel = useMemo<DevTaskRoleModel | null>(() => (
+    displayModelValue && thinkingLevel !== "auto"
+      ? { provider: displayModelValue.provider, model: displayModelValue.modelId, thinkingLevel }
+      : null
+  ), [displayModelValue, thinkingLevel]);
+
   const currentThinkingLevelMap = displayModelValue
     ? (modelThinkingLevelMaps[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
     : null;
@@ -950,7 +958,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
             </div>
             <CompactionFailure error={compactError} progress={recoveryProgress} />
             <NoticeShelf notices={notices} onDismiss={dismissNotice} onClear={clearNotices} />
-            <DevelopmentTaskCards cwd={session?.cwd ?? newSessionCwd ?? ""} engine="pi" sessionId={sessionIdRef.current} active={active} />
+            <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
             {chatInputElement}
           </div>
         </div>
@@ -1032,7 +1040,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
         >
           <div style={{ maxWidth: 820, margin: "0 auto" }}>
             <ExtensionWidgets widgets={belowEditorWidgets} />
-            <DevelopmentTaskCards cwd={session?.cwd ?? newSessionCwd ?? ""} engine="pi" sessionId={sessionIdRef.current} active={active} />
+            <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
             <PiSubAgents key={sessionIdRef.current} sessionId={sessionIdRef.current} agents={subAgents} onChange={setSubAgents} />
             {subAgentModels.length > 0 && <section className="pi-subagent-models" aria-label="Pi sub-agent models"><strong>Sub-agents</strong><SubAgentModels rows={subAgentModels} /></section>}
             <PiReplyNotice sessionId={sessionIdRef.current} messages={messages} busy={agentRunning || isCompacting || bashRunning} onView={() => void showLatestMessages()} />

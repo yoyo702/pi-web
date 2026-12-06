@@ -12,7 +12,7 @@ import { NewAgentDialog } from "./agents/NewAgentDialog";
 import { dialogOverlayStyle } from "./agents/ConfirmDialog";
 import { useDialogEscape } from "./agents/use-dialog-escape";
 import { TabBar } from "./TabBar";
-import { claudeChatTabId, codexChatTabId, fileTabId, tabAgent, terminalTabId, GIT_REVIEW_TAB_ID, turnChangesTabId, type CenterTab, type ClaudeChatTab, type ClaudePermissionMode, type CodexChatTab, type Tab, type TabStatus, type TerminalTab } from "@/lib/workspace/tabs";
+import { claudeChatTabId, codexChatTabId, fileTabId, tabAgent, terminalTabId, DEV_TASKS_TAB_ID, GIT_REVIEW_TAB_ID, turnChangesTabId, type CenterTab, type ClaudeChatTab, type ClaudePermissionMode, type CodexChatTab, type Tab, type TabStatus, type TerminalTab } from "@/lib/workspace/tabs";
 import type { AgentRevealRequest } from "./agents/AgentsPanel";
 import { centerReducer, sideReducer, initialCenterState, initialSideState, type TerminalSplit } from "@/lib/workspace/panel-state";
 import { loadCenterState, saveCenterState, loadSideState, saveSideState, type SideSnapshotCache } from "@/lib/workspace/panel-storage";
@@ -20,13 +20,12 @@ import { getMissingSplitTerminalTabs } from "@/lib/terminal-restore";
 import { CenterWorkspace } from "./workspace/CenterWorkspace";
 import { SidePanel } from "./workspace/SidePanel";
 import { TopBar } from "./workspace/TopBar";
-import { TerminalTabView, CodexChatTabView, ClaudeChatTabView, FileTabView, GitTabView, TurnChangesTabView } from "./workspace/tab-views";
+import { TerminalTabView, CodexChatTabView, ClaudeChatTabView, DevTasksTabView, FileTabView, GitTabView, TurnChangesTabView } from "./workspace/tab-views";
 import { WorkspaceActionsProvider, type ClaudeChatTarget, type ClaudeForkTarget, type CodexChatTarget, type WorkspaceActions } from "./workspace/WorkspaceActions";
 
 // Heavy on-demand panels are declared in ./workspace/tab-views (dynamic,
 // ssr: false) so they stay out of the initial chat bundle.
 const SettingsPanel = dynamic(() => import("./SettingsPanel").then((m) => m.SettingsPanel), { ssr: false });
-const DevelopmentTasks = dynamic(() => import("./DevelopmentTasks").then((m) => m.DevelopmentTasks), { ssr: false });
 import { ProductStatusDot } from "./ProductStatus";
 import { UnreadNotificationBadge } from "./RecentNotifications";
 import { ActivityCenter } from "./ActivityCenter";
@@ -37,7 +36,6 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { getFileDirectory, getFileName } from "@/lib/file-paths";
 import { randomId } from "@/lib/random-id";
 import { getDraft, setDraft } from "@/lib/draft-store";
-import { developmentTaskIdFromPrompt, type DevelopmentTaskEngine, type DevelopmentTaskRecord, type DevelopmentTaskSession } from "@/lib/development-tasks";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import { getInitialNavigation } from "@/lib/initial-navigation";
 import type { SessionInfo, SessionTreeNode } from "@/lib/types";
@@ -74,7 +72,7 @@ const rightPanelToolMenuStyle: React.CSSProperties = { position: "absolute", zIn
 const rightPanelToolItemStyle: React.CSSProperties = { minHeight: 32, display: "flex", alignItems: "center", gap: 8, padding: "0 9px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer", font: "12px/1.2 inherit", textAlign: "left" };
 
 /** What to open in another project's side panel once it is active. */
-type SideOpenTarget = { kind: "file"; path: string } | { kind: "git" };
+type SideOpenTarget = { kind: "file"; path: string } | { kind: "git" } | { kind: "dev-tasks"; taskId?: string; draftId?: string };
 
 /** Settings the caller knows; merging an unknown one would wipe what an open tab saved. */
 function definedOnly<T extends Record<string, unknown>>(values: T): Partial<T> {
@@ -192,10 +190,6 @@ export function AppShell() {
   // Single active panel — only one dropdown open at a time
   const [activeTopPanel, setActiveTopPanel] = useState<"branches" | "system" | "session" | null>(null);
   const [activityCenterOpen, setActivityCenterOpen] = useState(false);
-  const [developmentTaskSelection, setDevelopmentTaskSelection] = useState<string | null>(null);
-  const [developmentTasksCwd, setDevelopmentTasksCwd] = useState<string | null>(null);
-  const [developmentTaskError, setDevelopmentTaskError] = useState<string | null>(null);
-  const taskHandoffsRef = useRef(new Map<string, { cwd: string; id: string }>());
 
   const toggleTopPanel = useCallback((panel: "branches" | "system" | "session") => {
     if (isMobile) setSidebarOpen(false);
@@ -672,39 +666,15 @@ export function AppShell() {
       .catch(() => {});
   }, []);
 
-  const associateDevelopmentTask = useCallback(async (key: string, session: DevelopmentTaskSession) => {
-    const target = taskHandoffsRef.current.get(key);
-    if (!target) return;
-    try {
-      const { response, body } = await fetchJsonWithTimeout<{ error?: string }>("/api/development-tasks", {
-        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd: target.cwd, id: target.id, action: "link", session }),
-      });
-      if (!response.ok) throw new Error(body.error || "无法关联任务会话");
-      taskHandoffsRef.current.delete(key);
-    } catch (cause) { setDevelopmentTaskError(`会话已建立，但任务关联未保存：${cause instanceof Error ? cause.message : "请在开发任务中关联当前会话"}`); }
-  }, []);
-
-  useEffect(() => {
-    for (const tab of workspaceTabs) {
-      if ((tab.kind === "claude-chat" || tab.kind === "codex-chat") && tab.newChat && tab.cwd && tab.developmentTaskId) {
-        taskHandoffsRef.current.set(tab.id, { cwd: tab.cwd, id: tab.developmentTaskId });
-      }
-    }
-    while (taskHandoffsRef.current.size > 50) taskHandoffsRef.current.delete(taskHandoffsRef.current.keys().next().value!);
-  }, [workspaceTabs]);
-
   // Called by ChatWindow when a new session gets its real id from pi
   const handleSessionCreated = useCallback((session: SessionInfo) => {
-    const restoredTaskId = developmentTaskIdFromPrompt(session.firstMessage);
-    if (restoredTaskId) taskHandoffsRef.current.set(`pi:${sessionKey}`, { cwd: session.cwd, id: restoredTaskId });
-    void associateDevelopmentTask(`pi:${sessionKey}`, { engine: "pi", id: session.id });
     if (!recordProjectWorkspace(session.cwd, session.projectRoot ?? activeProjectId ?? session.cwd, session.id)) return;
     setNewSessionCwd(null);
     setSelectedSession(session);
     setRefreshKey((k) => k + 1);
     hydrateSelectedSession(session.id);
     router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
-  }, [activeProjectId, recordProjectWorkspace, router, hydrateSelectedSession, associateDevelopmentTask, sessionKey]);
+  }, [activeProjectId, recordProjectWorkspace, router, hydrateSelectedSession]);
 
   const handleAgentEnd = useCallback(() => {
     setRefreshKey((k) => k + 1);
@@ -1128,6 +1098,52 @@ export function AppShell() {
     if (isMobile) setSidebarOpen(false);
   }, [activeCwd, activeFileTabId, confirmDiscardFileTab, isMobile]);
 
+  const devTasksTab = side.tabs.find((tab) => tab.id === DEV_TASKS_TAB_ID);
+  const openDevTasks = useCallback((target: { taskId?: string; draftId?: string }) => {
+    const taskId = target.taskId || undefined;
+    const draftId = taskId ? undefined : target.draftId || undefined;
+    const same = devTasksTab?.kind === "dev-tasks" && devTasksTab.taskId === taskId && devTasksTab.draftId === draftId;
+    // Retargeting the dev-tasks tab replaces what it shows, so its unsaved edits need the same check as switching tabs.
+    if (activeFileTabId && !(activeFileTabId === DEV_TASKS_TAB_ID && same) && !confirmDiscardFileTab(activeFileTabId)) return;
+    dispatchSide({ type: "openDevTasks", ...(taskId ? { taskId } : draftId ? { draftId } : {}) });
+    if (isMobile) setSidebarOpen(false);
+  }, [activeFileTabId, confirmDiscardFileTab, devTasksTab, isMobile]);
+  const navigateDevTasks = useCallback((target: { taskId?: string; draftId?: string }) => dispatchSide({ type: "openDevTasks", ...target }), []);
+  const handleDevTasksDirtyChange = useCallback((dirty: boolean) => handleFileTabDirtyChange(DEV_TASKS_TAB_ID, dirty), [handleFileTabDirtyChange]);
+  /**
+   * Puts text in front of a Pi composer and shows it; never sends. With `sessionId` only that chat
+   * receives it: the open one directly, another one through its saved draft before it is selected.
+   * Resolves to null on success, else a message for the user (nothing was inserted anywhere).
+   */
+  const insertPiDraft = useCallback(async (prompt: string, sessionId?: string): Promise<string | null> => {
+    if (!chatStorage.ready) return "聊天草稿尚未就绪，请稍后再试；内容未发送。";
+    // On phones the right panel covers the chat.
+    const reveal = () => { if (isMobile) setRightPanelOpen(false); };
+    if (!sessionId || selectedSession?.id === sessionId) {
+      if (!chatInputRef.current) return "没有可用的 Pi 输入框。请打开 Pi 聊天后再试；内容未发送。";
+      chatInputRef.current.prependText(prompt);
+      activateWorkspaceTab("pi");
+      reveal();
+      return null;
+    }
+    let record: SessionInfo | undefined;
+    try {
+      const { response, body } = await fetchJsonWithTimeout<{ sessions?: SessionInfo[] }>("/api/sessions", { cache: "no-store" });
+      if (response.ok) record = body.sessions?.find((item) => item.id === sessionId);
+    } catch { /* reported below */ }
+    if (!record) return `无法打开任务的主聊天（Pi 会话 ${sessionId}），它可能已被删除；接续提示没有插入其他聊天。`;
+    const name = record.name || record.firstMessage || sessionId;
+    const previous = getDraft(sessionId);
+    // ChatInput restores this draft when the session's composer mounts.
+    setDraft(sessionId, { value: [prompt, previous?.value].filter((text) => text?.trim()).join("\n\n"), images: previous?.images ?? [] });
+    if (!handleSelectSession(record)) {
+      setDraft(sessionId, previous ?? { value: "", images: [] });
+      return `没有切换到任务的主聊天“${name}”；接续提示没有插入。`;
+    }
+    reveal();
+    return null;
+  }, [activateWorkspaceTab, chatStorage.ready, handleSelectSession, isMobile, selectedSession?.id, setRightPanelOpen]);
+
   const handleOpenGitReview = useCallback(() => {
     if (rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID) {
       handleCloseFileTab(GIT_REVIEW_TAB_ID);
@@ -1200,15 +1216,14 @@ export function AppShell() {
   }, []);
 
   const handleCodexChatCreated = useCallback((tabId: string, cwd: string, threadId: string, title: string) => {
-    void associateDevelopmentTask(tabId, { engine: "codex", id: threadId });
-    const update = (tab: CenterTab): CenterTab => tab.id === tabId && tab.kind === "codex-chat" ? { ...tab, sourceSessionId: threadId, newChat: false, label: tab.developmentTaskId ? tab.label : title || tab.label } : tab;
+    const update = (tab: CenterTab): CenterTab => tab.id === tabId && tab.kind === "codex-chat" ? { ...tab, sourceSessionId: threadId, newChat: false, label: title || tab.label } : tab;
     dispatchCenter({ type: "update", update });
     // The project was switched while Codex started the chat: fix its saved tab, or going back would start a second chat.
     if (cwd !== centerHydratedCwdRef.current) {
       const saved = loadCenterState(localStorage, cwd);
       saveCenterState(localStorage, cwd, { ...saved, tabs: saved.tabs.map(update) });
     }
-  }, [associateDevelopmentTask]);
+  }, []);
 
   const handleOpenClaudeSessionChat = useCallback((target: ClaudeChatTarget) => {
     const settings = { sessionName: target.sessionName || undefined, cwd: target.cwd, ...definedOnly({ model: target.model, permissionMode: target.permissionMode }) };
@@ -1220,65 +1235,6 @@ export function AppShell() {
     dispatchCenter({ type: "open", tab: { id: claudeChatTabId(`new-${randomId()}`), label: "New Claude chat", kind: "claude-chat", cwd, newChat: true, permissionMode: "default" } });
   }, []);
 
-  const insertDevelopmentTaskDraft = useCallback((prompt: string, engine: DevelopmentTaskEngine): boolean => {
-    if (!activeCwd || activeCwd !== developmentTasksCwd || !chatStorage.ready) return false;
-    const tab = workspaceTabs.find((item) => item.id === activeWorkspaceTabId);
-    if (engine === "pi") {
-      if (!chatInputRef.current) return false;
-      chatInputRef.current.prependText(prompt);
-      activateWorkspaceTab("pi");
-      return true;
-    }
-    if (!tab || tab.kind !== `${engine}-chat`) return false;
-    const id = (tab.kind === "codex-chat" || tab.kind === "claude-chat") ? tab.sourceSessionId ?? tab.id : tab.id;
-    const key = `${engine}:${id}`;
-    const draft = getDraft(key);
-    const text = [prompt, draft?.value].filter(Boolean).join("\n\n");
-    setDraft(key, { value: text, images: draft?.images ?? [] });
-    window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key, text, replace: true } }));
-    return true;
-  }, [activeCwd, activeWorkspaceTabId, activateWorkspaceTab, chatStorage.ready, developmentTasksCwd, workspaceTabs]);
-
-  const handleDevelopmentTaskDiscuss = useCallback((prompt: string): boolean => {
-    const tab = workspaceTabs.find((item) => item.id === activeWorkspaceTabId);
-    const engine: DevelopmentTaskEngine = tab?.kind === "codex-chat" ? "codex" : tab?.kind === "claude-chat" ? "claude" : "pi";
-    return insertDevelopmentTaskDraft(prompt, engine);
-  }, [activeWorkspaceTabId, insertDevelopmentTaskDraft, workspaceTabs]);
-
-  const handleDevelopmentTaskContinue = useCallback((task: DevelopmentTaskRecord, engine: DevelopmentTaskEngine, prompt: string): boolean => {
-    const cwd = developmentTasksCwd;
-    if (!cwd || cwd !== activeCwd || !chatStorage.ready) return false;
-    const activeTab = workspaceTabs.find((item) => item.id === activeWorkspaceTabId);
-    const sameEngine = engine === "pi" ? activeTab?.kind === "pi" : activeTab?.kind === `${engine}-chat`;
-    if (sameEngine && insertDevelopmentTaskDraft(prompt, engine)) {
-      const id = engine === "pi" ? selectedSession?.id : (activeTab?.kind === "codex-chat" || activeTab?.kind === "claude-chat") ? activeTab.sourceSessionId : undefined;
-      const key = engine === "pi" ? `pi:${sessionKey}` : activeTab!.id;
-      taskHandoffsRef.current.set(key, { cwd, id: task.id });
-      if (id) void associateDevelopmentTask(key, { engine, id });
-      else if (engine !== "pi") dispatchCenter({ type: "update", update: (tab) => tab.id === activeTab!.id && (tab.kind === "claude-chat" || tab.kind === "codex-chat") ? { ...tab, developmentTaskId: task.id } : tab });
-      return true;
-    }
-    let key: string;
-    if (engine === "pi") {
-      const previousDraft = getDraft(`new:${cwd}`);
-      if (previousDraft && (previousDraft.value || previousDraft.images.length) && !window.confirm("新的 Pi 会话已有草稿，用任务接续内容替换？")) return false;
-      if (!handleNewSession("", cwd)) return false;
-      setDraft(`new:${cwd}`, { value: prompt, images: [] });
-      key = `pi:${sessionKey + 1}`;
-    } else {
-      const id = `new-${randomId()}`;
-      const tabId = engine === "codex" ? codexChatTabId(id) : claudeChatTabId(id);
-      setDraft(`${engine}:${tabId}`, { value: prompt, images: [] });
-      if (engine === "codex") dispatchCenter({ type: "open", tab: { id: tabId, label: task.title, kind: "codex-chat", cwd, newChat: true, developmentTaskId: task.id, approvalPolicy: "untrusted" } });
-      else dispatchCenter({ type: "open", tab: { id: tabId, label: task.title, kind: "claude-chat", cwd, newChat: true, developmentTaskId: task.id, permissionMode: "default" } });
-      key = tabId;
-      if (isMobile) setSidebarOpen(false);
-    }
-    taskHandoffsRef.current.set(key, { cwd, id: task.id });
-    if (taskHandoffsRef.current.size > 50) taskHandoffsRef.current.delete(taskHandoffsRef.current.keys().next().value!);
-    return true;
-  }, [activeCwd, activeWorkspaceTabId, associateDevelopmentTask, chatStorage.ready, developmentTasksCwd, handleNewSession, insertDevelopmentTaskDraft, isMobile, selectedSession?.id, sessionKey, workspaceTabs]);
-
   const handleForkClaudeChat = useCallback((target: ClaudeForkTarget) => {
     const id = claudeChatTabId(`new-${randomId()}`);
     if (target.draft) setDraft(`claude:${id}`, { value: target.draft, images: [] });
@@ -1287,14 +1243,13 @@ export function AppShell() {
   }, []);
 
   const handleClaudeChatCreated = useCallback((tabId: string, cwd: string, sessionId: string, title: string) => {
-    void associateDevelopmentTask(tabId, { engine: "claude", id: sessionId });
-    const update = (tab: CenterTab): CenterTab => tab.id === tabId && tab.kind === "claude-chat" ? { ...tab, sourceSessionId: sessionId, newChat: false, forkOf: undefined, label: tab.developmentTaskId ? tab.label : title || tab.label } : tab;
+    const update = (tab: CenterTab): CenterTab => tab.id === tabId && tab.kind === "claude-chat" ? { ...tab, sourceSessionId: sessionId, newChat: false, forkOf: undefined, label: title || tab.label } : tab;
     dispatchCenter({ type: "update", update });
     if (cwd !== centerHydratedCwdRef.current) {
       const saved = loadCenterState(localStorage, cwd);
       saveCenterState(localStorage, cwd, { ...saved, tabs: saved.tabs.map(update) });
     }
-  }, [associateDevelopmentTask]);
+  }, []);
 
   const handleClaudeTabConfiguration = useCallback((tabId: string, configuration: { model?: string; permissionMode?: ClaudePermissionMode }) => {
     dispatchCenter({ type: "update", update: (tab) => tab.id === tabId && tab.kind === "claude-chat" ? { ...tab, ...configuration } : tab });
@@ -1390,14 +1345,15 @@ export function AppShell() {
   const [sideOpenIntent, setSideOpenIntent] = useState<{ target: SideOpenTarget; key: string; token: number | null } | null>(null);
   const openSideTarget = useCallback((target: SideOpenTarget) => {
     if (target.kind === "file") handleOpenFile(target.path, getFileName(target.path));
+    else if (target.kind === "dev-tasks") openDevTasks({ taskId: target.taskId, draftId: target.draftId });
     else openGitReview();
-  }, [handleOpenFile, openGitReview]);
+  }, [handleOpenFile, openDevTasks, openGitReview]);
   const openInProject = useCallback((workspace: ProjectWorkspace, target: SideOpenTarget) => {
     if (workspace.id === activeProjectId) {
       openSideTarget(target);
       return;
     }
-    const key = target.kind === "file" ? `file:${target.path}` : `git:${workspace.id}`;
+    const key = target.kind === "file" ? `file:${target.path}` : `${target.kind}:${workspace.id}`;
     setSideOpenIntent({ target, key, token: null });
     let activated = false;
     void activateProjectWorkspace(workspace, ({ token }) => {
@@ -1552,7 +1508,13 @@ export function AppShell() {
   // memo comparator relies on stable callback identity; recreating the value on
   // every tab/terminal change would re-render the whole message list.
   const latestWorkspaceActions: WorkspaceActions = {
-    openDevelopmentTask: (cwd, id) => { if (cwd === activeCwd) { setActivityCenterOpen(false); setDevelopmentTaskSelection(id ?? null); setDevelopmentTasksCwd(cwd); } },
+    openDevelopmentTask: (cwd, target) => {
+      setActivityCenterOpen(false);
+      const devTarget = { kind: "dev-tasks" as const, ...(target?.taskId ? { taskId: target.taskId } : target?.draftId ? { draftId: target.draftId } : {}) };
+      const workspace = cwd === activeCwd ? null : notificationOpenWorkspace({ cwd }, projectWorkspaces).workspace;
+      if (!workspace || workspace.id === activeProjectId) openDevTasks(target ?? {});
+      else openInProject(workspace, devTarget);
+    },
     refreshFiles: handleExplorerRefresh,
     isFileDirty: (path) => dirtyFileTabsRef.current.has(fileTabId(path)),
     openTurnChanges: (target) => {
@@ -1577,7 +1539,7 @@ export function AppShell() {
   const workspaceActionsRef = useRef(latestWorkspaceActions);
   workspaceActionsRef.current = latestWorkspaceActions;
   const workspaceActions = useMemo<WorkspaceActions>(() => ({
-    openDevelopmentTask: (cwd, id) => workspaceActionsRef.current.openDevelopmentTask(cwd, id),
+    openDevelopmentTask: (cwd, target) => workspaceActionsRef.current.openDevelopmentTask(cwd, target),
     refreshFiles: () => workspaceActionsRef.current.refreshFiles(),
     isFileDirty: (path) => workspaceActionsRef.current.isFileDirty(path),
     openTurnChanges: (target) => workspaceActionsRef.current.openTurnChanges(target),
@@ -1617,7 +1579,6 @@ export function AppShell() {
     <Activity size={15} /><span>{activityCount}</span>{approvalCount > 0 && <ProductStatusDot status="approval" size={6} title={`${approvalCount} waiting for your input`} />}<UnreadNotificationBadge />
   </button>;
   const topRightControls = <div style={{ display: "flex", alignSelf: "stretch", flexShrink: 0, marginLeft: "auto", marginRight: isMobile || rightPanelOpen ? 0 : 36 }}>
-    <button type="button" aria-label="开发任务" title="开发任务" aria-haspopup="dialog" aria-expanded={developmentTasksCwd !== null} disabled={!activeCwd || !chatStorage.ready} onClick={() => { setActivityCenterOpen(false); setDevelopmentTaskSelection(null); setDevelopmentTasksCwd(activeCwd); }} style={{ display: "flex", alignItems: "center", gap: 5, padding: "0 10px", border: 0, borderLeft: "1px solid var(--border)", background: "transparent", color: "var(--text-muted)", cursor: "pointer", font: "12px/1.2 inherit" }}><CheckSquare size={16} /><span>任务</span></button>
     {activityControl}
   </div>;
   const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
@@ -1820,40 +1781,6 @@ export function AppShell() {
         onOpen={handleOpenActivityItem}
         onOpenGit={handleOpenProjectGit}
       />}
-      {developmentTasksCwd && <DevelopmentTasks
-        key={developmentTasksCwd}
-        cwd={developmentTasksCwd}
-        initialTaskId={developmentTaskSelection}
-        currentEngine={workspaceTabs.find((item) => item.id === activeWorkspaceTabId)?.kind === "codex-chat" ? "codex" : workspaceTabs.find((item) => item.id === activeWorkspaceTabId)?.kind === "claude-chat" ? "claude" : "pi"}
-        currentSession={(() => {
-          const tab = workspaceTabs.find((item) => item.id === activeWorkspaceTabId);
-          if (developmentTasksCwd !== activeCwd) return null;
-          if (tab?.kind === "pi" && selectedSession) return { engine: "pi", id: selectedSession.id };
-          if (tab?.kind === "codex-chat" && tab.sourceSessionId) return { engine: "codex", id: tab.sourceSessionId };
-          if (tab?.kind === "claude-chat" && tab.sourceSessionId) return { engine: "claude", id: tab.sourceSessionId };
-          return null;
-        })()}
-        onClose={() => setDevelopmentTasksCwd(null)}
-        onContinue={handleDevelopmentTaskContinue}
-        onDiscuss={handleDevelopmentTaskDiscuss}
-        onOpenSession={(session) => {
-          if (developmentTasksCwd !== activeCwd) return;
-          if (session.engine === "pi") {
-            const expectedCwd = activeCwd;
-            const switchToken = projectSwitchTokenRef.current;
-            void fetchJsonWithTimeout<{ sessions: SessionInfo[] }>("/api/sessions", { cache: "no-store" }).then(({ response, body }) => {
-              if (switchToken !== projectSwitchTokenRef.current) return;
-              const record = body.sessions?.find((item) => item.id === session.id && item.cwd === expectedCwd);
-              if (!response.ok || !record) throw new Error("关联的 Pi 会话已不存在或不属于当前工作目录");
-              handleSelectSession(record);
-            }).catch((cause) => setDevelopmentTaskError(cause instanceof Error ? cause.message : "无法打开关联会话"));
-          } else {
-            const workspace = notificationOpenWorkspace({ cwd: developmentTasksCwd, projectRoot: activeProjectId ?? developmentTasksCwd }, projectWorkspaces).workspace;
-            handleOpenActivityItem(workspace, { kind: session.engine, id: session.id, cwd: developmentTasksCwd });
-          }
-        }}
-      />}
-      {developmentTaskError && <div role="alert" style={{ position: "fixed", bottom: 20, left: "50%", transform: "translateX(-50%)", zIndex: 1100, maxWidth: "90vw", padding: 14, border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", color: "var(--text)" }}>{developmentTaskError}<button type="button" onClick={() => setDevelopmentTaskError(null)} style={{ marginLeft: 12 }}>关闭</button></div>}
       <QuickSwitcher
         open={quickSwitcherOpen}
         onRunAction={(id) => {
@@ -1982,7 +1909,7 @@ export function AppShell() {
           {showChat ? (
             <ChatWindow
               key={sessionKey}
-              active={activeWorkspaceTabId === "pi" && !developmentTasksCwd}
+              active={activeWorkspaceTabId === "pi"}
               session={selectedSession}
               newSessionCwd={effectiveNewSessionCwd}
               onAgentEnd={handleAgentEnd}
@@ -2040,10 +1967,10 @@ export function AppShell() {
           ) : null}
           </div>
           <CenterWorkspace state={center} renderTab={(tab) => {
-            if (tab.kind === "claude-chat") return <ClaudeChatTabView tab={tab} active={activeWorkspaceTabId === tab.id && !developmentTasksCwd} activeCwd={activeCwd} onStatusChange={handleCodexTabStatus} onConfigurationChange={handleClaudeTabConfiguration} onCreated={handleClaudeChatCreated} />;
+            if (tab.kind === "claude-chat") return <ClaudeChatTabView tab={tab} active={activeWorkspaceTabId === tab.id} activeCwd={activeCwd} onStatusChange={handleCodexTabStatus} onConfigurationChange={handleClaudeTabConfiguration} onCreated={handleClaudeChatCreated} />;
             const terminal = tab.terminalId ? terminals[tab.terminalId] ?? null : null;
             return tab.kind === "codex-chat" && (terminal || tab.sourceSessionId || tab.newChat)
-              ? <CodexChatTabView tab={tab} active={activeWorkspaceTabId === tab.id && !developmentTasksCwd} terminal={terminal} activeCwd={activeCwd} onStatusChange={handleCodexTabStatus} onConfigurationChange={handleCodexTabConfiguration} onCreated={handleCodexChatCreated} />
+              ? <CodexChatTabView tab={tab} active={activeWorkspaceTabId === tab.id} terminal={terminal} activeCwd={activeCwd} onStatusChange={handleCodexTabStatus} onConfigurationChange={handleCodexTabConfiguration} onCreated={handleCodexChatCreated} />
               : <TerminalTabView tab={tab} terminals={terminals} split={terminalSplit} workspaceTabs={workspaceTabs} isMobile={isMobile} activeTerminalPaneId={activeTerminalPaneId} onActivatePane={setActiveTerminalPaneId} terminalRestartingId={terminalRestartingId} terminalRestartError={terminalRestartError} terminalRestoreErrors={terminalRestoreErrors} isActive={activeWorkspaceTabId === tab.id} onConnectionChange={handleTerminalConnection} onSetSplit={setTerminalSplit} onActivateTab={activateWorkspaceTab} onRestart={(target) => void restartUnavailableTerminal(target)} onTerminalChange={handleTerminalChanged} onTerminalStarted={handleTerminalCreated} onOpenCodexChat={handleOpenCodexChat} onBeginSplitResize={beginTerminalSplitResize} />;
           }} />
         </div>
@@ -2120,6 +2047,7 @@ export function AppShell() {
             <button type="button" onClick={() => setRightPanelMenuOpen((value) => !value)} title="Open workspace tool" aria-label="Open workspace tool" aria-expanded={rightPanelMenuOpen} style={rightPanelHeaderButtonStyle}><Plus size={17} /></button>
             {rightPanelMenuOpen && <div role="menu" aria-label="Workspace tools" style={rightPanelToolMenuStyle}>
               <button type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); openGitReview(); }} style={rightPanelToolItemStyle}><GitBranch size={15} />Git Review</button>
+              <button type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); openDevTasks({}); }} style={rightPanelToolItemStyle}><CheckSquare size={15} />开发任务</button>
               <button type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); setRightPanelOpen(false); setSidebarOpen(true); if (isMobile) setMobileSidebarModule("explorer"); }} style={rightPanelToolItemStyle}><Files size={15} />Workspace Files</button>
               {(["shell", "codex", "claude"] as TerminalProvider[]).map((provider) => <button key={provider} type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); setNewTerminalProvider(provider); }} style={rightPanelToolItemStyle}><TerminalSquare size={15} />{provider === "shell" ? "Terminal" : provider === "codex" ? "Codex" : "Claude"}</button>)}
             </div>}
@@ -2176,6 +2104,7 @@ export function AppShell() {
           <SidePanel tab={activeFileTab} renderTab={(tab) => tab.kind === "file"
             ? <FileTabView tab={tab} activeCwd={activeCwd} gitRefreshKey={explorerRefreshKey} onMentionLines={rightPanelOpen ? handleFileLineMention : undefined} onDirtyChange={handleFileTabDirtyChange} />
             : tab.kind === "turn-changes" ? <TurnChangesTabView tab={tab} />
+            : tab.kind === "dev-tasks" ? <DevTasksTabView tab={tab} cwd={activeCwd} visible={rightPanelOpen} onNavigate={navigateDevTasks} onInsertPiDraft={insertPiDraft} onDirtyChange={handleDevTasksDirtyChange} />
             : <GitTabView activeCwd={activeCwd} gitRefreshKey={explorerRefreshKey} onRepoChanged={handleExplorerRefresh} />
           } />
         </div>

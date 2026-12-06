@@ -36,6 +36,7 @@ import { installTrackedWrite } from "./tracked-write";
 import { createUsageRecordingExtension } from "./usage-recording";
 import { createSubAgentConfigExtension } from "./sub-agent-config";
 import { createPiSubagentExtension, createPiSubagentRuntime } from "./pi-subagent-extension";
+import { createDevTasksExtension } from "./dev-tasks-extension";
 import type { PiSubagentRuntime } from "./pi-subagent-runtime";
 import { beginOperation, traceOperation } from "./memory-attribution";
 import { installAccountModelDiscovery } from "./account-model-discovery";
@@ -209,6 +210,7 @@ export class AgentSessionWrapper {
   get turnChangesVersion(): number { return 3; }
   get usageRecordingVersion(): number { return 2; }
   get contextMeterVersion(): number { return 2; }
+  get devTasksVersion(): number { return 2; }
 
   get sessionId(): string {
     return this.inner.sessionId;
@@ -1500,7 +1502,7 @@ export async function getOrStartRpcSession(sessionId: string): Promise<AgentSess
   // Next HMR keeps the old registry and wrapper class alive. Reopen an idle
   // pre-fix wrapper so Recover context and the next prompt actually use the
   // guard; never replace a wrapper that is still running a foreground turn.
-  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 15 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2)
+  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 15 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 2)
     && !existing.getPendingUiRequests?.().length && !(existing.inner.pendingMessageCount > 0)) {
     await stopRpcSession(sessionId);
     return getOrStartRpcSession(sessionId);
@@ -1651,6 +1653,7 @@ export async function startRpcSession(
           createUsageRecordingExtension(),
           createSubAgentConfigExtension(),
           createPiSubagentExtension(subagents, () => wrapperRef?.publishSubagents()),
+          createDevTasksExtension(subagents, () => sessionManager.getSessionId()),
           createEmptySystemPromptExtension(() => wrapperRef?.forcesEmptySystemPrompt ?? toolNames?.length === 0),
         ],
       },

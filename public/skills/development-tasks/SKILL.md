@@ -1,61 +1,100 @@
 ---
 name: development-tasks
-description: Plan a development task collaboratively in chat, then create project-local task records only after the user explicitly confirms the agreed goal, scope and acceptance criteria. Also continue or summarize an existing dev-notes task. Do not require task records for ordinary questions or small edits.
+description: Plan a development task with the user in chat (aligned draft, author and reviewer sub-agents, plan review), hand the plan to the user for confirmation in the card, then implement it spec by spec. Also continue an existing dev-tasks task. Do not use it for ordinary questions or small edits.
 ---
 
 # Development tasks
 
-## Discuss first
+Records live in the ignored `dev-tasks/` folder: drafts in `dev-tasks/drafts/<draftId>/` (`draft.md`, `plan.json`, `review.json`), confirmed tasks in `dev-tasks/<taskId>/` (`task.json`, `requirements.md`, `plan-review.md`, `specs/<specId>/spec.md`, `research.md`, `progress.md`, `summary.md`). Use the `dev_task_*` tools (`dev_task_status {draftId}` returns `{draft, plan: {plan, planVersion, errors, review, disputes}}`); every write checks a `version`, so pass the latest one and retry after a 409 conflict.
 
-The chat is the planning workspace. The task panel displays the results; it is not a separate form the user must fill in.
+Rules that always apply:
 
-When the user invokes this skill to plan work, read relevant code and use the conversation to understand what they want. Draft the goal, scope, bounded implementation tasks and verifiable acceptance criteria yourself. Resolve repository-answerable questions through inspection. Ask about missing product decisions only when the answer affects the result.
+- Start every turn that touches a draft or task with `dev_task_status` (with `draftId` or `taskId`). Disk state wins over chat memory.
+- Only the user confirms a plan, by pressing Confirm in the card. Never say a task is confirmed or created. Never change a draft to confirmed yourself.
+- Never commit `dev-tasks/` or push.
+- Do not implement anything before the user has confirmed.
 
-Show the proposed plan in chat and revise it with the user. Do not create a task card, task directory, PRD or implementation plan file while the discussion is still open. Do not implement the proposed feature merely because the user asked to discuss it. Wait for explicit confirmation to generate the agreed task, such as “按这个生成任务”. Existing authorization for implementation still applies after task creation; task creation alone does not expand scope or permissions.
+## 1. Align (draft state `aligning`)
 
-## Create the confirmed task
+- Call `dev_task_draft_start {title}` as soon as the user describes work worth planning. Keep the returned `draftId`.
+- Ask exactly one question per message. Answer from the code first; ask only what changes the result.
+- Write each decision into `dev-tasks/drafts/<draftId>/draft.md` immediately (sections: decisions, open questions, glossary, non-goals). Mark each one `用户定` or `AI 定`.
+- When alignment seems complete, run a `reviewer` role (`dev_task_run_role`, role `reviewer`) with the draft path and a short task (keep `job.id` and wait with `tianforge_subagent_result {id, waitSeconds: 30}`): "Read draft.md and the code. List only gaps where a wrong guess would change the result. No style comments." Merge its findings into one round of questions for the user, still one question per message, and update `draft.md`.
 
-After explicit confirmation, assemble a temporary UTF-8 JSON file inside the ignored `dev-notes/` directory containing:
+## 2. Plan (state `planning`)
 
-- `title`: a short task name, up to 120 characters.
-- `goal`: the agreed goal, scope, exclusions and any ordered subtasks, up to 8000 characters.
-- `acceptance`: 1–100 concrete acceptance criteria, each up to 500 characters.
-- `steps`: 1–100 agreed development steps as strings, each up to 500 characters. The helper creates stable IDs and pending statuses. For older tasks without steps, do not invent a completion percentage.
-- Optional `sessions`: known conversation references as `{engine: "pi" | "claude" | "codex", id}`. Use actual IDs only; omit unknown references.
+1. `dev_task_draft_state {draftId, version, state: "planning"}`.
+2. `dev_task_run_role {draftId, role: "author", task}`. The author has no chat history, and `task` is limited to 16000 characters, so keep it short and point at files: the draft path (`dev-tasks/drafts/<draftId>/draft.md`), the repository paths to study, the output path `dev-tasks/drafts/<draftId>/plan.json`, and "read `dev-tasks/SKILL.md`, section 'plan.json contract', for the exact schema and rules". Keep the returned `job.id`.
+3. Wait with `tianforge_subagent_result {id: job.id, waitSeconds: 30}` (at most 30), repeating until the job ends. Report progress to the user briefly between waits.
 
-Then run the project-local helper:
+## 3. Review (state `reviewing`, at most 3 rounds)
 
-```sh
-node dev-notes/task.cjs create --file dev-notes/.confirmed-plan.json --confirmed
+1. `dev_task_draft_state {draftId, version, state: "reviewing"}`.
+2. `dev_task_run_role {draftId, role: "reviewer", task}`. `task` is limited to 16000 characters: give the reviewer only the draft path, the `plan.json` path and, from round 2, the previous issue list (or a file holding it). Keep `job.id` and wait as in section 2. Do not pass the author's reasoning. Ask it to return issues as `{id, severity: critical|important|minor, target: plan|tests, specId?, text}` plus a verdict (`resolved` true/false) for every earlier issue. Check: acceptance covered by tests, specs independent, dependencies and file conflicts, door classification, missing edge cases.
+3. Record the result with `dev_task_plan_review_record {draftId, version, round, verdicts, issues, replies?}`. Round numbers are 1, 2, 3 in order; new issue ids must be unique across rounds.
+4. If critical or important issues remain, set state `planning`, run the author again with the issues and the plan path ("change the plan or rebut with a reason"), then review again. Record the author's answer as `replies: [{issueId, action: "changed"|"rebutted", note}]` in the next round.
+5. After round 3, stop. Unresolved critical/important issues stay as disputes that the user must rule on when confirming.
+
+## 4. Hand over
+
+- Call `dev_task_plan_ready {draftId, version}` (state must be `reviewing` with at least one recorded round).
+- If it returns `errors`, set state `planning`, pass the errors to the author and review again. Do not edit `plan.json` yourself to hide problems.
+- On success tell the user: "请在卡片中确认" and summarize specs, doors, test coverage and any disputes. Stop; wait for the user. Do not claim confirmation. If the user sends the draft back, it returns to `planning` or `reviewing`; resume from step 2 or 3.
+- `dev_task_draft_state {state: "abandoned"}` only when the user asks to drop the draft.
+
+## 5. Implement (after the user confirmed)
+
+- The card gives you `taskId`. Read `dev-tasks/<taskId>/task.json`, `requirements.md`, `plan-review.md` and each `specs/<specId>/spec.md`.
+- Work in the main workspace, spec by spec in `dependsOn` order. Write the tests listed in each spec's test cases first, watch them fail, then implement.
+- Update progress with `dev_task_spec_update {taskId, version, specId, patch}` where patch holds `status` (`pending|in_progress|completed|blocked`), `steps` (`{id,text,status}`) and/or `checklist` (`{id,text,done}`). Keep step ids stable; changed step text resets the step.
+- Acceptance items were confirmed by the user: send the existing checklist with the same ids and texts and only toggle `done`. Adding, removing or rewriting an item is refused (403); if one is wrong, ask the user.
+- Tick an acceptance item only with evidence: a command you ran and its observed result. Agent finishing, a reply or a process exit is not evidence. A spec can complete only when all its steps and acceptance items are done.
+- When every spec is completed the task moves to status `review`, not completed. Stop there and tell the user: "请在开发任务标签中确认完成". Only the user marks the task complete (确认完成); never say the task is finished or completed yourself.
+- Doors only go up: `dev_task_spec_door {taskId, version, specId, door: "one-way"}` when you discover a spec is hard to undo. You cannot lower a door; ask the user.
+- Record findings in `research.md` and a handoff in `progress.md` (changes, checks run and results, open issues, next action). When all specs finish, write `summary.md`.
+- Never commit `dev-tasks/`, never push.
+
+## plan.json contract
+
+The author writes this to `dev-tasks/drafts/<draftId>/plan.json`:
+
+```
+{ "schemaVersion": 1,
+  "size": "small" | "full",              // "small" iff exactly one spec
+  "specs": [ 1-20 of {
+    "id": "^[a-z0-9][a-z0-9_-]{0,89}$", "title": ≤120, "position": ≤500 (may be ""),
+    "goal": ≤4000, "scope": ≤4000,
+    "acceptance": [1-50 strings ≤500],
+    "steps": [1-100 strings ≤500],
+    "files": [0-200 of {"path": ≤300, "action": "create"|"modify"|"test"}],
+    "interfaces": {"consumes": [0-50 ≤500], "produces": [0-50 ≤500]},
+    "constraints": [0-50 ≤500], "reviewFocus": [0-50 ≤500],
+    "door": "one-way" | "two-way", "doorReason": ≤500,
+    "dependsOn": [spec ids, ≤20, no cycles, no self],
+    "testCases": [1-100 of {"id": segment, "acceptance": index into acceptance, "given","when","then": ≤500,
+                 "kind": "unit"|"api"|"browser", "file": ≤300}] } ],
+  "conflicts": [0-50 of {"path": ≤300, "specIds": [existing ids], "note": ≤2000}],
+  "docs": [0-50 of {"path": ≤300, "change": ≤2000}] }
 ```
 
-The `--confirmed` flag records the explicit creation intent; never pass it before the user's confirmation. The helper writes the task JSON and Markdown into a new directory under `dev-notes/` and prints the real task ID and version. Report the created task briefly; an inline card above the chat composer will find it from disk. Known session references associate it with this chat; without a reference it appears explicitly as a project task. All records stay local and excluded from Git.
+Rules: every acceptance item needs at least one test case; two specs that create or modify the same file need a dependsOn order; one-way door means hard to undo (public API, data format, migration, deletion); each spec should be a coherent, independently verifiable slice; write strings as UTF-8 JSON.
 
 ## Continue an existing task
 
-Read `dev-notes/<id>/task.json`, `requirements.md`, `research.md` and `progress.md`. Check the actual code and validation; previous notes are context, not proof of current behavior. Do not pick an unrelated task automatically.
+Run `dev_task_status {taskId}` (or without ids to list drafts and tasks), read the files above, check the actual code, then resume the matching phase. Do not pick an unrelated task automatically.
 
-Set `in_progress` when work begins, `review` when implementation is ready for remaining verification, or `blocked` when missing input or an external change prevents progress. Keep `nextAction` concrete. Update `steps` at meaningful milestones: `pending`, `in_progress`, or `completed`. Keep step IDs stable. Development progress and evidence-backed acceptance progress are distinct; do not check acceptance merely because a coding step finished.
+## CLI fallback
 
-Keep requirements in `requirements.md`, findings and decisions in `research.md`, and a concise handoff in `progress.md`: changes, checks actually run and their results, unresolved issues, and the next useful action. Update at meaningful milestones and before stopping. Preserve useful existing content without copying the conversation or tool output wholesale.
-
-Use the helper for versioned, atomic updates shared with the web panel:
+If the tools are unavailable, use the helper from the project root. It prints JSON and has no confirm command.
 
 ```sh
-node dev-notes/task.cjs show TASK_ID
-node dev-notes/task.cjs update TASK_ID --version VERSION --status in_progress --next "Next useful action"
-node dev-notes/task.cjs update TASK_ID --version VERSION --file /absolute/path/to/task-patch.json
-node dev-notes/task.cjs check TASK_ID ITEM_ID --version VERSION --done true
-node dev-notes/task.cjs read TASK_ID progress
-node dev-notes/task.cjs write TASK_ID progress --version FILE_VERSION --file /absolute/path/to/draft.md
+node dev-tasks/task.cjs draft-start --title "Title" --session SESSION_ID
+node dev-tasks/task.cjs draft-show DRAFT_ID
+node dev-tasks/task.cjs draft-state DRAFT_ID --version V --state planning|reviewing|abandoned
+node dev-tasks/task.cjs review DRAFT_ID --version V --file round.json
+node dev-tasks/task.cjs plan-ready DRAFT_ID --version V
+node dev-tasks/task.cjs show TASK_ID
+node dev-tasks/task.cjs spec-update TASK_ID SPEC_ID --version V --file patch.json
+node dev-tasks/task.cjs spec-door TASK_ID SPEC_ID --version V --door one-way
+node dev-tasks/task.cjs read|write TASK_ID requirements|research|progress|summary [--version V --file F]
 ```
-
-`show` returns the task's `version`; `read` returns a document's independent `version`. Re-read and reconcile conflicts rather than bypassing them. `update --file` accepts `title`, `status`, `nextAction`, `checklist`, `steps` or `sessions`. Steps have `id`, `text`, `status`; new or renamed steps start pending. Checklist items have `id`, `text`, `done`; preserve existing IDs, creation time, session links and unrelated fields. New or changed acceptance items start unchecked. Keep the card and requirement document aligned after an agreed scope change.
-
-Task status is `planned`, `in_progress`, `blocked`, `review` or `completed`. Acceptance progress measures evidence-backed passed criteria, not elapsed time, completed coding steps, an assistant's claims or a process exit. Mark passed only after verification; invalidate it when its evidence no longer applies.
-
-## Finish
-
-Write `summary.md` with resulting behavior, important decisions, implementation entry points, validation evidence and remaining limitations. Set `completed` only when agreed criteria pass.
-
-Update existing formal project documentation only when the finished work changes documented behavior and the user's scope supports it. Do not export every summary, stage process records, or commit automatically. Keep existing project instructions and permissions. This skill does not authorize other agents, external messages or unrelated work.

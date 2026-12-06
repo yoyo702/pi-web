@@ -42,8 +42,6 @@ export interface CodexChatTab extends TabBase {
   sessionName?: string;
   /** A chat whose thread is created by its first message; `sourceSessionId` is set once it exists. */
   newChat?: boolean;
-  /** Project-local task that prepared this chat; survives restoring an unsent draft. */
-  developmentTaskId?: string;
 }
 
 export interface ClaudeChatTab extends TabBase {
@@ -56,7 +54,6 @@ export interface ClaudeChatTab extends TabBase {
   sessionName?: string;
   /** A chat whose session is created by its first message; `sourceSessionId` is set once it exists. */
   newChat?: boolean;
-  developmentTaskId?: string;
   /** A new chat whose first message forks this session: all of it, or the part before the prompt `at`. */
   forkOf?: { sessionId: string; at?: string };
 }
@@ -64,15 +61,18 @@ export interface ClaudeChatTab extends TabBase {
 export interface FileTab extends TabBase { kind: "file"; filePath: string; sourceSessionId?: string | null }
 export interface GitTab extends TabBase { kind: "git" }
 export interface TurnChangesTab extends TabBase, TurnChangesTarget { kind: "turn-changes" }
+/** Project dev-tasks history, documents and plan confirmation; at most one per project. */
+export interface DevTasksTab extends TabBase { kind: "dev-tasks"; taskId?: string; draftId?: string }
 
 /** Tabs shown in the center workspace (scoped per cwd). */
 export type CenterTab = PiTab | TerminalTab | CodexChatTab | ClaudeChatTab;
 /** Tabs shown in the right panel (scoped per project). */
-export type SideTab = FileTab | GitTab | TurnChangesTab;
+export type SideTab = FileTab | GitTab | TurnChangesTab | DevTasksTab;
 export type Tab = CenterTab | SideTab;
 
 export const PI_TAB: PiTab = { id: "pi", label: "TianForge pi", kind: "pi", closable: false };
 export const GIT_REVIEW_TAB_ID = "git-review";
+export const DEV_TASKS_TAB_ID = "dev-tasks";
 export const turnChangesTabId = (sessionId: string, replyEntryId: string, filePath: string, provider: TurnChangesProvider = "pi") => `turn-changes:${provider === "pi" ? "" : `${provider}:`}${encodeURIComponent(sessionId)}:${encodeURIComponent(replyEntryId)}:${encodeURIComponent(filePath)}`;
 export const fileTabId = (filePath: string) => `file:${filePath}`;
 export const terminalTabId = (terminalId: string) => `terminal:${terminalId}`;

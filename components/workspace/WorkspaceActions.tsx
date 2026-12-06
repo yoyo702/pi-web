@@ -36,7 +36,8 @@ export interface ClaudeForkTarget extends ClaudeChatTarget {
  */
 export interface WorkspaceActions {
   refreshFiles(): void;
-  openDevelopmentTask(cwd: string, taskId?: string): void;
+  /** Opens the project's dev-tasks side tab on a task, a draft, or the list; activates `cwd`'s project first. */
+  openDevelopmentTask(cwd: string, target?: { taskId?: string; draftId?: string }): void;
   isFileDirty(filePath: string): boolean;
   openTurnChanges(target: import("@/lib/turn-changes").TurnChangesTarget): void;
   openFile(filePath: string, options?: { sourceSessionId?: string | null }): void;

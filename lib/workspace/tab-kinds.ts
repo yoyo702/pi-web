@@ -1,4 +1,4 @@
-import type { ClaudeChatTab, CodexChatTab, FileTab, GitTab, Tab, TerminalTab } from "./tabs";
+import type { ClaudeChatTab, CodexChatTab, DevTasksTab, FileTab, GitTab, Tab, TerminalTab } from "./tabs";
 
 export type TabSlot = "center" | "side";
 
@@ -8,6 +8,14 @@ export interface TabKindDefinition<T extends Tab = Tab> {
   /** Validate and normalize a persisted tab; null drops it. */
   parse(raw: Record<string, unknown>, scope: { cwd?: string }): T | null;
 }
+
+/** Fields earlier versions persisted on chat tabs and that no longer exist. */
+const withoutLegacyChatFields = <T extends object>(tab: T): T => {
+  if (!Object.hasOwn(tab, "developmentTaskId")) return tab;
+  const copy = { ...tab } as Record<string, unknown>;
+  delete copy.developmentTaskId;
+  return copy as T;
+};
 
 const hasIdentity = (raw: Record<string, unknown>) => typeof raw.id === "string" && typeof raw.label === "string";
 
@@ -30,14 +38,14 @@ export const TAB_KINDS: { [K in Tab["kind"]]: TabKindDefinition<Extract<Tab, { k
     kind: "codex-chat",
     slot: "center",
     // A restored chat is not running until its panel reconnects.
-    parse: (raw, scope) => hasIdentity(raw) && raw.cwd === scope.cwd ? { ...(raw as unknown as CodexChatTab), status: "idle" } : null,
+    parse: (raw, scope) => hasIdentity(raw) && raw.cwd === scope.cwd ? withoutLegacyChatFields({ ...(raw as unknown as CodexChatTab), status: "idle" as const }) : null,
   },
   "claude-chat": {
     kind: "claude-chat",
     slot: "center",
     parse: (raw, scope) => {
       if (!hasIdentity(raw) || raw.cwd !== scope.cwd) return null;
-      const tab = { ...(raw as unknown as ClaudeChatTab), status: "idle" as const };
+      const tab = withoutLegacyChatFields({ ...(raw as unknown as ClaudeChatTab), status: "idle" as const });
       const forkOf = tab.forkOf as unknown;
       // A malformed fork source is dropped; the tab stays a new chat.
       if (forkOf !== undefined && !(forkOf && typeof forkOf === "object" && typeof (forkOf as { sessionId?: unknown }).sessionId === "string" && ["undefined", "string"].includes(typeof (forkOf as { at?: unknown }).at))) delete tab.forkOf;
@@ -55,6 +63,17 @@ export const TAB_KINDS: { [K in Tab["kind"]]: TabKindDefinition<Extract<Tab, { k
     parse: (raw) => hasIdentity(raw) && [raw.sessionId, raw.replyEntryId, raw.filePath].every((value) => typeof value === "string" && value.length > 0)
       && (raw.provider === undefined || raw.provider === "pi" || ((raw.provider === "codex" || raw.provider === "claude") && typeof raw.cwd === "string" && raw.cwd.startsWith("/")))
       ? raw as unknown as import("./tabs").TurnChangesTab : null,
+  },
+  "dev-tasks": {
+    kind: "dev-tasks", slot: "side",
+    parse: (raw) => {
+      if (!hasIdentity(raw)) return null;
+      const tab: DevTasksTab = { id: raw.id as string, label: raw.label as string, kind: "dev-tasks" };
+      if (raw.locked === true) tab.locked = true;
+      if (typeof raw.taskId === "string" && raw.taskId) tab.taskId = raw.taskId;
+      else if (typeof raw.draftId === "string" && raw.draftId) tab.draftId = raw.draftId;
+      return tab;
+    },
   },
 };
 
