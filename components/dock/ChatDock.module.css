@@ -1,0 +1,31 @@
+/* The chat dock: one icon per feature module above the composer; popovers and tooltips are portaled to body. */
+.root { margin: 4px 0 6px; font-size: 12px; color: var(--text-muted); }
+.row { display: flex; align-items: center; gap: 4px; width: fit-content; max-width: 100%; min-width: 0; height: 32px; padding: 0 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.row::-webkit-scrollbar { height: 4px; }
+.row::-webkit-scrollbar-thumb { border-radius: 2px; background: var(--border); }
+.separator { flex-shrink: 0; width: 1px; height: 16px; margin: 0 3px; background: var(--border); }
+.icon { position: relative; display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 28px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font: inherit; cursor: pointer; }
+.icon:hover, .icon[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
+.icon:focus-visible, .menuItem:focus-visible, .dismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.badge { position: absolute; top: 0; right: 0; min-width: 13px; height: 13px; padding: 0 3px; border-radius: 7px; background: var(--status-approval); color: #fff; font-size: 9.5px; font-weight: 600; line-height: 13px; text-align: center; pointer-events: none; }
+
+/* Above the sidebar and project rail (globals.css z-index 200–350) that sit beside the chat column, below the project-rail context menu (1200) and dialogs (1350+). */
+.tooltip, .menu { position: fixed; z-index: 1100; }
+.tooltip { padding: 3px 7px; border-radius: 5px; background: var(--text); color: var(--bg); font-size: 11px; white-space: nowrap; pointer-events: none; }
+.menu { display: grid; gap: 1px; width: max-content; min-width: 180px; max-width: min(280px, calc(100vw - 16px)); overflow-y: auto; padding: 4px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-panel); color: var(--text); box-shadow: 0 8px 24px rgb(0 0 0 / .2); font-size: 12px; }
+.menuHeader { display: flex; flex-direction: column; gap: 1px; min-width: 0; margin-bottom: 3px; padding: 4px 8px 6px; border-bottom: 1px solid var(--border); }
+.menuHeaderTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.menuHeaderDetail { color: var(--text-muted); font-size: 11px; }
+.menuItem { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.menuItem:hover:not([aria-disabled="true"]), .menuItem:focus-visible { background: var(--bg-hover); }
+.menuItem[aria-disabled="true"] { cursor: default; }
+.menuItem[aria-disabled="true"] .menuLabel, .menuItem[aria-disabled="true"] .menuIcon { opacity: .5; }
+.menuIcon { display: inline-flex; flex-shrink: 0; margin-top: 1px; color: var(--text-muted); }
+.menuText { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.menuLabel { white-space: nowrap; }
+.menuHint { color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
+
+.note { display: flex; align-items: flex-start; gap: 6px; margin-top: 3px; padding: 0 4px; color: var(--status-failed, var(--text-muted)); font-size: 11px; overflow-wrap: anywhere; user-select: text; }
+.note > span { min-width: 0; flex: 1; }
+.dismiss { flex-shrink: 0; display: inline-flex; border: 0; padding: 1px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.dismiss:hover { color: var(--text); }

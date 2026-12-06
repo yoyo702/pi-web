@@ -6,7 +6,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { fail, hash, segment, text, safeDirectory, read, atomic, lock } = require("./fsutil.cjs");
-const { DEFAULT_BUDGET, normalizeBudget } = require("./config.cjs");
+const { DEFAULT_BUDGET, normalizeBudget, normalizeRoles } = require("./config.cjs");
 
 const STATUSES = ["planned", "in_progress", "blocked", "review", "completed"];
 // v2 tasks may also end without completing: cancelled by the user, or reverted as a whole (phase 3).
@@ -108,7 +108,7 @@ const SPEC_KINDS = ["code", "docs", "fix"];
 const FILE_ACTIONS = ["create", "modify"];
 // Phase 3 adds the user's task controls; "advance" records an autoAdvance toggle.
 // Phase 4: "fix-spec" (the agent added the final review's fix spec), "accept" (the user accepted a blocked final review).
-const DECISION_KINDS = ["door", "tests", "ruling", "confirm", "approve", "reject", "pause", "resume", "cancel", "revert", "budget", "revise", "advance", "fix-spec", "accept"];
+const DECISION_KINDS = ["door", "tests", "ruling", "confirm", "approve", "reject", "pause", "resume", "cancel", "revert", "budget", "revise", "advance", "fix-spec", "accept", "roles"];
 const PAUSE_REASONS = ["user", "budget", "revision"];
 // Who spent the usage: the main chat or one of the task's sub-agent roles.
 const USAGE_ROLES = ["main", "author", "reviewer", "implementer", "codeReviewer", "finalReviewer"];
@@ -576,7 +576,7 @@ const usedAny = (usage) => Boolean(usage) && (usage.calls > 0 || usage.cost > 0)
 // Decisions are capped at 500: at the cap, the oldest control decisions (pause/resume/budget/advance)
 // make room first, so repeated controls can never make the task unwritable. Without any, the oldest
 // decision other than a confirmation makes room (cancel/revert/pause never fail on a full record).
-const CONTROL_KINDS = ["pause", "resume", "budget", "advance"];
+const CONTROL_KINDS = ["pause", "resume", "budget", "advance", "roles"];
 const MAX_DECISIONS = 500;
 function addDecision(decisions, decision) {
   const next = [...decisions];
@@ -930,6 +930,19 @@ function setBudget(base, id, version, budget) {
     return task;
   });
 }
+/**
+ * The user changes which model a role uses on an existing task (web PATCH only). It only affects work
+ * dispatched afterwards: running jobs keep the model they started with.
+ */
+function setTaskRoles(base, id, version, roles) {
+  const next = normalizeRoles(roles);
+  return control(base, id, version, (current) => {
+    const before = normalizeRoles(current.roles);
+    const changed = Object.keys(next).filter((role) => JSON.stringify(next[role]) !== JSON.stringify(before[role]));
+    if (!changed.length) return current;
+    return { ...current, roles: next, decisions: addDecision(current.decisions, userDecision("roles", `修改角色模型：${changed.join("、")}`)) };
+  });
+}
 function setAutoAdvance(base, id, version, enabled) {
   if (typeof enabled !== "boolean") fail(400, "Invalid autoAdvance");
   return control(base, id, version, (current) => current.autoAdvance === enabled ? current
@@ -1250,4 +1263,4 @@ function listSpecArtifacts(base, id, specId) {
   return { logs, diffs };
 }
 
-module.exports = { MAX_UNUSABLE, addRuling, MAX_RULINGS, SUMMARY_TEMPLATE, summaryWritten, acceptFinalReview, FINAL_VERDICTS, MAX_FINAL_ROUNDS, finalCycle, finalReviewGate, writeFinalReviewIssues, readFinalReviewIssues, requireOpen, addDecision, saveV2: save, restorePause, ENDED, closedMessage, PAUSE_TEXT, STATUSES, TASK_STATUSES, CLOSED, USAGE_ROLES, DECISION_KINDS, SPEC_STATUSES, canProceed, budgetReasons, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, FINISHED_SPEC, MAX_JOBS, MAX_CHECKS_LOG, MAX_CHECK_PATHS, KEEP_JOBS, KEEP_CHECKS, MAX_REVIEWS, MAX_ISSUES, MAX_FIX_ROUNDS, DOCUMENTS, MAX_TASKS, DOORS, TEST_KINDS, SPEC_KINDS, checksErrors, deriveStage, taskStatus, mutateV2, specIndex, normalize, normalizeV2, serialize, load, list, update, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, writeReviewIssues, readDocument, writeDocument, linkSession, taskDirectory };
+module.exports = { MAX_UNUSABLE, setTaskRoles, addRuling, MAX_RULINGS, SUMMARY_TEMPLATE, summaryWritten, acceptFinalReview, FINAL_VERDICTS, MAX_FINAL_ROUNDS, finalCycle, finalReviewGate, writeFinalReviewIssues, readFinalReviewIssues, requireOpen, addDecision, saveV2: save, restorePause, ENDED, closedMessage, PAUSE_TEXT, STATUSES, TASK_STATUSES, CLOSED, USAGE_ROLES, DECISION_KINDS, SPEC_STATUSES, canProceed, budgetReasons, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, FINISHED_SPEC, MAX_JOBS, MAX_CHECKS_LOG, MAX_CHECK_PATHS, KEEP_JOBS, KEEP_CHECKS, MAX_REVIEWS, MAX_ISSUES, MAX_FIX_ROUNDS, DOCUMENTS, MAX_TASKS, DOORS, TEST_KINDS, SPEC_KINDS, checksErrors, deriveStage, taskStatus, mutateV2, specIndex, normalize, normalizeV2, serialize, load, list, update, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, writeReviewIssues, readDocument, writeDocument, linkSession, taskDirectory };

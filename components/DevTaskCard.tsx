@@ -3,19 +3,21 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Ellipsis, ListChecks } from "lucide-react";
 import { useWorkspaceActions } from "@/components/workspace/WorkspaceActions";
-import { DevTaskRoles } from "@/components/DevTaskRoles";
+import { DevTaskFlow } from "@/components/DevTaskFlow";
+import { DevTaskTitleEdit } from "@/components/DevTaskTitleEdit";
 import { ProductStatusDot } from "@/components/ProductStatus";
 import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import type { ModelListEntry } from "@/lib/model-display";
 import type { ProductStatusId } from "@/lib/product-status";
 import {
-  DEV_TASK_STAGES, DEV_TASK_STAGE_LABELS, devTaskBudgetExceeded, devTaskBudgetRaise, devTaskBudgetText, devTaskControls, devTaskPauseMarker, devTaskWakeStatusText, devTaskReviewAxes,
+  DEV_TASK_STAGE_LABELS, devTaskBudgetExceeded, devTaskBudgetRaise, devTaskBudgetText, devTaskControls, devTaskPauseMarker, devTaskWakeStatusText, devTaskReviewAxes,
   devTaskRevisionPrompt, devTaskSpecProductStatus, devTaskSpecStatusLabel, devTaskUnreverted, devTaskWaitItems, devTasksForPiChat, stageOf,
   devTaskCancelText, devTaskConfirmFor, devTaskListApply, devTaskPendingConfirm, type DevTaskConfirmKind, type DevTaskPendingConfirm,
   devTaskCompleteErrorHint, devTaskCompleteState, devTaskFinalReviewStatus, devTaskRulingsWarningText, devTaskSpecDependencyText, devTaskSpecKindBadge, devTaskSummaryMarkers, devTaskSummaryText,
   type DevTaskConfig, type DevTaskDoor, type DevTaskList, type DevTaskRoleModel, type DevTaskRoles as Roles, type DraftDetail, type DraftRecord, type TaskV2Record,
 } from "@/lib/dev-tasks-types";
 import { recordTaskResult } from "@/lib/dev-tasks-last-result";
+import { devTaskChatKey, publishDevTaskChatList, releaseDevTaskChatList } from "@/lib/dev-tasks-chat-store";
 import styles from "./DevTaskCard.module.css";
 
 interface Props {
@@ -92,6 +94,16 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
   const mounted = useRef(true);
   const menuRef = useRef<HTMLSpanElement>(null);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // The task dock above the composer reads this chat's list from here instead of polling itself.
+  const chatKey = devTaskChatKey(cwd, sessionId);
+  const published = useRef<DevTaskList | null>(null);
+  useEffect(() => {
+    if (!list) return;
+    published.current = list;
+    publishDevTaskChatList(chatKey, list);
+  }, [chatKey, list]);
+  // Clear only what this card published, so a second card for the same chat keeps its list.
+  useEffect(() => () => { releaseDevTaskChatList(chatKey, published.current); published.current = null; }, [chatKey]);
   useEffect(() => {
     if (!menuOpen) return;
     const close = (event: Event) => {
@@ -165,6 +177,20 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
     return result.error;
   }, [cwd]);
 
+  const saveDraftTitle = useCallback(async (target: DraftRecord, title: string) => {
+    const result = await patchTasks<{ draft: DraftRecord }>({ action: "draft-title", cwd, draftId: target.id, version: target.version, title });
+    if (result.body) setList((current) => current && { ...current, drafts: current.drafts.map((item) => item.id === result.body.draft.id ? result.body.draft : item) });
+    refreshRef.current();
+    return result.error;
+  }, [cwd]);
+
+  const saveTaskRoles = useCallback(async (target: TaskV2Record, roles: Roles) => {
+    const result = await patchTasks<{ task: TaskV2Record }>({ action: "task-roles", cwd, id: target.id, version: target.version, roles });
+    if (result.body) setList((current) => current && { ...current, tasks: current.tasks.map((item) => item.id === result.body.task.id ? result.body.task : item) });
+    refreshRef.current();
+    return result.error;
+  }, [cwd]);
+
   const setProjectDefault = useCallback(async (roles: Roles) => {
     let config: DevTaskConfig;
     try {
@@ -179,7 +205,6 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
 
   const record = task ?? draft!;
   const stage = stageOf(record);
-  const stageIndex = stage ? DEV_TASK_STAGES.indexOf(stage) : -1;
   const awaiting = !task && draft?.state === "awaiting_confirmation";
   const currentDetail = draft && detail?.draft.id === draft.id ? detail : null;
   const disputes = currentDetail?.disputes.length ?? 0;
@@ -249,7 +274,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
     }))
     : (currentDetail?.plan?.specs ?? []).map((spec) => ({
       id: spec.id, title: spec.title, door: spec.door, done: 0, total: spec.steps.length,
-      label: awaiting ? "待确认" : "评审中", status: awaiting ? "approval" as const : "running" as const, review: null, worktree: null,
+      label: awaiting ? "待确认" : draft?.state === "reviewing" ? "评审中" : "编写中", status: awaiting ? "approval" as const : "running" as const, review: null, worktree: null,
       badge: null, dependency: devTaskSpecDependencyText(spec),
     }));
   const finalStatus = task ? devTaskFinalReviewStatus(task) : null;
@@ -274,7 +299,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
     </button>
     <div className={styles.body}>
       <div className={styles.heading}>
-        <span className={styles.title}><ListChecks size={14} /><strong>{record.title}</strong>{marker && <span className={styles.marker}>{marker}</span>}</span>
+        <span className={styles.title}><ListChecks size={14} />{!task && draft ? <DevTaskTitleEdit key={draft.id} title={draft.title} onSave={(title) => saveDraftTitle(draft, title)} /> : <strong>{record.title}</strong>}{marker && <span className={styles.marker}>{marker}</span>}</span>
         <span className={styles.headingActions}>
           {task && controls && <span className={styles.controls} role="group" aria-label="任务控制">
             <label className={styles.switch} title="开启时，子 Agent 结束或你在卡片上操作后会自动唤醒主聊天继续推进">
@@ -311,23 +336,19 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
         </span>
       </div>}
       {controlError && <div role="alert" className={styles.controlError}>{controlError}{completeHint && <span className={styles.hint}>{completeHint}</span>}<button type="button" className={styles.link} onClick={() => setControlError(null)}>关闭</button></div>}
-      <DevTaskRoles
+      <DevTaskFlow
         key={record.id}
-        roles={record.roles}
-        editable={!task}
+        record={record}
         models={models}
         thinkingLevels={thinkingLevels}
         mainModel={mainModel}
-        onSave={(roles) => draft ? saveDraftRoles(draft, roles) : Promise.resolve("正式任务的角色在第一期只读")}
+        onSave={(roles) => task ? saveTaskRoles(task, roles) : saveDraftRoles(draft!, roles)}
         onSetDefault={setProjectDefault}
       />
       {task && <p className={styles.budget} data-over={over?.calls || over?.cost ? "true" : undefined}>
         预算：{devTaskBudgetText(task)}{task.usageWarning ? <span className={styles.dim} title={task.usageWarning}> · 用量读取异常</span> : null}
       </p>}
       {task && devTaskWakeStatusText(task) && <p className={styles.budget} role="status" data-wake={task.wakeStatus?.state}>{devTaskWakeStatusText(task)}</p>}
-      <ol className={styles.stages} aria-label="阶段">
-        {DEV_TASK_STAGES.map((item, index) => <li key={item} data-state={index < stageIndex ? "done" : index === stageIndex ? "now" : "todo"} aria-current={index === stageIndex ? "step" : undefined}>{DEV_TASK_STAGE_LABELS[item]}</li>)}
-      </ol>
       {error && <div role="status" className={styles.error}>任务进度暂未更新，显示上次记录。<button type="button" className={styles.link} onClick={() => setRetry((value) => value + 1)}>重试</button></div>}
       {awaiting && <div className={styles.wait} role="status">
         <span>⚠ 等你处理：方案待你确认{disputes ? `（${disputes} 个分歧待裁决）` : ""}</span>
@@ -365,7 +386,8 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
         </div>;
       })}
       {notice && <div role="status" className={styles.saved}>{notice}<button type="button" className={styles.link} onClick={() => setNotice(null)}>关闭</button></div>}
-      {rows.length > 0 && <div className={styles.specs}>
+      {rows.length > 0 && <details className={styles.specs} open>
+        <summary>子 Spec（{rows.length}）</summary>
         <table>
           <thead><tr><th scope="col">子 Spec</th><th scope="col">步骤</th><th scope="col" title="最新一轮代码审查：Spec 符合度 / 代码规范">审查</th><th scope="col">门类</th><th scope="col">状态</th></tr></thead>
           <tbody>{rows.map((row, index) => <tr key={row.id} data-spec-id={row.id}>
@@ -378,7 +400,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
             <td className={styles.status}><ProductStatusDot status={row.status} size={6} title={row.label} /><span>{row.label}</span>{row.worktree && <small className={styles.worktree} title={`worktree：${row.worktree}`}>{row.worktree}</small>}</td>
           </tr>)}</tbody>
         </table>
-      </div>}
+      </details>}
       {task && finalStatus && <div className={styles.finalRow} role="group" aria-label="整体审查" data-testid="dev-task-card-final-review" data-task-id={task.id} data-final-status={finalStatus.status}>
         <span className={styles.status}>
           <b>整体审查</b><ProductStatusDot status={finalStatus.status} size={6} title={finalStatus.label} /><span>{finalStatus.label}</span>
@@ -403,7 +425,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
         </li>)}</ol> : !rulingsWarning && <p className={styles.dim}>主 Agent 还没有记录裁定。</p>}
         {finalStatus && <p className={styles.dim} data-summary-written={task.summaryWritten ? "true" : "false"}>{devTaskSummaryText(task)}（summary.md，在任务标签的“完结总结”中查看）</p>}
       </details>}
-      {!task && draft?.state === "planning" && !rows.length && <p className={styles.dim}>方案作者正在编写子 Spec…</p>}
+      {!task && draft?.state === "planning" && !rows.length && <p className={styles.dim}>方案编写正在编写子 Spec…</p>}
     </div>
   </section>;
 }

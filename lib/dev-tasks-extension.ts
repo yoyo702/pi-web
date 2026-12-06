@@ -15,9 +15,11 @@ type Core = PipelineCore & {
   loadDraft(cwd: string, id: string): Draft;
   show(cwd: string, id: string): unknown;
   setDraftState(cwd: string, id: string, version: string, state: string): Draft;
+  enterRoleStage(cwd: string, id: string, role: "author" | "reviewer"): Draft;
+  setDraftTitle(cwd: string, id: string, version: string, title: string): Draft;
   recordReview(cwd: string, id: string, version: string, round: unknown): Draft;
   planReady(cwd: string, id: string, version: string): { draft: Draft; errors: string[]; disputes: unknown[] };
-  loadPlan(cwd: string, id: string): unknown;
+  loadPlan(cwd: string, id: string): { plan: unknown; errors: string[] };
   list(cwd: string): unknown;
   updateSpec(cwd: string, id: string, version: string, specId: string, patch: unknown, by: "agent"): unknown;
   setSpecDoor(cwd: string, id: string, version: string, specId: string, door: string, by: "agent"): unknown;
@@ -42,7 +44,7 @@ function call<T>(fn: () => T): T {
 
 const ID = { type: "string", minLength: 1, maxLength: 90 } as const;
 const VERSION = { type: "string", minLength: 1, maxLength: 64 } as const;
-const AGENTS = { author: "方案作者", reviewer: "方案评审" } as const;
+const AGENTS = { author: "方案编写", reviewer: "方案评审" } as const;
 // The reviewer judges plan.json; it must not be able to edit it (or anything else).
 const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
 
@@ -80,11 +82,15 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       },
     });
     pi.registerTool({ name: "dev_task_draft_state", label: "Move task draft",
-      description: "Move a draft to planning or reviewing, or abandon it. Submitting for confirmation uses dev_task_plan_ready; only the user confirms.",
-      parameters: { type: "object", properties: { draftId: ID, version: VERSION, state: { type: "string", enum: ["planning", "reviewing", "abandoned"] } }, required: ["draftId", "version", "state"], additionalProperties: false },
+      description: "Move a draft to planning or reviewing, or abandon it, and/or give it a real title (the draft starts with a placeholder: set `title` as soon as the goal is clear). Submitting for confirmation uses dev_task_plan_ready; only the user confirms.",
+      parameters: { type: "object", properties: { draftId: ID, version: VERSION, state: { type: "string", enum: ["planning", "reviewing", "abandoned"] }, title: { type: "string", minLength: 1, maxLength: 120 } }, required: ["draftId", "version"], additionalProperties: false },
       async execute(_id, input, _signal, _update, ctx) {
-        const { draftId, version, state } = fields<{ draftId: string; version: string; state: string }>(input);
-        return response({ draft: call(() => core().setDraftState(ctx.cwd, draftId, version, state)) });
+        const { draftId, version, state, title } = fields<{ draftId: string; version: string; state?: string; title?: string }>(input);
+        if (!state && !title) throw new Error("Give a state, a title, or both");
+        return response({ draft: call(() => {
+          const draft = title ? core().setDraftTitle(ctx.cwd, draftId, version, title) : null;
+          return state ? core().setDraftState(ctx.cwd, draftId, draft?.version ?? version, state) : draft!;
+        }) });
       },
     });
     pi.registerTool({ name: "dev_task_run_role", label: "Run plan role",
@@ -94,6 +100,11 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         const { draftId, role, task } = fields<{ draftId: string; role: "author" | "reviewer"; task: string }>(input);
         const draft = call(() => core().loadDraft(ctx.cwd, draftId));
         if (draft.state === "confirmed" || draft.state === "abandoned") throw new Error("This draft is closed");
+        // The reviewer reviews a written plan: refuse before spawning anything when plan.json is missing or invalid.
+        if (role === "reviewer") {
+          const { plan, errors } = core().loadPlan(ctx.cwd, draftId);
+          if (!plan || errors.length) throw new Error(`先写好方案再评审：dev-tasks/drafts/${draftId}/plan.json ${plan ? `未通过校验（${errors.slice(0, 3).join("；")}）` : "还不存在"}`);
+        }
         const main = mainModel(ctx);
         const configured = draft.roles[role] ?? null;
         if (configured && !ctx.modelRegistry.find(configured.provider, configured.model)) throw new Error(`Model for role ${role} not found: ${configured.provider}/${configured.model}`);
@@ -102,6 +113,8 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         const warning = core().sameModelWarning(draft.roles, main);
         const tools = role === "reviewer" ? runtime.enabledTools().filter((tool) => READ_ONLY_TOOLS.includes(tool)) : undefined;
         const job = await runtime.spawn({ agent: AGENTS[role], task, tools, provider: selected.provider, model: selected.model, thinkingLevel: selected.thinkingLevel, maxTurns: 80, timeoutSeconds: 1800 }, ctx, signal);
+        // The role is running: move the draft's stage with it (best effort — the job is already started).
+        try { core().enterRoleStage(ctx.cwd, draftId, role); } catch { /* stage stays; the model can still call dev_task_draft_state */ }
         return response({ job, warning });
       },
     });

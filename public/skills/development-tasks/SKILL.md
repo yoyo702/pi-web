@@ -19,9 +19,12 @@ Rules that always apply:
 ## 1. Align (draft state `aligning`)
 
 - Once the user has agreed to the full flow, call `dev_task_draft_start {title}`. Keep the returned `draftId`.
-- Ask exactly one question per message. Answer from the code first; ask only what changes the result.
-- Write each decision into `dev-tasks/drafts/<draftId>/draft.md` immediately (sections: decisions, open questions, glossary, non-goals). Mark each one `用户定` or `AI 定`.
-- When alignment seems complete, run a `reviewer` role (`dev_task_run_role`, role `reviewer`) with the draft path and a short task (keep `job.id` and wait with `tianforge_subagent_result {id, waitSeconds: 30}`): "Read draft.md and the code. List only gaps where a wrong guess would change the result. No style comments." Merge its findings into one round of questions for the user, still one question per message, and update `draft.md`.
+- Keep alignment cheap: every round trip re-reads the whole chat and every file write is another one. Answer from the code first; ask only what changes the result.
+- Ask in batches: put 3–5 related questions in ONE message, numbered, each with your recommended answer ("建议：…") so the user can reply "都按建议" or only correct some. Ask a single question on its own only when the answer decides what you ask next.
+- If the request is already specific (goal, scope and acceptance are clear from it and the code), do not interrogate: restate what you understood in a few lines, ask for one confirmation, then go straight to the plan.
+- If you started the draft with a placeholder title, rename it as soon as the goal is clear (usually after the first answered batch): `dev_task_draft_state {draftId, version, title}` with a short real task name (no `state`). The card and the task list show this title. The server refuses to leave alignment (planning, author/reviewer roles) while the title is still a placeholder such as "需求对齐（待明确目标）"; the user can also rename the draft in the 任务 tab.
+- Record decisions in `dev-tasks/drafts/<draftId>/draft.md` in checkpoints, not after every answer: once after each answered batch (write all of that batch's decisions together) and once in full before you leave alignment (sections: decisions, open questions, glossary, non-goals). Mark each one `用户定` or `AI 定`. The draft is the recovery point if the chat is compacted or the server restarts, so never leave an answered batch unrecorded when you move on.
+- When alignment seems complete, run a `reviewer` role (`dev_task_run_role`, role `reviewer`) with the draft path and a short task (keep `job.id` and wait with `tianforge_subagent_result {id, waitSeconds: 30}`): "Read draft.md and the code. List only gaps where a wrong guess would change the result. No style comments." Merge its findings into ONE batch of questions for the user and update `draft.md` once.
 
 ## 2. Plan (state `planning`)
 

@@ -125,11 +125,17 @@ function allowed(from, to) {
   if (to === "abandoned") return from !== "confirmed" && from !== "abandoned";
   return (FORWARD[from] || []).includes(to);
 }
+// A draft starts under a placeholder name because the goal is not known yet. Alignment ends with the goal agreed,
+// so a draft cannot leave it (plan, review) while it still carries a placeholder name.
+const PLACEHOLDER_TITLE = /待明确|未命名|^\s*需求对齐|^\s*新任务\s*$|^\s*untitled/i;
+const placeholderTitle = (title) => PLACEHOLDER_TITLE.test(title);
+const TITLE_REQUIRED = "对齐已完成就该有任务名：先用 dev_task_draft_state {draftId, version, title} 给任务起一个具体的名字，再进入方案阶段";
 function setDraftState(base, id, version, state, byUser = false) {
   if (!DRAFT_STATES.includes(state)) fail(400, "Invalid draft state");
   if (state === "confirmed") fail(400, "A draft can only be confirmed by the user's confirmation");
   return mutate(base, id, version, (current) => {
     if (!allowed(current.state, state)) fail(400, `Cannot move a draft from ${current.state} to ${state}`);
+    if (current.state === "aligning" && state !== "abandoned" && placeholderTitle(current.title)) fail(409, TITLE_REQUIRED);
     // A revision draft holds its task paused: only the user ends it (abandonDraft).
     if (state === "abandoned" && current.revisionOf && !byUser) fail(403, "需求修订草稿只能由用户在任务卡片中放弃");
     // Leaving awaiting_confirmation unpins the plan/review: planReady must run again.
@@ -137,6 +143,34 @@ function setDraftState(base, id, version, state, byUser = false) {
     delete next.planVersion;
     delete next.reviewVersion;
     return next;
+  });
+}
+// Starting a plan role is itself the stage change: running the author means planning, running the reviewer means
+// plan review, whether or not the model remembered to call dev_task_draft_state first.
+function enterRoleStage(base, id, role) {
+  const target = role === "reviewer" ? "reviewing" : "planning";
+  const current = load(base, id);
+  if (current.state === target) return current;
+  const steps = current.state === "aligning" && target === "reviewing" ? ["planning", "reviewing"] : [target];
+  let draft = current;
+  for (const state of steps) {
+    if (!allowed(draft.state, state)) return draft;
+    draft = setDraftState(base, id, draft.version, state);
+  }
+  return draft;
+}
+// The alignment record the chat keeps in draft.md (decisions so far); null until the chat wrote it.
+function readAlignment(base, id) {
+  load(base, id);
+  return read(path.join(draftFolder(base, id), "draft.md"), true);
+}
+// The draft starts with a placeholder title; the chat names it once the goal is clear.
+function setDraftTitle(base, id, version, title) {
+  const value = text(title, "draft title", 120);
+  if (placeholderTitle(value)) fail(400, "任务名要具体，不能还是“需求对齐 / 待明确”这类占位名");
+  return mutate(base, id, version, (current) => {
+    if (current.state === "confirmed" || current.state === "abandoned") fail(400, "This draft is closed");
+    return { ...current, title: value };
   });
 }
 function setDraftRoles(base, id, version, roles) {
@@ -868,4 +902,4 @@ function confirmRevision(base, id, version, input, options = {}) {
   });
 }
 
-module.exports = { DRAFT_STATES, addFixSpec, startDraft, startRevision, listDrafts: list, loadDraft: load, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, confirmDraft, confirmRevision };
+module.exports = { DRAFT_STATES, addFixSpec, startDraft, startRevision, listDrafts: list, loadDraft: load, setDraftState, enterRoleStage, readAlignment, setDraftTitle, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, confirmDraft, confirmRevision };

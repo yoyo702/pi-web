@@ -11,7 +11,7 @@ export type DevTaskRole = typeof DEV_TASK_ROLES[number];
 export interface DevTaskRoleModel { provider: string; model: string; thinkingLevel: DevTaskThinkingLevel }
 export type DevTaskRoles = Record<DevTaskRole, DevTaskRoleModel | null>;
 export const DEV_TASK_THINKING_LEVELS: readonly DevTaskThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-export const DEV_TASK_ROLE_LABELS: Record<DevTaskRole, string> = { author: "方案作者", reviewer: "方案评审", implementer: "实施", codeReviewer: "代码审查", finalReviewer: "整体审查" };
+export const DEV_TASK_ROLE_LABELS: Record<DevTaskRole, string> = { author: "方案编写", reviewer: "方案评审", implementer: "实施", codeReviewer: "代码审查", finalReviewer: "整体审查" };
 
 /**
  * Same rule as server/dev-tasks/config.cjs `sameModelWarning`: a `null` role resolves to `main`
@@ -157,6 +157,8 @@ export interface DraftDetail {
   errors: string[];
   review: Review;
   disputes: Dispute[];
+  /** draft.md: the decisions the chat has aligned with the user so far (null until it wrote any). */
+  alignment?: string | null;
 }
 /** dev_task_plan_ready result. */
 export interface PlanReadyResult { draft: DraftRecord; errors: string[]; disputes: Dispute[] }
@@ -280,7 +282,7 @@ export function devTaskIssueCount(record: TaskSpecIssueRecord): number {
   return record.counts ? record.counts.critical + record.counts.important + record.counts.minor : record.issues?.length ?? 0;
 }
 /** `sha`: an approval's reviewed commit. Phase 3 adds the task controls; "advance" is an autoAdvance toggle. */
-export type TaskDecisionKind = "door" | "tests" | "ruling" | "confirm" | "approve" | "reject" | "pause" | "resume" | "cancel" | "revert" | "budget" | "revise" | "advance" | "fix-spec" | "accept";
+export type TaskDecisionKind = "door" | "tests" | "ruling" | "confirm" | "approve" | "reject" | "pause" | "resume" | "cancel" | "revert" | "budget" | "revise" | "advance" | "fix-spec" | "accept" | "roles";
 export interface TaskDecision { at: string; kind: TaskDecisionKind; specId?: string; detail: string; by: "user" | "agent"; sha?: string }
 /** Why new work stopped: the user, the budget, or an open revision draft (`draftId`). */
 export interface TaskPause {
@@ -379,6 +381,75 @@ export type DevTaskStage = typeof DEV_TASK_STAGES[number];
 export const DEV_TASK_STAGE_LABELS: Record<DevTaskStage, string> = {
   aligning: "对齐", reviewing: "方案评审", confirming: "确认", implementation: "实施", review: "审查", merge: "合并", docs: "文档", done: "完成",
 };
+
+// ---- Flow: the stages as the user walks through them, each with the role (model) that does the work ----
+export type DevTaskFlowNodeId = "align" | "plan" | "plan-review" | "confirm" | "implement" | "code-review" | "merge" | "docs" | "final-review" | "done";
+export interface DevTaskFlowNode {
+  id: DevTaskFlowNodeId;
+  label: string;
+  /** The role whose model does this step; null when it is the user or the server. */
+  role: DevTaskRole | null;
+  /** Who does it when no model is involved (shown instead of a model chip). */
+  who: string | null;
+  state: "done" | "now" | "todo";
+}
+const FLOW: ReadonlyArray<Omit<DevTaskFlowNode, "state">> = [
+  { id: "align", label: "对齐", role: null, who: "你 + 主聊天" },
+  { id: "plan", label: "方案", role: "author", who: null },
+  { id: "plan-review", label: "方案评审", role: "reviewer", who: null },
+  { id: "confirm", label: "确认", role: null, who: "你" },
+  { id: "implement", label: "实施", role: "implementer", who: null },
+  { id: "code-review", label: "代码审查", role: "codeReviewer", who: null },
+  { id: "merge", label: "合并", role: null, who: "自动" },
+  { id: "docs", label: "文档", role: null, who: "同实施 / 审查" },
+  { id: "final-review", label: "整体审查", role: "finalReviewer", who: null },
+  { id: "done", label: "完成", role: null, who: "你" },
+];
+const IMPLEMENT_STATUSES = new Set<string>(["pending", "preparing", "ready", "writing_tests", "test_review", "implementing", "fixing", "rejected", "interrupted", "blocked", "in_progress"]);
+const REVIEW_STATUSES = new Set<string>(["reviewing", "review_failed"]);
+const MERGE_STATUSES = new Set<string>(["ready_to_merge", "awaiting_approval", "merging", "conflict"]);
+type FlowRecord = (Pick<DraftRecord, "schemaVersion" | "state">) | (Pick<TaskV2Record, "schemaVersion" | "stage" | "specs"> & Partial<Pick<TaskV2Record, "finalReview">>);
+/**
+ * The flow for a draft or a v2 task, with where it stands now. Steps that can run side by side (several
+ * sub-specs at different points) light up together, so "now" can mark more than one node.
+ */
+export function devTaskFlowNodes(record: FlowRecord): DevTaskFlowNode[] {
+  let active: DevTaskFlowNodeId[];
+  if (record.schemaVersion === 1) {
+    active = record.state === "aligning" ? ["align"] : record.state === "planning" ? ["plan"]
+      : record.state === "reviewing" ? ["plan-review"] : record.state === "awaiting_confirmation" ? ["confirm"] : [];
+  } else if (record.stage === "done") {
+    active = ["done"];
+  } else if (record.stage === "docs") {
+    active = ["docs"];
+  } else if (record.stage === "review" || record.stage === "merge") {
+    // Every code sub-spec has merged: the final review (or, while a fix sub-spec runs, the pipeline again).
+    const open = record.specs.filter((spec) => spec.status !== "merged" && spec.status !== "dropped" && spec.status !== "cancelled" && spec.status !== "completed");
+    active = open.length || record.stage === "merge" ? pipelineNodes(open) : ["final-review"];
+  } else {
+    active = pipelineNodes(record.specs.filter((spec) => spec.status !== "merged" && spec.status !== "dropped" && spec.status !== "cancelled" && spec.status !== "completed"));
+  }
+  const first = Math.min(...active.map((id) => FLOW.findIndex((node) => node.id === id)));
+  const finished = active.length === 1 && active[0] === "done";
+  return FLOW.map((node, index) => ({
+    ...node,
+    state: finished || index < first ? "done" : active.includes(node.id) ? "now" : "todo",
+  }));
+}
+function pipelineNodes(open: Array<{ status: string }>): DevTaskFlowNodeId[] {
+  const nodes = new Set<DevTaskFlowNodeId>();
+  for (const spec of open) {
+    if (IMPLEMENT_STATUSES.has(spec.status)) nodes.add("implement");
+    else if (REVIEW_STATUSES.has(spec.status)) nodes.add("code-review");
+    else if (MERGE_STATUSES.has(spec.status)) nodes.add("merge");
+  }
+  return nodes.size ? FLOW.map((node) => node.id).filter((id) => nodes.has(id)) : ["implement"];
+}
+/** The model chip text for a role: its own model, or the main chat's model (with its name when known). */
+export function devTaskRoleChipText(value: DevTaskRoleModel | null | undefined, mainName: string | null, nameOf: (value: DevTaskRoleModel) => string): string {
+  if (value) return `${nameOf(value)} · ${value.thinkingLevel}`;
+  return mainName ? `跟随主聊天（${mainName}）` : "跟随主聊天";
+}
 
 type CompleteTask = Pick<TaskV2Record, "status" | "specs"> & Partial<Pick<TaskV2Record, "finalReview" | "revert">>;
 const specsFinished = (task: Pick<TaskV2Record, "specs">) => task.specs.every((spec) => spec.status === "dropped" || (spec.status === "completed" || spec.status === "merged")
@@ -527,7 +598,7 @@ export function stageOf(record: Pick<DraftRecord, "schemaVersion" | "state"> | P
   return "reviewing";
 }
 
-const OPEN_DRAFT_STATES: ReadonlySet<DraftState> = new Set(["planning", "reviewing", "awaiting_confirmation"]);
+const OPEN_DRAFT_STATES: ReadonlySet<DraftState> = new Set(["aligning", "planning", "reviewing", "awaiting_confirmation"]);
 
 function newestByUpdate<T extends { updatedAt: string }>(records: T[]): T | null {
   let newest: T | null = null;
@@ -555,9 +626,43 @@ export function devTasksForPiChat(list: Pick<DevTaskList, "tasks" | "drafts"> | 
   return { draft: newestByUpdate(drafts), task: null };
 }
 
+export interface DevTaskDockState {
+  newEnabled: boolean;
+  /** Why ＋ 新任务 is disabled; null while enabled. */
+  newReason: string | null;
+  /** The chat's open task or draft, shown as the menu's header row. */
+  header?: { title: string; stage: string | null };
+  /** 等你处理 items for that record (the card's count): the dock icon's badge. */
+  badge: number;
+}
+
+/**
+ * The task module of the chat dock. `task`/`draft` come from devTasksForPiChat for this chat and
+ * `drafts` from the same list; `writing` is the module's own setup request in flight.
+ * One chat drives one task at a time.
+ */
+export function devTaskDockState({ task, draft, drafts, writing }: {
+  task: TaskV2Record | null | undefined;
+  draft: Pick<DraftRecord, "title" | "schemaVersion" | "state"> | null | undefined;
+  drafts?: Pick<DraftRecord, "id" | "state">[];
+  writing: boolean;
+}): DevTaskDockState {
+  const record = task ?? draft ?? null;
+  if (record) {
+    const stage = stageOf(record);
+    const badge = task ? devTaskWaitItems(task, drafts).length : draft?.state === "awaiting_confirmation" ? 1 : 0;
+    return {
+      newEnabled: false, newReason: `这个聊天已有进行中的任务「${record.title}」`,
+      header: { title: record.title, stage: stage ? DEV_TASK_STAGE_LABELS[stage] : null }, badge,
+    };
+  }
+  if (writing) return { newEnabled: false, newReason: "正在准备任务工具…", badge: 0 };
+  return { newEnabled: true, newReason: null, badge: 0 };
+}
+
 // ---- Prompts (prepare a composer; they never send or widen permissions) ----
 export function devTaskPlanningPrompt(): string {
-  return "请使用 development-tasks Skill（先读取 dev-tasks/SKILL.md），围绕我在聊天中提出的需求开始对齐。每条消息只问我一个问题，能从代码查到的先自己查；开始时调用 dev_task_draft_start，把已定的决策随时写进 draft.md。方案由你和评审角色完成，只有我在卡片中确认后才会生成任务。现在先对齐，不要开始实现。";
+  return "请使用 development-tasks Skill（先读取 dev-tasks/SKILL.md），围绕我在聊天中提出的需求开始对齐。能从代码查到的先自己查；需要问我的，3–5 个相关问题放在一条消息里，每个带上你的建议答案，我可以回“都按建议”；需求本身已经具体就先复述确认，不要逐个追问；开始时调用 dev_task_draft_start，每答完一批就把已定的决策写进 draft.md，结束对齐前完整写一次。方案由你和评审角色完成，只有我在卡片中确认后才会生成任务。现在先对齐，不要开始实现。";
 }
 
 type PromptSpec = Pick<TaskSpec, "id" | "title" | "status" | "dependsOn"> & Partial<Pick<TaskSpec, "jobs" | "fixRounds" | "blockedReason" | "blockedFrom" | "blockedBy" | "interruptedFrom" | "testGate">>;

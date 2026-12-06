@@ -46,6 +46,16 @@
 .row span { color: var(--text-muted); font-size: 11px; }
 
 .dim { color: var(--text-muted); font-size: 11.5px; }
+.stageStrip { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+.stageStrip > span { padding: 0 6px; border-radius: 9px; background: var(--bg-hover); color: var(--text-dim); font-size: 10.5px; white-space: nowrap; }
+.stageStrip > span[data-state="done"] { background: transparent; border: 1px solid var(--border); color: var(--text-muted); }
+.stageStrip > span[data-state="done"]::before { content: "✓ "; }
+.stageStrip > span[data-state="now"] { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); font-weight: 600; }
+.stageLine { margin: 0; font-size: 12.5px; color: var(--text-muted); }
+.stageLine strong { color: var(--accent); }
+.alignment { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.alignment summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.alignment pre { margin: 6px 0 0; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12px; line-height: 1.55; }
 .empty { display: grid; gap: 10px; justify-items: start; color: var(--text-muted); }
 .warning { color: var(--status-approval, #c58a1b); font-size: 11.5px; }
 .error { color: var(--status-failed, #d45656); line-height: 1.6; overflow-wrap: anywhere; }

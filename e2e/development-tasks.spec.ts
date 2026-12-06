@@ -146,7 +146,8 @@ async function openCardBody(page: Page, info: TestInfo) {
   if (!isMobile(info)) return;
   // The card arrives with the first records read; checking before then left it collapsed.
   await expect(card(page)).toBeVisible({ timeout: 12_000 });
-  const summary = card(page).getByRole("button", { expanded: false });
+  // The summary toggle is the card's first button; the body has other collapsed controls (e.g. 各环节模型).
+  const summary = card(page).getByRole("button", { expanded: false }).first();
   if (await summary.count()) await summary.click();
 }
 
@@ -226,15 +227,19 @@ test.afterEach(async ({ page }, info) => {
   if (info.status !== info.expectedStatus) await page.screenshot({ path: info.outputPath("failure.png"), fullPage: true }).catch(() => {});
 });
 
-test("card appears only in the owning Pi chat from plan review onward", async ({ page }, info) => {
+test("card appears only in the owning Pi chat, from alignment onward", async ({ page }, info) => {
   let draft: DraftRecord | null = null;
   const { cwd, select, launches, agentPosts } = await setup(page, { centerTabs: true, seed: (dir) => { draft = seedDraft(dir, { until: "aligning" }); } });
   try {
     const firstRead = page.waitForResponse((response) => response.url().includes("/api/development-tasks?cwd="));
     await select(MAIN);
     await firstRead;
-    await expect(card(page)).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /^(开发)?任务$/ })).toHaveCount(0);
+    // The card shows from alignment on, with the flow at its first step.
+    await expect(card(page)).toBeVisible({ timeout: 12_000 });
+    await openCardBody(page, info);
+    await expect(card(page).getByRole("list", { name: "流程" }).locator("[aria-current=step]")).toContainText("对齐");
+    // The dock's 任务 icon is the only task button: no toolbar Tasks button.
+    await expect(page.getByRole("button", { name: /^(开发)?任务$/ }).and(page.locator(":not([data-dock-item])"))).toHaveCount(0);
 
     // Planning → reviewing: the card follows the draft on its own poll.
     let current = core.setDraftState(cwd, draft!.id, draft!.version, "planning");
@@ -242,7 +247,7 @@ test("card appears only in the owning Pi chat from plan review onward", async ({
     current = core.setDraftState(cwd, current.id, current.version, "reviewing");
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
-    await expect(card(page).getByRole("list", { name: "阶段" }).locator("[aria-current=step]")).toHaveText("方案评审");
+    await expect(card(page).getByRole("list", { name: "流程" }).locator("[aria-current=step]")).toContainText("方案评审", { timeout: 12_000 });
     await expect(card(page)).toContainText("存储迁移");
     await expect(card(page)).toContainText("评审中");
 
@@ -263,9 +268,253 @@ test("card appears only in the owning Pi chat from plan review onward", async ({
       await expect(page.getByPlaceholder(COMPOSER).filter({ visible: true })).toHaveCount(0);
       await expect(card(page)).toHaveCount(0);
     }
-    await expect(page.getByRole("button", { name: /^(开发)?任务$/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^(开发)?任务$/ }).and(page.locator(":not([data-dock-item])"))).toHaveCount(0);
     expect(launches).toEqual([]);
     expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+// ---- The chat dock above the Pi composer: the task module's icon and menu ----
+
+const dockIcon = (page: Page) => page.getByTestId("dev-task-dock").filter({ visible: true });
+const dockMenu = (page: Page) => page.getByTestId("dev-task-dock-menu");
+const dockNew = (page: Page) => dockMenu(page).getByTestId("dev-task-dock-new");
+const dockHistory = (page: Page) => dockMenu(page).getByTestId("dev-task-dock-history");
+const sidePanelOpen = (page: Page) => page.getByRole("button", { name: "刷新任务", exact: true }).filter({ visible: true });
+async function openDockMenu(page: Page) {
+  await dockIcon(page).click();
+  await expect(dockMenu(page)).toBeVisible();
+}
+
+test("the dock shows the 任务 icon with its tooltip above the Pi composer, and not in Claude/Codex chats", async ({ page }) => {
+  const { cwd, select, launches, agentPosts } = await setup(page, { centerTabs: true });
+  try {
+    await select(MAIN);
+    const dock = page.getByTestId("chat-dock").filter({ visible: true });
+    await expect(dockIcon(page)).toHaveAccessibleName("任务");
+    // One icon per module, in registry order (lib/chat-dock-items.ts).
+    expect(await dock.locator("[data-dock-item]").evaluateAll((items) => items.map((item) => (item as HTMLElement).dataset.dockItem))).toEqual(["task"]);
+    await dockIcon(page).focus();
+    await expect(page.getByTestId("chat-dock-tooltip")).toHaveText("任务");
+    const dockBox = (await dock.boundingBox())!;
+    const inputBox = (await composer(page).boundingBox())!;
+    expect(dockBox.y + dockBox.height).toBeLessThanOrEqual(inputBox.y);
+    expect(inputBox.y - (dockBox.y + dockBox.height)).toBeLessThan(80);
+    expect(dockBox.height).toBeLessThanOrEqual(40);
+    // Showing the dock creates no records.
+    expect(existsSync(join(cwd, "dev-tasks"))).toBe(false);
+
+    const tabs = page.getByRole("tablist", { name: "Workspace tabs", exact: true }).filter({ visible: true });
+    for (const label of ["New Claude chat", "New Codex chat"]) {
+      await tabs.getByRole("tab", { name: label }).click();
+      await expect(page.getByPlaceholder(COMPOSER).filter({ visible: true })).toHaveCount(0);
+      await expect(page.getByTestId("chat-dock").filter({ visible: true })).toHaveCount(0);
+    }
+    expect(launches).toEqual([]);
+    expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("the 任务 icon opens its menu above it; arrows move, Escape closes and returns focus", async ({ page }) => {
+  const { cwd, select } = await setup(page);
+  try {
+    await select(MAIN);
+    await openDockMenu(page);
+    await expect(dockMenu(page)).toHaveAttribute("role", "menu");
+    await expect(dockMenu(page).getByRole("menuitem")).toHaveCount(2);
+    await expect(dockNew(page)).toContainText("新任务");
+    await expect(dockHistory(page)).toContainText("历史任务与文档");
+    const menuBox = (await dockMenu(page).boundingBox())!;
+    const iconBox = (await dockIcon(page).boundingBox())!;
+    expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(iconBox.y);
+    await expect(dockIcon(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(dockIcon(page)).toHaveAttribute("aria-haspopup", "menu");
+    const menuId = await dockMenu(page).getAttribute("id");
+    expect(menuId).toBeTruthy();
+    await expect(dockIcon(page)).toHaveAttribute("aria-controls", menuId!);
+
+    await expect(dockNew(page)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(dockHistory(page)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(dockNew(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dockMenu(page)).toHaveCount(0);
+    await expect(dockIcon(page)).toBeFocused();
+    await expect(dockIcon(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(dockIcon(page)).not.toHaveAttribute("aria-controls");
+
+    // Tab and Shift+Tab inside the menu close it and return to the icon.
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await page.keyboard.press("ArrowUp");
+      await expect(dockNew(page)).toBeFocused();
+      await page.keyboard.press(key);
+      await expect(dockMenu(page)).toHaveCount(0);
+      await expect(dockIcon(page)).toBeFocused();
+    }
+    // The only icon is the one tabbable stop; Left/Right/Home/End keep focus on it.
+    await expect(dockIcon(page)).toHaveAttribute("tabindex", "0");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Home");
+    await expect(dockIcon(page)).toBeFocused();
+
+    // ArrowUp on the icon opens it too; a click outside closes it.
+    await page.keyboard.press("ArrowUp");
+    await expect(dockNew(page)).toBeFocused();
+    await page.mouse.click(5, 5);
+    await expect(dockMenu(page)).toHaveCount(0);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("新任务 installs the project's Skill and prepends the planning prompt to the typed text without sending", async ({ page }, info) => {
+  const { cwd, select, launches, agentPosts } = await setup(page);
+  try {
+    await select(MAIN);
+    await composer(page).fill("我已经写的需求");
+    const setups: unknown[] = [];
+    page.on("request", (request) => { if (request.url().endsWith("/api/development-tasks") && request.method() === "PATCH") setups.push(request.postDataJSON()); });
+    await openDockMenu(page);
+    await dockNew(page).click();
+    await expect(dockMenu(page)).toHaveCount(0);
+    await expect(composer(page)).toHaveValue(/^请使用 development-tasks Skill[\s\S]*dev_task_draft_start[\s\S]*\n\n我已经写的需求$/);
+    await expect(composer(page)).toBeFocused();
+    expect(setups).toEqual([{ action: "setup", cwd }]);
+    await expect(page.getByTestId("chat-dock-note")).toHaveCount(0);
+    expect(existsSync(join(cwd, "dev-tasks", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(cwd, "dev-tasks", "task.cjs"))).toBe(true);
+    await expect(sidePanelOpen(page)).toHaveCount(0);
+    expect(launches).toEqual([]);
+    expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
+    if (isMobile(info)) await page.screenshot({ path: info.outputPath("dock-new.png") });
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("the dock menu stays inside the chat column and above the sidebar, open or collapsed", async ({ page }, info) => {
+  const { cwd, select } = await setup(page);
+  const check = async () => {
+    await openDockMenu(page);
+    const menu = dockMenu(page);
+    await expect(menu).toBeVisible();
+    const box = (await menu.boundingBox())!;
+    const column = (await page.getByTestId("chat-dock").filter({ visible: true }).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(column.x - 1);
+    expect(box.x + box.width).toBeLessThanOrEqual(column.x + column.width + 1);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()?.width ?? 0);
+    const hit = await menu.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 12);
+      return !!top && element.contains(top);
+    });
+    expect(hit).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+  };
+  try {
+    if (isMobile(info)) await page.setViewportSize({ width: 320, height: 640 });
+    await select(MAIN);
+    await check();
+    if (!isMobile(info)) {
+      await page.getByRole("button", { name: "Hide sidebar" }).first().click();
+      await check();
+    }
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("新任务 keeps an image already attached to the composer", async ({ page }) => {
+  const { cwd, select } = await setup(page);
+  try {
+    await select(MAIN);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+    await page.locator('input[type="file"][accept="image/*"]').first().setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: png });
+    const images = page.locator('img[src^="data:image/png"], img[src^="blob:"]').filter({ visible: true });
+    await expect(images).toHaveCount(1);
+    await composer(page).fill("文字");
+    await openDockMenu(page);
+    await dockNew(page).click();
+    await expect(composer(page)).toHaveValue(/^请使用 development-tasks Skill[\s\S]*\n\n文字$/);
+    await expect(images).toHaveCount(1);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("新任务 shows the server's refusal under the dock and inserts nothing", async ({ page }) => {
+  const { cwd, select, agentPosts } = await setup(page);
+  try {
+    await page.route((url) => url.pathname === "/api/development-tasks", (route) => route.request().method() === "PATCH"
+      ? route.fulfill({ status: 403, json: { error: "目录未授权：请先打开这个项目" } })
+      : route.fallback());
+    await select(MAIN);
+    await composer(page).fill("保留的文字");
+    await openDockMenu(page);
+    await dockNew(page).click();
+    await expect(page.getByTestId("chat-dock-note")).toHaveText("目录未授权：请先打开这个项目");
+    await expect(composer(page)).toHaveValue("保留的文字");
+    await openDockMenu(page);
+    await expect(dockNew(page)).not.toHaveAttribute("aria-disabled", "true");
+    expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("新任务 is disabled with its reason while the chat has an open task or draft; the icon badges waiting items", async ({ page }) => {
+  const { cwd, select } = await setup(page, { seed: (dir) => { seedDraft(dir, { title: "待确认的草稿", main: OTHER }); seedTask(dir, "进行中的任务"); } });
+  try {
+    await select(MAIN);
+    await openDockMenu(page);
+    await expect(dockNew(page)).toHaveAttribute("aria-disabled", "true", { timeout: 12_000 });
+    await expect(dockMenu(page).getByTestId("dev-task-dock-header")).toContainText("进行中的任务");
+    await expect(dockMenu(page).getByTestId("dev-task-dock-header")).toContainText("实施");
+    await expect(dockNew(page)).toHaveAccessibleDescription("这个聊天已有进行中的任务「进行中的任务」");
+    await expect(dockNew(page)).toContainText("这个聊天已有进行中的任务「进行中的任务」");
+    // Selecting a disabled entry does nothing.
+    const before = await composer(page).inputValue();
+    await expect(dockNew(page)).toBeDisabled();
+    await dockNew(page).click({ force: true });
+    await expect(dockMenu(page)).toBeVisible();
+    await expect(composer(page)).toHaveValue(before);
+    await page.keyboard.press("Escape");
+
+    // OTHER owns the draft awaiting confirmation: one waiting item badges the icon.
+    await select(OTHER);
+    await expect(dockIcon(page)).toHaveAccessibleDescription("1 件事等你处理", { timeout: 12_000 });
+    await expect(dockIcon(page)).toContainText("1");
+    await openDockMenu(page);
+    await expect(dockNew(page)).toHaveAccessibleDescription("这个聊天已有进行中的任务「待确认的草稿」");
+    await expect(dockMenu(page).getByTestId("dev-task-dock-header")).toContainText("等你处理 1");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("历史任务与文档 opens the task tab in the right panel", async ({ page }) => {
+  const { cwd, select } = await setup(page, { seed: (dir) => { seedTask(dir, "历史里的任务"); } });
+  try {
+    await select(MAIN);
+    await expect(sidePanelOpen(page)).toHaveCount(0);
+    await openDockMenu(page);
+    await dockHistory(page).click();
+    await expect(dockMenu(page)).toHaveCount(0);
+    const view = sideTab(page);
+    await expect(view).toBeInViewport();
+    await expect(taskList(view)).toContainText("历史里的任务");
+    await expect(page.getByRole("tab", { name: /^任务$/ }).filter({ visible: true })).toHaveAttribute("aria-selected", "true");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("at 320px the icon row and its menu fit the viewport and keep the composer in view", async ({ page }, info) => {
+  test.skip(!isMobile(info), "mobile layout only");
+  await page.setViewportSize({ width: 320, height: 640 });
+  const { cwd, select } = await setup(page, { seed: (dir) => { seedTask(dir, "一个很长很长的窄屏任务标题用来检查菜单里的截断与换行"); } });
+  try {
+    await select(MAIN);
+    await expect(dockIcon(page)).toBeInViewport();
+    await openDockMenu(page);
+    await expect(dockNew(page)).toHaveAttribute("aria-disabled", "true", { timeout: 12_000 });
+    const box = (await dockMenu(page).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(await dockMenu(page).evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await expect(composer(page)).toBeInViewport();
+    await page.screenshot({ path: info.outputPath("dock-320.png") });
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -321,7 +570,7 @@ test("confirmation requires one-way test approvals and dispute rulings, then ins
     await expect(composer(page)).toHaveValue(/我的草稿$/);
     await expect(composer(page)).toBeInViewport();
     await openCardBody(page, info);
-    await expect(card(page).getByRole("list", { name: "阶段" }).locator("[aria-current=step]")).toHaveText("实施", { timeout: 12_000 });
+    await expect(card(page).getByRole("list", { name: "流程" }).locator("[aria-current=step]")).toContainText("实施", { timeout: 12_000 });
     expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
     expect(launches).toEqual([]);
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -408,7 +657,7 @@ test("a draft abandoned elsewhere while the confirmation is open reports it is g
     await expect(gone).toContainText("你的勾选和裁决未提交");
     await expect(view.getByRole("button", { name: "确认方案", exact: true })).toBeDisabled();
     await gone.getByRole("button", { name: "返回任务列表", exact: true }).click();
-    await expect(taskList(view)).toContainText("在 Pi 聊天中规划并确认方案后，任务会出现在这里。");
+    await expect(taskList(view)).toContainText("在 Pi 聊天中和主聊天对齐需求、规划并确认方案后，任务会出现在这里。");
     await expect(view.getByRole("region", { name: "进行中的草稿" })).toHaveCount(0);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -423,21 +672,32 @@ test("roles show the main chat default and warn when reviewer equals author", as
     await select(MAIN);
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
-    const roles = card(page).getByRole("button", { name: /方案作者/ });
-    await expect(roles).toContainText("方案作者 GPT 5.6 Sol · high");
-    await expect(roles).toContainText("方案评审 跟随主聊天");
-    await expect(roles).toContainText("实施 跟随主聊天");
+    // Only the author is configured here (the others follow the chat): the summary says so without opening the list.
+    await expect(card(page).getByTestId("flow-models-summary")).toHaveText("1 个环节单独设置");
+    await card(page).getByRole("button", { name: "各环节模型" }).click();
+    const chip = (role: string) => card(page).locator(`[data-role="${role}"]`);
+    await expect(chip("author")).toContainText("GPT 5.6 Sol · high");
+    await expect(chip("reviewer")).toContainText("跟随主聊天");
+    await expect(chip("implementer")).toContainText("跟随主聊天");
     // The reviewer follows the chat (gpt-5.6-sol · medium), the author uses high: independent.
     const warning = card(page).getByRole("note");
     await expect(warning).toHaveCount(0);
 
-    await roles.click();
+    await chip("author").click();
     const editor = card(page).getByRole("group", { name: "角色模型" });
-    await editor.getByRole("combobox", { name: "方案作者模型" }).selectOption({ label: "跟随主聊天" });
+    await editor.getByRole("combobox", { name: "方案编写模型" }).selectOption({ label: "跟随主聊天" });
     // Both roles now follow the same main chat model.
     await expect(warning).toHaveText("评审与作者使用相同模型和思考程度，评审可能缺少独立视角");
-    await editor.getByRole("combobox", { name: "方案作者模型" }).selectOption({ label: "Opus E2E · anthropic" });
+    await editor.getByRole("combobox", { name: "方案编写模型" }).selectOption({ label: "Opus E2E · anthropic" });
     await expect(warning).toHaveCount(0);
+    await card(page).getByRole("button", { name: "保存", exact: true }).click();
+    await expect(card(page).getByRole("status")).toHaveText("已保存");
+    await expect.poll(() => core.loadDraft(cwd, draft!.id).roles).toMatchObject({
+      author: { provider: "anthropic", model: "opus-e2e", thinkingLevel: "medium" },
+      reviewer: null, implementer: null, codeReviewer: null,
+    });
+
+    await chip("reviewer").click();
     await editor.getByRole("combobox", { name: "方案评审模型" }).selectOption({ label: "Opus E2E · anthropic" });
     await expect(warning).toBeVisible();
     await editor.getByRole("combobox", { name: "方案评审思考程度" }).selectOption("high");
@@ -447,14 +707,54 @@ test("roles show the main chat default and warn when reviewer equals author", as
     await expect.poll(() => core.loadDraft(cwd, draft!.id).roles).toMatchObject({
       author: { provider: "anthropic", model: "opus-e2e", thinkingLevel: "medium" },
       reviewer: { provider: "anthropic", model: "opus-e2e", thinkingLevel: "high" },
-      implementer: null, codeReviewer: null,
     });
-    await expect(card(page).getByRole("button", { name: /方案作者/ })).toContainText("方案评审 Opus E2E · high");
+    await expect(chip("reviewer")).toContainText("Opus E2E · high");
 
-    await card(page).getByRole("button", { name: /方案作者/ }).click();
+    await chip("reviewer").click();
     await card(page).getByRole("button", { name: "设为项目默认", exact: true }).click();
     await expect(card(page).getByRole("status")).toHaveText("已设为项目默认");
     expect(core.readConfig(cwd).roles.reviewer).toEqual({ provider: "anthropic", model: "opus-e2e", thinkingLevel: "high" });
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("a draft is renamed inline on the card (Enter saves, Esc cancels) and in the task tab, without a browser dialog", async ({ page }, info) => {
+  let draft: DraftRecord | null = null;
+  page.on("dialog", (dialog) => { throw new Error(`unexpected browser dialog: ${dialog.message()}`); });
+  const { cwd, select } = await setup(page, { seed: (dir) => { draft = seedDraft(dir, { until: "reviewing", title: "消息恢复改造" }); } });
+  try {
+    await select(MAIN);
+    await expect(card(page)).toBeVisible({ timeout: 12_000 });
+    await openCardBody(page, info);
+    await card(page).getByRole("button", { name: "改任务名" }).click();
+    const field = card(page).getByRole("textbox", { name: "任务名" });
+    await field.fill("别的名字");
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    expect(core.loadDraft(cwd, draft!.id).title).toBe("消息恢复改造");
+
+    await card(page).getByRole("button", { name: "改任务名" }).click();
+    await field.fill("需求对齐");
+    await field.press("Enter");
+    await expect(card(page).getByRole("alert")).toContainText("占位名");
+    await field.fill("SSH 临时凭据网关");
+    await field.press("Enter");
+    await expect(card(page).getByRole("strong").filter({ hasText: "SSH 临时凭据网关" }).or(card(page).getByText("SSH 临时凭据网关", { exact: true }))).toBeVisible();
+    await expect.poll(() => core.loadDraft(cwd, draft!.id).title).toBe("SSH 临时凭据网关");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("the card's 子 Spec table can be collapsed and reopened", async ({ page }, info) => {
+  const { cwd, select } = await setup(page, { seed: (dir) => { seedDraft(dir, { until: "reviewing" }); } });
+  try {
+    await select(MAIN);
+    await expect(card(page)).toBeVisible({ timeout: 12_000 });
+    await openCardBody(page, info);
+    const table = card(page).getByRole("table");
+    await expect(table).toBeVisible();
+    await card(page).getByText(/^子 Spec（\d+）$/).click();
+    await expect(table).toBeHidden();
+    await card(page).getByText(/^子 Spec（\d+）$/).click();
+    await expect(table).toBeVisible();
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1270,12 +1570,12 @@ test("the final reviewer is the fifth role and suggests the strongest model", as
     await select(MAIN);
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
-    const roles = card(page).getByRole("button", { name: /方案作者/ });
-    const chip = roles.locator('[data-role="finalReviewer"]');
-    await expect(chip).toHaveText("整体审查 跟随主聊天");
+    await card(page).getByRole("button", { name: "各环节模型" }).click();
+    const chip = card(page).locator('[data-role="finalReviewer"]');
+    await expect(chip).toContainText("跟随主聊天");
     await expect(chip).toHaveAttribute("title", /建议最强模型（不会自动选择）/);
-    await expect(roles.locator("[data-role]")).toHaveCount(5);
-    await roles.click();
+    await expect(card(page).locator("[data-role]")).toHaveCount(5);
+    await chip.click();
     const editor = card(page).getByRole("group", { name: "角色模型" });
     await expect(editor.getByRole("combobox", { name: "整体审查模型" }).locator("option:checked")).toHaveText("跟随主聊天（建议最强模型）");
   } finally { await rm(cwd, { recursive: true, force: true }); }

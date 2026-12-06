@@ -34,8 +34,10 @@ const store = require("@/server/development-tasks.cjs") as {
   writeConfig(cwd: Project, roles: unknown, version: unknown): Loose;
   loadDraft(cwd: Project, id: unknown): Loose;
   loadPlan(cwd: Project, id: unknown): Loose;
+  readAlignment(cwd: Project, id: unknown): string | null;
   setDraftState(cwd: Project, id: unknown, version: unknown, state: unknown): Loose;
   setDraftRoles(cwd: Project, id: unknown, version: unknown, roles: unknown): Loose;
+  setDraftTitle(cwd: Project, id: unknown, version: unknown, title: unknown): Loose;
   abandonDraft(cwd: Project, id: unknown, version: unknown): Loose;
   confirmDraft(cwd: Project, id: unknown, version: unknown, input: Loose): Loose;
   setSpecDoor(cwd: Project, id: unknown, version: unknown, specId: unknown, door: unknown, by: string): Loose;
@@ -53,6 +55,7 @@ const store = require("@/server/development-tasks.cjs") as {
   resumeTask(cwd: Project, id: unknown, version: unknown): Loose;
   setBudget(cwd: Project, id: unknown, version: unknown, budget: unknown): Loose;
   setAutoAdvance(cwd: Project, id: unknown, version: unknown, enabled: unknown): Loose;
+  setTaskRoles(cwd: Project, id: unknown, version: unknown, roles: unknown): Loose;
   cancelTask(cwd: Project, id: unknown, version: unknown, reason: unknown): Loose;
   startRevision(cwd: Project, id: unknown, version: unknown): Loose;
   confirmRevision(cwd: Project, id: unknown, version: unknown, input: Loose, options: { cancelledJobs?: string[]; dryRun?: boolean }): { task: Loose; revision: Revision };
@@ -207,6 +210,8 @@ async function control(cwd: Project, input: Loose): Promise<Loose | null> {
       if ((before.paused as { reason?: string } | null)?.reason === "budget" && !task.paused) { wake(cwd, task, "用户加了预算，任务继续"); retryWakes(String(task.id)); }
       return { task };
     }
+    // Which model a role uses on an existing task; only work dispatched afterwards is affected.
+    case "task-roles": return { task: store.setTaskRoles(cwd, id, version, input.roles) };
     case "auto-advance": {
       const before = store.show(cwd, id);
       const task = store.setAutoAdvance(cwd, id, version, input.value);
@@ -283,7 +288,7 @@ export async function GET(request: Request) {
     const document = params.get("document");
     const headers = { "Cache-Control": "no-store" };
     const draftId = params.get("draftId");
-    if (draftId) return NextResponse.json({ draft: store.loadDraft(cwd, draftId), ...store.loadPlan(cwd, draftId) }, { headers });
+    if (draftId) return NextResponse.json({ draft: store.loadDraft(cwd, draftId), ...store.loadPlan(cwd, draftId), alignment: store.readAlignment(cwd, draftId) }, { headers });
     if (params.get("config")) return NextResponse.json(store.readConfig(cwd), { headers });
     // A final review round's issues (final-review/round-<n>.json), read only on request.
     if (id && params.has("finalReview")) return NextResponse.json(store.readFinalReviewIssues(cwd, id, params.get("finalReview")), { headers });
@@ -342,6 +347,7 @@ async function mutate(request: Request) {
     }
     if (input.action === "spec-door") return NextResponse.json({ task: store.setSpecDoor(cwd, input.id, input.version, input.specId, input.door, "user") });
     if (input.action === "draft-roles") return NextResponse.json({ draft: store.setDraftRoles(cwd, input.draftId, input.version, input.roles) });
+    if (input.action === "draft-title") return NextResponse.json({ draft: store.setDraftTitle(cwd, input.draftId, input.version, input.title) });
     if (input.action === "draft-state") {
       if (input.state !== "reviewing" && input.state !== "planning") throw badRequest("Only reviewing or planning can be requested here");
       // Only the user's "send back" from awaiting_confirmation; forward moves belong to the agents.

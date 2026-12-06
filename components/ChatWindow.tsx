@@ -11,6 +11,7 @@ import { countToolCallBlocks, getDisplayableAssistantBlocks, splitFinalAssistant
 import { MessageView } from "./MessageView";
 import { SubAgentModels } from "./SubAgentModel";
 import { DevTaskCard } from "@/components/DevTaskCard";
+import { ChatDock } from "@/components/ChatDock";
 import type { DevTaskRoleModel } from "@/lib/dev-tasks-types";
 import { PiSubAgents } from "./PiSubAgents";
 import { currentPiSubAgentModels } from "@/lib/sub-agent-model";
@@ -563,6 +564,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
     ? (modelThinkingLevels[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
     : null;
 
+  const devTaskCwd = session?.cwd ?? newSessionCwd ?? "";
   // `null` roles follow the chat's model; with "auto" thinking the level is unknown, so only explicit roles are compared.
   const devTaskMainModel = useMemo<DevTaskRoleModel | null>(() => (
     displayModelValue && thinkingLevel !== "auto"
@@ -959,6 +961,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
             <CompactionFailure error={compactError} progress={recoveryProgress} />
             <NoticeShelf notices={notices} onDismiss={dismissNotice} onClear={clearNotices} />
             <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
+            {active && devTaskCwd && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
             {chatInputElement}
           </div>
         </div>
@@ -1044,6 +1047,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
             <PiSubAgents key={sessionIdRef.current} sessionId={sessionIdRef.current} agents={subAgents} onChange={setSubAgents} />
             {subAgentModels.length > 0 && <section className="pi-subagent-models" aria-label="Pi sub-agent models"><strong>Sub-agents</strong><SubAgentModels rows={subAgentModels} /></section>}
             <PiReplyNotice sessionId={sessionIdRef.current} messages={messages} busy={agentRunning || isCompacting || bashRunning} onView={() => void showLatestMessages()} />
+            {active && devTaskCwd && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
           </div>
         </div>
         {chatInputElement}

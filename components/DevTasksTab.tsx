@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, 
 import { clearTaskResult, recordTaskResult, subscribeTaskResults, taskResult } from "@/lib/dev-tasks-last-result";
 import { ArrowLeft, FileText, MessagesSquare, RefreshCw } from "lucide-react";
 import { MarkdownBody } from "@/components/MarkdownBody";
+import { DevTaskTitleEdit } from "@/components/DevTaskTitleEdit";
 import { useWorkspaceActions } from "@/components/workspace/WorkspaceActions";
 import { ProductStatusDot } from "@/components/ProductStatus";
 import { fetchJsonWithTimeout } from "@/lib/fetch-json";
@@ -13,7 +14,7 @@ import {
   DEV_TASK_ENDED, DEV_TASK_ROLE_LABELS, DEV_TASK_SPEC_STATUS_LABELS, DEV_TASK_STAGE_LABELS, DEV_TASK_STATUS_LABELS as STATUS_LABELS, DEV_TASK_USAGE_ROLES,
   devTaskBudgetExceeded, devTaskBudgetRaise, devTaskCancelText, devTaskConfirmFor, devTaskPendingConfirm, type DevTaskConfirmKind, type DevTaskPendingConfirm,
   devTaskBudgetText, devTaskContinuePrompt, devTaskControls, devTaskFormatCost, devTaskParseBudget, devTaskPauseMarker, devTaskPlanningPrompt, devTaskReviewAxes,
-  devTaskRevisionDiff, devTaskRevisionPrompt, devTaskSpecProductStatus, devTaskSpecPrompt, devTaskSpecStatusLabel, devTaskStatusProductStatus, devTaskUnreverted, devTaskWaitItems, devTaskWakeStatusText, stageOf,
+  devTaskRevisionDiff, devTaskRevisionPrompt, devTaskSpecProductStatus, devTaskSpecPrompt, devTaskSpecStatusLabel, devTaskStatusProductStatus, devTaskUnreverted, devTaskWaitItems, devTaskWakeStatusText, stageOf, devTaskFlowNodes,
   type DevTaskDoor, type DevTaskList, type DevTaskRecord, type DevTaskRoles, type DevTaskStatus, type DevelopmentTaskRecord,
   type Dispute, type DraftDetail, type DraftRecord, type DraftState, type PlanChecks, type PlanSpec, type Review, type TaskSpec, type TaskSpecJob,
   type TaskSpecIssueRecord, type TaskSpecJobPhase, type TaskSpecReviewIssue, type TaskV2Record, devTaskIssueCount,
@@ -237,24 +238,32 @@ function revisionTaskOf(tasks: DevTaskRecord[] | null, draft: DraftRecord): Task
 function TaskList({ list, loading, onOpen }: { list: DevTaskList | null; loading: boolean; onOpen(target: Target): void }) {
   if (loading) return <p className={styles.dim} role="status">正在读取任务…</p>;
   if (!list) return null;
+  // One list: a piece of work is one row from the first alignment to the finished task. Drafts (still being
+  // planned) come first, newest first; their stage strip shows where they are in the same flow as the card.
   const drafts = list.drafts.filter((draft) => OPEN_DRAFT_STATES.has(draft.state)).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   return <>
-    {drafts.length > 0 && <section className={styles.section} aria-label="进行中的草稿">
-      <h3>草稿</h3>
-      {drafts.map((draft) => <button type="button" key={draft.id} className={styles.row} onClick={() => onOpen({ draftId: draft.id })}>
-        <strong>{draft.title}</strong>
-        <span data-attention={draft.state === "awaiting_confirmation" ? "true" : undefined}>{draft.revisionOf ? "修订 · " : ""}{DRAFT_STATE_LABELS[draft.state]}</span>
-      </button>)}
-    </section>}
     <section className={styles.section} aria-label="任务列表">
       <h3>任务</h3>
-      {!list.tasks.length && <p className={styles.dim}>在 Pi 聊天中规划并确认方案后，任务会出现在这里。</p>}
+      {!drafts.length && !list.tasks.length && <p className={styles.dim}>在 Pi 聊天中和主聊天对齐需求、规划并确认方案后，任务会出现在这里。</p>}
+      {drafts.map((draft) => <button type="button" key={draft.id} className={styles.row} onClick={() => onOpen({ draftId: draft.id })}>
+        <strong>{draft.title}</strong>
+        <span data-attention={draft.state === "awaiting_confirmation" ? "true" : undefined}>{draft.revisionOf ? "修订 · " : ""}规划中 · {DRAFT_STATE_LABELS[draft.state]}</span>
+        <DevTaskStageStrip record={draft} />
+      </button>)}
       {list.tasks.map((task) => <button type="button" key={task.id} className={styles.row} onClick={() => onOpen({ taskId: task.id })}>
         <strong>{task.title}</strong><span>{taskSummary(task)}</span>
+        {task.schemaVersion === 2 && <DevTaskStageStrip record={task} />}
       </button>)}
     </section>
     {list.warnings.map((warning) => <p key={warning} className={styles.warning}>{warning}</p>)}
   </>;
+}
+
+/** The flow steps of a draft or task with the current one marked, as small inline labels. */
+function DevTaskStageStrip({ record }: { record: DraftRecord | TaskV2Record }) {
+  return <span className={styles.stageStrip} role="list" aria-label="流程">
+    {devTaskFlowNodes(record).map((node) => <span key={node.id} role="listitem" data-state={node.state} aria-current={node.state === "now" ? "step" : undefined}>{node.label}</span>)}
+  </span>;
 }
 
 function taskSummary(task: DevTaskRecord): string {
@@ -327,6 +336,13 @@ function DraftView({ cwd, draftId, listDraft, listLoaded, tasks, tick, runner, s
   const draft = detail.draft;
   const stale = Boolean(listDraft && listDraft.version !== draft.version) || (listLoaded && !listDraft);
   const revisionTask = revisionTaskOf(tasks, draft);
+  const rename = async (title: string): Promise<string | null> => {
+    try {
+      await patchJson(cwd, { action: "draft-title", draftId: draft.id, version: draft.version, title });
+      await load();
+      return null;
+    } catch (cause) { return messageOf(cause, "改名失败"); }
+  };
   const abandon = () => {
     const text = draft.revisionOf
       ? `放弃修订草稿“${draft.title}”？草稿目录会被删除，任务按原需求继续（修订前的暂停会恢复）。`
@@ -343,16 +359,32 @@ function DraftView({ cwd, draftId, listDraft, listLoaded, tasks, tick, runner, s
     return <ConfirmView key={draft.id} cwd={cwd} detail={detail} stale={stale} readError={readError} missing={missing} runner={runner} setDirty={setDirty} reload={load} onAbandon={abandon} onLeave={onLeave} onConfirmed={onConfirmed} revision={revision} />;
   }
   return <div className={styles.stack}>
-    <div className={styles.titleRow}><h2>{draft.title}</h2>{draft.revisionOf && <span className={styles.badge} data-revision="true">修订</span>}<span className={styles.badge}>{DRAFT_STATE_LABELS[draft.state]}</span></div>
+    <div className={styles.titleRow}>{OPEN_DRAFT_STATES.has(draft.state)
+      ? <DevTaskTitleEdit key={draft.id} title={draft.title} onSave={rename} render={(title) => <h2>{title}</h2>} />
+      : <h2>{draft.title}</h2>}
+      {draft.revisionOf && <span className={styles.badge} data-revision="true">修订</span>}<span className={styles.badge}>{DRAFT_STATE_LABELS[draft.state]}</span></div>
     {readError && <p className={styles.error} role="alert">{readError}</p>}
+    {(() => {
+      const nodes = devTaskFlowNodes(draft);
+      const now = nodes.find((node) => node.state === "now");
+      const next = nodes[nodes.indexOf(now!) + 1];
+      return now ? <p className={styles.stageLine} data-testid="draft-stage">当前阶段：<strong>{now.label}</strong>{next ? ` · 下一步：${next.label}` : ""}</p> : null;
+    })()}
     {revision}
     <ul className={styles.plainList}>{roleText(draft.roles).map((line) => <li key={line}>{line}</li>)}</ul>
     {draft.state === "aligning" && <p className={styles.dim}>正在聊天中对齐需求；方案写好并评审后会在这里等你确认。</p>}
-    {draft.state === "planning" && <p className={styles.dim}>方案作者正在编写子 Spec…</p>}
+    {draft.state === "planning" && <p className={styles.dim}>方案编写正在编写子 Spec；下面是写到一半的方案，还没有评审。</p>}
     {draft.state === "reviewing" && <p className={styles.dim}>评审角色正在审阅方案…</p>}
+    <details className={styles.alignment} open={draft.state === "aligning"}>
+      <summary>对齐记录（draft.md）</summary>
+      {detail.alignment ? <pre>{detail.alignment}</pre> : <p className={styles.dim}>还没有记录：聊天会在每轮对齐后把已定的决策写进这里。</p>}
+    </details>
     {draft.state === "confirmed" && draft.taskId && <button type="button" onClick={() => onNavigate({ taskId: draft.taskId })}>查看生成的任务</button>}
-    {detail.plan && <PlanSummary detail={detail} />}
-    {detail.plan?.specs.map((spec, index) => <SpecPreview key={spec.id} spec={spec} index={index} />)}
+    {detail.plan && <details className={styles.alignment} open>
+      <summary>方案与子 Spec（{detail.plan.specs.length}）</summary>
+      <PlanSummary detail={detail} />
+      {detail.plan.specs.map((spec, index) => <SpecPreview key={spec.id} spec={spec} index={index} />)}
+    </details>}
     <ReviewRounds review={detail.review} />
     {OPEN_DRAFT_STATES.has(draft.state) && <div className={styles.actions}><button type="button" className={styles.danger} disabled={runner.busy} onClick={abandon}>放弃草稿</button></div>}
   </div>;

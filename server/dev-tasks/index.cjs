@@ -85,6 +85,9 @@ const writeConfig = (cwd, roles, version, settings) => config.writeConfig(resolv
 const startDraft = (cwd, input) => drafts.startDraft(resolveRoot(cwd, { create: true }), input);
 const listDrafts = (cwd) => drafts.listDrafts(existing(cwd));
 const loadDraft = (cwd, id) => drafts.loadDraft(required(cwd), id);
+const readAlignment = (cwd, id) => drafts.readAlignment(required(cwd), id);
+const setDraftTitle = (cwd, id, version, title) => drafts.setDraftTitle(required(cwd), id, version, title);
+const enterRoleStage = (cwd, id, role) => drafts.enterRoleStage(required(cwd), id, role);
 const setDraftState = (cwd, id, version, state) => drafts.setDraftState(required(cwd), id, version, state);
 const setDraftRoles = (cwd, id, version, roles) => drafts.setDraftRoles(required(cwd), id, version, roles);
 const abandonDraft = (cwd, id, version) => drafts.abandonDraft(required(cwd), id, version);
@@ -135,6 +138,7 @@ const pauseTask = (cwd, id, version) => tasks.pauseTask(required(cwd), id, versi
 const resumeTask = (cwd, id, version) => tasks.resumeTask(required(cwd), id, version);
 const setBudget = (cwd, id, version, budget) => tasks.setBudget(required(cwd), id, version, budget);
 const setAutoAdvance = (cwd, id, version, enabled) => tasks.setAutoAdvance(required(cwd), id, version, enabled);
+const setTaskRoles = (cwd, id, version, roles) => tasks.setTaskRoles(required(cwd), id, version, roles);
 const cancelTask = (cwd, id, version, reason) => tasks.cancelTask(required(cwd), id, version, reason);
 const recordRevert = (cwd, id, version, result) => tasks.recordRevert(required(cwd), id, version, result);
 // Server-side usage counter (not version-checked); pauses the task at its budget.
@@ -198,4 +202,4 @@ function mainSessionTask(cwd, sessionId) {
 const markInterrupted = (cwd, id, activeJobIds, activeOperations) => pipeline.markInterrupted(required(cwd), id, activeJobIds, activeOperations);
 const recordCheck = (cwd, id, specId, entry) => pipeline.recordCheck(required(cwd), id, specId, entry);
 
-module.exports = { mainSessionTask, addRuling, acceptFinalReview, finalReviewCheck, finalReviewGate, finalReviewDispatched, finalReviewJobEnded, recordFinalReview, finalReviewUnusable, readFinalReviewIssues, addFixSpec, locateBase, resolveRoot, excludeArtifacts, readConfig, writeConfig, sameModelWarning, ROLES, DRAFT_STATES, startDraft, listDrafts, loadDraft, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, loadReview, confirmDraft, startRevision, confirmRevision, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, transition, checkTransition, markInterrupted, canProceed, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, recordCheck, approveSpec, rejectSpec, canMerge, deriveStage, list, show, update, readDocument, writeDocument, linkSession, prepare, setup };
+module.exports = { mainSessionTask, setTaskRoles, addRuling, acceptFinalReview, finalReviewCheck, finalReviewGate, finalReviewDispatched, finalReviewJobEnded, recordFinalReview, finalReviewUnusable, readFinalReviewIssues, addFixSpec, locateBase, resolveRoot, excludeArtifacts, readConfig, writeConfig, sameModelWarning, ROLES, DRAFT_STATES, startDraft, listDrafts, loadDraft, setDraftState, enterRoleStage, readAlignment, setDraftTitle, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, loadReview, confirmDraft, startRevision, confirmRevision, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, transition, checkTransition, markInterrupted, canProceed, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, recordCheck, approveSpec, rejectSpec, canMerge, deriveStage, list, show, update, readDocument, writeDocument, linkSession, prepare, setup };

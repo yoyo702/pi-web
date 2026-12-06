@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { registerHooks } from "node:module";
 import { createJiti } from "jiti";
+
+// ChatWindow now pulls in CSS modules (dev-task card, dock); Node cannot load them, so stub as class-name proxies.
+registerHooks({
+  load(url, context, nextLoad) {
+    if (!url.endsWith(".css")) return nextLoad(url, context);
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: "export default new Proxy({}, { get: (_, key) => String(key) });",
+    };
+  },
+});
 
 const jiti = createJiti(import.meta.url, {
   jsx: { runtime: "automatic" },
