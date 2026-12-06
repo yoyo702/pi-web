@@ -424,6 +424,8 @@ function normalizeV2(value, id) {
   task.budget = value.budget === undefined ? { ...DEFAULT_BUDGET } : normalizeBudget(value.budget);
   task.usage = normalizeUsage(value.usage);
   task.revert = normalizeRevert(value.revert);
+  // Hidden from the default list by the user (finished tasks only); the record is otherwise untouched.
+  if (value.archivedAt !== undefined && value.archivedAt !== null) task.archivedAt = date(value.archivedAt, "archive");
   // The whole-task final review (phase 4): pipeline tasks confirmed since then carry it (and its gate).
   if (value.finalReview !== undefined && value.finalReview !== null) task.finalReview = normalizeFinalReview(value.finalReview);
   return { ...task, createdAt: value.createdAt, updatedAt: value.updatedAt };
@@ -813,6 +815,38 @@ function completeTask(base, id, version, gate = {}) {
     if (missing.length) fail(409, `不能确认完成：${missing.join("；")}`);
     const decision = { at: new Date().toISOString(), kind: "confirm", detail: "用户确认任务完成", by: "user" };
     return { ...current, status: "completed", stage: "done", decisions: addDecision(current.decisions, decision) };
+  });
+}
+/**
+ * The user's clean-up of the list (web PATCH only): hide a finished task from the default list, or bring it
+ * back. Only completed, cancelled and reverted tasks can be archived; nothing else about the record changes.
+ */
+function archiveTask(base, id, version, archived) {
+  if (typeof archived !== "boolean") fail(400, "archived must be true or false");
+  return mutateV2(base, id, version, (current) => {
+    if (!ENDED.includes(current.status)) fail(409, "只有已完成、已取消或已撤回的任务可以归档：进行中的任务先取消或完成");
+    if (archived === Boolean(current.archivedAt)) return current;
+    const next = { ...current };
+    if (archived) next.archivedAt = new Date().toISOString(); else delete next.archivedAt;
+    return next;
+  });
+}
+/**
+ * The user's permanent removal of a finished task (web PATCH only): its records folder goes away. Refused while
+ * the task is open, or while a spec worktree it created still exists (finish or remove it first). Returns the
+ * deleted record so the caller can drop its hidden Git refs.
+ */
+function deleteTask(base, id, version) {
+  if (!base.exists) fail(404, "Development task not found");
+  return lock(base, () => {
+    const current = load(base, id);
+    if (typeof version !== "string" || current.version !== version) fail(409, STALE);
+    if (current.schemaVersion !== 2) fail(400, "只有新版任务可以在这里删除");
+    if (!ENDED.includes(current.status)) fail(409, "只有已完成、已取消或已撤回的任务可以删除：进行中的任务先取消");
+    const leftover = current.specs.map((spec) => spec.worktree?.path).filter((dir) => typeof dir === "string" && fs.existsSync(dir));
+    if (leftover.length) fail(409, `任务还有未清理的 worktree，删除会丢掉其中的工作：${leftover.join("、")}。请先处理它们（git worktree remove）`);
+    fs.rmSync(taskDirectory(base, id), { recursive: true, force: true });
+    return current;
   });
 }
 /**
@@ -1268,4 +1302,4 @@ function listSpecArtifacts(base, id, specId) {
   return { logs, diffs };
 }
 
-module.exports = { MAX_UNUSABLE, setTaskRoles, addRuling, MAX_RULINGS, SUMMARY_TEMPLATE, summaryWritten, acceptFinalReview, FINAL_VERDICTS, MAX_FINAL_ROUNDS, finalCycle, finalReviewGate, writeFinalReviewIssues, readFinalReviewIssues, requireOpen, addDecision, saveV2: save, restorePause, ENDED, closedMessage, PAUSE_TEXT, STATUSES, TASK_STATUSES, CLOSED, USAGE_ROLES, DECISION_KINDS, SPEC_STATUSES, canProceed, budgetReasons, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, FINISHED_SPEC, MAX_JOBS, MAX_CHECKS_LOG, MAX_CHECK_PATHS, KEEP_JOBS, KEEP_CHECKS, MAX_REVIEWS, MAX_ISSUES, MAX_FIX_ROUNDS, DOCUMENTS, MAX_TASKS, DOORS, TEST_KINDS, SPEC_KINDS, checksErrors, deriveStage, taskStatus, mutateV2, specIndex, normalize, normalizeV2, serialize, load, list, update, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, writeReviewIssues, readDocument, writeDocument, linkSession, taskDirectory };
+module.exports = { MAX_UNUSABLE, setTaskRoles, addRuling, MAX_RULINGS, SUMMARY_TEMPLATE, summaryWritten, acceptFinalReview, FINAL_VERDICTS, MAX_FINAL_ROUNDS, finalCycle, finalReviewGate, writeFinalReviewIssues, readFinalReviewIssues, requireOpen, addDecision, saveV2: save, restorePause, ENDED, closedMessage, PAUSE_TEXT, STATUSES, TASK_STATUSES, CLOSED, USAGE_ROLES, DECISION_KINDS, SPEC_STATUSES, canProceed, budgetReasons, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, FINISHED_SPEC, MAX_JOBS, MAX_CHECKS_LOG, MAX_CHECK_PATHS, KEEP_JOBS, KEEP_CHECKS, MAX_REVIEWS, MAX_ISSUES, MAX_FIX_ROUNDS, DOCUMENTS, MAX_TASKS, DOORS, TEST_KINDS, SPEC_KINDS, checksErrors, deriveStage, taskStatus, mutateV2, specIndex, normalize, normalizeV2, serialize, load, list, update, updateSpec, setSpecDoor, completeTask, archiveTask, deleteTask, setChecks, readSpecArtifact, listSpecArtifacts, writeReviewIssues, readDocument, writeDocument, linkSession, taskDirectory };

@@ -191,7 +191,7 @@ function DevTasks({ tab, cwd, visible, onNavigate, onInsertPiDraft, onDirtyChang
     {(error || readError) && <div className={styles.error} role="alert">{error || readError}</div>}
     {notice && <div className={styles.notice} role="status"><span>{notice}</span><button type="button" className={styles.link} onClick={() => setNotice(null)}>关闭</button></div>}
     <div className={styles.body}>
-      {!selected && <TaskList list={list} loading={!list && !readError} onOpen={navigate} />}
+      {!selected && <TaskList cwd={cwd} list={list} loading={!list && !readError} onOpen={navigate} onChanged={refresh} />}
       {tab.draftId && <DraftView key={tab.draftId} cwd={cwd} draftId={tab.draftId} listDraft={listDraft} listLoaded={Boolean(list)} tick={tick} runner={runner}
         tasks={list?.tasks ?? null}
         setDirty={setDirty} onNavigate={navigate} onLeave={go} onConfirmed={(created, revision) => {
@@ -235,12 +235,33 @@ function revisionTaskOf(tasks: DevTaskRecord[] | null, draft: DraftRecord): Task
   return task?.schemaVersion === 2 ? task : null;
 }
 
-function TaskList({ list, loading, onOpen }: { list: DevTaskList | null; loading: boolean; onOpen(target: Target): void }) {
+function TaskList({ cwd, list, loading, onOpen, onChanged }: { cwd: string; list: DevTaskList | null; loading: boolean; onOpen(target: Target): void; onChanged(): Promise<void> | void }) {
+  const [message, setMessage] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
   if (loading) return <p className={styles.dim} role="status">正在读取任务…</p>;
   if (!list) return null;
   // One list: a piece of work is one row from the first alignment to the finished task. Drafts (still being
   // planned) come first, newest first; their stage strip shows where they are in the same flow as the card.
   const drafts = list.drafts.filter((draft) => OPEN_DRAFT_STATES.has(draft.state)).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  const archivable = (task: DevTaskRecord): task is TaskV2Record => task.schemaVersion === 2 && DEV_TASK_ENDED.has(task.status);
+  const archivedOf = (task: DevTaskRecord) => task.schemaVersion === 2 && Boolean(task.archivedAt);
+  const visible = list.tasks.filter((task) => !archivedOf(task));
+  const archived = list.tasks.filter(archivedOf) as TaskV2Record[];
+  const finished = visible.filter(archivable);
+  // Finished tasks are cleaned up from the list: archive hides (reversible), delete removes the records for good.
+  const run = async (work: () => Promise<void>) => {
+    if (working) return;
+    setWorking(true); setMessage(null);
+    try { await work(); } catch (cause) { setMessage(messageOf(cause, "操作失败")); }
+    finally { setWorking(false); await onChanged(); }
+  };
+  const archive = (tasks: TaskV2Record[], value: boolean) => run(async () => {
+    for (const task of tasks) await patchJson(cwd, { action: "archive-task", id: task.id, version: task.version, archived: value });
+  });
+  const remove = (task: TaskV2Record) => {
+    if (!window.confirm(`永久删除任务“${task.title}”？它的记录目录（方案、评审、总结等）会被删除，无法恢复。`)) return;
+    void run(async () => { await patchJson(cwd, { action: "delete-task", id: task.id, version: task.version }); });
+  };
   return <>
     <section className={styles.section} aria-label="任务列表">
       <h3>任务</h3>
@@ -250,11 +271,28 @@ function TaskList({ list, loading, onOpen }: { list: DevTaskList | null; loading
         <span data-attention={draft.state === "awaiting_confirmation" ? "true" : undefined}>{draft.revisionOf ? "修订 · " : ""}规划中 · {DRAFT_STATE_LABELS[draft.state]}</span>
         <DevTaskStageStrip record={draft} />
       </button>)}
-      {list.tasks.map((task) => <button type="button" key={task.id} className={styles.row} onClick={() => onOpen({ taskId: task.id })}>
-        <strong>{task.title}</strong><span>{taskSummary(task)}</span>
-        {task.schemaVersion === 2 && <DevTaskStageStrip record={task} />}
-      </button>)}
+      {visible.map((task) => <div key={task.id} className={styles.rowWrap}>
+        <button type="button" className={styles.row} onClick={() => onOpen({ taskId: task.id })}>
+          <strong>{task.title}</strong><span>{taskSummary(task)}</span>
+          {task.schemaVersion === 2 && <DevTaskStageStrip record={task} />}
+        </button>
+        {archivable(task) && <button type="button" className={styles.rowAction} disabled={working} aria-label={`归档任务 ${task.title}`} title="从列表中隐藏（可在“已归档”中恢复）" onClick={() => void archive([task], true)}>归档</button>}
+      </div>)}
+      {finished.length > 1 && <button type="button" className={styles.linkAction} disabled={working} onClick={() => void archive(finished, true)}>归档全部已结束的任务（{finished.length}）</button>}
+      {message && <p className={styles.warning} role="alert">{message}</p>}
     </section>
+    {archived.length > 0 && <details className={styles.section} aria-label="已归档的任务">
+      <summary>已归档（{archived.length}）</summary>
+      {archived.map((task) => <div key={task.id} className={styles.rowWrap}>
+        <button type="button" className={styles.row} onClick={() => onOpen({ taskId: task.id })}>
+          <strong>{task.title}</strong><span>{taskSummary(task)}</span>
+        </button>
+        <span className={styles.rowActions}>
+          <button type="button" className={styles.rowAction} disabled={working} aria-label={`恢复任务 ${task.title}`} onClick={() => void archive([task], false)}>恢复</button>
+          <button type="button" className={styles.rowAction} data-danger="true" disabled={working} aria-label={`删除任务 ${task.title}`} onClick={() => remove(task)}>删除</button>
+        </span>
+      </div>)}
+    </details>}
     {list.warnings.map((warning) => <p key={warning} className={styles.warning}>{warning}</p>)}
   </>;
 }

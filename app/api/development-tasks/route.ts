@@ -41,6 +41,8 @@ const store = require("@/server/development-tasks.cjs") as {
   abandonDraft(cwd: Project, id: unknown, version: unknown): Loose;
   confirmDraft(cwd: Project, id: unknown, version: unknown, input: Loose): Loose;
   setSpecDoor(cwd: Project, id: unknown, version: unknown, specId: unknown, door: unknown, by: string): Loose;
+  archiveTask(cwd: Project, id: unknown, version: unknown, archived: unknown): Loose;
+  deleteTask(cwd: Project, id: unknown, version: unknown): Loose;
   completeTask(cwd: Project, id: unknown, version: unknown, gate?: { targetHead: string | null | (() => string | null) }): Loose;
   acceptFinalReview(cwd: Project, id: unknown, version: unknown, input: { reason: unknown; targetHead: string | null }): Loose;
   approveSpec(cwd: Project, id: unknown, version: unknown, specId: unknown): Loose;
@@ -322,6 +324,12 @@ async function mutate(request: Request) {
       const task = store.confirmDraft(cwd, input.draftId, input.version, { doors: input.doors, approvedTestCases: input.approvedTestCases, rulings: input.rulings, ...target });
       wake(cwd, task, "用户确认了方案，任务已创建");
       return NextResponse.json({ task });
+    }
+    // Clean-up of finished tasks: hide/restore in the list, or delete the records (and the hidden Git refs of its merges).
+    if (input.action === "archive-task") return NextResponse.json({ task: store.archiveTask(cwd, input.id, input.version, input.archived) });
+    if (input.action === "delete-task") {
+      const task = store.deleteTask(cwd, input.id, input.version);
+      return NextResponse.json({ deleted: input.id, ...deleteHiddenRefs(task) });
     }
     if (input.action === "accept-final-review") return NextResponse.json(await acceptFinalReview(cwd, input));
     if (input.action === "complete") {

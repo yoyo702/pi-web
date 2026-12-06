@@ -42,6 +42,17 @@
 .tag[data-severity=important] { color: var(--status-approval, #c58a1b); border-color: currentColor; }
 
 .root .row { width: 100%; display: grid; gap: 4px; justify-content: stretch; justify-items: start; padding: 9px 10px; text-align: left; }
+.rowWrap { position: relative; }
+.rowWrap > .row { padding-right: 56px; }
+.rowAction, .rowActions .rowAction { padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text-muted); font-size: 11px; cursor: pointer; }
+.rowWrap > .rowAction { position: absolute; top: 8px; right: 8px; }
+.rowActions { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; }
+.rowActions + * , .rowWrap:has(.rowActions) > .row { padding-right: 104px; }
+.rowAction:hover:not(:disabled) { color: var(--text); background: var(--bg-hover); }
+.rowAction[data-danger="true"]:hover:not(:disabled) { color: var(--status-failed, #d45656); border-color: currentColor; }
+.rowAction:disabled { opacity: .5; cursor: default; }
+.linkAction { justify-self: start; padding: 2px 0; border: 0; background: none; color: var(--text-muted); font-size: 11.5px; cursor: pointer; text-decoration: underline; }
+.linkAction:hover:not(:disabled) { color: var(--text); }
 .row strong { max-width: 100%; overflow-wrap: anywhere; }
 .row span { color: var(--text-muted); font-size: 11px; }
 

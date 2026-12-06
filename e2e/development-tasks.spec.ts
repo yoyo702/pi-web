@@ -483,6 +483,55 @@ test("新任务 is disabled with its reason while the chat has an open task or d
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("finished tasks are archived out of the list, restored, and deleted for good; open tasks cannot be", async ({ page }) => {
+  let finished: TaskV2Record | null = null;
+  const { cwd, select } = await setup(page, { seed: (dir) => {
+    const old = seedTask(dir, "已经取消的旧任务");
+    finished = core.cancelTask(dir, old.id, old.version, "不做了") as TaskV2Record;
+  } });
+  try {
+    await select(MAIN);
+    await openDockMenu(page);
+    await dockHistory(page).click();
+    const view = sideTab(page);
+    const list = taskList(view);
+    await expect(list).toContainText("已经取消的旧任务");
+    // Archive hides it from the list and keeps it under 已归档.
+    await list.getByRole("button", { name: "归档任务 已经取消的旧任务" }).click();
+    await expect(list).not.toContainText("已经取消的旧任务");
+    await expect.poll(() => Boolean((core.show(cwd, finished!.id) as TaskV2Record).archivedAt)).toBe(true);
+    const archived = view.getByLabel("已归档的任务");
+    await archived.getByText(/^已归档（1）/).click();
+    await expect(archived).toContainText("已经取消的旧任务");
+    // Restore brings it back.
+    await archived.getByRole("button", { name: "恢复任务 已经取消的旧任务" }).click();
+    await expect(list).toContainText("已经取消的旧任务");
+    await expect(view.getByLabel("已归档的任务")).toHaveCount(0);
+    // Delete is permanent, asks first, and only exists for archived tasks.
+    await list.getByRole("button", { name: "归档任务 已经取消的旧任务" }).click();
+    await view.getByLabel("已归档的任务").getByText(/^已归档（1）/).click();
+    page.once("dialog", (dialog) => { expect(dialog.message()).toContain("无法恢复"); void dialog.dismiss(); });
+    await view.getByRole("button", { name: "删除任务 已经取消的旧任务" }).click();
+    expect(existsSync(join(cwd, "dev-tasks", finished!.id))).toBe(true);
+    page.once("dialog", (dialog) => { void dialog.accept(); });
+    await view.getByRole("button", { name: "删除任务 已经取消的旧任务" }).click();
+    await expect.poll(() => existsSync(join(cwd, "dev-tasks", finished!.id))).toBe(false);
+    await expect(view.getByLabel("已归档的任务")).toHaveCount(0);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("an open task has no archive button", async ({ page }) => {
+  const { cwd, select } = await setup(page, { seed: (dir) => { seedTask(dir, "进行中的任务"); } });
+  try {
+    await select(MAIN);
+    await openDockMenu(page);
+    await dockHistory(page).click();
+    const list = taskList(sideTab(page));
+    await expect(list).toContainText("进行中的任务");
+    await expect(list.getByRole("button", { name: /^归档任务/ })).toHaveCount(0);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("历史任务与文档 opens the task tab in the right panel", async ({ page }) => {
   const { cwd, select } = await setup(page, { seed: (dir) => { seedTask(dir, "历史里的任务"); } });
   try {

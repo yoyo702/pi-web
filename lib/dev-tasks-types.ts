@@ -345,6 +345,8 @@ export interface TaskV2 {
   checks?: PlanChecks;
   /** Task control (phase 3); older tasks load with autoAdvance true, the default budget and zero usage. */
   autoAdvance: boolean;
+  /** Set when the user archived this finished task: it leaves the default list (finished tasks only). */
+  archivedAt?: string;
   paused: TaskPause | null;
   budget: DevTaskBudget;
   usage: TaskUsage;

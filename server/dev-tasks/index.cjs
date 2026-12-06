@@ -108,6 +108,9 @@ const setSpecDoor = (cwd, id, version, specId, door, by) => tasks.setSpecDoor(re
 // The user's final acceptance: web PATCH only, deliberately absent from the CLI and the Pi extension.
 // `gate.targetHead`: the target branch's current HEAD (the caller reads it; the core stays git-free).
 const completeTask = (cwd, id, version, gate) => tasks.completeTask(required(cwd), id, version, gate);
+// List clean-up of finished tasks (web PATCH only, like completeTask): hide/restore, or delete the records.
+const archiveTask = (cwd, id, version, archived) => tasks.archiveTask(required(cwd), id, version, archived);
+const deleteTask = (cwd, id, version) => tasks.deleteTask(required(cwd), id, version);
 // The whole-task final review (phase 4): server-side steps of the Pi extension's final review tools.
 const { finalReviewCheck } = pipeline;
 const { finalReviewGate } = tasks;
@@ -202,4 +205,4 @@ function mainSessionTask(cwd, sessionId) {
 const markInterrupted = (cwd, id, activeJobIds, activeOperations) => pipeline.markInterrupted(required(cwd), id, activeJobIds, activeOperations);
 const recordCheck = (cwd, id, specId, entry) => pipeline.recordCheck(required(cwd), id, specId, entry);
 
-module.exports = { mainSessionTask, setTaskRoles, addRuling, acceptFinalReview, finalReviewCheck, finalReviewGate, finalReviewDispatched, finalReviewJobEnded, recordFinalReview, finalReviewUnusable, readFinalReviewIssues, addFixSpec, locateBase, resolveRoot, excludeArtifacts, readConfig, writeConfig, sameModelWarning, ROLES, DRAFT_STATES, startDraft, listDrafts, loadDraft, setDraftState, enterRoleStage, readAlignment, setDraftTitle, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, loadReview, confirmDraft, startRevision, confirmRevision, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, transition, checkTransition, markInterrupted, canProceed, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, recordCheck, approveSpec, rejectSpec, canMerge, deriveStage, list, show, update, readDocument, writeDocument, linkSession, prepare, setup };
+module.exports = { mainSessionTask, setTaskRoles, addRuling, acceptFinalReview, finalReviewCheck, finalReviewGate, finalReviewDispatched, finalReviewJobEnded, recordFinalReview, finalReviewUnusable, readFinalReviewIssues, addFixSpec, locateBase, resolveRoot, excludeArtifacts, readConfig, writeConfig, sameModelWarning, ROLES, DRAFT_STATES, startDraft, listDrafts, loadDraft, setDraftState, enterRoleStage, readAlignment, setDraftTitle, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, loadReview, confirmDraft, startRevision, confirmRevision, updateSpec, setSpecDoor, completeTask, archiveTask, deleteTask, setChecks, readSpecArtifact, listSpecArtifacts, transition, checkTransition, markInterrupted, canProceed, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, recordCheck, approveSpec, rejectSpec, canMerge, deriveStage, list, show, update, readDocument, writeDocument, linkSession, prepare, setup };
