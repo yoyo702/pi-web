@@ -2,6 +2,8 @@ import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-codin
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { PiSubagentRuntime } from "./pi-subagent-runtime";
 import { createPipeline, registerPipelineTools, type PipelineCore } from "./dev-tasks-pipeline-tools";
+import { recordMainUsage } from "./dev-tasks-usage";
+import { notifyDraftChange, notifyTaskChange } from "./dev-tasks-notify";
 
 // Minimal local view of the dev-tasks core; shared TS types arrive with the API types.
 type RoleModel = { provider: string; model: string; thinkingLevel: ThinkingLevel };
@@ -11,6 +13,7 @@ type Session = { engine: "pi"; id: string };
 type Core = PipelineCore & {
   startDraft(cwd: string, input: { title: string; mainSession: Session }): Draft;
   loadDraft(cwd: string, id: string): Draft;
+  show(cwd: string, id: string): unknown;
   setDraftState(cwd: string, id: string, version: string, state: string): Draft;
   recordReview(cwd: string, id: string, version: string, round: unknown): Draft;
   planReady(cwd: string, id: string, version: string): { draft: Draft; errors: string[]; disputes: unknown[] };
@@ -46,6 +49,12 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
   return { name: "tianforge-dev-tasks", hidden: true, factory(pi) {
     const deps = { runtime, sessionId, core, call, response, mainModel };
     const pipeline = createPipeline(deps);
+    // Main chat usage: every assistant message counts for this chat's single open task (resolved
+    // when the batch is written, see dev-tasks-usage.ts). Draft-stage messages count for nothing.
+    pi.on("message_end", (event, ctx) => {
+      if (event.message.role !== "assistant") return;
+      try { recordMainUsage(core(), { cwd: ctx.cwd, sessionId: sessionId() }, event.message.usage); } catch { /* Counting never disturbs the chat. */ }
+    });
     pi.registerTool({ name: "dev_task_draft_start", label: "Start task draft",
       description: "Start a development-task alignment draft for this project, owned by this chat. Returns the draft and its version.",
       promptGuidelines: ["确认只能由用户在卡片中完成；不要声称任务已确认。"],
@@ -65,7 +74,7 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         return response(call(() => ({
           ...(draftId ? { draft: core().loadDraft(ctx.cwd, draftId), plan: core().loadPlan(ctx.cwd, draftId) } : {}),
           // Pipeline tasks: settle ended jobs, mark lost ones interrupted, add per-spec next steps.
-          ...(taskId ? pipeline.status(ctx.cwd, taskId) : {}),
+          ...(taskId ? withRevision(ctx.cwd, pipeline.status(ctx.cwd, taskId)) : {}),
         })));
       },
     });
@@ -115,7 +124,11 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       parameters: { type: "object", properties: { draftId: ID, version: VERSION }, required: ["draftId", "version"], additionalProperties: false },
       async execute(_id, input, _signal, _update, ctx) {
         const { draftId, version } = fields<{ draftId: string; version: string }>(input);
-        return response(call(() => core().planReady(ctx.cwd, draftId, version)));
+        let prior: unknown = null;
+        try { prior = core().loadDraft(ctx.cwd, draftId); } catch { /* the call below reports the real error */ }
+        const ready = call(() => core().planReady(ctx.cwd, draftId, version));
+        notifyDraftChange(prior as never, (ready as { draft?: unknown }).draft as never, { cwd: ctx.cwd });
+        return response(ready);
       },
     });
     pi.registerTool({ name: "dev_task_spec_update", label: "Update task spec",
@@ -126,7 +139,11 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       required: ["taskId", "version", "specId", "patch"], additionalProperties: false },
       async execute(_id, input, _signal, _update, ctx) {
         const { taskId, version, specId, patch } = fields<{ taskId: string; version: string; specId: string; patch: unknown }>(input);
-        return response({ task: call(() => core().updateSpec(ctx.cwd, taskId, version, specId, patch, "agent")) });
+        let prior: unknown = null;
+        try { prior = core().show(ctx.cwd, taskId); } catch { /* the call below reports the real error */ }
+        const task = call(() => core().updateSpec(ctx.cwd, taskId, version, specId, patch, "agent"));
+        notifyTaskChange(prior as never, task as never, { cwd: ctx.cwd });
+        return response({ task });
       },
     });
     pi.registerTool({ name: "dev_task_spec_door", label: "Raise spec door",
@@ -139,6 +156,15 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
     });
     registerPipelineTools(pi, deps, pipeline);
   } };
+}
+
+/** A task under revision ("改需求"): its open revision draft with plan and review, read with the task. */
+function withRevision<T extends { task: unknown }>(cwd: string, status: T): T & { revision?: { draft: Draft; plan: unknown } } {
+  const paused = (status.task as { paused?: { reason?: string; draftId?: string } | null }).paused;
+  if (paused?.reason !== "revision" || !paused.draftId) return status;
+  // A draft that is gone (cleanup failed) is simply not shown; the task reports its pause either way.
+  try { return { ...status, revision: { draft: core().loadDraft(cwd, paused.draftId), plan: core().loadPlan(cwd, paused.draftId) } }; }
+  catch { return status; }
 }
 
 function mainModel(ctx: ExtensionContext): RoleModel | null {

@@ -22,7 +22,16 @@ export interface PiSubagentRequest {
   cwd?: string;
   /** Internal only: built-in edit/write may only modify files inside this absolute directory. */
   writeRoot?: string;
+  /**
+   * Internal only: called with the usage of every child assistant message (children are in-memory
+   * sessions, so this is the only place their usage is visible). Errors are ignored.
+   */
+  onUsage?: (job: PiSubagent, usage: PiSubagentUsage) => void;
+  /** Internal only: called once when the job has ended (after its final state is published). */
+  onEnd?: (job: PiSubagent) => void;
 }
+/** Usage of one child assistant message; cost is the provider-reported total (0 when unknown). */
+export interface PiSubagentUsage { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number }
 /** Public spawn limit; internal callers (dev-task pipelines) may use up to PI_SUBAGENT_MAX_TIMEOUT. */
 export const PI_SUBAGENT_PUBLIC_MAX_TIMEOUT = 1800;
 export const PI_SUBAGENT_MAX_TIMEOUT = 3600;
@@ -30,10 +39,17 @@ export interface PiChildOptions { ctx: ExtensionContext; model: Model<Api>; thin
   /** Called after the write scope is installed (and after reloads) with the guarded/refused write-like tools. */
   onWriteScope?(report: WriteScopeReport): void }
 export type PiChildSession = Pick<AgentSession, "model" | "thinkingLevel" | "subscribe" | "prompt" | "abort" | "dispose" | "getLastAssistantText" | "extensionRunner">;
-type Execution = { abort: AbortController; done: Promise<void>; ready(): void; reason?: "cancelled" | "timed_out"; child?: PiChildSession };
+type StopReason = "cancelled" | "timed_out" | "interrupted";
+type Execution = { abort: AbortController; done: Promise<void>; ready(): void; reason?: StopReason; child?: PiChildSession;
+  onUsage?: PiSubagentRequest["onUsage"]; onEnd?: PiSubagentRequest["onEnd"] };
 declare global { var __piWebSubagentSlots: Set<string> | undefined; var __piWebActiveSubagentOwners: Set<string> | undefined; }
 const slots = () => globalThis.__piWebSubagentSlots ??= new Set();
 const clean = (value: unknown, max = 2000) => typeof value === "string" ? value.slice(0, max) : "";
+const tokens = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+function usageOf(value: unknown): PiSubagentUsage {
+  const usage = (value ?? {}) as { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; cost?: { total?: unknown } };
+  return { input: tokens(usage.input), output: tokens(usage.output), cacheRead: tokens(usage.cacheRead), cacheWrite: tokens(usage.cacheWrite), cost: tokens(usage.cost?.total) };
+}
 
 export class PiSubagentRuntime {
   private jobs: PiSubagentResult[];
@@ -111,7 +127,7 @@ export class PiSubagentRuntime {
     this.jobs.push(job);
     let ready: () => void = () => {};
     const initialized = new Promise<void>((resolve) => { ready = resolve; });
-    const execution: Execution = { abort: new AbortController(), done: Promise.resolve(), ready };
+    const execution: Execution = { abort: new AbortController(), done: Promise.resolve(), ready, onUsage: args.onUsage, onEnd: args.onEnd };
     this.executions.set(id, execution); slots().add(id); (globalThis.__piWebActiveSubagentOwners ??= new Set()).add(this.sessionId); this.publish();
     execution.done = this.run(job, execution, ctx, model, job.thinkingLevel as ThinkingLevel, maxTurns, { cwd, writeRoot });
     // Creation resolves after SDK capabilities have clamped thinking, before returning the tool result.
@@ -183,6 +199,7 @@ export class PiSubagentRuntime {
           job.model = clean(event.message.responseModel ?? event.message.model ?? job.model, 200);
           if (event.message.stopReason === "error") job.error = clean(event.message.errorMessage || "Child model request failed");
           else job.error = undefined;
+          try { execution.onUsage?.(piSubagentSummary(job), usageOf(event.message.usage)); } catch { /* Counting never disturbs the child. */ }
         }
         if (event.type !== "message_update") publishProgress();
       });
@@ -204,14 +221,15 @@ export class PiSubagentRuntime {
         step.status = job.status === "cancelled" || job.status === "timed_out" ? job.status : "interrupted";
         step.completedAt = job.completedAt; job.stepsVersion!++;
       }
-      job.activity = job.status === "completed" ? "Done" : job.status === "timed_out" ? "Timed out" : job.status === "cancelled" ? "Stopped" : "Failed";
+      job.activity = job.status === "completed" ? "Done" : job.status === "timed_out" ? "Timed out" : job.status === "cancelled" ? "Stopped" : job.status === "interrupted" ? "Runtime ended" : "Failed";
       this.executions.delete(job.id); slots().delete(job.id);
       if (!this.executions.size) globalThis.__piWebActiveSubagentOwners?.delete(this.sessionId);
       execution.ready(); this.publish();
+      try { execution.onEnd?.(piSubagentSummary(job)); } catch { /* Counting never disturbs the job's settlement. */ }
       try { if (!this.closed) this.settled(this.get(job.id)!); } catch { /* Result stays available even when notification fails. */ }
     }
   }
-  private stop(id: string, reason: "cancelled" | "timed_out") {
+  private stop(id: string, reason: StopReason) {
     const execution = this.executions.get(id);
     const job = this.jobs.find((item) => item.id === id);
     if (!execution || execution.abort.signal.aborted || job?.status !== "running") return;
@@ -236,7 +254,8 @@ export class PiSubagentRuntime {
   }
   async dispose() {
     this.closed = true;
-    for (const id of this.executions.keys()) this.stop(id, "cancelled");
+    // Shutdown/deletion is not a user cancellation: the jobs end interrupted (their runtime ended).
+    for (const id of this.executions.keys()) this.stop(id, "interrupted");
     await Promise.all([...this.executions.values()].map((execution) => execution.done));
     this.change = () => {}; this.settled = () => {};
   }

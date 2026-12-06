@@ -5,6 +5,10 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { PiSubagentRuntime } from "./pi-subagent-runtime";
+import type { DevTaskUsageRole } from "./dev-tasks-types";
+import { flushDevTaskUsage, recordTaskUsage } from "./dev-tasks-usage";
+import { notifyTaskChange } from "./dev-tasks-notify";
+import { enqueueWake, MAX_FAILED_JOB_WAKES, noteJobEnd } from "./dev-tasks-wake";
 
 // Spec pipeline tools (phase 2): each tool runs one server-gated step for a confirmed spec —
 // worktree preparation, test-first, test review, implementation, green check, code review with fix
@@ -32,6 +36,9 @@ type Task = {
   schemaVersion: number; id: string; version: string; title: string; status: string; stage: string; size: "small" | "full";
   mainSession: { id: string }; roles: Record<string, RoleModel | null>; specs: Spec[]; decisions: Decision[];
   targetBranch?: string; targetPath?: string; targetRelative?: string; checks?: Checks;
+  paused?: { reason: string; draftId?: string } | null;
+  budget?: { maxCalls: number | null; maxCost: number | null };
+  usage?: { calls: number };
 };
 export type PipelineCore = {
   show(cwd: string, id: string): unknown;
@@ -45,6 +52,7 @@ export type PipelineCore = {
   list(cwd: string): { tasks: unknown[] };
   canMerge(task: unknown, specId: string, target: { targetClean: boolean; currentBranch: string; headSha: string }): string[];
   readSpecArtifact(cwd: string, id: string, specId: string, kind: "review", name: string): unknown;
+  addUsage(cwd: string, id: string, usage: { calls: number; cost: number; role: DevTaskUsageRole }): unknown;
 };
 type GitOps = {
   createSpecWorktree(input: { repoRoot: string; targetBranch: string; taskId: string; specId: string }): { path: string; branch: string; baseSha: string };
@@ -129,6 +137,21 @@ export function raiseThinking(level: ThinkingLevel): ThinkingLevel {
   const index = THINKING.indexOf(level);
   return index >= 0 && index < THINKING.length - 1 ? THINKING[index + 1] : level;
 }
+/** The runtime's highest per-job turn limit. */
+const MAX_JOB_TURNS = 200;
+/**
+ * The turn limit of a new pipeline job within the task's call budget: the remaining calls shared
+ * between the running jobs and the new one (each job counts one call per turn), at least 1 while
+ * calls remain, at most 200; 0 when the call budget is used up. No call limit: 200.
+ */
+export function budgetTurns(task: Pick<Task, "budget" | "usage"> & { specs: { jobs?: { status: string }[] }[] }): number {
+  const max = task.budget?.maxCalls;
+  if (max === null || max === undefined) return MAX_JOB_TURNS;
+  const remaining = max - (task.usage?.calls ?? 0);
+  if (remaining <= 0) return 0;
+  const running = task.specs.reduce((count, spec) => count + (spec.jobs ?? []).filter((job) => job.status === "running").length, 0);
+  return Math.min(MAX_JOB_TURNS, Math.max(1, Math.floor(remaining / (running + 1))));
+}
 /** `<type>: <title>` — feat unless the title already starts with a conventional type word. */
 export function commitSubject(title: string): string {
   if (/^(feat|fix|docs|test|refactor|chore)(\([^)]*\))?!?:\s*\S/i.test(title)) return title;
@@ -161,6 +184,8 @@ function afterWork(spec: Spec, work: Job, retry: string): string {
 export function nextStep(task: Task, spec: Spec): string {
   const job = runningJob(spec);
   if (job) return `等待子 Agent：tianforge_subagent_result {id: "${job.jobId}", waitSeconds: 30}，结束后 dev_task_spec_job_ended {jobId: "${job.jobId}"}`;
+  // The user is revising the requirements: the revision draft goes through plan and review first.
+  if (task.paused?.reason === "revision") return `需求修订中（草稿 ${task.paused.draftId ?? "未知"}）：按修订草稿走方案与评审（dev_task_status {draftId}），用户确认或放弃修订前不要推进子 Spec`;
   const tests = lastJob(spec, "tests"), latestReview = spec.reviews.at(-1);
   switch (spec.status) {
     case "pending": {
@@ -197,7 +222,8 @@ export function nextStep(task: Task, spec: Spec): string {
     case "ready_to_merge": return "dev_task_spec_merge";
     case "awaiting_approval": return "停下：单向门需要用户在任务标签中通过（approve），之后 dev_task_spec_merge";
     case "merging": return "合并进行中，等待 dev_task_spec_merge 返回";
-    case "merged": return task.specs.every((item) => item.status === "merged")
+    case "dropped": return "已被需求修订删除，不再推进";
+    case "merged": return task.specs.every((item) => item.status === "merged" || item.status === "dropped")
       ? "所有子 Spec 已合并：写 summary.md，请用户在任务标签中确认完成" : "已合并；继续其他子 Spec（依赖它的子 Spec 现在可以准备）";
     case "conflict": return `停下交给用户：${spec.blockedReason ?? "合并冲突"}。用户同意后可 dev_task_spec_dispatch phase=merge_target，然后 dev_task_spec_green_check、dev_task_spec_review kind=code`;
     case "blocked": return spec.blockedFrom
@@ -282,13 +308,17 @@ export function createPipeline(deps: PipelineDeps) {
       if (job.status !== "running") continue;
       const record = runtime.get(job.jobId);
       if (!record || !ENDED.includes(record.status)) continue;
+      const prior = task;
       task = call(() => core().transition(cwd, taskId, task.version, spec.id, "job_ended", { jobId: job.jobId, status: record.status })) as Task;
+      notifyTaskChange(prior, task, { cwd });
       collectReport(cwd, task, spec);
     }
     const active = runtime.list().filter((job) => job.status === "running").map((job) => job.id);
     const prefix = `${taskId}/`;
     const busy = [...operations()].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
-    return call(() => core().markInterrupted(cwd, taskId, active, busy)) as Task;
+    const settled = call(() => core().markInterrupted(cwd, taskId, active, busy)) as Task;
+    notifyTaskChange(task, settled, { cwd });
+    return settled;
   }
   function pipelineTask(cwd: string, taskId: string): Task {
     const task = sync(cwd, taskId);
@@ -298,7 +328,9 @@ export function createPipeline(deps: PipelineDeps) {
   }
   const step = (cwd: string, task: Task, spec: Spec, event: string, data?: unknown) => {
     const latest = load(cwd, task.id);
-    return call(() => core().transition(cwd, task.id, latest.version, spec.id, event, data)) as Task;
+    const next = call(() => core().transition(cwd, task.id, latest.version, spec.id, event, data)) as Task;
+    notifyTaskChange(latest, next, { cwd });
+    return next;
   };
   const result = (task: Task, specId: string, extra: Record<string, unknown> = {}) =>
     deps.response({ ...extra, task: summary(task), specId, next: nextStep(task, specOf(task, specId)) });
@@ -362,11 +394,56 @@ export function createPipeline(deps: PipelineDeps) {
   async function spawnFor(cwd: string, task: Task, spec: Spec, ctx: ExtensionContext, signal: AbortSignal | undefined,
     input: { role: "implementer" | "codeReviewer"; phase: string; text: string; thinkingLevel?: ThinkingLevel; tools?: string[]; dir: string; writeRoot?: string; dispatch?: Record<string, unknown> }) {
     const selected = roleModel(task, input.role, ctx);
+    // The caller flushed the usage batch before its precheck; the latest record bounds this job.
+    const maxTurns = budgetTurns(load(cwd, task.id));
+    if (!maxTurns) throw new Error("409：预算已用完（模型调用次数），不能派发新的子 Agent；请用户加预算后再继续");
     const job = await runtime.spawn({ agent: input.role === "implementer" ? IMPLEMENTER : REVIEWER, task: clip(input.text, MAX_TEXT), tools: input.tools,
       provider: selected.provider, model: selected.model, thinkingLevel: input.thinkingLevel ?? selected.thinkingLevel,
-      maxTurns: 200, timeoutSeconds: 3600, cwd: input.dir, ...(input.writeRoot ? { writeRoot: input.writeRoot } : {}) }, ctx, signal);
+      maxTurns, timeoutSeconds: 3600, cwd: input.dir, ...(input.writeRoot ? { writeRoot: input.writeRoot } : {}),
+      // The job → task/role mapping is bound here, at spawn, so no assistant message can arrive unattributed.
+      onUsage: (_job, usage) => recordTaskUsage(core(), { cwd, taskId: task.id, role: input.role }, { cost: { total: usage.cost } }),
+      onEnd: (ended) => { flushDevTaskUsage(); jobEndedByServer(cwd, task.id, spec.id, ended.id, ended.status, input.role, input.phase); } }, ctx, signal);
     try { return { job, task: step(cwd, task, spec, "dispatched", { role: input.role, phase: input.phase, jobId: job.id, ...input.dispatch }) }; }
     catch (error) { await runtime.cancel(job.id).catch(() => undefined); throw error; }
+  }
+
+  /**
+   * A pipeline job ended (completed, failed, cancelled — also on runtime disposal — or timed out):
+   * the server records job_ended itself and wakes the main chat (auto-advance). A job the main agent
+   * or sync() already settled is left as it is; the wake is still queued once for this end.
+   */
+  function jobEndedByServer(cwd: string, taskId: string, specId: string, jobId: string, status: string, role: string, phase: string) {
+    let task: Task | undefined;
+    try { task = load(cwd, taskId); } catch { return; }
+    // The runtime ended under the job (shutdown, session deletion): not a job end the core should
+    // record — markInterrupted settles the spec as interrupted on the next read or status call.
+    const interrupted = status === "interrupted";
+    for (let attempt = 0; !interrupted && attempt < 3; attempt++) {
+      try {
+        if (attempt) task = load(cwd, taskId);
+        if (!specOf(task, specId).jobs.some((job) => job.jobId === jobId && job.status === "running")) break;
+        const prior = task;
+        task = core().transition(cwd, taskId, task.version, specId, "job_ended", { jobId, status }) as Task;
+        notifyTaskChange(prior, task, { cwd });
+        collectReport(cwd, task, specOf(task, specId));
+        break;
+      } catch (error) {
+        // Only a concurrent write (409) is retried; anything else is settled later by sync().
+        if ((error as { status?: unknown } | null)?.status !== 409) break;
+      }
+    }
+    if (!task.mainSession?.id) return;
+    const failures = noteJobEnd(taskId, status);
+    if (failures > MAX_FAILED_JOB_WAKES) {
+      console.warn(`[dev-tasks wakes] task ${taskId}: ${failures} failed sub-agents in a row, not waking its chat until the user acts or a job completes`);
+      return;
+    }
+    const spec = task.specs.find((item) => item.id === specId);
+    const label = role === "implementer" ? "实施" : "审查";
+    const what = `子 Spec ${specId}${spec ? `「${clip(spec.title, 80)}」` : ""}的${label}子 Agent（${phase}，${jobId}）`;
+    enqueueWake({ cwd, taskId, sessionId: task.mainSession.id,
+      reason: interrupted ? `${what}因运行时结束（服务器重启或会话关闭）而中断` : `${what}已结束：${status}${failures === MAX_FAILED_JOB_WAKES
+        ? `（已连续失败 ${failures} 次：连续失败过多，之后的失败不再自动推进，请向用户说明情况）` : ""}` });
   }
 
   async function prepare(cwd: string, taskId: string, specId: string) {
@@ -457,6 +534,8 @@ export function createPipeline(deps: PipelineDeps) {
   }
 
   async function dispatch(cwd: string, ctx: ExtensionContext, signal: AbortSignal | undefined, input: { taskId: string; specId: string; phase: "tests" | "implement" | "fix" | "merge_target"; note?: string }) {
+    // Usage still in the in-memory batch counts before the budget check (a used-up budget pauses the task).
+    flushDevTaskUsage();
     const task = pipelineTask(cwd, input.taskId), spec = specOf(task, input.specId);
     // The core decides whether this phase may start now; check before spawning anything.
     precheck(task, spec, "implementer", input.phase);
@@ -564,6 +643,7 @@ export function createPipeline(deps: PipelineDeps) {
   }
 
   async function review(cwd: string, ctx: ExtensionContext, signal: AbortSignal | undefined, input: { taskId: string; specId: string; kind: "tests" | "code" }) {
+    flushDevTaskUsage();
     const task = pipelineTask(cwd, input.taskId), spec = specOf(task, input.specId);
     const dir = workdir(task, spec), base = baseOf(spec);
     if (!base) throw new Error(`子 Spec ${spec.id} 还没有准备好`);

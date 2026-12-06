@@ -756,7 +756,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const ids = new Set<string>();
     const seen = new Set<string>();
     for (const entry of notifications ?? []) {
-      if (entry.kind !== "pi" || seen.has(entry.targetId)) continue;
+      if (entry.kind !== "pi" || entry.source === "dev-task" || seen.has(entry.targetId)) continue;
       seen.add(entry.targetId);
       if (entry.replyPending) ids.add(entry.targetId);
     }

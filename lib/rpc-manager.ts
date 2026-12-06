@@ -37,6 +37,7 @@ import { createUsageRecordingExtension } from "./usage-recording";
 import { createSubAgentConfigExtension } from "./sub-agent-config";
 import { createPiSubagentExtension, createPiSubagentRuntime } from "./pi-subagent-extension";
 import { createDevTasksExtension } from "./dev-tasks-extension";
+import { noteWakeUserAction } from "./dev-tasks-wake";
 import type { PiSubagentRuntime } from "./pi-subagent-runtime";
 import { beginOperation, traceOperation } from "./memory-attribution";
 import { installAccountModelDiscovery } from "./account-model-discovery";
@@ -47,6 +48,8 @@ type NotificationLog = {
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const notifications = require("../server/notifications.cjs") as NotificationLog;
+/** Marks a dev-task auto-advance prompt (lib/dev-tasks-wake.ts uses the same Symbol.for key). */
+export const DEV_TASK_WAKE = Symbol.for("pi-web.dev-task-wake");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const memoryPressure = require("../server/memory-pressure.cjs") as {
   prepareForWork?(): Promise<{ allowed: boolean; snapshot: { heapUsedMB: number; heapLimitMB: number; gcAvailable?: boolean } }>;
@@ -189,6 +192,15 @@ export class AgentSessionWrapper {
   private activeCommands = 0;
   private lastWorkAt = Date.now();
   private promptSequence = 0;
+  /** Dev-task wake prompts accepted and not yet settled: user prompts racing one are queued behind it. */
+  private wakePrompts = 0;
+  /**
+   * The current run was started by a dev-task wake and no user prompt joined it: its plain
+   * "completed" notice is skipped (failures and reply hints stay). Reset when the run settles.
+   */
+  private wakeRun = false;
+  /** The sequence of a wake that started the current run, until its user message is marked. */
+  private wakeMark: number | undefined;
   private memoryPressureReleased = false;
 
   get releasedForMemoryPressure(): boolean { return this.memoryPressureReleased; }
@@ -210,7 +222,7 @@ export class AgentSessionWrapper {
   get turnChangesVersion(): number { return 3; }
   get usageRecordingVersion(): number { return 2; }
   get contextMeterVersion(): number { return 2; }
-  get devTasksVersion(): number { return 4; }
+  get devTasksVersion(): number { return 6; }
 
   get sessionId(): string {
     return this.inner.sessionId;
@@ -226,6 +238,18 @@ export class AgentSessionWrapper {
 
   isRunning(): boolean {
     return this._alive && (this.contextOperation || this.promptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning || !!this.subagents?.hasActive());
+  }
+
+  /**
+   * For dev-task auto-advance wakes: "streaming" while a model turn runs (a follow_up queues behind
+   * it), "busy" while running otherwise (prompt preparation, context recovery, compaction, a user
+   * shell command), "idle" when a prompt may start (sub-agents running alone do not block it).
+   */
+  wakeState(): "idle" | "streaming" | "busy" {
+    if (!this._alive) return "busy";
+    if (this.inner.isStreaming) return "streaming";
+    if (this.contextOperation || this.promptRunning || this.inner.isCompacting || this.inner.isBashRunning) return "busy";
+    return "idle";
   }
 
   publishSubagents(): void {
@@ -256,6 +280,12 @@ export class AgentSessionWrapper {
       this.resetIdleTimer();
       this.contextRecovery.observeCompaction(event);
       const message = event.message as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
+      // The first user message of a run a wake started is the wake's, even when an input extension
+      // rewrote its text: marked with a symbol key, which JSON (SSE) never serializes.
+      if (event.type === "message_end" && message?.role === "user" && this.wakeMark !== undefined) {
+        (event as unknown as Record<PropertyKey, unknown>)[DEV_TASK_WAKE] = this.wakeMark;
+        this.wakeMark = undefined;
+      }
       const recoverableOverflow = this.inner.autoCompactionEnabled && message?.role === "assistant" && message.stopReason === "error" && isContextOverflow(message as Parameters<typeof isContextOverflow>[0]);
       if (recoverableOverflow && (event.type === "message_start" || event.type === "message_update" || event.type === "message_end")) {
         this.deferredContextFailure.push(event);
@@ -301,8 +331,9 @@ export class AgentSessionWrapper {
       } else if (event.type === "agent_settled" && this.lastRunEnd) {
         for (const pending of this.deferredContextFailure) this.emit(pending);
         this.deferredContextFailure = [];
-        this.recordRunNotification(this.lastRunEnd);
+        this.recordRunNotification(this.lastRunEnd, this.wakeRun);
         this.lastRunEnd = null;
+        this.wakeRun = false;
       }
       // System prompt/tool messages are model context only; forwarding them
       // made the client append one between its optimistic user bubble and the
@@ -321,11 +352,14 @@ export class AgentSessionWrapper {
   // A finished or failed run goes to the shared activity notifications; an aborted one does not.
   // Called once the run settles, with its last agent_end: an error Pi retried,
   // or a context overflow it compacted and continued from, is not reported.
-  private recordRunNotification(event: AgentEvent): void {
+  // A run a dev-task wake started (no user prompt joined it) records no plain "completed" notice:
+  // auto-advance turns would otherwise notify and push on every step. Failures and reply hints stay.
+  private recordRunNotification(event: AgentEvent, wakeRun = false): void {
     const promptSequence = this.promptSequence;
     const record = async () => {
       const outcome = piRunOutcome(event.messages);
       if (!outcome) return;
+      if (wakeRun && outcome.event === "completed" && !outcome.replyPending) return;
       const manager = this.inner.sessionManager;
       const cwd = manager.getCwd();
       const entry = {
@@ -637,56 +671,85 @@ export class AgentSessionWrapper {
 
     switch (type) {
       case "prompt": {
-        if (this.contextOperation) throw conflict("Context recovery is running; wait for it to finish");
-        if (this.inner.isBashRunning) {
-          throw conflict("Cannot send a prompt while a shell command is running");
-        }
-        // Another process (e.g. terminal `pi`) may have appended to this same
-        // session file while it sat idle here. Reload first so the new prompt
-        // attaches to the real tip instead of forking off a stale branch.
-        await this.reloadIfChangedExternally();
-        await synchronizeModelCompat(this);
-        this.requestDiagnostics.install();
-        this.contextRecovery.install();
-        if (!this.isRunning() && !String(command.message ?? "").startsWith("/")) {
-          await this.withContextOperation(() => this.contextRecovery.prepare());
-          this.captureFileMtime();
-        }
-        if (!this._alive) throw conflict("Session is closing; reopen it before sending a command");
+        // Dev-task auto-advance wakes (lib/dev-tasks-wake.ts) mark their command with a process-local
+        // symbol, which a browser request (JSON) cannot carry.
+        const wake = (command as Record<PropertyKey, unknown>)[DEV_TASK_WAKE] === true;
+        if (wake && this.promptRunning && !this.inner.isStreaming) throw conflict("A prompt is being prepared; the wake retries later");
+        let wakeCounted = wake;
+        if (wake) this.wakePrompts++;
+        const releaseWake = () => { if (wakeCounted) { wakeCounted = false; this.wakePrompts--; } };
+        try {
+          if (this.contextOperation) throw conflict("Context recovery is running; wait for it to finish");
+          if (this.inner.isBashRunning) {
+            throw conflict("Cannot send a prompt while a shell command is running");
+          }
+          // Another process (e.g. terminal `pi`) may have appended to this same
+          // session file while it sat idle here. Reload first so the new prompt
+          // attaches to the real tip instead of forking off a stale branch.
+          await this.reloadIfChangedExternally();
+          await synchronizeModelCompat(this);
+          this.requestDiagnostics.install();
+          this.contextRecovery.install();
+          if (!this.isRunning() && !String(command.message ?? "").startsWith("/")) {
+            await this.withContextOperation(() => this.contextRecovery.prepare());
+            this.captureFileMtime();
+          }
+          if (!this._alive) throw conflict("Session is closing; reopen it before sending a command");
+        } catch (error) { releaseWake(); throw error; }
         // Fire and forget — events come via subscribe
         installTrackedWrite(this.inner, this.inner.sessionManager.getCwd());
         const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
-        const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
-        this.promptRunning = true;
-        this.promptSequence++;
-        if (!String(command.message ?? "").trimStart().startsWith("/")) notifications.resolveReplies?.({ kind: "pi", targetId: this.sessionId });
+        let streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
+        // A user prompt racing a wake queues behind it instead of being refused as "already processing".
+        if (!wake && !streamingBehavior && this.wakePrompts > 0) streamingBehavior = "followUp";
+        // A queued prompt (streamingBehavior while another prompt runs) owns no run: it leaves the
+        // running prompt's state and its prompt_done alone.
+        const owner = !streamingBehavior || (!this.promptRunning && !this.inner.isStreaming);
+        if (owner) this.promptRunning = true;
+        const promptSequence = ++this.promptSequence;
+        // Any user prompt makes the run the user's; a wake that starts a run marks it (see wakeRun).
+        if (!wake) this.wakeRun = false;
+        else if (owner) { this.wakeRun = true; this.wakeMark = promptSequence; }
+        // A wake is not the user's answer: it never clears a pending-reply reminder.
+        if (!wake && !String(command.message ?? "").trimStart().startsWith("/")) notifications.resolveReplies?.({ kind: "pi", targetId: this.sessionId });
+        if (!wake) noteWakeUserAction(this.sessionId, "prompt");
         notifyRunningChange();
         traceOperation("session.prompt", () => this.inner.prompt(command.message as string, {
           ...(promptImages?.length ? { images: promptImages } : {}),
           ...(streamingBehavior ? { streamingBehavior } : {}),
           source: "rpc",
         })).then(() => {
-          const wasPromptRunning = this.promptRunning;
-          this.promptRunning = false;
-          if (!streamingBehavior && wasPromptRunning) this.emit({ type: "prompt_done" });
+          releaseWake();
+          if (this.wakeMark === promptSequence) this.wakeMark = undefined;
+          if (owner) {
+            const wasPromptRunning = this.promptRunning;
+            this.promptRunning = false;
+            if (wasPromptRunning) this.emit({ type: "prompt_done", promptSequence });
+          }
           notifyRunningChange();
         }).catch((error) => {
-          const wasPromptRunning = this.promptRunning;
-          this.promptRunning = false;
+          releaseWake();
+          if (this.wakeMark === promptSequence) this.wakeMark = undefined;
+          const wasPromptRunning = owner && this.promptRunning;
+          if (owner) this.promptRunning = false;
           invalidateSessionListCache();
-          if (wasPromptRunning) {
+          if (wasPromptRunning || !owner) {
             this.emit({
               type: "prompt_error",
               errorMessage: error instanceof Error ? error.message : String(error),
+              promptSequence,
             });
           }
-          if (!streamingBehavior && wasPromptRunning) this.emit({ type: "prompt_done" });
+          if (wasPromptRunning) this.emit({ type: "prompt_done", promptSequence });
           notifyRunningChange();
         });
-        return null;
+        return wake ? { promptSequence } : null;
       }
 
       case "abort": {
+        // Before the run settles: an in-flight dev-task wake is then consumed, not re-sent, and the
+        // chat's wakes wait for the user's next prompt or card action.
+        noteWakeUserAction(this.sessionId, "abort");
         const wasPromptRunning = this.promptRunning;
         try {
           await this.withFinalRunningNotification(() => this.inner.abort());
@@ -905,12 +968,16 @@ export class AgentSessionWrapper {
       }
 
       case "steer": {
+        this.wakeRun = false;
+        noteWakeUserAction(this.sessionId, "prompt");
         const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         await this.inner.steer(command.message as string, steerImages?.length ? steerImages : undefined);
         return null;
       }
 
       case "follow_up": {
+        this.wakeRun = false;
+        noteWakeUserAction(this.sessionId, "prompt");
         const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         await this.inner.followUp(command.message as string, followImages?.length ? followImages : undefined);
         return null;
@@ -1502,7 +1569,7 @@ export async function getOrStartRpcSession(sessionId: string): Promise<AgentSess
   // Next HMR keeps the old registry and wrapper class alive. Reopen an idle
   // pre-fix wrapper so Recover context and the next prompt actually use the
   // guard; never replace a wrapper that is still running a foreground turn.
-  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 15 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 4)
+  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 15 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 6)
     && !existing.getPendingUiRequests?.().length && !(existing.inner.pendingMessageCount > 0)) {
     await stopRpcSession(sessionId);
     return getOrStartRpcSession(sessionId);

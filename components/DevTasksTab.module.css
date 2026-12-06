@@ -30,6 +30,11 @@
 .titleRow { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
 .badge { flex-shrink: 0; padding: 1px 8px; border: 1px solid var(--border); border-radius: 10px; color: var(--text-muted); font-size: 11px; }
 .badge[data-attention=true], .row span[data-attention=true] { color: var(--status-approval, #c58a1b); border-color: currentColor; }
+.badge { display: inline-flex; align-items: center; gap: 4px; }
+.badge[data-revision=true] { color: var(--accent); border-color: currentColor; }
+.revisionDiff { flex-basis: 100%; display: grid; gap: 4px; min-width: 0; }
+.conflict > ul { flex-basis: 100%; }
+.root .numberInput { width: 84px; min-width: 0; padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
 .door { flex-shrink: 0; padding: 0 6px; border-radius: 8px; border: 1px solid var(--border); font-size: 11px; color: var(--text-muted); }
 .door[data-door=one-way] { color: var(--status-approval, #c58a1b); border-color: currentColor; }
 .tag { display: inline-block; margin-right: 5px; padding: 0 5px; border: 1px solid var(--border); border-radius: 5px; color: var(--text-muted); font-size: 10.5px; }

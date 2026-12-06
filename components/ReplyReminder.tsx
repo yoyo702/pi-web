@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
-import { piReplyRequest } from "@/lib/pi-notification";
+import { latestPiNotice, piReplyRequest } from "@/lib/pi-notification";
 import { markNotificationsRead, notificationOpenWorkspace, notificationTarget } from "@/lib/activity-notifications";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
@@ -17,7 +17,7 @@ function Reminder({ title, question, children }: { title: string; question: stri
 
 /** Persists above the composer even when the conversation is scrolled away from its latest reply. */
 export function PiReplyNotice({ sessionId, messages, busy, onView }: { sessionId: string | null; messages: unknown[]; busy: boolean; onView: () => void }) {
-  const latest = useWorkspaceStatusSelector((snapshot) => snapshot.notifications?.find((entry) => entry.kind === "pi" && entry.targetId === sessionId));
+  const latest = useWorkspaceStatusSelector((snapshot) => latestPiNotice(snapshot.notifications, sessionId));
   const [dismissed, setDismissed] = useState<string | null>(null);
   // The local fallback also helps old conversations with no reply metadata.
   const question = latest?.replyPending === false ? null : piReplyRequest(messages) ?? (latest?.replyPending ? latest.detail : null);

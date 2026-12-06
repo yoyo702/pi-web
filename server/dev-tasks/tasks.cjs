@@ -6,8 +6,15 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { fail, hash, segment, text, safeDirectory, read, atomic, lock } = require("./fsutil.cjs");
+const { DEFAULT_BUDGET, normalizeBudget } = require("./config.cjs");
 
 const STATUSES = ["planned", "in_progress", "blocked", "review", "completed"];
+// v2 tasks may also end without completing: cancelled by the user, or reverted as a whole (phase 3).
+// v1 tasks keep STATUSES only.
+const CLOSED = ["cancelled", "reverted"];
+const TASK_STATUSES = [...STATUSES, ...CLOSED];
+// Tasks that take no further control changes (pause, budget, cancel…).
+const ENDED = ["completed", ...CLOSED];
 const DOCUMENTS = ["requirements", "research", "progress", "summary"];
 const MAX_TASKS = 200;
 const STALE = "任务已被其他会话修改，请刷新后重试；当前草稿仍保留。";
@@ -87,13 +94,20 @@ function normalize(value, id) {
 // v2 tasks: created only from a user-confirmed plan; work is tracked per spec.
 const DOORS = ["one-way", "two-way"];
 // Pipeline statuses are written by pipeline.cjs; in_progress/completed remain for phase-1 tasks.
-const SPEC_STATUSES = ["pending", "preparing", "ready", "writing_tests", "test_review", "implementing", "reviewing", "fixing", "ready_to_merge", "awaiting_approval", "merging", "merged", "conflict", "blocked", "interrupted", "review_failed", "rejected", "in_progress", "completed"];
+const SPEC_STATUSES = ["pending", "preparing", "ready", "writing_tests", "test_review", "implementing", "reviewing", "fixing", "ready_to_merge", "awaiting_approval", "merging", "merged", "conflict", "blocked", "interrupted", "review_failed", "rejected", "in_progress", "completed", "dropped", "cancelled"];
+// dropped: removed by a confirmed revision (no longer part of the task); cancelled: the task was
+// cancelled before this spec merged (its worktree and branch are kept).
 // The only statuses an agent may set through updateSpec (the phase-1 flow); the rest belong to the pipeline.
 const AGENT_SPEC_STATUSES = ["pending", "in_progress", "completed", "blocked"];
 // A spec whose work is finished: phase-1 completion or a phase-2 merge.
 const FINISHED_SPEC = ["completed", "merged"];
 const TEST_KINDS = ["unit", "api", "browser"];
-const DECISION_KINDS = ["door", "tests", "ruling", "confirm", "approve", "reject"];
+// Phase 3 adds the user's task controls; "advance" records an autoAdvance toggle.
+const DECISION_KINDS = ["door", "tests", "ruling", "confirm", "approve", "reject", "pause", "resume", "cancel", "revert", "budget", "revise", "advance"];
+const PAUSE_REASONS = ["user", "budget", "revision"];
+// Who spent the usage: the main chat or one of the task's sub-agent roles.
+const USAGE_ROLES = ["main", "author", "reviewer", "implementer", "codeReviewer"];
+const MAX_REVERT_COMMITS = 20;
 const STAGES = ["implementation", "review", "merge", "docs", "done"];
 const JOB_ROLES = ["implementer", "codeReviewer"];
 const JOB_PHASES = ["tests", "implement", "fix", "merge_target", "test_review", "code_review"];
@@ -306,19 +320,21 @@ function absolutePath(value, name) {
 }
 
 // Task stage, derived from its spec statuses (written on every v2 save; completed ↔ done).
-const REVIEWED = new Set(["reviewing", "fixing", "ready_to_merge", "awaiting_approval", "merging", "merged", "conflict", "review_failed", "rejected", "completed"]);
+// A dropped spec is out of the task: it never holds the stage back.
+const REVIEWED = new Set(["reviewing", "fixing", "ready_to_merge", "awaiting_approval", "merging", "merged", "conflict", "review_failed", "rejected", "completed", "dropped"]);
+const settled = (spec) => FINISHED_SPEC.includes(spec.status) || spec.status === "dropped";
 function deriveStage(task) {
   if (task.status === "completed") return "done";
   const specs = task.specs || [];
   // A blocked or interrupted spec that already had a code review stays in the review stage.
   const reviewed = (spec) => REVIEWED.has(spec.status) || (["blocked", "interrupted"].includes(spec.status) && Array.isArray(spec.reviews) && spec.reviews.length > 0);
   if (!specs.length || !specs.every(reviewed)) return "implementation";
-  if (specs.every((spec) => FINISHED_SPEC.includes(spec.status))) return "review";
+  if (specs.every(settled)) return "review";
   return specs.some((spec) => spec.status === "awaiting_approval" || spec.status === "merging") ? "merge" : "review";
 }
 function normalizeV2(value, id) {
   if (!value || typeof value !== "object" || Array.isArray(value) || value.schemaVersion !== 2 || value.id !== id) fail(400, "Unsupported or malformed task.json");
-  if (!STATUSES.includes(value.status) || !STAGES.includes(value.stage) || !["small", "full"].includes(value.size)) fail(400, "Invalid task status");
+  if (!TASK_STATUSES.includes(value.status) || !STAGES.includes(value.stage) || !["small", "full"].includes(value.size)) fail(400, "Invalid task status");
   const main = object(value.mainSession, "main session");
   const mainId = text(main.id, "session ID", 200);
   if (main.engine !== "pi" || !/^[a-zA-Z0-9_-]+$/.test(mainId)) fail(400, "Invalid main session");
@@ -326,7 +342,7 @@ function normalizeV2(value, id) {
   if (!Array.isArray(value.specs) || value.specs.length < 1 || value.specs.length > 20) fail(400, "Invalid specs");
   const specs = value.specs.map(normalizeSpec);
   if (new Set(specs.map((item) => item.id)).size !== specs.length) fail(400, "Duplicate spec ID");
-  if (!Array.isArray(value.decisions) || value.decisions.length > 500) fail(400, "Invalid decisions");
+  if (!Array.isArray(value.decisions) || value.decisions.length > MAX_DECISIONS) fail(400, "Invalid decisions");
   const decisions = value.decisions.map((item) => {
     object(item, "decision");
     if (!DECISION_KINDS.includes(item.kind) || !["user", "agent"].includes(item.by) || typeof item.at !== "string" || !Number.isFinite(Date.parse(item.at))) fail(400, "Invalid decision");
@@ -347,7 +363,122 @@ function normalizeV2(value, id) {
   // targetPath relative to its repository's top level ("" at the top): the same folder inside spec worktrees.
   if (value.targetRelative !== undefined) task.targetRelative = relativePath(value.targetRelative);
   if (value.checks !== undefined) task.checks = normalizeChecks(value.checks);
+  // Task control (phase 3); tasks written before it load with these defaults.
+  if (value.autoAdvance !== undefined && typeof value.autoAdvance !== "boolean") fail(400, "Invalid autoAdvance");
+  task.autoAdvance = value.autoAdvance ?? true;
+  task.paused = normalizePaused(value.paused);
+  task.budget = value.budget === undefined ? { ...DEFAULT_BUDGET } : normalizeBudget(value.budget);
+  task.usage = normalizeUsage(value.usage);
+  task.revert = normalizeRevert(value.revert);
   return { ...task, createdAt: value.createdAt, updatedAt: value.updatedAt };
+}
+function normalizePaused(value) {
+  if (value === undefined || value === null) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value) || !PAUSE_REASONS.includes(value.reason)) fail(400, "Invalid paused state");
+  const paused = { reason: value.reason };
+  // A revision pause names the revision draft.
+  if (value.draftId !== undefined) {
+    if (value.reason !== "revision") fail(400, "Invalid paused state: only a revision names a draft");
+    paused.draftId = segment(value.draftId);
+  }
+  // A revision pause remembers the pause it replaced (the user's or the budget's), restored when it ends.
+  if (value.prior !== undefined) {
+    if (value.reason !== "revision") fail(400, "Invalid paused state: only a revision remembers a prior pause");
+    if (value.prior === null) paused.prior = null;
+    else {
+      object(value.prior, "prior pause");
+      if (!["user", "budget"].includes(value.prior.reason)) fail(400, "Invalid prior pause");
+      paused.prior = { reason: value.prior.reason, at: date(value.prior.at, "prior pause") };
+    }
+  }
+  paused.at = date(value.at, "pause");
+  return paused;
+}
+/**
+ * The pause left when a revision pause ends (abandoned or confirmed): the pause it replaced, except
+ * a budget pause whose budget is no longer used up; a used-up budget pauses an otherwise free task.
+ */
+function restorePause(task, at) {
+  const prior = task.paused?.reason === "revision" ? task.paused.prior ?? null : null;
+  const exceeded = budgetReasons(task).length > 0;
+  if (prior?.reason === "user") return prior;
+  if (prior?.reason === "budget" && exceeded) return prior;
+  return exceeded ? { reason: "budget", at } : null;
+}
+const count = (value, name) => { if (!Number.isSafeInteger(value) || value < 0) fail(400, `Invalid ${name}`); return value; };
+const amount = (value, name) => { if (typeof value !== "number" || !Number.isFinite(value) || value < 0) fail(400, `Invalid ${name}`); return value; };
+// Costs are sums of provider-reported floats: keep them to nine decimals.
+const money = (value) => Math.round(value * 1e9) / 1e9;
+function normalizeUsage(value) {
+  if (value === undefined || value === null) value = {};
+  object(value, "usage");
+  const byRole = value.byRole === undefined ? {} : object(value.byRole, "usage roles");
+  if (Object.keys(byRole).some((key) => !USAGE_ROLES.includes(key))) fail(400, "Invalid usage role");
+  const usage = {
+    calls: count(value.calls ?? 0, "usage calls"), cost: amount(value.cost ?? 0, "usage cost"),
+    byRole: Object.fromEntries(USAGE_ROLES.map((role) => {
+      const item = byRole[role] === undefined ? {} : object(byRole[role], "usage role");
+      return [role, { calls: count(item.calls ?? 0, "usage calls"), cost: amount(item.cost ?? 0, "usage cost") }];
+    })),
+  };
+  if (value.updatedAt !== undefined) usage.updatedAt = date(value.updatedAt, "usage");
+  return usage;
+}
+// Usage lives in <task>/usage.json, outside task.json, so counting model calls never changes the
+// task version (agents and the user keep their versions). Records written before that keep usage
+// inline: it is read as a fallback and moved to usage.json on the next task.json save.
+const usageFile = (base, id) => path.join(taskDirectory(base, id), "usage.json");
+// Fail-soft: an unreadable or invalid usage.json reads as absent (the inline fallback, else zero
+// usage) with `warning`, so it never makes the task unloadable; the next addUsage rewrites it.
+const USAGE_WARNING = "用量记录 usage.json 无法读取，已按 0 计算；下次记录用量时会重写";
+function readUsageState(base, id) {
+  try {
+    const content = read(usageFile(base, id), true);
+    if (content === null) return { usage: null };
+    return { usage: normalizeUsage(JSON.parse(content)) };
+  } catch {
+    return { usage: null, warning: USAGE_WARNING };
+  }
+}
+const readUsage = (base, id) => readUsageState(base, id).usage;
+function writeUsage(base, id, usage) {
+  const record = { calls: usage.calls, cost: usage.cost, byRole: usage.byRole, updatedAt: new Date().toISOString() };
+  atomic(usageFile(base, id), JSON.stringify(record, null, 2) + "\n");
+  return record;
+}
+const usedAny = (usage) => Boolean(usage) && (usage.calls > 0 || usage.cost > 0);
+// Decisions are capped at 500: at the cap, the oldest control decisions (pause/resume/budget/advance)
+// make room first, so repeated controls can never make the task unwritable. Without any, the oldest
+// decision other than a confirmation makes room (cancel/revert/pause never fail on a full record).
+const CONTROL_KINDS = ["pause", "resume", "budget", "advance"];
+const MAX_DECISIONS = 500;
+function addDecision(decisions, decision) {
+  const next = [...decisions];
+  while (next.length >= MAX_DECISIONS) {
+    let index = next.findIndex((item) => CONTROL_KINDS.includes(item.kind));
+    if (index < 0) index = next.findIndex((item) => item.kind !== "confirm");
+    if (index < 0) break;
+    next.splice(index, 1);
+  }
+  return [...next, decision];
+}
+function normalizeRevertCommit(value) {
+  object(value, "reverted commit");
+  const commit = { specId: segment(value.specId), sha: sha(value.sha, "reverted commit") };
+  // Missing: the revert of this commit failed or was not attempted.
+  if (value.revertSha !== undefined) commit.revertSha = sha(value.revertSha, "revert commit");
+  // The merge landed no commit of the spec (an empty merge): nothing to revert, counted as reverted.
+  if (value.empty !== undefined) {
+    if (value.empty !== true || commit.revertSha) fail(400, "Invalid reverted commit");
+    commit.empty = true;
+  }
+  return commit;
+}
+function normalizeRevert(value) {
+  if (value === undefined || value === null) return null;
+  object(value, "revert");
+  if (!Array.isArray(value.commits) || value.commits.length < 1 || value.commits.length > MAX_REVERT_COMMITS || typeof value.partial !== "boolean") fail(400, "Invalid revert");
+  return { commits: value.commits.map(normalizeRevertCommit), at: date(value.at, "revert"), partial: value.partial };
 }
 // task.json layout: nested structure indented, every small record (a job, a check run, a review
 // summary, a decision, a step…) on one line. Readable, and far smaller than full indentation, so
@@ -364,6 +495,9 @@ function layout(value, indent) {
 function serialize(task) {
   const rest = { ...task };
   delete rest.version;
+  // usage.json holds the usage (see readUsage); the read warning is never stored.
+  delete rest.usage;
+  delete rest.usageWarning;
   return layout(rest, "") + "\n";
 }
 
@@ -372,8 +506,13 @@ function load(base, id) {
   const content = read(file);
   let parsed;
   try { parsed = JSON.parse(content); } catch { fail(400, "task.json is not valid JSON"); }
-  const record = parsed && parsed.schemaVersion === 2 ? normalizeV2(parsed, id) : normalize(parsed, id);
-  return { ...record, version: hash(content) };
+  if (parsed && parsed.schemaVersion === 2) {
+    const record = normalizeV2(parsed, id);
+    // The version covers task.json only; usage is a read-only view attached from usage.json.
+    const usage = readUsageState(base, id);
+    return { ...record, usage: usage.usage ?? record.usage, ...(usage.warning ? { usageWarning: usage.warning } : {}), version: hash(content) };
+  }
+  return { ...normalize(parsed, id), version: hash(content) };
 }
 function list(base) {
   const tasks = [], warnings = [];
@@ -452,12 +591,20 @@ function mutateV2(base, id, version, change) {
     if (typeof version !== "string" || current.version !== version) fail(409, STALE);
     if (current.schemaVersion !== 2) fail(400, "Only v2 tasks have specs");
     const next = change(current);
-    if (next === current) return current;
-    const task = normalizeV2({ ...next, stage: deriveStage(next), updatedAt: new Date().toISOString() }, id);
-    atomic(path.join(taskDirectory(base, id), "task.json"), serialize(task));
-    return load(base, id);
+    return next === current ? current : save(base, id, next);
   });
 }
+// Writes a changed v2 task (inside the lock): validated, stage derived, updatedAt stamped.
+function save(base, id, next) {
+  const task = normalizeV2({ ...next, stage: deriveStage(next), updatedAt: new Date().toISOString() }, id);
+  // Inline usage of an older record moves to usage.json before task.json drops it.
+  if (usedAny(task.usage) && readUsage(base, id) === null) writeUsage(base, id, task.usage);
+  atomic(path.join(taskDirectory(base, id), "task.json"), serialize(task));
+  return load(base, id);
+}
+const closedMessage = (task) => task.status === "cancelled" ? "任务已取消，只读" : task.status === "reverted" ? "任务已整体撤回，只读" : "任务已完成";
+// Cancelled and reverted tasks are read-only: only settling pipeline events (pipeline.cjs) still apply.
+function requireOpen(task) { if (CLOSED.includes(task.status)) fail(409, closedMessage(task)); }
 function actor(by) {
   if (by !== "agent" && by !== "user") fail(400, "Invalid actor");
   return by;
@@ -472,6 +619,7 @@ function updateSpec(base, id, version, specId, patch, by) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some((key) => !["status", "steps", "checklist"].includes(key))) fail(400, "Invalid spec update");
   if (Object.hasOwn(patch, "status") && !AGENT_SPEC_STATUSES.includes(patch.status)) fail(400, "Invalid spec status: pipeline statuses are set by the server");
   return mutateV2(base, id, version, (current) => {
+    requireOpen(current);
     const index = specIndex(current, specId);
     const previous = current.specs[index];
     // Pipeline tasks (locked to a branch): the pipeline owns every spec status; agents tick steps and acceptance only.
@@ -489,8 +637,10 @@ function updateSpec(base, id, version, specId, patch, by) {
 }
 // Finished work waits for the user's final acceptance (completeTask); an already accepted
 // task stays completed while it remains finished.
+// Cancelled and reverted tasks keep their status; dropped specs are no longer part of the task.
 function taskStatus(status, specs) {
-  if (specs.every((item) => FINISHED_SPEC.includes(item.status) && !unfinished(item))) return status === "completed" ? "completed" : "review";
+  if (CLOSED.includes(status)) return status;
+  if (specs.filter((item) => item.status !== "dropped").every((item) => FINISHED_SPEC.includes(item.status) && !unfinished(item))) return status === "completed" ? "completed" : "review";
   if (status === "completed" || status === "review" || (status === "planned" && specs.some((item) => item.status !== "pending"))) return "in_progress";
   return status;
 }
@@ -508,21 +658,23 @@ function frozenChecklist(previous, next) {
 function completeTask(base, id, version) {
   return mutateV2(base, id, version, (current) => {
     if (current.status !== "review") fail(400, "只有待验收的任务可以确认完成");
-    if (current.specs.some((spec) => !FINISHED_SPEC.includes(spec.status) || unfinished(spec))) fail(400, "确认完成前，所有子 Spec 需要完成且验收项全部通过");
+    if (current.revert?.partial) fail(409, "任务部分撤回：先处理未撤回的子 Spec，再确认完成");
+    if (current.specs.some((spec) => spec.status !== "dropped" && (!FINISHED_SPEC.includes(spec.status) || unfinished(spec)))) fail(400, "确认完成前，所有子 Spec 需要完成且验收项全部通过");
     const decision = { at: new Date().toISOString(), kind: "confirm", detail: "用户确认任务完成", by: "user" };
-    return { ...current, status: "completed", stage: "done", decisions: [...current.decisions, decision] };
+    return { ...current, status: "completed", stage: "done", decisions: addDecision(current.decisions, decision) };
   });
 }
 function setSpecDoor(base, id, version, specId, door, by) {
   actor(by);
   if (!DOORS.includes(door)) fail(400, "Invalid door");
   return mutateV2(base, id, version, (current) => {
+    requireOpen(current);
     const index = specIndex(current, specId);
     const spec = current.specs[index];
     if (spec.door === door) return current;
     if (by === "agent" && door === "two-way") fail(403, "只有用户可以把单向门降为双向门");
     const decision = { at: new Date().toISOString(), kind: "door", specId, detail: `${spec.door} → ${door}`, by };
-    return { ...current, specs: current.specs.map((item, at) => at === index ? { ...item, door, doorSetBy: by === "user" ? "user" : "ai" } : item), decisions: [...current.decisions, decision] };
+    return { ...current, specs: current.specs.map((item, at) => at === index ? { ...item, door, doorSetBy: by === "user" ? "user" : "ai" } : item), decisions: addDecision(current.decisions, decision) };
   });
 }
 
@@ -530,7 +682,167 @@ function setSpecDoor(base, id, version, specId, door, by) {
 function setChecks(base, id, version, checks) {
   return mutateV2(base, id, version, (current) => {
     if (current.status === "completed") fail(409, "任务已完成，不能再修改检查命令");
+    requireOpen(current);
     return { ...current, checks: normalizeChecks(checks) };
+  });
+}
+
+// ---- Task control (phase 3) ----
+const PAUSE_TEXT = { user: "任务已暂停", budget: "预算已用完，加预算后继续", revision: "需求修订中：确认或放弃修订后继续" };
+/** Budget limits the task's usage has reached (empty when within budget or unlimited). */
+function budgetReasons(task) {
+  const { budget, usage } = task;
+  if (!budget || !usage) return [];
+  const reasons = [];
+  if (budget.maxCalls !== null && usage.calls >= budget.maxCalls) reasons.push(`预算已用完：模型调用 ${usage.calls}/${budget.maxCalls} 次`);
+  if (budget.maxCost !== null && usage.cost >= budget.maxCost) reasons.push(`预算已用完：费用 ${usage.cost}/${budget.maxCost}`);
+  return reasons;
+}
+/**
+ * Why the task may not start new work (dispatch, prepare, merge) or be woken: empty when it may.
+ * A budget pause is reported through the exceeded limits themselves.
+ */
+function canProceed(task) {
+  if (!task || task.schemaVersion !== 2) return [];
+  const reasons = [];
+  if (task.status === "completed") reasons.push("任务已完成");
+  if (task.status === "cancelled") reasons.push("任务已取消");
+  if (task.status === "reverted") reasons.push("任务已整体撤回");
+  else if (task.revert?.partial) reasons.push("任务部分撤回：还有已合并的子 Spec 没有撤回");
+  const budget = budgetReasons(task);
+  if (task.paused && !(task.paused.reason === "budget" && budget.length)) reasons.push(PAUSE_TEXT[task.paused.reason]);
+  return [...reasons, ...budget];
+}
+const userDecision = (kind, detail) => ({ at: new Date().toISOString(), kind, detail, by: "user" });
+// The user's task controls (web PATCH only): version-checked, refused on completed/cancelled/reverted tasks.
+function control(base, id, version, change) {
+  return mutateV2(base, id, version, (current) => {
+    if (ENDED.includes(current.status)) fail(409, `${closedMessage(current)}，不能再修改`);
+    return change(current);
+  });
+}
+function pauseTask(base, id, version) {
+  return control(base, id, version, (current) => current.paused ? current
+    : { ...current, paused: { reason: "user", at: new Date().toISOString() }, decisions: addDecision(current.decisions, userDecision("pause", "用户暂停任务")) });
+}
+function revisionDraftOpen(base, draftId) {
+  if (!draftId) return false;
+  // Required lazily: drafts.cjs depends on this module.
+  try { const draft = require("./drafts.cjs").loadDraft(base, draftId); return draft.state !== "confirmed" && draft.state !== "abandoned"; }
+  catch (error) { if (error && (error.status === 404 || error.code === "ENOENT")) return false; throw error; }
+}
+function resumeTask(base, id, version) {
+  return control(base, id, version, (current) => {
+    if (!current.paused) return current;
+    if (current.paused.reason === "revision") {
+      // Recovery: a revision pause whose draft is gone or closed (a failed cleanup) ends here.
+      if (revisionDraftOpen(base, current.paused.draftId)) fail(409, "需求修订中：确认或放弃修订草稿后才能继续");
+      const at = new Date().toISOString();
+      return { ...current, paused: restorePause(current, at), decisions: addDecision(current.decisions, { at, kind: "resume", detail: "用户继续任务（需求修订草稿已不存在）", by: "user" }) };
+    }
+    const budget = budgetReasons(current);
+    if (budget.length) fail(409, `${budget.join("；")}。请先加预算再继续`);
+    return { ...current, paused: null, decisions: addDecision(current.decisions, userDecision("resume", "用户继续任务")) };
+  });
+}
+const limitText = (value) => value === null ? "不限" : String(value);
+/**
+ * A new budget (recorded only when it changes). A budget pause ends once the new budget is no longer
+ * exceeded; a budget that is already exceeded pauses an unpaused task.
+ */
+function setBudget(base, id, version, budget) {
+  const next = normalizeBudget(budget);
+  return control(base, id, version, (current) => {
+    if (current.budget.maxCalls === next.maxCalls && current.budget.maxCost === next.maxCost) return current;
+    const detail = `调用上限 ${limitText(current.budget.maxCalls)} → ${limitText(next.maxCalls)}；费用上限 ${limitText(current.budget.maxCost)} → ${limitText(next.maxCost)}`;
+    const task = { ...current, budget: next, decisions: addDecision(current.decisions, userDecision("budget", detail)) };
+    const exceeded = budgetReasons(task).length > 0;
+    if (current.paused?.reason === "budget" && !exceeded) task.paused = null;
+    if (!current.paused && exceeded) task.paused = { reason: "budget", at: new Date().toISOString() };
+    return task;
+  });
+}
+function setAutoAdvance(base, id, version, enabled) {
+  if (typeof enabled !== "boolean") fail(400, "Invalid autoAdvance");
+  return control(base, id, version, (current) => current.autoAdvance === enabled ? current
+    : { ...current, autoAdvance: enabled, decisions: addDecision(current.decisions, userDecision("advance", enabled ? "开启自动推进" : "关闭自动推进")) });
+}
+/**
+ * Cancels the task: specs not yet merged (nor dropped/completed) become cancelled; worktree records and
+ * running jobs stay, so the runtime can stop them and their job_ended/interrupted events still settle.
+ * Refused while a preparation or merge is in flight (worktree creation / a landing squash must finish
+ * and be recorded first).
+ */
+function cancelTask(base, id, version, reason) {
+  const detail = reason === undefined || reason === null || reason === "" ? "用户取消任务" : text(reason, "cancel reason", 2000);
+  return control(base, id, version, (current) => {
+    const busy = current.specs.filter((spec) => spec.status === "merging" || spec.status === "preparing");
+    if (busy.length) fail(409, `子 Spec ${busy.map((spec) => spec.id).join("、")} 正在准备或合并，结束后再取消`);
+    const specs = current.specs.map((spec) => {
+      if (["merged", "dropped", "completed", "cancelled"].includes(spec.status)) return spec;
+      const next = { ...spec, status: "cancelled" };
+      delete next.blockedReason;
+      delete next.blockedFrom;
+      delete next.interruptedFrom;
+      return next;
+    });
+    return { ...current, specs, status: "cancelled", paused: null, decisions: addDecision(current.decisions, userDecision("cancel", detail)) };
+  });
+}
+/**
+ * Records a whole-task revert (the git work is done by the caller): `{commits: [{specId, sha, revertSha?}]}`,
+ * where `sha` is the spec's merge commit and a missing revertSha means it was not reverted. A later
+ * attempt replaces earlier entries of the same spec. Every spec with a merge record (merged, or dropped
+ * by a revision after merging) reverted → status reverted.
+ */
+function recordRevert(base, id, version, result) {
+  object(result, "revert");
+  if (!Array.isArray(result.commits) || result.commits.length < 1 || result.commits.length > MAX_REVERT_COMMITS) fail(400, "Invalid revert");
+  const commits = result.commits.map(normalizeRevertCommit);
+  return mutateV2(base, id, version, (current) => {
+    if (current.status === "reverted") fail(409, "任务已整体撤回");
+    // Any spec with a merge record: merged, or dropped (or reset) by a revision after it merged.
+    for (const commit of commits) {
+      const spec = current.specs[specIndex(current, commit.specId)];
+      if (!spec.merge || spec.merge.commitSha !== commit.sha) fail(400, `子 Spec ${spec.id} 没有合并提交 ${commit.sha}`);
+    }
+    const combined = [...(current.revert?.commits ?? [])];
+    for (const commit of commits) {
+      const at = combined.findIndex((item) => item.specId === commit.specId);
+      if (at >= 0) combined[at] = commit; else combined.push(commit);
+    }
+    const reverted = new Set(combined.filter((item) => item.revertSha || item.empty).map((item) => item.specId));
+    const left = current.specs.filter((spec) => spec.merge && !reverted.has(spec.id)).map((spec) => spec.id);
+    const partial = left.length > 0;
+    const detail = `撤回子 Spec：${[...reverted].join("、") || "无"}${partial ? `；未撤回：${left.join("、")}` : ""}`;
+    return { ...current, revert: { commits: combined, at: new Date().toISOString(), partial }, ...(partial ? {} : { status: "reverted", paused: null }),
+      decisions: addDecision(current.decisions, userDecision("revert", detail)) };
+  });
+}
+/**
+ * Adds model usage (`{calls, cost?, role}`) to the task. A counter, not a decision: no version check,
+ * applied to the latest record inside the lock and written to usage.json only, so the task version
+ * stays. Reaching the budget pauses an open, unpaused task (`paused.reason` budget, the only
+ * task.json write) without a decision; usage never lifts a pause.
+ */
+function addUsage(base, id, input) {
+  object(input, "usage");
+  if (!USAGE_ROLES.includes(input.role)) fail(400, "Invalid usage role");
+  const calls = count(input.calls, "usage calls");
+  const cost = input.cost === undefined || input.cost === null ? 0 : amount(input.cost, "usage cost");
+  if (!base.exists) fail(404, "Development task not found");
+  return lock(base, () => {
+    const current = load(base, id);
+    if (current.schemaVersion !== 2) fail(400, "Only v2 tasks record usage");
+    if (calls === 0 && cost === 0) return current;
+    const role = current.usage.byRole[input.role];
+    const usage = { calls: current.usage.calls + calls, cost: money(current.usage.cost + cost), byRole: { ...current.usage.byRole, [input.role]: { calls: role.calls + calls, cost: money(role.cost + cost) } } };
+    const record = writeUsage(base, id, usage);
+    // usage.json was just rewritten: an earlier read warning no longer applies.
+    const next = { ...current, usage: record };
+    delete next.usageWarning;
+    if (!next.paused && !ENDED.includes(next.status) && budgetReasons(next).length) return save(base, id, { ...next, paused: { reason: "budget", at: new Date().toISOString() } });
+    return next;
   });
 }
 
@@ -632,4 +944,4 @@ function listSpecArtifacts(base, id, specId) {
   return { logs, diffs };
 }
 
-module.exports = { STATUSES, SPEC_STATUSES, FINISHED_SPEC, MAX_JOBS, MAX_CHECKS_LOG, MAX_CHECK_PATHS, KEEP_JOBS, KEEP_CHECKS, MAX_REVIEWS, MAX_ISSUES, MAX_FIX_ROUNDS, DOCUMENTS, MAX_TASKS, DOORS, TEST_KINDS, checksErrors, deriveStage, taskStatus, mutateV2, specIndex, normalize, normalizeV2, serialize, load, list, update, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, writeReviewIssues, readDocument, writeDocument, linkSession, taskDirectory };
+module.exports = { addDecision, saveV2: save, restorePause, ENDED, closedMessage, PAUSE_TEXT, STATUSES, TASK_STATUSES, CLOSED, USAGE_ROLES, DECISION_KINDS, SPEC_STATUSES, canProceed, budgetReasons, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, FINISHED_SPEC, MAX_JOBS, MAX_CHECKS_LOG, MAX_CHECK_PATHS, KEEP_JOBS, KEEP_CHECKS, MAX_REVIEWS, MAX_ISSUES, MAX_FIX_ROUNDS, DOCUMENTS, MAX_TASKS, DOORS, TEST_KINDS, checksErrors, deriveStage, taskStatus, mutateV2, specIndex, normalize, normalizeV2, serialize, load, list, update, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, writeReviewIssues, readDocument, writeDocument, linkSession, taskDirectory };

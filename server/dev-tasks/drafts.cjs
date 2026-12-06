@@ -34,6 +34,8 @@ function normalize(value, id) {
   if (!DRAFT_STATES.includes(value.state)) fail(400, "Invalid draft state");
   if (![value.createdAt, value.updatedAt].every((date) => typeof date === "string" && date.length <= 40 && Number.isFinite(Date.parse(date)))) fail(400, "Invalid draft dates");
   const record = { schemaVersion: 1, id, title: text(value.title, "draft title", 120), state: value.state, mainSession: mainSession(value.mainSession), roles: normalizeRoles(value.roles) };
+  // A revision draft (phase 3) revises an existing task; confirming it updates that task.
+  if (value.revisionOf !== undefined) record.revisionOf = segment(value.revisionOf);
   if (value.taskId !== undefined) record.taskId = segment(value.taskId);
   for (const key of ["planVersion", "reviewVersion"]) {
     if (value[key] === undefined) continue;
@@ -58,18 +60,49 @@ function save(base, record) {
   return { ...rest, version: hash(content) };
 }
 
+// Creates a draft folder (inside the lock): draft.md from `markdown`, draft.json from `fields`.
+function createDraft(base, fields, markdown) {
+  const parent = draftsDirectory(base);
+  safeDirectory(parent, true);
+  if (fs.readdirSync(parent, { withFileTypes: true }).filter((entry) => entry.isDirectory()).length >= MAX_DRAFTS) fail(409, "This project has reached the 200-draft limit");
+  const id = newId(fields.title);
+  const now = new Date().toISOString();
+  fs.mkdirSync(path.join(parent, id), { mode: 0o700 });
+  try {
+    atomic(path.join(parent, id, "draft.md"), markdown);
+    return save(base, { schemaVersion: 1, id, ...fields, state: "aligning", createdAt: now, updatedAt: now });
+  } catch (error) { fs.rmSync(path.join(parent, id), { recursive: true, force: true }); throw error; }
+}
 function startDraft(base, input) {
   const title = text(input && input.title, "draft title", 120);
   const session = mainSession(input && input.mainSession);
+  return lock(base, () => createDraft(base, { title, mainSession: session, roles: readConfig(base).roles }, TEMPLATE));
+}
+const isOpen = (draft) => draft.state !== "confirmed" && draft.state !== "abandoned";
+/**
+ * The user's "改需求" on a running task (web PATCH only): a revision draft (`revisionOf`) seeded with
+ * the task's requirements, owned by the task's main chat with the task's roles, and the task paused
+ * (`paused.reason` revision, naming the draft) until the revision is confirmed or abandoned.
+ */
+function startRevision(base, taskId, version) {
   return lock(base, () => {
-    const parent = draftsDirectory(base);
-    safeDirectory(parent, true);
-    if (fs.readdirSync(parent, { withFileTypes: true }).filter((entry) => entry.isDirectory()).length >= MAX_DRAFTS) fail(409, "This project has reached the 200-draft limit");
-    const id = newId(title);
-    const now = new Date().toISOString();
-    fs.mkdirSync(path.join(parent, id), { mode: 0o700 });
-    atomic(path.join(parent, id, "draft.md"), TEMPLATE);
-    return save(base, { schemaVersion: 1, id, title, state: "aligning", mainSession: session, roles: readConfig(base).roles, createdAt: now, updatedAt: now });
+    const task = tasks.load(base, taskId);
+    if (typeof version !== "string" || task.version !== version) fail(409, "任务已被其他会话修改，请刷新后重试");
+    if (task.schemaVersion !== 2) fail(400, "只有按子 Spec 跟踪的任务可以修订需求");
+    if (tasks.ENDED.includes(task.status)) fail(409, `${tasks.closedMessage(task)}，不能再修订需求`);
+    // A revision pause whose draft is gone (a failed cleanup) does not block a new revision.
+    if (list(base).some((draft) => draft.revisionOf === task.id && isOpen(draft))) fail(409, "这个任务已有未完成的需求修订：先确认或放弃它");
+    const requirements = read(path.join(tasks.taskDirectory(base, task.id), "requirements.md"), true) ?? TEMPLATE;
+    const draft = createDraft(base, { title: `修订：${task.title}`.slice(0, 120), mainSession: task.mainSession, roles: normalizeRoles(task.roles), revisionOf: task.id }, requirements);
+    try {
+      const at = new Date().toISOString();
+      // The user's or the budget's pause survives the revision (restored when it ends); a stale
+      // revision pause (its draft gone) passes on the pause it had replaced.
+      const prior = task.paused?.reason === "revision" ? task.paused.prior ?? null : task.paused ? { reason: task.paused.reason, at: task.paused.at } : null;
+      tasks.saveV2(base, task.id, { ...task, paused: { reason: "revision", draftId: draft.id, prior, at },
+        decisions: tasks.addDecision(task.decisions, { at, kind: "revise", detail: `用户开始修订需求（草稿 ${draft.id}）`, by: "user" }) });
+    } catch (error) { fs.rmSync(draftFolder(base, draft.id), { recursive: true, force: true }); throw error; }
+    return draft;
   });
 }
 function list(base) {
@@ -92,11 +125,13 @@ function allowed(from, to) {
   if (to === "abandoned") return from !== "confirmed" && from !== "abandoned";
   return (FORWARD[from] || []).includes(to);
 }
-function setDraftState(base, id, version, state) {
+function setDraftState(base, id, version, state, byUser = false) {
   if (!DRAFT_STATES.includes(state)) fail(400, "Invalid draft state");
   if (state === "confirmed") fail(400, "A draft can only be confirmed by the user's confirmation");
   return mutate(base, id, version, (current) => {
     if (!allowed(current.state, state)) fail(400, `Cannot move a draft from ${current.state} to ${state}`);
+    // A revision draft holds its task paused: only the user ends it (abandonDraft).
+    if (state === "abandoned" && current.revisionOf && !byUser) fail(403, "需求修订草稿只能由用户在任务卡片中放弃");
     // Leaving awaiting_confirmation unpins the plan/review: planReady must run again.
     const next = { ...current, state };
     delete next.planVersion;
@@ -111,10 +146,29 @@ function setDraftRoles(base, id, version, roles) {
     return { ...current, roles: next };
   });
 }
+// The user's abandon: state check, deletion and the end of a revision pause in one lock.
 function abandonDraft(base, id, version) {
-  const record = setDraftState(base, id, version, "abandoned");
-  lock(base, () => fs.rmSync(draftFolder(base, id), { recursive: true, force: true }));
-  return record;
+  return lock(base, () => {
+    const current = load(base, id);
+    if (current.version !== version) fail(409, "Draft changed; reload and retry");
+    if (!allowed(current.state, "abandoned")) fail(400, `Cannot move a draft from ${current.state} to abandoned`);
+    const record = { ...current, state: "abandoned", updatedAt: new Date().toISOString() };
+    delete record.version;
+    delete record.planVersion;
+    delete record.reviewVersion;
+    fs.rmSync(draftFolder(base, id), { recursive: true, force: true });
+    if (record.revisionOf) endRevisionPause(base, record.revisionOf, id);
+    return record;
+  });
+}
+// An abandoned revision draft ends its task's revision pause (inside the lock). A task that is closed,
+// gone, or paused for another reason (or by another draft) is left as it is.
+function endRevisionPause(base, taskId, draftId) {
+  let task;
+  try { task = tasks.load(base, taskId); } catch { return; }
+  if (task.schemaVersion !== 2 || tasks.ENDED.includes(task.status) || task.paused?.reason !== "revision" || task.paused.draftId !== draftId) return;
+  const at = new Date().toISOString();
+  tasks.saveV2(base, taskId, { ...task, paused: tasks.restorePause(task, at), decisions: tasks.addDecision(task.decisions, { at, kind: "revise", detail: `用户放弃了需求修订（草稿 ${draftId}）`, by: "user" }) });
 }
 
 // ---- Plan (drafts/<id>/plan.json, written by the author agent) ----
@@ -373,42 +427,82 @@ function record(value, name, keys, check) {
   }
   return value;
 }
-function confirmDraft(base, id, version, input) {
+/**
+ * Validates the user's confirmation of a draft's pinned plan (inside the lock): the draft version,
+ * the plan/review pins from planReady, door choices, one-way test approvals and dispute rulings.
+ */
+function confirmation(base, id, version, input) {
   if (!isObject(input)) fail(400, "Invalid confirmation");
+  const current = load(base, id);
+  if (current.version !== version) fail(409, "Draft changed; reload and retry");
+  if (current.state !== "awaiting_confirmation") fail(409, "Only a draft awaiting confirmation can be confirmed");
+  const { plan, version: planVersion, errors } = readPlan(base, id);
+  // Compare raw bytes first so even an unreadable edit reports the same conflict.
+  const reviewContent = read(reviewFile(base, id), true);
+  const reviewChanged = !current.reviewVersion || reviewContent === null || hash(reviewContent) !== current.reviewVersion;
+  if (!current.planVersion || planVersion !== current.planVersion || reviewChanged) fail(409, "方案在提交确认后被修改，请重新评审后再确认");
+  if (errors.length) fail(400, errors.join("\n"));
+  const { review } = readReview(base, id);
+  const disputes = disputesOf(review);
+  const specIds = new Set(plan.specs.map((spec) => spec.id));
+  const doors = record(input.doors, "doors", specIds, (door) => { if (!tasks.DOORS.includes(door)) fail(400, "Invalid door"); });
+  const approved = record(input.approvedTestCases, "approvedTestCases", specIds, (value) => { if (value !== true) fail(400, "Invalid test approval"); });
+  const rulings = record(input.rulings, "rulings", new Set(disputes.map((item) => item.id)), (value, key) => text(value, `ruling ${key}`, 2000));
+  for (const dispute of disputes) if (typeof rulings[dispute.id] !== "string" || !rulings[dispute.id].trim()) fail(400, `分歧 ${dispute.id} 需要你的裁决`);
+  // A revision never lowers a door on its own: a live spec keeps at least its current door (one-way
+  // stays one-way even if the revised plan says two-way) unless the user lowers it explicitly here.
+  const live = new Map();
+  if (current.revisionOf) {
+    let task = null;
+    try { task = tasks.load(base, current.revisionOf); } catch { /* applyRevision reports a missing task */ }
+    for (const spec of task?.specs ?? []) if (spec.status !== "dropped" && spec.status !== "cancelled") live.set(spec.id, spec);
+  }
+  const defaultDoor = (spec) => live.get(spec.id)?.door === "one-way" ? "one-way" : spec.door;
+  const finalDoor = (spec) => doors[spec.id] ?? defaultDoor(spec);
+  // The door a door decision is measured from: the live spec's current door, else the plan's.
+  const priorDoor = (spec) => live.get(spec.id)?.door ?? spec.door;
+  for (const spec of plan.specs) if (finalDoor(spec) === "one-way" && approved[spec.id] !== true) fail(400, `子 Spec ${spec.id} 是单向门，需要先逐个通过测试用例`);
+  return { current, plan, review, disputes, specIds, doors, approved, rulings, finalDoor, defaultDoor, priorDoor, live };
+}
+/** The user's door (only when they chose one that changes it), test approval and ruling decisions. */
+function choiceDecisions({ plan, review, disputes, specIds, doors, approved, rulings, finalDoor, priorDoor }, now) {
+  const decision = (kind, detail, specId) => ({ at: now, kind, ...(specId ? { specId } : {}), detail, by: "user" });
+  const decisions = [];
+  for (const spec of plan.specs) {
+    if (doors[spec.id] !== undefined && finalDoor(spec) !== priorDoor(spec)) decisions.push(decision("door", `${priorDoor(spec)} → ${finalDoor(spec)}`, spec.id));
+    if (approved[spec.id]) decisions.push(decision("tests", `通过 ${spec.testCases.length} 个测试用例`, spec.id));
+  }
+  for (const dispute of disputes) {
+    const issue = review.rounds.flatMap((round) => round.issues).find((item) => item.id === dispute.id);
+    decisions.push(decision("ruling", `${dispute.id}: ${rulings[dispute.id].trim()}`, issue && issue.specId && specIds.has(issue.specId) ? issue.specId : undefined));
+  }
+  return decisions;
+}
+/** A plan spec as a new (pending) task spec. */
+// doorSetBy: an unchanged door keeps who set it; a door the user chose (differing from the default) is the user's.
+function specRecord(spec, { doors, finalDoor, defaultDoor, live }) {
+  const prior = live.get(spec.id), door = finalDoor(spec);
+  const doorSetBy = prior && prior.door === door ? prior.doorSetBy : doors[spec.id] !== undefined && door !== defaultDoor(spec) ? "user" : "ai";
+  return {
+    id: spec.id, title: spec.title, door, doorSetBy,
+    dependsOn: spec.dependsOn, status: "pending",
+    steps: spec.steps.map((item, i) => ({ id: `step-${i + 1}`, text: item, status: "pending" })),
+    checklist: spec.acceptance.map((item, i) => ({ id: `acceptance-${i + 1}`, text: item, done: false })),
+    testCases: spec.testCases,
+  };
+}
+
+function confirmDraft(base, id, version, input) {
   return lock(base, () => {
-    const current = load(base, id);
-    if (current.version !== version) fail(409, "Draft changed; reload and retry");
-    if (current.state !== "awaiting_confirmation") fail(409, "Only a draft awaiting confirmation can be confirmed");
-    const { plan, version: planVersion, errors } = readPlan(base, id);
-    // Compare raw bytes first so even an unreadable edit reports the same conflict.
-    const reviewContent = read(reviewFile(base, id), true);
-    const reviewChanged = !current.reviewVersion || reviewContent === null || hash(reviewContent) !== current.reviewVersion;
-    if (!current.planVersion || planVersion !== current.planVersion || reviewChanged) fail(409, "方案在提交确认后被修改，请重新评审后再确认");
-    if (errors.length) fail(400, errors.join("\n"));
-    const { review } = readReview(base, id);
-    const disputes = disputesOf(review);
-    const specIds = new Set(plan.specs.map((spec) => spec.id));
-    const doors = record(input.doors, "doors", specIds, (door) => { if (!tasks.DOORS.includes(door)) fail(400, "Invalid door"); });
-    const approved = record(input.approvedTestCases, "approvedTestCases", specIds, (value) => { if (value !== true) fail(400, "Invalid test approval"); });
-    const rulings = record(input.rulings, "rulings", new Set(disputes.map((item) => item.id)), (value, key) => text(value, `ruling ${key}`, 2000));
-    for (const dispute of disputes) if (typeof rulings[dispute.id] !== "string" || !rulings[dispute.id].trim()) fail(400, `分歧 ${dispute.id} 需要你的裁决`);
-    const finalDoor = (spec) => doors[spec.id] ?? spec.door;
-    for (const spec of plan.specs) if (finalDoor(spec) === "one-way" && approved[spec.id] !== true) fail(400, `子 Spec ${spec.id} 是单向门，需要先逐个通过测试用例`);
+    const checked = confirmation(base, id, version, input);
+    // A revision draft updates its task in place (confirmRevision); the target stays the task's own.
+    if (checked.current.revisionOf) return applyRevision(base, checked, {}).task;
+    const { current, plan, review, disputes, rulings, finalDoor } = checked;
     const taskCount = fs.readdirSync(base.directory, { withFileTypes: true }).filter((entry) => !entry.name.startsWith(".") && entry.name !== "tool" && entry.name !== "drafts" && entry.isDirectory()).length;
     if (taskCount >= tasks.MAX_TASKS) fail(409, `This project has reached the ${tasks.MAX_TASKS}-task limit`);
 
     const now = new Date().toISOString();
-    const decision = (kind, detail, specId) => ({ at: now, kind, ...(specId ? { specId } : {}), detail, by: "user" });
-    const decisions = [];
-    for (const spec of plan.specs) {
-      if (finalDoor(spec) !== spec.door) decisions.push(decision("door", `${spec.door} → ${finalDoor(spec)}`, spec.id));
-      if (approved[spec.id]) decisions.push(decision("tests", `通过 ${spec.testCases.length} 个测试用例`, spec.id));
-    }
-    for (const dispute of disputes) {
-      const issue = review.rounds.flatMap((round) => round.issues).find((item) => item.id === dispute.id);
-      decisions.push(decision("ruling", `${dispute.id}: ${rulings[dispute.id].trim()}`, issue && issue.specId && specIds.has(issue.specId) ? issue.specId : undefined));
-    }
-    decisions.push(decision("confirm", "用户确认方案", undefined));
+    const decisions = [...choiceDecisions(checked, now), { at: now, kind: "confirm", detail: "用户确认方案", by: "user" }];
     const taskId = newId(current.title);
     // The caller (the web API) supplies the main chat cwd's current branch and real path; the
     // pipeline later merges only into that branch. Validated by normalizeV2 (a detached HEAD is 400).
@@ -418,16 +512,12 @@ function confirmDraft(base, id, version, input) {
     // targetPath relative to its repository's top level: the same folder inside spec worktrees.
     if (input.targetRelative !== undefined) locked.targetRelative = input.targetRelative;
     if (plan.checks !== undefined) locked.checks = plan.checks;
+    // Task control defaults from the project configuration (phase 3).
+    const { autoAdvance, budget } = readConfig(base);
     const task = tasks.normalizeV2({
       schemaVersion: 2, id: taskId, title: current.title, status: "planned", stage: "implementation", mainSession: current.mainSession,
-      size: plan.size, roles: current.roles, ...locked, decisions, createdAt: now, updatedAt: now,
-      specs: plan.specs.map((spec) => ({
-        id: spec.id, title: spec.title, door: finalDoor(spec), doorSetBy: doors[spec.id] !== undefined && doors[spec.id] !== spec.door ? "user" : "ai",
-        dependsOn: spec.dependsOn, status: "pending",
-        steps: spec.steps.map((item, i) => ({ id: `step-${i + 1}`, text: item, status: "pending" })),
-        checklist: spec.acceptance.map((item, i) => ({ id: `acceptance-${i + 1}`, text: item, done: false })),
-        testCases: spec.testCases,
-      })),
+      size: plan.size, roles: current.roles, ...locked, autoAdvance, budget, paused: null, revert: null, decisions, createdAt: now, updatedAt: now,
+      specs: plan.specs.map((spec) => specRecord(spec, checked)),
     }, taskId);
 
     // Build the folder under a transient name so a failure never leaves a half-made task.
@@ -453,4 +543,132 @@ function confirmDraft(base, id, version, input) {
   });
 }
 
-module.exports = { DRAFT_STATES, startDraft, listDrafts: list, loadDraft: load, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, confirmDraft };
+// ---- Revision confirmation: a revision draft → its existing task ----
+// The parts of spec.md that hold goal + scope and the file list (renderSpec layout); null when missing.
+function specSections(markdown) {
+  if (typeof markdown !== "string") return null;
+  const between = (start, end) => {
+    const from = markdown.indexOf(`\n${start}\n`);
+    const to = from < 0 ? -1 : markdown.indexOf(`\n${end}\n`, from + 1);
+    return to < 0 ? null : markdown.slice(from, to);
+  };
+  const parts = [between("## 目标", "## 验收标准"), between("## 文件", "## 接口")];
+  return parts.includes(null) ? null : JSON.stringify(parts);
+}
+// Title, door, dependencies, steps, acceptance and test cases as task.json keeps them (trimmed).
+const trimmed = (value) => typeof value === "string" ? value.trim() : value;
+const comparable = (spec) => JSON.stringify([trimmed(spec.title), spec.door, spec.dependsOn, spec.steps.map((item) => trimmed(item.text)), spec.checklist.map((item) => trimmed(item.text)),
+  spec.testCases.map((item) => [item.id, item.acceptance, trimmed(item.given), trimmed(item.when), trimmed(item.then), item.kind, trimmed(item.file)])]);
+function readOptional(file) { try { return read(file, true); } catch { return null; } }
+/**
+ * Unchanged: a live spec (not dropped/cancelled) whose title, door, dependencies, steps, acceptance and
+ * test cases match, and whose spec.md goal/scope and file sections match the newly rendered ones.
+ */
+function unchanged(prior, fresh, oldMarkdown, newMarkdown) {
+  if (prior.status === "dropped" || prior.status === "cancelled") return false;
+  const sections = specSections(oldMarkdown);
+  return comparable(prior) === comparable(fresh) && sections !== null && sections === specSections(newMarkdown);
+}
+const BUSY = ["preparing", "merging"];
+/**
+ * Applies a confirmed revision to its task (inside the lock). Specs are matched by id: unchanged ones
+ * keep their state; changed or new ones restart at `pending` (tests gate, green check, reviews, fix
+ * rounds and the approval they carried cleared; worktree and check records kept; a merged spec may not
+ * change, 400); specs the plan no longer has become `dropped` (merged ones keep their merge record and
+ * are listed in `droppedMerged` for the user to decide whether to revert). Running jobs of changed or
+ * removed specs are recorded `cancelled` when the runtime stopped them (`cancelledJobs`), else
+ * `interrupted`. The revision pause ends, restoring the pause it replaced (tasks.restorePause).
+ * `dryRun`: validate and classify only, writing nothing.
+ */
+function applyRevision(base, checked, { cancelledJobs = [], dryRun = false } = {}) {
+  const { current, plan, review, disputes, rulings, finalDoor } = checked;
+  const task = tasks.load(base, current.revisionOf);
+  if (task.schemaVersion !== 2) fail(400, "只有按子 Spec 跟踪的任务可以修订需求");
+  if (tasks.ENDED.includes(task.status)) fail(409, `${tasks.closedMessage(task)}，不能再修订需求：请放弃这个修订草稿`);
+  if (task.paused?.reason !== "revision" || task.paused.draftId !== current.id) fail(409, "任务已不在这个草稿的需求修订中：请放弃这个修订草稿");
+  if (plan.size !== task.size) fail(400, `修订不能改变任务规模（${task.size} → ${plan.size}）：完整任务至少保留 2 个子 Spec，小任务只能有 1 个`);
+  const folder = tasks.taskDirectory(base, task.id);
+  const specFile = (id) => path.join(folder, "specs", id, "spec.md");
+  const now = new Date().toISOString();
+  const stopped = new Set(Array.isArray(cancelledJobs) ? cancelledJobs : []);
+  const settle = (spec) => ({ ...spec, jobs: spec.jobs.map((job) => job.status === "running" ? { ...job, status: stopped.has(job.jobId) ? "cancelled" : "interrupted", endedAt: now } : job) });
+  const clearState = (spec) => {
+    const next = { ...spec };
+    for (const key of ["blockedReason", "blockedFrom", "interruptedFrom", "testReview"]) delete next[key];
+    return next;
+  };
+  const existing = new Map(task.specs.map((spec) => [spec.id, spec]));
+  const revision = { kept: [], changed: [], added: [], dropped: [], droppedMerged: [], stopJobs: [] };
+  const restarted = [];
+  const specs = plan.specs.map((spec) => {
+    const fresh = specRecord(spec, checked);
+    const prior = existing.get(spec.id);
+    if (!prior) { revision.added.push(spec.id); return fresh; }
+    if (unchanged(prior, fresh, readOptional(specFile(spec.id)), renderSpec(spec, finalDoor(spec)))) { revision.kept.push(spec.id); return prior; }
+    // Restarting a merged spec would lose its merge record on the next merge (and with it the
+    // whole-task revert of that commit): it may only be dropped and replaced under a new id.
+    if (prior.status === "merged") fail(400, `已合并的子 Spec 不能修改：请删除它并用新的 id 新增（${spec.id}）`);
+    revision.changed.push(spec.id);
+    restarted.push(prior);
+    return { ...clearState(settle(prior)), ...fresh, testGate: null, green: null, reviews: [], fixRounds: 0 };
+  });
+  for (const prior of task.specs) {
+    if (checked.specIds.has(prior.id)) continue;
+    if (prior.status === "dropped") { specs.push(prior); continue; }
+    revision.dropped.push(prior.id);
+    if (prior.merge) revision.droppedMerged.push(prior.id);
+    restarted.push(prior);
+    specs.push({ ...clearState(settle(prior)), status: "dropped" });
+  }
+  const busy = restarted.filter((spec) => BUSY.includes(spec.status));
+  if (busy.length) fail(409, `子 Spec ${busy.map((spec) => spec.id).join("、")} 正在准备或合并，结束后再确认修订`);
+  if (specs.length > 20) fail(400, "修订后的任务最多 20 个子 Spec（包括已删除的）");
+  revision.stopJobs = restarted.flatMap((spec) => spec.jobs.filter((job) => job.status === "running").map((job) => job.jobId));
+
+  const named = (label, ids) => ids.length ? [`${label} ${ids.join("、")}`] : [];
+  const summary = [...named("保留", revision.kept), ...named("重新开始", revision.changed), ...named("新增", revision.added), ...named("删除", revision.dropped),
+    ...named("已合并的删除项（可整体撤回）", revision.droppedMerged)].join("；");
+  const decisions = [...choiceDecisions(checked, now), { at: now, kind: "revise", detail: `用户确认需求修订：${summary}`, by: "user" }];
+  let next = { ...task, specs, checks: plan.checks ?? task.checks, paused: tasks.restorePause(task, now), status: tasks.taskStatus(task.status, specs) };
+  next = { ...next, decisions: decisions.reduce((all, item) => tasks.addDecision(all, item), task.decisions) };
+  if (next.checks === undefined) delete next.checks;
+  // Validated before any file changes.
+  tasks.normalizeV2({ ...next, stage: tasks.deriveStage(next), updatedAt: now }, task.id);
+  if (dryRun) return { task, revision };
+
+  // Documents first, task.json last; a failure restores every document written.
+  const previous = new Map();
+  const write = (file, content) => { if (!previous.has(file)) previous.set(file, read(file, true)); atomic(file, content); };
+  try {
+    write(path.join(folder, "requirements.md"), read(path.join(draftFolder(base, current.id), "draft.md"), true) ?? TEMPLATE);
+    const reviewLog = read(path.join(folder, "plan-review.md"), true) ?? "";
+    write(path.join(folder, "plan-review.md"), `${reviewLog}${reviewLog && !reviewLog.endsWith("\n") ? "\n" : ""}\n# 需求修订（${now.slice(0, 10)}，草稿 ${current.id}）\n\n${summary}\n\n${renderReview(review, disputes, rulings)}`);
+    for (const spec of plan.specs) {
+      for (const part of [path.join(folder, "specs"), path.join(folder, "specs", spec.id)]) safeDirectory(part, true);
+      write(specFile(spec.id), renderSpec(spec, finalDoor(spec)));
+    }
+    tasks.saveV2(base, task.id, next);
+  } catch (error) {
+    for (const [file, content] of previous) {
+      try { if (content === null) fs.rmSync(file, { force: true }); else atomic(file, content); } catch { /* best effort */ }
+    }
+    throw error;
+  }
+  save(base, { ...current, state: "confirmed", taskId: task.id, updatedAt: new Date().toISOString() });
+  return { task: tasks.load(base, task.id), revision };
+}
+/**
+ * The user's confirmation of a revision draft (web PATCH only, the same rules as confirmDraft):
+ * `{task, revision: {kept, changed, added, dropped, droppedMerged, stopJobs}}`. `options`:
+ * `{cancelledJobs?, dryRun?}` (see applyRevision); the caller stops `stopJobs` between a dry run and
+ * the real confirmation.
+ */
+function confirmRevision(base, id, version, input, options = {}) {
+  return lock(base, () => {
+    const checked = confirmation(base, id, version, input);
+    if (!checked.current.revisionOf) fail(400, "这不是需求修订草稿");
+    return applyRevision(base, checked, options);
+  });
+}
+
+module.exports = { DRAFT_STATES, startDraft, startRevision, listDrafts: list, loadDraft: load, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, confirmDraft, confirmRevision };

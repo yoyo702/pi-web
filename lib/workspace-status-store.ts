@@ -43,6 +43,7 @@ export interface ActivityNotification {
   detail?: string;
   /** A final prose reply explicitly asks for input; independent of its read receipt. */
   replyPending?: boolean;
+  source?: "dev-task";
   /** Pi session file. */
   path?: string;
   createdAt: number;

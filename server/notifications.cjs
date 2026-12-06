@@ -76,10 +76,15 @@ function text(value, max) {
  * Records one event. Older unread entries for the same target are marked read:
  * only the latest state of a chat, session or terminal needs attention.
  */
-function add({ kind, event, targetId, cwd, projectRoot, title, detail, path: targetPath, replyPending }) {
+function add({ kind, event, targetId, cwd, projectRoot, title, detail, path: targetPath, replyPending, source }) {
   if (!KINDS.has(kind) || !EVENTS.has(event) || typeof targetId !== "string" || !targetId) return null;
   const entries = load();
-  for (const entry of entries) if (entry.kind === kind && entry.targetId === targetId) { entry.read = true; if (entry.replyPending) entry.replyPending = false; }
+  // A dev-task notice (source "dev-task") is not an answer to a chat's pending reply hint: older entries
+  // stay as they are. Lookups of "the chat's latest entry" skip dev-task entries (see replyPendingIn, SessionSidebar).
+  const devTask = source === "dev-task";
+  // It also leaves older entries unread/unchanged: it is separate from the chat's own outcomes. And a
+  // later ordinary entry never marks a dev-task notice read: it stays unread until the user views it.
+  if (!devTask) for (const entry of entries) if (entry.kind === kind && entry.targetId === targetId && entry.source !== "dev-task") { entry.read = true; if (entry.replyPending) entry.replyPending = false; }
   const safeDetail = replyPending === true && typeof detail === "string" ? detail.replace(/\r\n?/g, "\n").trim().slice(0, 800) : text(detail, 300);
   const entry = {
     id: crypto.randomUUID(),
@@ -95,6 +100,7 @@ function add({ kind, event, targetId, cwd, projectRoot, title, detail, path: tar
     ...(safeDetail ? { detail: safeDetail } : {}),
     createdAt: Date.now(),
     read: false,
+    ...(devTask ? { source: "dev-task" } : {}),
     ...(replyPending === true && event === "completed" ? { replyPending: true } : {}),
   };
   entries.push(entry);

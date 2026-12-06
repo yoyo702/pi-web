@@ -24,24 +24,30 @@ export function devTaskSameModelWarning(roles: Partial<DevTaskRoles> | null | un
     ? "评审与作者使用相同模型和思考程度，评审可能缺少独立视角" : null;
 }
 
-/** GET /api/development-tasks?config=1 */
-export interface DevTaskConfig { roles: DevTaskRoles; version: string }
+/** A task budget (config.cjs normalizeBudget): a positive limit, or null for none. */
+export interface DevTaskBudget { maxCalls: number | null; maxCost: number | null }
+export const DEV_TASK_DEFAULT_BUDGET: DevTaskBudget = { maxCalls: 300, maxCost: null };
+/** GET /api/development-tasks?config=1. autoAdvance/budget: defaults copied into each task at confirmation. */
+export interface DevTaskConfig { roles: DevTaskRoles; autoAdvance: boolean; budget: DevTaskBudget; version: string }
 
 export interface DevTaskMainSession { engine: "pi"; id: string }
 export type DevTaskDoor = "one-way" | "two-way";
 export type DevTaskTestKind = "unit" | "api" | "browser";
 export type DevTaskSize = "small" | "full";
 export type DevTaskStatus = "planned" | "in_progress" | "blocked" | "review" | "completed";
+/** v2 task statuses (tasks.cjs TASK_STATUSES): also cancelled by the user or reverted as a whole. */
+export type DevTaskV2Status = DevTaskStatus | "cancelled" | "reverted";
 /** Mirrors tasks.cjs SPEC_STATUSES. The pipeline writes all but in_progress/completed, which phase-1 tasks keep. */
 export const DEV_TASK_SPEC_STATUSES = [
   "pending", "preparing", "ready", "writing_tests", "test_review", "implementing", "reviewing", "fixing", "ready_to_merge",
-  "awaiting_approval", "merging", "merged", "conflict", "blocked", "interrupted", "review_failed", "rejected", "in_progress", "completed",
+  "awaiting_approval", "merging", "merged", "conflict", "blocked", "interrupted", "review_failed", "rejected", "in_progress", "completed", "dropped", "cancelled",
 ] as const;
 export type DevTaskSpecStatus = typeof DEV_TASK_SPEC_STATUSES[number];
 export const DEV_TASK_SPEC_STATUS_LABELS: Record<DevTaskSpecStatus, string> = {
   pending: "待开始", preparing: "准备中", ready: "已就绪", writing_tests: "待写测试", test_review: "测试审查", implementing: "实施中",
   reviewing: "审查中", fixing: "修复中", ready_to_merge: "待合并", awaiting_approval: "等你审", merging: "合并中", merged: "已合并",
   conflict: "冲突", blocked: "受阻", interrupted: "已中断", review_failed: "审查未通过", rejected: "已驳回", in_progress: "进行中", completed: "已完成",
+  dropped: "已移除", cancelled: "已取消",
 };
 /** The status label, with the fix round while fixing (修复中（第 n 轮）). */
 export function devTaskSpecStatusLabel(spec: Pick<TaskSpec, "status" | "fixRounds">): string {
@@ -50,7 +56,7 @@ export function devTaskSpecStatusLabel(spec: Pick<TaskSpec, "status" | "fixRound
 }
 /** Semantic product status of a spec status (lib/product-status.ts ids). */
 export function devTaskSpecProductStatus(status: DevTaskSpecStatus): ProductStatusId {
-  if (status === "pending" || status === "ready" || status === "ready_to_merge") return "idle";
+  if (status === "pending" || status === "ready" || status === "ready_to_merge" || status === "dropped" || status === "cancelled") return "idle";
   if (status === "completed" || status === "merged") return "completed";
   if (status === "awaiting_approval") return "approval";
   if (DEV_TASK_SPEC_ATTENTION.has(status)) return "failed";
@@ -74,6 +80,8 @@ export interface DraftRecord {
   state: DraftState;
   mainSession: DevTaskMainSession;
   roles: DevTaskRoles;
+  /** A revision draft ("改需求"): the task it revises; confirming it updates that task in place. */
+  revisionOf?: string;
   taskId?: string;
   /** sha256 of plan.json / review.json, pinned when the draft awaits confirmation. */
   planVersion?: string;
@@ -255,13 +263,30 @@ export interface TaskSpecReview extends TaskSpecIssueRecord {
 export function devTaskIssueCount(record: TaskSpecIssueRecord): number {
   return record.counts ? record.counts.critical + record.counts.important + record.counts.minor : record.issues?.length ?? 0;
 }
-/** `sha`: an approval's reviewed commit. */
-export interface TaskDecision { at: string; kind: "door" | "tests" | "ruling" | "confirm" | "approve" | "reject"; specId?: string; detail: string; by: "user" | "agent"; sha?: string }
+/** `sha`: an approval's reviewed commit. Phase 3 adds the task controls; "advance" is an autoAdvance toggle. */
+export type TaskDecisionKind = "door" | "tests" | "ruling" | "confirm" | "approve" | "reject" | "pause" | "resume" | "cancel" | "revert" | "budget" | "revise" | "advance";
+export interface TaskDecision { at: string; kind: TaskDecisionKind; specId?: string; detail: string; by: "user" | "agent"; sha?: string }
+/** Why new work stopped: the user, the budget, or an open revision draft (`draftId`). */
+export interface TaskPause {
+  reason: "user" | "budget" | "revision"; draftId?: string;
+  /** A revision pause: the pause it replaced, restored when the revision ends. */
+  prior?: { reason: "user" | "budget"; at: string } | null;
+  at: string;
+}
+export const DEV_TASK_USAGE_ROLES = ["main", "author", "reviewer", "implementer", "codeReviewer"] as const;
+export type DevTaskUsageRole = typeof DEV_TASK_USAGE_ROLES[number];
+/**
+ * Assistant messages counted for the task (cost: provider-reported total, 0 when unknown). Stored in
+ * dev-tasks/<taskId>/usage.json, outside task.json, so it never changes the task version; attached on read.
+ */
+export interface TaskUsage { calls: number; cost: number; byRole: Record<DevTaskUsageRole, { calls: number; cost: number }>; updatedAt?: string }
+/** A whole-task revert: merge commits in revert order; a missing revertSha was not reverted (`empty`: the merge landed no commit, nothing to revert). */
+export interface TaskRevert { commits: { specId: string; sha: string; revertSha?: string; empty?: true }[]; at: string; partial: boolean }
 export interface TaskV2 {
   schemaVersion: 2;
   id: string;
   title: string;
-  status: DevTaskStatus;
+  status: DevTaskV2Status;
   /** tasks.cjs deriveStage(), written on every save (docs is reserved for a later phase). */
   stage: "implementation" | "review" | "merge" | "docs" | "done";
   mainSession: DevTaskMainSession;
@@ -274,6 +299,16 @@ export interface TaskV2 {
   targetRelative?: string;
   /** Copied from the plan; absent on phase-1 tasks (preparation then asks the user). */
   checks?: PlanChecks;
+  /** Task control (phase 3); older tasks load with autoAdvance true, the default budget and zero usage. */
+  autoAdvance: boolean;
+  paused: TaskPause | null;
+  budget: DevTaskBudget;
+  usage: TaskUsage;
+  /** Set on read when usage.json could not be read (usage then shows zeros until the next count rewrites it). */
+  usageWarning?: string;
+  revert: TaskRevert | null;
+  /** Added by the task list (GET) only: why auto-advance silently waits on the user. */
+  wakeStatus?: DevTaskWakeStatus;
   specs: TaskSpec[];
   decisions: TaskDecision[];
   createdAt: string;
@@ -302,7 +337,7 @@ export const DEV_TASK_STAGE_LABELS: Record<DevTaskStage, string> = {
 /** Stage of a draft (from its state) or of a v2 task (its stored stage). Confirmed/abandoned drafts have none. */
 /** The user may confirm completion: the agents finished every spec (status review). Mirrors tasks.cjs completeTask. */
 export function devTaskCompletable(task: Pick<TaskV2Record, "status" | "specs">): boolean {
-  return task.status === "review" && task.specs.every((spec) => (spec.status === "completed" || spec.status === "merged")
+  return task.status === "review" && task.specs.every((spec) => spec.status === "dropped" || (spec.status === "completed" || spec.status === "merged")
     && spec.steps.every((step) => step.status === "completed") && spec.checklist.every((item) => item.done));
 }
 
@@ -322,16 +357,20 @@ function newestByUpdate<T extends { updatedAt: string }>(records: T[]): T | null
   return newest;
 }
 
+/** Completed, cancelled and reverted tasks: read-only (tasks.cjs ENDED). */
+export const DEV_TASK_ENDED: ReadonlySet<DevTaskV2Status> = new Set(["completed", "cancelled", "reverted"]);
+
 /**
  * The single record the Pi composer card shows for one chat: the newest unfinished v2 task whose main
  * session is this Pi chat, otherwise its newest draft in planning/reviewing/awaiting_confirmation.
- * Other chats, other engines, v1 tasks, finished tasks and aligning/confirmed/abandoned drafts are ignored.
+ * Other chats, other engines, v1 tasks, finished (completed/cancelled/reverted) tasks and
+ * aligning/confirmed/abandoned drafts are ignored.
  */
 export function devTasksForPiChat(list: Pick<DevTaskList, "tasks" | "drafts"> | null | undefined, sessionId: string | null | undefined): { draft: DraftRecord | null; task: TaskV2Record | null } {
   if (!list || !sessionId) return { draft: null, task: null };
   const ownedByChat = (main: DevTaskMainSession | undefined) => main?.engine === "pi" && main.id === sessionId;
   const tasks = (list.tasks ?? []).filter((task): task is TaskV2Record => task.schemaVersion === 2
-    && ownedByChat(task.mainSession) && task.status !== "completed" && task.stage !== "done");
+    && ownedByChat(task.mainSession) && !DEV_TASK_ENDED.has(task.status) && task.stage !== "done");
   const task = newestByUpdate(tasks);
   if (task) return { draft: null, task };
   const drafts = (list.drafts ?? []).filter((draft) => ownedByChat(draft.mainSession) && OPEN_DRAFT_STATES.has(draft.state));
@@ -400,5 +439,245 @@ export function devTaskContinuePrompt(task: { id: string; title: string; targetB
     "先读取 dev-tasks/SKILL.md，再调用 dev_task_status 读取当前状态，然后核对以下文件与当前代码，不要依赖聊天记忆：",
     ...["task.json", "requirements.md", "plan-review.md", "research.md", "progress.md"].map((name) => `- ${directory}/${name}`),
     work,
+  ].join("\n");
+}
+
+// ---- Task controls (phase 3): pure helpers shared by the composer card and the side tab ----
+export const DEV_TASK_STATUS_LABELS: Record<DevTaskV2Status, string> = {
+  planned: "待开始", in_progress: "开发中", blocked: "受阻", review: "待验收", completed: "已完成", cancelled: "已取消", reverted: "已撤回",
+};
+/** Semantic product status of a task status (lib/product-status.ts ids). */
+export function devTaskStatusProductStatus(status: DevTaskV2Status): ProductStatusId {
+  switch (status) {
+    case "cancelled": case "reverted": return "ended";
+    case "completed": return "completed";
+    case "blocked": return "failed";
+    case "review": return "approval";
+    case "in_progress": return "running";
+    default: return "idle";
+  }
+}
+
+/** `$1.50`, or four decimals below one cent (`$0.0034`); `$0` when nothing was spent. */
+export function devTaskFormatCost(cost: number): string {
+  if (!cost) return "$0";
+  return `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}`;
+}
+type BudgetTask = Pick<TaskV2, "budget" | "usage">;
+/** `已用 n 次 / 上限 m`, plus the cost when anything was spent or a cost limit is set; null limits read 不限. */
+export function devTaskBudgetText(task: BudgetTask): string {
+  const { budget, usage } = task;
+  const calls = `已用 ${usage.calls} 次 / 上限 ${budget.maxCalls === null ? "不限" : budget.maxCalls}`;
+  if (!(usage.cost > 0) && budget.maxCost === null) return calls;
+  return `${calls} · 花费 ${devTaskFormatCost(usage.cost)}${budget.maxCost === null ? "" : ` / 上限 ${devTaskFormatCost(budget.maxCost)}`}`;
+}
+/** Which limits the usage has reached (tasks.cjs budgetReasons). */
+export function devTaskBudgetExceeded(task: BudgetTask): { calls: boolean; cost: boolean } {
+  const { budget, usage } = task;
+  return { calls: budget.maxCalls !== null && usage.calls >= budget.maxCalls, cost: budget.maxCost !== null && usage.cost >= budget.maxCost };
+}
+const MAX_BUDGET_CALLS = 1_000_000;
+const positiveInteger = (input: string): number | null => /^\d+$/.test(input.trim()) && Number(input) >= 1 && Number(input) <= MAX_BUDGET_CALLS ? Number(input) : null;
+/** "加预算": `extra` more calls on top of what is used, keeping the cost limit; null when `extra` is not a positive integer. */
+export function devTaskBudgetRaise(task: BudgetTask, extra: string): DevTaskBudget | null {
+  const more = positiveInteger(extra);
+  if (more === null || task.usage.calls + more > MAX_BUDGET_CALLS) return null;
+  return { maxCalls: task.usage.calls + more, maxCost: task.budget.maxCost };
+}
+/** The side tab's budget form: an empty field means no limit. */
+export function devTaskParseBudget(calls: string, cost: string): { budget: DevTaskBudget; error?: undefined } | { error: string; budget?: undefined } {
+  let maxCalls: number | null = null, maxCost: number | null = null;
+  if (calls.trim()) {
+    maxCalls = positiveInteger(calls);
+    if (maxCalls === null) return { error: `调用上限必须是 1–${MAX_BUDGET_CALLS} 的整数，留空表示不限` };
+  }
+  if (cost.trim()) {
+    const value = /^\d+(\.\d+)?$/.test(cost.trim()) ? Number(cost) : NaN;
+    if (!Number.isFinite(value) || value <= 0) return { error: "费用上限必须是大于 0 的金额（美元），留空表示不限" };
+    maxCost = value;
+  }
+  return { budget: { maxCalls, maxCost } };
+}
+
+const PAUSE_MARKERS: Record<TaskPause["reason"], string> = { user: "已暂停", budget: "预算用完", revision: "修订中" };
+/** The short marker the collapsed card summary shows while the task is paused; null when it is not. */
+export function devTaskPauseMarker(task: Pick<TaskV2, "paused">): string | null {
+  return task.paused ? PAUSE_MARKERS[task.paused.reason] ?? null : null;
+}
+
+/** Why auto-advance waits (lib/dev-tasks-wake.ts wakeStatusOf): computed on read, never stored. */
+export interface DevTaskWakeStatus { state: "held" | "waiting_reply" | "parked" | "failed_cap"; since: string }
+const WAKE_STATUS_TEXT: Record<DevTaskWakeStatus["state"], string> = {
+  held: "自动推进已暂停：你停止了运行 — 点任意卡片操作或发送消息后继续",
+  waiting_reply: "自动推进已暂停：等你回复 — 在主聊天回复或关闭回复提醒后继续",
+  parked: "自动推进已暂停：重试已达上限 — 点任意卡片操作或发送消息后继续",
+  failed_cap: "自动推进已暂停：子 Agent 连续失败已达上限 — 点任意卡片操作后继续",
+};
+/** The small line under a task's controls; null when nothing holds auto-advance. */
+export function devTaskWakeStatusText(task: Pick<TaskV2, "wakeStatus">): string | null {
+  return task.wakeStatus ? WAKE_STATUS_TEXT[task.wakeStatus.state] ?? null : null;
+}
+
+type RevertTask = Pick<TaskV2, "specs" | "revert">;
+/** Specs with a merge commit not yet reverted (merged, or dropped by a revision after merging), newest merge first. */
+export function devTaskUnreverted(task: RevertTask): TaskSpec[] {
+  const done = new Set((task.revert?.commits ?? []).filter((item) => item.revertSha || item.empty).map((item) => item.specId));
+  return task.specs.filter((spec) => spec.merge && !done.has(spec.id)).sort((a, b) => String(b.merge!.mergedAt).localeCompare(String(a.merge!.mergedAt)));
+}
+
+export interface DevTaskControls {
+  /** Not completed, cancelled or reverted: the controls below may change it. */
+  open: boolean;
+  canPause: boolean;
+  /** Only the user's own pause: a budget pause ends by adding budget, a revision pause with its draft. */
+  canResume: boolean;
+  canCancel: boolean;
+  canRevise: boolean;
+  canToggleAdvance: boolean;
+  /** Merge commits remain and no spec is preparing or merging (the server also reverts cancelled/completed tasks). */
+  canRevert: boolean;
+}
+/** Mirrors the server: cancelTask refuses while a spec prepares or merges; revertable() also needs a locked target and no running job of a small task. */
+export function devTaskControls(task: Pick<TaskV2, "status" | "paused" | "specs" | "revert"> & Partial<Pick<TaskV2, "targetBranch" | "size">>): DevTaskControls {
+  const open = !DEV_TASK_ENDED.has(task.status);
+  const busy = task.specs.some((spec) => spec.status === "merging" || spec.status === "preparing");
+  return {
+    open,
+    canPause: open && !task.paused,
+    canResume: open && task.paused?.reason === "user",
+    canCancel: open && !busy,
+    canRevise: open && task.paused?.reason !== "revision",
+    canToggleAdvance: open,
+    // Running sub-agents are stopped by the revert itself (refused when one cannot be stopped).
+    canRevert: task.status !== "reverted" && Boolean(task.targetBranch) && !busy && devTaskUnreverted(task).length > 0,
+  };
+}
+
+/** A two-step confirmation (取消 / 整体撤回) opened for one task. */
+export type DevTaskConfirmKind = "cancel" | "revert";
+export interface DevTaskPendingConfirm { kind: DevTaskConfirmKind; taskId: string }
+export function devTaskPendingConfirm(kind: DevTaskConfirmKind, taskId: string): DevTaskPendingConfirm {
+  return { kind, taskId };
+}
+/** The confirmation to show for the current task: one opened for another task never applies. */
+export function devTaskConfirmFor(pending: DevTaskPendingConfirm | null, taskId: string | null | undefined): DevTaskConfirmKind | null {
+  return pending && taskId && pending.taskId === taskId ? pending.kind : null;
+}
+
+/** A list with a mutation response's task and draft upserted (newer draft first); the same list when there is nothing to apply. */
+export function devTaskListApply<L extends Pick<DevTaskList, "tasks" | "drafts">>(list: L | null, response: { task?: DevTaskRecord; draft?: DraftRecord }): L | null {
+  if (!list) return list;
+  const { task, draft } = response;
+  if (!task && !draft) return list;
+  let next = list;
+  if (task) next = { ...next, tasks: next.tasks.some((item) => item.id === task.id) ? next.tasks.map((item) => item.id === task.id ? task : item) : [task, ...next.tasks] };
+  if (draft) next = { ...next, drafts: [draft, ...next.drafts.filter((item) => item.id !== draft.id)] };
+  return next;
+}
+
+/** The outcome of a cancel (`jobs` from the PATCH response). */
+export function devTaskCancelText(jobs: { cancelled: string[]; left: string[] } | undefined): string {
+  if (!jobs) return "任务已取消。";
+  return `任务已取消。${jobs.cancelled.length ? `已停止 ${jobs.cancelled.length} 个子 Agent。` : ""}${jobs.left.length ? `${jobs.left.length} 个子 Agent 未能停止（主聊天未运行或未及时结束：${jobs.left.join("、")}），会在下次读取时记为中断。` : ""}`;
+}
+
+/** One "等你处理" item of a pipeline task. */
+export interface DevTaskWaitItem {
+  key: string;
+  kind: "checks" | "approve" | "spec" | "budget" | "revision" | "revision-gone" | "dropped-merged" | "partial-revert";
+  text: string;
+  specId?: string;
+  /** A spec continuation prompt ("继续"). */
+  prompt?: string;
+  /** The open revision draft. */
+  draftId?: string;
+}
+// Specs the user handles: "处理" opens the spec detail, "继续" puts a spec prompt in the chat's composer.
+const HANDLE_SPEC: ReadonlySet<DevTaskSpecStatus> = new Set(["blocked", "conflict", "interrupted", "review_failed", "rejected"]);
+const shortSha = (sha: string) => sha.slice(0, 10);
+/**
+ * Everything waiting for the user on a pipeline task, in display order. `drafts`: the listed drafts,
+ * when known (a revision pause whose draft is gone can then be resumed). Ended tasks only keep revert items.
+ */
+export function devTaskWaitItems(task: TaskV2Record, drafts?: Pick<DraftRecord, "id" | "state">[]): DevTaskWaitItem[] {
+  const items: DevTaskWaitItem[] = [];
+  if (task.status === "reverted") return items;
+  if (!DEV_TASK_ENDED.has(task.status)) {
+    if (task.paused?.reason === "budget") {
+      const over = devTaskBudgetExceeded(task);
+      const parts = [
+        over.calls ? `模型调用 ${task.usage.calls}/${task.budget.maxCalls} 次` : null,
+        over.cost ? `花费 ${devTaskFormatCost(task.usage.cost)}/${devTaskFormatCost(task.budget.maxCost ?? 0)}` : null,
+      ].filter(Boolean);
+      items.push({ key: "budget", kind: "budget", text: `预算已用完${parts.length ? `：${parts.join("，")}` : ""}` });
+    }
+    if (task.paused?.reason === "revision") {
+      const draftId = task.paused.draftId;
+      const draft = draftId ? drafts?.find((item) => item.id === draftId) : undefined;
+      if (drafts && (!draft || draft.state === "confirmed" || draft.state === "abandoned")) {
+        items.push({ key: "revision", kind: "revision-gone", text: "需求修订草稿已不存在：可以按原需求继续任务" });
+      } else {
+        items.push({ key: "revision", kind: "revision", draftId, text: draft?.state === "awaiting_confirmation"
+          ? "需求修订方案待你确认：确认或放弃修订后任务继续"
+          : "需求修订中：确认或放弃修订草稿前，任务暂停" });
+      }
+    }
+    if (task.targetBranch && !task.checks) items.push({ key: "checks", kind: "checks", text: "缺少检查命令：请在任务标签中补充" });
+    task.specs.forEach((spec, index) => {
+      const name = `${index + 1}. ${spec.title}`;
+      if (spec.status === "awaiting_approval") items.push({ key: spec.id, kind: "approve", specId: spec.id, text: `${name}：单向门待审` });
+      else if (HANDLE_SPEC.has(spec.status)) {
+        const reason = spec.blockedReason ? `：${spec.blockedReason}` : "";
+        items.push({ key: spec.id, kind: "spec", specId: spec.id, prompt: devTaskSpecPrompt(task, spec), text: `${name}：${devTaskSpecStatusLabel(spec)}${reason}` });
+      }
+    });
+  }
+  const left = devTaskUnreverted(task);
+  if (task.revert?.partial && left.length) {
+    items.push({ key: "partial-revert", kind: "partial-revert", text: `部分撤回：剩余未撤回的提交 ${left.map((spec) => `${spec.id}（${shortSha(spec.merge!.commitSha)}）`).join("、")}` });
+  } else {
+    const dropped = left.filter((spec) => spec.status === "dropped");
+    if (dropped.length) items.push({ key: "dropped-merged", kind: "dropped-merged", text: `已合并的子 Spec 已被删除：需要撤回吗？（${dropped.map((spec) => spec.id).join("、")}）` });
+  }
+  return items;
+}
+
+type DiffPlanSpec = Pick<PlanSpec, "id" | "title" | "door" | "dependsOn" | "steps" | "acceptance" | "testCases">;
+type DiffTaskSpec = Pick<TaskSpec, "id" | "title" | "door" | "dependsOn" | "steps" | "checklist" | "testCases" | "status"> & { merge?: unknown };
+const trim = (value: unknown) => typeof value === "string" ? value.trim() : value;
+const comparableCases = (cases: PlanTestCase[]) => cases.map((item) => [item.id, item.acceptance, trim(item.given), trim(item.when), trim(item.then), item.kind, trim(item.file)]);
+/**
+ * What confirming a revision plan would do to the task, by spec id (drafts.cjs applyRevision, from
+ * the records the browser has: title, door, dependencies, steps, acceptance and test cases). Goal,
+ * scope and file sections of spec.md are not compared here, so a "kept" spec may still restart.
+ * `mergedChanged`: merged specs the plan changes, which the server refuses (drop and re-add instead).
+ */
+export function devTaskRevisionDiff(plan: DiffPlanSpec[], specs: DiffTaskSpec[]): { kept: string[]; changed: string[]; added: string[]; removed: string[]; removedMerged: string[]; mergedChanged: string[] } {
+  const existing = new Map(specs.map((spec) => [spec.id, spec]));
+  const ids = new Set(plan.map((spec) => spec.id));
+  const diff = { kept: [] as string[], changed: [] as string[], added: [] as string[], removed: [] as string[], removedMerged: [] as string[], mergedChanged: [] as string[] };
+  for (const spec of plan) {
+    const prior = existing.get(spec.id);
+    if (!prior) { diff.added.push(spec.id); continue; }
+    const before = JSON.stringify([trim(prior.title), prior.door, prior.dependsOn, prior.steps.map((item) => trim(item.text)), prior.checklist.map((item) => trim(item.text)), comparableCases(prior.testCases)]);
+    const after = JSON.stringify([trim(spec.title), spec.door, spec.dependsOn, spec.steps.map(trim), spec.acceptance.map(trim), comparableCases(spec.testCases)]);
+    if (prior.status !== "dropped" && prior.status !== "cancelled" && before === after) { diff.kept.push(spec.id); continue; }
+    diff.changed.push(spec.id);
+    if (prior.status === "merged") diff.mergedChanged.push(spec.id);
+  }
+  for (const prior of specs) {
+    if (ids.has(prior.id) || prior.status === "dropped") continue;
+    diff.removed.push(prior.id);
+    if (prior.merge) diff.removedMerged.push(prior.id);
+  }
+  return diff;
+}
+
+/** "改需求": the composer prompt for the task's main chat after a revision draft was created. Never sent automatically. */
+export function devTaskRevisionPrompt(task: { id: string; title: string }, draftId: string): string {
+  return [
+    `我要修改开发任务 ${JSON.stringify(task.title)}（dev-tasks/${task.id}）的需求，已创建修订草稿 ${draftId}，任务在修订确认或放弃前暂停。`,
+    `先调用 dev_task_status {draftId: "${draftId}"} 读取草稿（draft.md 是任务当前的需求），然后和我逐条对齐要改的内容，再按方案与评审流程更新方案；子 Spec 的 id 保持不变，任务规模和各子 Spec 当前的门照抄，删除的直接去掉，新增的用新 id，已合并的子 Spec 不能修改（要改就删除并用新 id 新增）。`,
+    "我修改的需求是：",
   ].join("\n");
 }

@@ -193,8 +193,74 @@ function squashMerge({ targetPath, specBranch, message, hiddenRef, expectedBranc
   return { commitSha: commitStaged(targetPath, message) };
 }
 
-function rollbackTo(targetPath, sha) {
-  run(targetPath, ["reset", "--hard", sha], { timeout: LONG });
+const FULL_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const hasLine = (message, line) => message.split("\n").some((item) => item.trim() === line);
+/**
+ * The commits a merged spec landed on the target, newest first: the commits in `baseSha..sha`
+ * (first parent) whose message carries the spec's `trailer` line — one squash commit, or the original
+ * commits a small task kept. Only `sha` when the base is missing or not its ancestor. Empty when
+ * `sha` itself does not carry the trailer (an empty merge recorded the previous HEAD) or is unknown.
+ */
+function specCommits({ cwd, sha, baseSha, trailer }) {
+  if (!FULL_SHA.test(String(sha))) return [];
+  const message = run(cwd, ["log", "-1", "--format=%B", `${sha}^{commit}`], { readOnly: true, allowFail: true });
+  if (message === null || !hasLine(message, trailer)) return [];
+  const ancestor = FULL_SHA.test(String(baseSha ?? "")) && run(cwd, ["merge-base", "--is-ancestor", baseSha, sha], { readOnly: true, allowFail: true }) !== null;
+  if (!ancestor) return [sha];
+  const log = read(cwd, ["log", "--first-parent", "--format=%H%x00%B%x01", `${baseSha}..${sha}`]);
+  return log.split("\x01").map((entry) => entry.trim()).filter(Boolean)
+    .map((entry) => entry.split("\0")).filter(([, body]) => hasLine(body ?? "", trailer)).map(([hash]) => hash);
+}
+/**
+ * An existing revert of `sha` on HEAD (git's "This reverts commit <sha>." line), or null. Edge case:
+ * when that revert was itself reverted later (the change re-applied by hand), it is still found and
+ * `sha` reported `already` reverted although its change is back; the user handles that by hand.
+ */
+function existingRevert(cwd, sha) {
+  const out = read(cwd, ["log", "--format=%H%x00%B%x01", `${sha}..HEAD`]);
+  for (const entry of out.split("\x01").map((item) => item.trim()).filter(Boolean)) {
+    const [hash, body] = entry.split("\0");
+    if (hasLine(body ?? "", `This reverts commit ${sha}.`)) return hash;
+  }
+  return null;
+}
+/**
+ * Reverts commits on the target branch one by one, in the given order (`git revert --no-edit`), each
+ * its own commit. Requires a clean target on `expectedBranch` (409). A commit already reverted on HEAD
+ * is reported with that revert (`already`). Stops at the first commit that cannot be reverted: a
+ * conflict is undone with `git revert --abort` (verified clean afterwards), a merge commit or an
+ * unknown commit is not attempted. Never pushes, never resets.
+ * → `{ reverted: [{sha, revertSha, already?}], stopped?: {sha, files, message} }`
+ */
+function revertCommits({ targetPath, expectedBranch, shas }) {
+  if (!expectedBranch) throw fail("expectedBranch is required", 400);
+  if (!Array.isArray(shas) || shas.some((sha) => !FULL_SHA.test(String(sha)))) throw fail("Invalid commits to revert", 400);
+  const branch = currentBranch(targetPath);
+  if (branch !== expectedBranch) throw fail(`目标工作区当前在 ${branch === "HEAD" ? "分离的 HEAD" : branch}，不是任务的目标分支 ${expectedBranch}：请先切换回去再撤回`, 409);
+  if (!isClean(targetPath)) throw fail("目标工作区有未提交的改动或未完成的 Git 操作：请先提交或清理后再撤回", 409);
+  const reverted = [];
+  for (const sha of shas) {
+    const parents = run(targetPath, ["rev-list", "--parents", "-n", "1", `${sha}^{commit}`], { readOnly: true, allowFail: true });
+    if (parents === null) return { reverted, stopped: { sha, files: [], message: `找不到提交 ${sha.slice(0, 10)}` } };
+    if (parents.trim().split(/\s+/).length !== 2) return { reverted, stopped: { sha, files: [], message: `提交 ${sha.slice(0, 10)} 有多个父提交（合并提交），不能自动撤回` } };
+    const existing = existingRevert(targetPath, sha);
+    if (existing) { reverted.push({ sha, revertSha: existing, already: true }); continue; }
+    if (run(targetPath, ["revert", "--no-edit", sha], { timeout: LONG, allowFail: true }) !== null) {
+      reverted.push({ sha, revertSha: read(targetPath, ["rev-parse", "HEAD"]).trim() });
+      continue;
+    }
+    const message = lastStderr.slice(0, 2000);
+    const files = read(targetPath, ["diff", "--name-only", "--diff-filter=U"]).split("\n").filter(Boolean);
+    const aborted = run(targetPath, ["revert", "--abort"], { timeout: LONG, allowFail: true });
+    if (!isClean(targetPath)) {
+      const error = fail(`撤回 ${sha.slice(0, 10)} 失败且 git revert --abort 没能清理目标工作区，需要你处理：${aborted === null ? lastStderr : message}`, 409);
+      error.cleanupFailed = true;
+      error.reverted = reverted;
+      throw error;
+    }
+    return { reverted, stopped: { sha, files, message } };
+  }
+  return { reverted };
 }
 
 // `git status --porcelain=v1 -z` entries: [XY, path] (a rename's original path is a second entry).
@@ -265,5 +331,5 @@ function squashInPlace({ cwd, baseSha, trailer, message }) {
 
 module.exports = {
   createSpecWorktree, linkDependencies, diffPackage, isClean, currentBranch,
-  squashMerge, rollbackTo, removeSpecWorktree, squashInPlace, trackedChanges, dirtyPaths, restoreTracked, mergeBase, deleteHiddenRefs,
+  squashMerge, revertCommits, specCommits, removeSpecWorktree, squashInPlace, trackedChanges, dirtyPaths, restoreTracked, mergeBase, deleteHiddenRefs,
 };

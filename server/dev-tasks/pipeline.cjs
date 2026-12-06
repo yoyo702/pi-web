@@ -24,6 +24,22 @@ const DISPATCH = {
   merge_target: { from: ["conflict"], to: "fixing", gate: "passed", resumes: "merge_target" },
 };
 const JOB_END = ["completed", "failed", "cancelled", "timed_out"];
+// Events that start new work: refused while tasks.canProceed() reports a reason (paused, over budget,
+// cancelled, reverted, completed). Every other event still lets work already in flight settle.
+const NEW_WORK = ["prepare_started", "dispatched", "merge_started"];
+// Cancelled and reverted tasks are read-only except for these: a job that was running when the task
+// was cancelled may still end or be found lost. Test/review results and merge events are refused (a
+// task cannot be cancelled during a merge, see tasks.cancelTask).
+const SETTLING = ["job_ended", "interrupted"];
+/** Throws 409 when `event` may not apply to the task as a whole now. */
+function guard(task, event) {
+  if (task.status === "completed") fail(409, "任务已完成，不能再推进子 Spec");
+  if (tasks.CLOSED.includes(task.status) && !SETTLING.includes(event)) fail(409, `${task.status === "cancelled" ? "任务已取消" : "任务已整体撤回"}，只读：不能执行 ${event}`);
+  if (NEW_WORK.includes(event)) {
+    const reasons = tasks.canProceed(task);
+    if (reasons.length) fail(409, `不能执行 ${event}：${reasons.join("；")}`);
+  }
+}
 const SEVERITY_ORDER = { critical: 0, important: 1, minor: 2 };
 
 const illegal = (spec, event) => fail(400, `子 Spec ${spec.id} 当前状态为 ${spec.status}${spec.status === "interrupted" && spec.interruptedFrom ? `（中断于 ${spec.interruptedFrom}）` : ""}，不能执行 ${event}`);
@@ -272,6 +288,12 @@ function step(task, spec, event, data, now) {
       expect(spec, event, ["merging"]);
       return { ...next, status: "blocked", blockedReason: text(data.reason, "merge failure", 2000) };
     case "interrupted":
+      // A cancelled spec's lost job: the job is interrupted, the spec stays cancelled.
+      if (spec.status === "cancelled") {
+        if (!running(spec).length) illegal(spec, event);
+        next.jobs = spec.jobs.map((job) => job.status === "running" && (data.jobId === undefined || job.jobId === data.jobId) ? { ...job, status: "interrupted", endedAt: now } : job);
+        return next;
+      }
       expect(spec, event, ACTIVE);
       next.jobs = spec.jobs.map((job) => job.status === "running" && (data.jobId === undefined || job.jobId === data.jobId) ? { ...job, status: "interrupted", endedAt: now } : job);
       return { ...next, status: "interrupted", interruptedFrom: resumeMarker(spec) };
@@ -287,14 +309,14 @@ function after(spec) {
     .filter(Boolean).map((value) => Date.parse(value));
   return new Date(Math.max(Date.now(), ...times.map((time) => time + 1))).toISOString();
 }
-function changeSpec(base, id, version, specId, change) {
+function changeSpec(base, id, version, specId, event, change) {
   return tasks.mutateV2(base, id, version, (current) => {
-    if (current.status === "completed") fail(409, "任务已完成，不能再推进子 Spec");
+    guard(current, event);
     const index = tasks.specIndex(current, specId);
     const now = after(current.specs[index]);
     const { spec, decision } = change(current, current.specs[index], now);
     const specs = current.specs.map((item, at) => at === index ? spec : item);
-    return { ...current, specs, status: tasks.taskStatus(current.status, specs), decisions: decision ? [...current.decisions, decision] : current.decisions };
+    return { ...current, specs, status: tasks.taskStatus(current.status, specs), decisions: decision ? tasks.addDecision(current.decisions, decision) : current.decisions };
   });
 }
 
@@ -303,13 +325,14 @@ function transition(base, id, version, specId, event, data) {
   if (!EVENTS.includes(event)) fail(400, `Unknown pipeline event ${String(event)}`);
   if (event === "approved" || event === "rejected") fail(403, "只有用户可以通过或驳回子 Spec");
   const input = object(data);
-  return changeSpec(base, id, version, specId, (task, spec, now) => ({ spec: storeIssues(base, task.id, step(task, spec, event, input, now), event) }));
+  return changeSpec(base, id, version, specId, event, (task, spec, now) => ({ spec: storeIssues(base, task.id, step(task, spec, event, input, now), event) }));
 }
 
 /** Throws (like transition) when `event` is not legal for the spec now; writes nothing. */
 function checkTransition(task, specId, event, data) {
   if (!EVENTS.includes(event) || event === "approved" || event === "rejected") fail(400, `Unknown pipeline event ${String(event)}`);
   const spec = task.specs[tasks.specIndex(task, specId)];
+  guard(task, event);
   step(task, spec, event, object(data), after(spec));
 }
 
@@ -330,8 +353,10 @@ function latest(base, id, write) {
 function markInterrupted(base, id, activeJobIds, activeOperations) {
   const active = new Set(activeJobIds || []);
   const operations = Array.isArray(activeOperations) ? new Set(activeOperations) : null;
-  const lost = (spec) => ACTIVE.includes(spec.status) && (spec.jobs.some((job) => job.status === "running" && !active.has(job.jobId))
-    || (operations !== null && ["preparing", "merging"].includes(spec.status) && !running(spec).length && !operations.has(spec.id)));
+  const orphan = (spec) => spec.jobs.some((job) => job.status === "running" && !active.has(job.jobId));
+  // A cancelled spec keeps its status; only its lost jobs are marked.
+  const lost = (spec) => (spec.status === "cancelled" && orphan(spec)) || (ACTIVE.includes(spec.status) && (orphan(spec)
+    || (operations !== null && ["preparing", "merging"].includes(spec.status) && !running(spec).length && !operations.has(spec.id))));
   return latest(base, id, (current) => {
     if (current.schemaVersion !== 2 || current.status === "completed" || !current.specs.some(lost)) return current;
     return tasks.mutateV2(base, id, current.version, (task) => {
@@ -357,7 +382,7 @@ function recordCheck(base, id, specId, entry) {
 
 // The user's decisions: web PATCH only, never exposed to the CLI or the Pi extension.
 function approveSpec(base, id, version, specId) {
-  return changeSpec(base, id, version, specId, (task, spec, now) => {
+  return changeSpec(base, id, version, specId, "approved", (task, spec, now) => {
     expect(spec, "approved", ["awaiting_approval"]);
     const next = { ...spec, status: "ready_to_merge" };
     delete next.blockedReason;
@@ -368,7 +393,7 @@ function approveSpec(base, id, version, specId) {
 }
 function rejectSpec(base, id, version, specId, reason) {
   const detail = text(reason, "rejection reason", 2000);
-  return changeSpec(base, id, version, specId, (task, spec, now) => {
+  return changeSpec(base, id, version, specId, "rejected", (task, spec, now) => {
     expect(spec, "rejected", ["awaiting_approval", "ready_to_merge", "review_failed", "conflict"]);
     const next = { ...spec, status: "rejected" };
     delete next.blockedReason;
@@ -376,4 +401,4 @@ function rejectSpec(base, id, version, specId, reason) {
   });
 }
 
-module.exports = { EVENTS, ACTIVE, transition, checkTransition, markInterrupted, recordCheck, canMerge, approveSpec, rejectSpec, deriveStage: tasks.deriveStage };
+module.exports = { EVENTS, ACTIVE, NEW_WORK, SETTLING, transition, checkTransition, markInterrupted, recordCheck, canMerge, approveSpec, rejectSpec, deriveStage: tasks.deriveStage };

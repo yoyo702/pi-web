@@ -71,6 +71,13 @@ if (!process.env.PI_WEB_TASK_TEMPLATES_FILE) {
   process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
 }
 
+if (inherited) delete process.env.PI_WEB_DEV_TASKS_WAKES_FILE;
+if (!process.env.PI_WEB_DEV_TASKS_WAKES_FILE) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-dev-task-wakes-"));
+  process.env.PI_WEB_DEV_TASKS_WAKES_FILE = path.join(dir, "dev-tasks-wakes.json");
+  diagnosticTempDirs.push(dir);
+}
+
 if (inherited) delete process.env.PI_WEB_TASK_SCHEDULES_FILE;
 if (!process.env.PI_WEB_TASK_SCHEDULES_FILE) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-schedules-"));

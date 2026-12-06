@@ -16,6 +16,7 @@ if (process.argv[2] === "dev") require("./react-async-debugging.cjs").install();
 const next = require("next");
 const auth = require("./auth.cjs");
 const { readJsonBody, readFormBody } = require("./http-body.cjs");
+const { WAKES_PATH: DEV_TASK_WAKES_PATH } = require("./dev-tasks-wakes-kick.cjs");
 require("./memory-pressure.cjs").start();
 require("./memory-diagnostics.cjs").start();
 
@@ -252,6 +253,12 @@ function handleRequest(req, res) {
     if (!internal) res.once("close", auth.trackConnection(req, () => res.destroy()));
     return terminalApi.handleTerminalRequest(req, res, url);
   }
+  // The dev-task wake kick after listen (dev-tasks-wakes-kick.cjs): only this server's internal
+  // header is admitted, never a browser session.
+  if (url.pathname === DEV_TASK_WAKES_PATH) {
+    if (req.method !== "POST" || !auth.safeEqual(req.headers["x-pi-web-internal"], global.__piWebInternalTerminalToken)) return writeJson(res, 403, { error: "internal endpoint" });
+    return handle(req, res);
+  }
   const publicPath = url.pathname === "/login"
     || isPiWebAuthRoute
     // Only immutable build assets are public. Other /_next/ endpoints (e.g.
@@ -373,6 +380,13 @@ app.prepare().then(() => {
     console.log(`Ready on ${tls ? "https" : "http"}://${hostname}:${port} (${authStatus})`);
     require("./server-code.cjs").start(root);
     require("./task-scheduler.cjs").defaultScheduler().start();
+    // Dev-task auto-advance wakes (lib/dev-tasks-wake.ts) live in the Next bundle: flag that the
+    // server listens; an already loaded dispatcher starts now, a later one starts on its first load,
+    // and pending wakes (persisted before a restart) start it through one internal loopback POST.
+    global.__piDevTaskWakesEnabled = true;
+    try { global.__piDevTaskWakes?.start(); } catch (error) { console.warn("Dev-task wakes could not start:", error); }
+    try { require("./dev-tasks-wakes-kick.cjs").kickDevTaskWakes({ address: server.address(), tls: Boolean(tls), token: global.__piWebInternalTerminalToken }); }
+    catch (error) { console.warn("Dev-task wakes could not start:", error); }
     if (!isLoopback && !tls) {
       console.warn("WARNING: TianForge pi is reachable from the network over plain HTTP. The password and session cookie can be read by anyone on the same network. Use `npm run dev:https`, set PI_WEB_HTTPS_CERT/PI_WEB_HTTPS_KEY, or bind to 127.0.0.1 behind Tailscale Serve.");
     }
@@ -384,6 +398,8 @@ app.prepare().then(() => {
 
 async function shutdown() {
   try { require("./task-scheduler.cjs").defaultScheduler().stop(); } catch { /* Scheduler may not have loaded. */ }
+  global.__piDevTaskWakesEnabled = false;
+  try { global.__piDevTaskWakes?.stop(); } catch { /* Wakes stay persisted for the next start. */ }
   let terminalsStopped = Promise.resolve();
   let piStopped = Promise.resolve();
   try { piStopped = global.__piShutdownSessions?.() ?? piStopped; } catch { /* runtime may not have loaded */ }

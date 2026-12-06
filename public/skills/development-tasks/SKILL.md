@@ -84,6 +84,13 @@ Stop and hand over to the user (explain the reason and the log path) when a spec
 
 `interrupted` means a sub-agent or step was lost (for example a server restart); `next` names the step to repeat. Re-dispatching starts a new sub-agent; the worktree is kept. When every spec is merged the task waits in `review`: write `summary.md` and ask the user to confirm completion in the dev-tasks tab.
 
+## 7. 自动推进、暂停、预算与修订
+
+- A user message that begins with `【自动推进】` is an automatic wake (the task's `autoAdvance` is on): call `dev_task_status {taskId}` first, then continue the pipeline only for the listed reasons (specs and events). Stop for anything the user must decide.
+- When `dev_task_status` shows the task paused (`paused.reason` `user`, `budget` or `revision`), over budget, `cancelled` or `reverted`, stop and tell the user why. Do not prepare, dispatch, review or merge; the server refuses it anyway. Cancelled and reverted tasks are read-only.
+- Pause, resume, cancel, budget changes, 整体撤回 (revert), 改需求 (revise), approvals and the auto-advance switch are user actions in the card or tab only. Never do them yourself or claim they were done.
+- During a revision (`paused.reason: "revision"`), `dev_task_status {taskId}` also returns the open revision draft (`revision: {draft, plan}`). Follow sections 1–4 on that draft (`dev_task_status {draftId}`); `draft.md` starts as the task's current requirements. In the revised `plan.json`, keep spec ids, copy the task's current `size` and each live spec's current `door` (a revision never lowers a door), remove dropped specs and add new ones with new ids. A merged spec cannot be changed: drop it and add the change under a new id. The user confirms the revision in the card; only the user can abandon it, never you.
+
 ## plan.json contract
 
 The author writes this to `dev-tasks/drafts/<draftId>/plan.json`:

@@ -10,6 +10,9 @@ import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-fo
 import { getRpcSession } from "@/lib/rpc-manager";
 import { interruptedPiSubagents } from "@/lib/pi-subagent-store";
 import { classifyTargetFailure, targetFailureMessage } from "@/lib/dev-tasks-target";
+import { notifyTaskChange } from "@/lib/dev-tasks-notify";
+import { devTaskWakeStatuses, enqueueWake, noteWakeUserAction, resetJobFailures, retryWakes } from "@/lib/dev-tasks-wake";
+import { abandonRevisionDraft, cancelTaskJobs, revertTask, revisionDraftOf, runningJobs } from "@/lib/dev-tasks-control";
 
 const { isSameOrigin } = require("@/server/auth.cjs") as { isSameOrigin(request: Request): boolean };
 const gitops = require("@/server/dev-tasks/gitops.cjs") as { deleteHiddenRefs(cwd: string, taskId: string): string[] };
@@ -41,7 +44,16 @@ const store = require("@/server/development-tasks.cjs") as {
   readSpecArtifact(cwd: Project, id: unknown, specId: unknown, kind: "log" | "diff" | "review", name: unknown): Loose;
   listSpecArtifacts(cwd: Project, id: unknown, specId: unknown): Loose;
   markInterrupted(cwd: Project, id: unknown, activeJobIds: string[]): Loose;
+  show(cwd: Project, id: unknown): Loose;
+  pauseTask(cwd: Project, id: unknown, version: unknown): Loose;
+  resumeTask(cwd: Project, id: unknown, version: unknown): Loose;
+  setBudget(cwd: Project, id: unknown, version: unknown, budget: unknown): Loose;
+  setAutoAdvance(cwd: Project, id: unknown, version: unknown, enabled: unknown): Loose;
+  cancelTask(cwd: Project, id: unknown, version: unknown, reason: unknown): Loose;
+  startRevision(cwd: Project, id: unknown, version: unknown): Loose;
+  confirmRevision(cwd: Project, id: unknown, version: unknown, input: Loose, options: { cancelledJobs?: string[]; dryRun?: boolean }): { task: Loose; revision: Revision };
 };
+type Revision = { kept: string[]; changed: string[]; added: string[]; dropped: string[]; droppedMerged: string[]; stopJobs: string[] };
 export const dynamic = "force-dynamic";
 
 async function cwdOf(value: unknown): Promise<Project> {
@@ -111,9 +123,113 @@ function withInterruptions(cwd: Project, listed: Loose): Loose {
     if (task.schemaVersion !== 2 || task.legacy || !task.targetBranch || task.status === "completed" || !task.mainSession?.id) return task;
     if (!task.specs?.some((spec) => spec.jobs?.some((job) => job.status === "running"))) return task;
     // A failed reconciliation (e.g. a concurrent write) leaves the record as read; the next read retries.
-    try { return store.markInterrupted(cwd, task.id, knownJobs(task.mainSession.id)); } catch { return task; }
+    try { const settled = store.markInterrupted(cwd, task.id, knownJobs(task.mainSession.id)); notifyTaskChange(task as never, settled as never, { cwd: cwd.actual }); return settled; } catch { return task; }
   });
   return { ...listed, tasks };
+}
+/** Read-only `wakeStatus` per task (why auto-advance waits on the user); never starts a runtime. */
+function withWakeStatus(listed: Loose): Loose {
+  if (!Array.isArray(listed.tasks)) return listed;
+  const statuses = devTaskWakeStatuses(listed.tasks as never);
+  if (!statuses.size) return listed;
+  return { ...listed, tasks: (listed.tasks as ListedTask[]).map((task) => statuses.has(task.id) ? { ...task, wakeStatus: statuses.get(task.id) } : task) };
+}
+/** After the user acts on a task card: wake the task's main Pi chat (auto-advance; delivery rules in dev-tasks-wake.ts). */
+function wake(cwd: Project, task: Loose, reason: string) {
+  const sessionId = (task.mainSession as { id?: string } | undefined)?.id;
+  const engine = (task.mainSession as { engine?: string } | undefined)?.engine;
+  if (task.schemaVersion !== 2 || typeof task.id !== "string" || engine !== "pi" || typeof sessionId !== "string") return;
+  // A user action restarts the count of consecutive failed sub-agents that still wake the chat.
+  resetJobFailures(task.id);
+  enqueueWake({ cwd: cwd.actual, taskId: task.id, sessionId, reason, userAction: true });
+}
+/**
+ * The user's task controls (pause/resume, budget, auto-advance, cancel, whole-task revert): same-origin
+ * PATCH only, version-checked by the core. Returns null for other actions.
+ */
+async function control(cwd: Project, input: Loose): Promise<Loose | null> {
+  const { id, version } = input;
+  switch (input.action) {
+    case "pause": return { task: store.pauseTask(cwd, id, version) };
+    case "resume": {
+      const before = store.show(cwd, id);
+      const task = store.resumeTask(cwd, id, version);
+      // "Continue" on the card is a user action: wake the chat (releases a Stop hold) and retry kept wakes.
+      if (before.paused) { wake(cwd, task, "用户继续了任务"); retryWakes(String(task.id)); }
+      return { task };
+    }
+    case "budget": {
+      const before = store.show(cwd, id);
+      const task = store.setBudget(cwd, id, version, input.budget);
+      if ((before.paused as { reason?: string } | null)?.reason === "budget" && !task.paused) { wake(cwd, task, "用户加了预算，任务继续"); retryWakes(String(task.id)); }
+      return { task };
+    }
+    case "auto-advance": {
+      const before = store.show(cwd, id);
+      const task = store.setAutoAdvance(cwd, id, version, input.value);
+      // Wakes kept while auto-advance was off are delivered now (and a Stop hold on the chat is released).
+      if (before.autoAdvance === false && task.autoAdvance === true) {
+        resetJobFailures(String(task.id));
+        // A card action: also releases a Stop hold on the main chat when no wake is kept yet.
+        const sessionId = (task.mainSession as { id?: string } | undefined)?.id;
+        if (typeof sessionId === "string") noteWakeUserAction(sessionId, "prompt");
+        retryWakes(String(task.id));
+      }
+      return { task };
+    }
+    case "cancel": {
+      // Recorded first: refused while a spec prepares or merges, before any job is stopped.
+      const draftId = revisionDraftOf(store.show(cwd, id) as never);
+      const task = store.cancelTask(cwd, id, version, input.reason);
+      // An open revision draft of the cancelled task is abandoned (the user's abandon path).
+      abandonRevisionDraft(cwd, draftId);
+      // Recorded already: a failing runtime leaves the jobs to the interruption check, never a 500.
+      let jobs;
+      try { jobs = await cancelTaskJobs(task as never); }
+      catch { jobs = { cancelled: [], left: runningJobs(task as never) }; }
+      // Stopped jobs settle (job_ended) into the record: return its latest state.
+      let latest = task;
+      try { latest = store.show(cwd, id); } catch { /* the cancellation itself is recorded */ }
+      return { task: latest, jobs };
+    }
+    case "revert":
+      // A one-way door: the user confirms twice in the UI, and the request must say so explicitly.
+      if (input.confirm !== true) throw badRequest("整体撤回不能撤销：请求需要 confirm: true");
+      return await revertTask(cwd, id, version) as unknown as Loose;
+    case "revise": {
+      // "改需求": a revision draft for the task's main chat; the task stays paused until it is confirmed or abandoned.
+      const draft = store.startRevision(cwd, id, version);
+      return { draft, task: store.show(cwd, id) };
+    }
+    default: return null;
+  }
+}
+type RunningSpec = { jobs?: { jobId: string; status: string }[] };
+/**
+ * The user's confirmation of a revision draft (the confirm action on a draft with `revisionOf`):
+ * validated first without writing (dry run), then the running jobs of changed or removed specs are
+ * stopped through the live main chat (never starting one), then the revision is applied. Jobs that
+ * could not be stopped are recorded interrupted. Wakes the main chat and notifies.
+ */
+async function confirmRevision(cwd: Project, input: Loose, taskId: string): Promise<Loose> {
+  const choices = { doors: input.doors, approvedTestCases: input.approvedTestCases, rulings: input.rulings };
+  const before = store.show(cwd, taskId);
+  const { revision: planned } = store.confirmRevision(cwd, input.draftId, input.version, choices, { dryRun: true });
+  let jobs: { cancelled: string[]; left: string[] } = { cancelled: [], left: [] };
+  if (planned.stopJobs.length) {
+    const stopping = { ...before, specs: (before.specs as RunningSpec[]).map((spec) => ({ ...spec, jobs: (spec.jobs ?? []).filter((job) => planned.stopJobs.includes(job.jobId)) })) };
+    try { jobs = await cancelTaskJobs(stopping as never); }
+    catch { jobs = { cancelled: [], left: planned.stopJobs }; }
+  }
+  const { task, revision } = store.confirmRevision(cwd, input.draftId, input.version, choices, { cancelledJobs: jobs.cancelled });
+  notifyTaskChange(before as never, task as never, { cwd: cwd.actual });
+  // A pause set before the revision (the user's, or a used-up budget) is restored: no wake then.
+  if (!task.paused) {
+    const changes = [...revision.changed, ...revision.added];
+    wake(cwd, task, `用户确认了需求修订${changes.length ? `，重新开始/新增子 Spec：${changes.join("、")}` : ""}${revision.dropped.length ? `；删除：${revision.dropped.join("、")}` : ""}`);
+    retryWakes(taskId);
+  }
+  return { task, revision, jobs };
 }
 const ARTIFACTS = ["log", "diff", "review"] as const;
 export async function GET(request: Request) {
@@ -135,7 +251,7 @@ export async function GET(request: Request) {
       if (!kind) throw badRequest("Choose a check log, a diff package or a review");
       return NextResponse.json(store.readSpecArtifact(cwd, id, specId, kind, params.get(kind)), { headers });
     }
-    return NextResponse.json(document ? { file: store.readDocument(cwd, id, document) } : withInterruptions(cwd, store.list(cwd)), { headers });
+    return NextResponse.json(document ? { file: store.readDocument(cwd, id, document) } : withWakeStatus(withInterruptions(cwd, store.list(cwd))), { headers });
   } catch (error) { return failure(error); }
 }
 async function mutate(request: Request) {
@@ -146,21 +262,38 @@ async function mutate(request: Request) {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("Expected task settings");
     const input = body as Record<string, unknown>;
     const cwd = await cwdOf(input.cwd);
+    const controlled = await control(cwd, input);
+    if (controlled) return NextResponse.json(controlled);
     if (input.action === "confirm") {
+      // A revision draft updates its existing task (keeping that task's target).
+      const revisionOf = (store.loadDraft(cwd, input.draftId) as { revisionOf?: string }).revisionOf;
+      if (revisionOf) return NextResponse.json(await confirmRevision(cwd, input, revisionOf));
       const target = await targetOf(cwd);
-      return NextResponse.json({ task: store.confirmDraft(cwd, input.draftId, input.version, { doors: input.doors, approvedTestCases: input.approvedTestCases, rulings: input.rulings, ...target }) });
+      const task = store.confirmDraft(cwd, input.draftId, input.version, { doors: input.doors, approvedTestCases: input.approvedTestCases, rulings: input.rulings, ...target });
+      wake(cwd, task, "用户确认了方案，任务已创建");
+      return NextResponse.json({ task });
     }
     if (input.action === "complete") {
       const task = store.completeTask(cwd, input.id, input.version);
       return NextResponse.json({ task, ...deleteHiddenRefs(task) });
     }
     // The user's pipeline decisions: approve a one-way spec, or reject it with a reason.
-    if (input.action === "spec-approve") return NextResponse.json({ task: store.approveSpec(cwd, input.id, input.version, input.specId) });
+    if (input.action === "spec-approve") {
+      const task = store.approveSpec(cwd, input.id, input.version, input.specId);
+      wake(cwd, task, `用户通过了子 Spec ${String(input.specId)}`);
+      return NextResponse.json({ task });
+    }
     if (input.action === "spec-reject") {
       if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 500) throw badRequest("驳回需要填写原因（最多 500 字）");
-      return NextResponse.json({ task: store.rejectSpec(cwd, input.id, input.version, input.specId, input.reason) });
+      const task = store.rejectSpec(cwd, input.id, input.version, input.specId, input.reason);
+      wake(cwd, task, `用户驳回了子 Spec ${String(input.specId)}：${input.reason.trim().slice(0, 300)}`);
+      return NextResponse.json({ task });
     }
-    if (input.action === "checks") return NextResponse.json({ task: store.setChecks(cwd, input.id, input.version, input.checks) });
+    if (input.action === "checks") {
+      const task = store.setChecks(cwd, input.id, input.version, input.checks);
+      wake(cwd, task, "用户填写了检查命令");
+      return NextResponse.json({ task });
+    }
     if (input.action === "spec-door") return NextResponse.json({ task: store.setSpecDoor(cwd, input.id, input.version, input.specId, input.door, "user") });
     if (input.action === "draft-roles") return NextResponse.json({ draft: store.setDraftRoles(cwd, input.draftId, input.version, input.roles) });
     if (input.action === "draft-state") {
@@ -170,7 +303,18 @@ async function mutate(request: Request) {
       return NextResponse.json({ draft: store.setDraftState(cwd, input.draftId, input.version, input.state) });
     }
     if (input.action === "config") return NextResponse.json({ config: store.writeConfig(cwd, input.roles, input.version) });
-    if (input.action === "abandon") { store.abandonDraft(cwd, input.draftId, input.version); return NextResponse.json({ ok: true }); }
+    if (input.action === "abandon") {
+      const revisionOf = (store.loadDraft(cwd, input.draftId) as { revisionOf?: string }).revisionOf;
+      const before = revisionOf ? store.show(cwd, revisionOf) : null;
+      store.abandonDraft(cwd, input.draftId, input.version);
+      // An abandoned revision ends the task's revision pause: a card action that continues the task.
+      if (revisionOf) {
+        const task = store.show(cwd, revisionOf);
+        notifyTaskChange(before as never, task as never, { cwd: cwd.actual });
+        if ((before?.paused as { reason?: string } | null)?.reason === "revision" && !task.paused) { wake(cwd, task, "用户放弃了需求修订，任务按原需求继续"); retryWakes(revisionOf); }
+      }
+      return NextResponse.json({ ok: true });
+    }
     if (input.action === "setup") return NextResponse.json({ workflow: store.setup(cwd) });
     if (input.action === "prepare") return NextResponse.json({ task: store.prepare(cwd, input.id) });
     if (input.action === "link") return NextResponse.json({ task: store.linkSession(cwd, input.id, input.session) });

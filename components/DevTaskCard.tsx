@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, ListChecks } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, Ellipsis, ListChecks } from "lucide-react";
 import { useWorkspaceActions } from "@/components/workspace/WorkspaceActions";
 import { DevTaskRoles } from "@/components/DevTaskRoles";
 import { ProductStatusDot } from "@/components/ProductStatus";
@@ -9,9 +9,12 @@ import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import type { ModelListEntry } from "@/lib/model-display";
 import type { ProductStatusId } from "@/lib/product-status";
 import {
-  DEV_TASK_STAGES, DEV_TASK_STAGE_LABELS, devTaskReviewAxes, devTaskSpecProductStatus, devTaskSpecPrompt, devTaskSpecStatusLabel, devTasksForPiChat, stageOf,
-  type DevTaskConfig, type DevTaskDoor, type DevTaskList, type DevTaskRoleModel, type DevTaskRoles as Roles, type DraftDetail, type DraftRecord, type TaskSpec, type TaskV2Record,
+  DEV_TASK_STAGES, DEV_TASK_STAGE_LABELS, devTaskBudgetExceeded, devTaskBudgetRaise, devTaskBudgetText, devTaskControls, devTaskPauseMarker, devTaskWakeStatusText, devTaskReviewAxes,
+  devTaskRevisionPrompt, devTaskSpecProductStatus, devTaskSpecStatusLabel, devTaskUnreverted, devTaskWaitItems, devTasksForPiChat, stageOf,
+  devTaskCancelText, devTaskConfirmFor, devTaskListApply, devTaskPendingConfirm, type DevTaskConfirmKind, type DevTaskPendingConfirm,
+  type DevTaskConfig, type DevTaskDoor, type DevTaskList, type DevTaskRoleModel, type DevTaskRoles as Roles, type DraftDetail, type DraftRecord, type TaskV2Record,
 } from "@/lib/dev-tasks-types";
+import { recordTaskResult } from "@/lib/dev-tasks-last-result";
 import styles from "./DevTaskCard.module.css";
 
 interface Props {
@@ -26,40 +29,33 @@ interface Props {
 }
 
 const DOOR_LABEL: Record<DevTaskDoor, string> = { "one-way": "单向门", "two-way": "双向门" };
-// Specs the user handles: "处理" opens the spec detail, "继续" puts a spec prompt in this chat's composer.
-const HANDLE: ReadonlySet<TaskSpec["status"]> = new Set(["blocked", "conflict", "interrupted", "review_failed", "rejected"]);
 const lastSegment = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
 
 interface SpecRow { id: string; title: string; done: number; total: number; door: DevTaskDoor; label: string; status: ProductStatusId; review: string | null; worktree: string | null }
-/** One "等你处理" item of a pipeline task. */
-interface WaitItem { key: string; text: string; specId?: string; approve?: boolean; prompt?: string }
-
-function waitItems(task: TaskV2Record): WaitItem[] {
-  const items: WaitItem[] = [];
-  if (task.targetBranch && !task.checks) items.push({ key: "checks", text: "缺少检查命令：请在任务标签中补充" });
-  task.specs.forEach((spec, index) => {
-    const name = `${index + 1}. ${spec.title}`;
-    if (spec.status === "awaiting_approval") items.push({ key: spec.id, specId: spec.id, approve: true, text: `${name}：单向门待审` });
-    else if (HANDLE.has(spec.status)) {
-      const reason = spec.blockedReason ? `：${spec.blockedReason}` : "";
-      items.push({ key: spec.id, specId: spec.id, prompt: devTaskSpecPrompt(task, spec), text: `${name}：${devTaskSpecStatusLabel(spec)}${reason}` });
-    }
-  });
-  return items;
-}
 
 const listUrl = (cwd: string) => `/api/development-tasks?cwd=${encodeURIComponent(cwd)}`;
 
 const STALE_REFRESHED = "记录已被其他地方修改，已刷新，请重试";
 
-async function patchTasks<T>(body: Record<string, unknown>, conflict = STALE_REFRESHED): Promise<{ body: T; error: null } | { body: null; error: string }> {
+/** `conflict`: the text shown for a 409; null shows the server's own message (task controls). */
+async function patchTasks<T>(body: Record<string, unknown>, conflict: string | null = STALE_REFRESHED): Promise<{ body: T; error: null } | { body: null; error: string }> {
   try {
     const { response, body: result } = await fetchJsonWithTimeout<T & { error?: string }>("/api/development-tasks", {
       method: "PATCH", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     if (response.ok) return { body: result, error: null };
-    return { body: null, error: response.status === 409 ? conflict : (typeof result?.error === "string" && result.error) || "保存失败" };
+    const message = (typeof result?.error === "string" && result.error) || "保存失败";
+    return { body: null, error: response.status === 409 && conflict !== null ? conflict : message };
   } catch { return { body: null, error: "保存失败，请检查网络后重试" }; }
+}
+
+type RevertResult = { task: TaskV2Record; reverted: { specId: string; sha: string; revertSha: string }[]; stopped?: { specId: string; sha: string; files: string[]; message: string } };
+/** The outcome of a whole-task revert in one line (reverted commits, or where it stopped and why). */
+function revertSummary(result: RevertResult): string {
+  const done = result.reverted.length ? `已撤回 ${result.reverted.map((item) => `${item.specId}（${item.sha.slice(0, 10)}）`).join("、")}` : "没有撤回任何提交";
+  if (!result.stopped) return `${done}。未推送。`;
+  const files = result.stopped.files.length ? `；冲突文件：${result.stopped.files.join("、")}` : "";
+  return `${done}；在 ${result.stopped.specId || result.stopped.sha.slice(0, 10)} 停下：${result.stopped.message}${files}。目标分支已回到撤回前的干净状态，未推送。`;
 }
 
 /** Kept-alive chat tabs must not retain a background file poller. */
@@ -77,19 +73,43 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
   const [notice, setNotice] = useState<string | null>(null);
   const detailKey = useRef<string | null>(null);
   const refreshRef = useRef<() => void>(() => {});
+  // Task controls: one write at a time; list reads that overlap a write are dropped (they may predate it).
+  const [busy, setBusy] = useState(false);
+  const [controlError, setControlError] = useState<string | null>(null);
+  // A two-step confirmation belongs to the task it was opened for (devTaskConfirmFor).
+  const [pending, setPending] = useState<DevTaskPendingConfirm | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [extra, setExtra] = useState("");
+  const confirmId = useId();
+  const abortRead = useRef<() => void>(() => {});
+  const writing = useRef(false);
+  const writes = useRef(0);
+  const mounted = useRef(true);
+  const menuRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", close); };
+  }, [menuOpen]);
 
   useEffect(() => {
     if (!active) return;
     let alive = true;
     let controller: AbortController | null = null;
     const refresh = async () => {
-      if (document.hidden || controller) return;
+      if (document.hidden || controller || writing.current) return;
       const request = new AbortController();
       controller = request;
+      const startedAt = writes.current;
       try {
         const { response, body } = await fetchJsonWithTimeout<DevTaskList>(listUrl(cwd), { cache: "no-store", signal: request.signal });
         if (!response.ok) throw new Error("Task read failed");
-        if (!alive) return;
+        if (!alive || startedAt !== writes.current) return;
         setList(body);
         setError(false);
         // Plan specs are only needed for the one draft shown. While the author/reviewer agents work,
@@ -108,6 +128,8 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
       finally { if (controller === request) controller = null; }
     };
     refreshRef.current = () => void refresh();
+    // A write supersedes the read in flight (it may predate the write), so its follow-up read is never skipped.
+    abortRead.current = () => controller?.abort();
     void refresh();
     const timer = setInterval(() => void refresh(), 5000);
     const resume = () => void refresh();
@@ -118,6 +140,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
       alive = false;
       controller?.abort();
       refreshRef.current = () => {};
+      abortRead.current = () => {};
       clearInterval(timer);
       window.removeEventListener("focus", resume);
       window.removeEventListener("online", resume);
@@ -126,6 +149,9 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
   }, [cwd, sessionId, active, retry]);
 
   const { draft, task } = devTasksForPiChat(list, sessionId);
+  const taskId = task?.id ?? null;
+  // Another task became this chat's current one: nothing opened for the previous task stays.
+  useEffect(() => { setPending(null); setMenuOpen(false); setControlError(null); setExtra(""); }, [taskId]);
 
   const saveDraftRoles = useCallback(async (target: DraftRecord, roles: Roles) => {
     const result = await patchTasks<{ draft: DraftRecord }>({ action: "draft-roles", cwd, draftId: target.id, version: target.version, roles });
@@ -152,13 +178,61 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
   const awaiting = !task && draft?.state === "awaiting_confirmation";
   const currentDetail = draft && detail?.draft.id === draft.id ? detail : null;
   const disputes = currentDetail?.disputes.length ?? 0;
-  const items = task ? waitItems(task) : [];
+  const items = task ? devTaskWaitItems(task, list?.drafts) : [];
   const waiting = (awaiting ? 1 : 0) + items.length;
+  const controls = task ? devTaskControls(task) : null;
   const continueSpec = async (prompt: string) => {
     if (!task) return;
     const failure = await actions.insertPiDraft(prompt, task.mainSession.id);
     setNotice(failure ?? "接续提示已放入输入框，由你发送。");
   };
+  /** A task control (same-origin PATCH, version-checked); the server's refusal is shown as it is. */
+  const control = async <T extends { task?: TaskV2Record; draft?: DraftRecord },>(body: Record<string, unknown>, after?: (result: T) => void | Promise<void>) => {
+    if (!task || writing.current) return;
+    writing.current = true; writes.current++;
+    abortRead.current();
+    setBusy(true); setControlError(null); setMenuOpen(false);
+    const result = await patchTasks<T>({ cwd, id: task.id, version: task.version, ...body }, null);
+    writing.current = false; writes.current++;
+    if (!mounted.current) return;
+    setBusy(false);
+    if (result.error !== null) setControlError(result.error);
+    else {
+      // The task and any new draft (改需求) are shown at once, before the follow-up read.
+      setList((current) => devTaskListApply(current, result.body));
+      setPending(null);
+      await after?.(result.body);
+    }
+    refreshRef.current();
+  };
+  const confirmKind = devTaskConfirmFor(pending, taskId);
+  const askConfirm = (kind: DevTaskConfirmKind) => { if (taskId) { setMenuOpen(false); setPending(devTaskPendingConfirm(kind, taskId)); } };
+  const addBudget = () => {
+    if (!task) return;
+    const budget = devTaskBudgetRaise(task, extra);
+    if (!budget) { setControlError("请输入要增加的调用次数（正整数）"); return; }
+    void control({ action: "budget", budget }, () => setExtra(""));
+  };
+  const revise = () => void control<{ task: TaskV2Record; draft: DraftRecord }>({ action: "revise" }, async (result) => {
+    if (!task) return;
+    actions.openDevelopmentTask(cwd, { draftId: result.draft.id });
+    const failure = await actions.insertPiDraft(devTaskRevisionPrompt(task, result.draft.id), task.mainSession.id);
+    if (mounted.current) setNotice(failure ?? "已创建修订草稿，任务暂停；修订提示已放入输入框，写下要改的需求后由你发送。");
+  });
+  const revert = () => void control<RevertResult>({ action: "revert", confirm: true }, (result) => {
+    const text = revertSummary(result);
+    recordTaskResult(result.task.id, text);
+    setNotice(text);
+    // A fully reverted task leaves this card like a cancelled one: its result opens in the task tab.
+    if (result.task.status === "reverted") actions.openDevelopmentTask(cwd, { taskId: result.task.id });
+  });
+  // A cancelled task leaves this card (it is no longer the chat's current task): its result opens in the task tab.
+  const cancel = () => void control<{ task: TaskV2Record; jobs?: { cancelled: string[]; left: string[] } }>({ action: "cancel" }, (result) => {
+    recordTaskResult(result.task.id, devTaskCancelText(result.jobs));
+    actions.openDevelopmentTask(cwd, { taskId: result.task.id });
+  });
+  const unreverted = task ? devTaskUnreverted(task) : [];
+  const over = task ? devTaskBudgetExceeded(task) : null;
 
   const rows: SpecRow[] = task
     ? task.specs.map((spec) => ({
@@ -172,7 +246,9 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
       label: awaiting ? "待确认" : "评审中", status: awaiting ? "approval" as const : "running" as const, review: null, worktree: null,
     }));
 
-  const summary = [record.title, stage ? DEV_TASK_STAGE_LABELS[stage] : null, waiting ? `等你处理 ${waiting}` : null].filter(Boolean).join(" · ");
+  const marker = task ? devTaskPauseMarker(task) : null;
+  const summary = [record.title, stage ? DEV_TASK_STAGE_LABELS[stage] : null, marker, waiting ? `等你处理 ${waiting}` : null].filter(Boolean).join(" · ");
+  const resumeTitle = task?.paused?.reason === "budget" ? "预算已用完：加预算后任务自动继续" : task?.paused?.reason === "revision" ? "需求修订中：确认或放弃修订草稿后任务继续" : undefined;
 
   return <section className={styles.root} aria-label="任务" data-expanded={expanded ? "true" : "false"}>
     <button type="button" className={styles.mobileSummary} aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
@@ -180,9 +256,43 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
     </button>
     <div className={styles.body}>
       <div className={styles.heading}>
-        <span className={styles.title}><ListChecks size={14} /><strong>{record.title}</strong></span>
-        <button type="button" className={styles.link} onClick={() => actions.openDevelopmentTask(cwd)}>历史任务 · 文档</button>
+        <span className={styles.title}><ListChecks size={14} /><strong>{record.title}</strong>{marker && <span className={styles.marker}>{marker}</span>}</span>
+        <span className={styles.headingActions}>
+          {task && controls && <span className={styles.controls} role="group" aria-label="任务控制">
+            <label className={styles.switch} title="开启时，子 Agent 结束或你在卡片上操作后会自动唤醒主聊天继续推进">
+              <input type="checkbox" role="switch" checked={task.autoAdvance} disabled={busy || !controls.canToggleAdvance}
+                onChange={(event) => void control({ action: "auto-advance", value: event.target.checked })} />自动推进
+            </label>
+            {task.paused
+              ? <button type="button" className={styles.control} disabled={busy || !controls.canResume} title={resumeTitle} onClick={() => void control({ action: "resume" })}>继续</button>
+              : <button type="button" className={styles.control} disabled={busy || !controls.canPause} title="暂停后不再派发新工作、不再唤醒；运行中的子 Agent 会跑完" onClick={() => void control({ action: "pause" })}>暂停</button>}
+            <button type="button" className={styles.control} disabled={busy || !controls.canCancel} onClick={() => askConfirm("cancel")}>取消</button>
+            <span className={styles.menuWrap} ref={menuRef}>
+              <button type="button" className={styles.control} aria-label="更多任务操作" aria-haspopup="menu" aria-expanded={menuOpen} disabled={busy} onClick={() => setMenuOpen((value) => !value)}><Ellipsis size={13} /></button>
+              {menuOpen && <span className={styles.menu} role="menu">
+                <button type="button" role="menuitem" disabled={!controls.canRevise} title={controls.canRevise ? "新建修订草稿；修订确认或放弃前任务暂停" : "任务已结束或已有修订进行中"} onClick={revise}>改需求</button>
+                <button type="button" role="menuitem" disabled={!controls.canRevert} title={controls.canRevert ? "先停止运行中的子 Agent，再按合并逆序撤回已合并的提交" : "没有可撤回的合并提交、没有锁定的目标分支，或有子 Spec 正在准备或合并"} onClick={() => askConfirm("revert")}>整体撤回</button>
+              </span>}
+            </span>
+          </span>}
+          <button type="button" className={styles.link} onClick={() => actions.openDevelopmentTask(cwd)}>历史任务 · 文档</button>
+        </span>
       </div>
+      {task && confirmKind === "cancel" && <div className={styles.confirm} role="group" aria-labelledby={`${confirmId}-cancel`} data-testid="dev-task-card-confirm-cancel" data-task-id={task.id}>
+        <span id={`${confirmId}-cancel`}>取消任务？运行中的子 Agent 会被停止，任务变为只读，不能恢复；worktree 和分支保留。</span>
+        <span className={styles.waitActions}>
+          <button type="button" className={styles.danger} disabled={busy || !controls?.canCancel} onClick={cancel}>确认取消</button>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => setPending(null)}>不取消</button>
+        </span>
+      </div>}
+      {task && confirmKind === "revert" && <div className={styles.confirm} role="group" aria-labelledby={`${confirmId}-revert`} data-testid="dev-task-card-confirm-revert" data-task-id={task.id}>
+        <span id={`${confirmId}-revert`}>整体撤回是单向操作，不能撤销：按合并逆序，对每个已合并子 Spec 的提交执行 git revert（{unreverted.map((spec) => spec.id).join("、") || "无"}）。目标分支需要已检出且干净，遇到冲突会中止并停下；不会推送。</span>
+        <span className={styles.waitActions}>
+          <button type="button" className={styles.danger} disabled={busy || !controls?.canRevert} onClick={revert}>确认整体撤回</button>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => setPending(null)}>不撤回</button>
+        </span>
+      </div>}
+      {controlError && <div role="alert" className={styles.controlError}>{controlError}<button type="button" className={styles.link} onClick={() => setControlError(null)}>关闭</button></div>}
       <DevTaskRoles
         key={record.id}
         roles={record.roles}
@@ -193,6 +303,10 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
         onSave={(roles) => draft ? saveDraftRoles(draft, roles) : Promise.resolve("正式任务的角色在第一期只读")}
         onSetDefault={setProjectDefault}
       />
+      {task && <p className={styles.budget} data-over={over?.calls || over?.cost ? "true" : undefined}>
+        预算：{devTaskBudgetText(task)}{task.usageWarning ? <span className={styles.dim} title={task.usageWarning}> · 用量读取异常</span> : null}
+      </p>}
+      {task && devTaskWakeStatusText(task) && <p className={styles.budget} role="status" data-wake={task.wakeStatus?.state}>{devTaskWakeStatusText(task)}</p>}
       <ol className={styles.stages} aria-label="阶段">
         {DEV_TASK_STAGES.map((item, index) => <li key={item} data-state={index < stageIndex ? "done" : index === stageIndex ? "now" : "todo"} aria-current={index === stageIndex ? "step" : undefined}>{DEV_TASK_STAGE_LABELS[item]}</li>)}
       </ol>
@@ -201,15 +315,35 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
         <span>⚠ 等你处理：方案待你确认{disputes ? `（${disputes} 个分歧待裁决）` : ""}</span>
         <button type="button" className={styles.primary} onClick={() => actions.openDevelopmentTask(cwd, { draftId: draft!.id })}>查看并确认</button>
       </div>}
-      {task && items.map((item) => <div key={item.key} className={styles.wait} role="status">
-        <span className={styles.waitText} title={item.text}>⚠ 等你处理：{item.text}</span>
-        <span className={styles.waitActions}>
-          {item.approve
-            ? <button type="button" className={styles.primary} onClick={() => actions.openDevelopmentTask(cwd, { taskId: task.id, specId: item.specId })}>查看并通过</button>
-            : <button type="button" className={item.prompt ? styles.link : styles.primary} onClick={() => actions.openDevelopmentTask(cwd, { taskId: task.id, ...(item.specId ? { specId: item.specId } : {}) })}>处理</button>}
-          {item.prompt && <button type="button" className={styles.primary} onClick={() => void continueSpec(item.prompt!)}>继续</button>}
-        </span>
-      </div>)}
+      {task && items.map((item) => {
+        const open = (target: { specId?: string } = {}) => actions.openDevelopmentTask(cwd, { taskId: task.id, ...target });
+        let buttons;
+        switch (item.kind) {
+          case "approve": buttons = <button type="button" className={styles.primary} onClick={() => open({ specId: item.specId })}>查看并通过</button>; break;
+          case "spec": buttons = <>
+            <button type="button" className={styles.link} onClick={() => open({ specId: item.specId })}>处理</button>
+            <button type="button" className={styles.primary} onClick={() => void continueSpec(item.prompt!)}>继续</button>
+          </>; break;
+          case "budget": buttons = over?.calls
+            ? <>
+              <input className={styles.number} type="number" inputMode="numeric" min={1} step={1} placeholder="次数" aria-label="增加的调用次数" value={extra} disabled={busy}
+                onChange={(event) => setExtra(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") addBudget(); }} />
+              <button type="button" className={styles.primary} disabled={busy || !extra.trim()} onClick={addBudget}>加预算</button>
+            </>
+            // Only the cost limit is used up: both limits are edited in the task tab.
+            : <button type="button" className={styles.primary} onClick={() => open()}>调整预算</button>;
+            break;
+          case "revision": buttons = <button type="button" className={styles.primary} disabled={!item.draftId} onClick={() => actions.openDevelopmentTask(cwd, { draftId: item.draftId })}>打开修订草稿</button>; break;
+          case "revision-gone": buttons = <button type="button" className={styles.primary} disabled={busy} onClick={() => void control({ action: "resume" })}>继续</button>; break;
+          case "dropped-merged": buttons = <button type="button" className={styles.primary} disabled={busy || !controls?.canRevert} onClick={() => askConfirm("revert")}>整体撤回</button>; break;
+          case "partial-revert": buttons = <button type="button" className={styles.primary} disabled={busy || !controls?.canRevert} onClick={() => askConfirm("revert")}>继续撤回</button>; break;
+          default: buttons = <button type="button" className={styles.primary} onClick={() => open()}>处理</button>;
+        }
+        return <div key={item.key} className={styles.wait} role="status">
+          <span className={styles.waitText} title={item.text}>⚠ 等你处理：{item.text}</span>
+          <span className={styles.waitActions}>{buttons}</span>
+        </div>;
+      })}
       {notice && <div role="status" className={styles.saved}>{notice}<button type="button" className={styles.link} onClick={() => setNotice(null)}>关闭</button></div>}
       {rows.length > 0 && <div className={styles.specs}>
         <table>

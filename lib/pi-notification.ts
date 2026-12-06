@@ -54,3 +54,8 @@ export function piSessionTitle(sessionName: string | undefined, entries: unknown
   }
   return "Pi session";
 }
+
+/** The chat's own latest Pi notification (newest first): dev-task notices are never its outcome or reply hint. */
+export function latestPiNotice<T extends { kind?: string; targetId?: string; source?: string }>(list: readonly T[] | null | undefined, sessionId: string | null): T | undefined {
+  return list?.find((entry) => entry.kind === "pi" && entry.targetId === sessionId && entry.source !== "dev-task");
+}
