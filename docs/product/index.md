@@ -4,7 +4,7 @@
 
 | 功能 | 入口 | 文档 |
 | --- | --- | --- |
-| 开发任务 | Pi 主聊天对齐草稿、作者/评审 Agent 出方案与用例，用户在侧栏确认；Pi 输入框上方卡片，右侧“开发任务”标签查看历史与文档 | [开发任务](./development-tasks.md) |
+| 任务 | Pi 主聊天对齐草稿、作者/评审 Agent 出方案与用例，用户在侧栏确认；Pi 输入框上方卡片，右侧“任务”标签查看历史与文档 | [任务](./development-tasks.md) |
 | 自定义指令 | Settings → Custom instructions | [自定义指令](./custom-instructions.md) |
 | Pi 思考强度切换 | 输入框思考选择器，运行中可修改并用于后续模型请求 | [思考强度切换](./reasoning-controls.md) |
 | Pi 自有子 agent | 委派工具、Sub-agents 任务详情/步骤、已关闭卡片恢复 | [子 agent](./subagents.md) |

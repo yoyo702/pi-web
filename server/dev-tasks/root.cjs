@@ -20,7 +20,7 @@ const transient = (name) => TRANSIENT.has(name) || name.startsWith(".write-") ||
 const MARKDOWN_MARKER = /\n<!-- tianforge-managed:([a-f0-9]{64}) -->\n$/;
 const CODE_MARKER = /^\/\/ tianforge-managed:([a-f0-9]{64})\n/;
 // Files a usable core copy always contains (see coreSourceDirectory).
-const CORE_FILES = ["cli.cjs", "fsutil.cjs", "index.cjs", "root.cjs", "tasks.cjs"];
+const CORE_FILES = ["cli.cjs", "config.cjs", "drafts.cjs", "fsutil.cjs", "index.cjs", "pipeline.cjs", "root.cjs", "tasks.cjs"];
 
 let gitCalls = 0;
 function git(cwd, args) {
@@ -103,15 +103,28 @@ function locateBase(cwd) {
 
 // Read paths and drafts create dev-tasks without touching tracked files: the main repository's
 // info/exclude keeps it out of Git (setup still writes .gitignore). Idempotent.
-function excludeFromGit(where) {
+function excludeFromGit(where, rules = ["/dev-tasks/"]) {
   if (!where.commonDir) return;
   const info = path.join(where.commonDir, "info");
   fs.mkdirSync(info, { recursive: true });
   const file = path.join(info, "exclude");
   const current = read(file, true) ?? "";
-  if (current.split(/\r?\n/).some((line) => line.trim() === "/dev-tasks/")) return;
+  const present = new Set(current.split(/\r?\n/).map((line) => line.trim()));
+  const missing = [...new Set(rules)].filter((rule) => !present.has(rule));
+  if (!missing.length) return;
   const newline = current.includes("\r\n") ? "\r\n" : "\n";
-  atomic(file, `${current}${current && !current.endsWith("\n") ? newline : ""}/dev-tasks/${newline}`);
+  atomic(file, `${current}${current && !current.endsWith("\n") ? newline : ""}${missing.map((rule) => `${rule}${newline}`).join("")}`);
+}
+/**
+ * Keeps check artifacts out of Git status in the repository of `cwd` (shared by all its worktrees):
+ * the fixed check dist dir, a linked node_modules (no trailing slash, so a symlink matches) and
+ * dev-tasks/. `relative` is the project folder inside the repository ("" at the top). Idempotent.
+ */
+function excludeArtifacts(cwd, relative = "") {
+  const where = locateBase(cwd);
+  const prefix = relative ? `/${relative.split(path.sep).join("/")}` : "";
+  const rules = ["/.next-dev-tasks/", "/node_modules", "/dev-tasks/"];
+  excludeFromGit(where, [...rules, ...(prefix ? [`${prefix}/.next-dev-tasks/`, `${prefix}/node_modules`, `${prefix}/dev-tasks/`] : [])]);
 }
 
 function realDirectory(folder) {
@@ -260,4 +273,4 @@ function install(root) {
   return { directory: root.directory, skillPaths };
 }
 
-module.exports = { locateBase, resolveRoot, install, migrate, isManaged, coreSourceDirectory, gitCallCount };
+module.exports = { locateBase, resolveRoot, install, migrate, isManaged, coreSourceDirectory, gitCallCount, excludeArtifacts };

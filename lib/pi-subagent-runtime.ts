@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import type { AgentSession, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { interruptedPiSubagents, savePiSubagents } from "./pi-subagent-store";
+import type { WriteScopeReport } from "./tracked-write";
 import { PI_SUBAGENT_MAX_JOBS, PI_SUBAGENT_MAX_RESULT, PI_SUBAGENT_MAX_STEPS, piSubagentSummary, type PiSubagent, type PiSubagentResult } from "./pi-subagent-types";
 
 export interface PiSubagentRequest {
@@ -15,8 +18,17 @@ export interface PiSubagentRequest {
   timeoutSeconds?: number;
   /** Internal only (dev-task role runs); never part of the public spawn tool schema. */
   maxTurns?: number;
+  /** Internal only: absolute directory the child runs in (defaults to the parent cwd). */
+  cwd?: string;
+  /** Internal only: built-in edit/write may only modify files inside this absolute directory. */
+  writeRoot?: string;
 }
-export interface PiChildOptions { ctx: ExtensionContext; model: Model<Api>; thinkingLevel: ThinkingLevel; tools: string[]; name: string; signal: AbortSignal }
+/** Public spawn limit; internal callers (dev-task pipelines) may use up to PI_SUBAGENT_MAX_TIMEOUT. */
+export const PI_SUBAGENT_PUBLIC_MAX_TIMEOUT = 1800;
+export const PI_SUBAGENT_MAX_TIMEOUT = 3600;
+export interface PiChildOptions { ctx: ExtensionContext; model: Model<Api>; thinkingLevel: ThinkingLevel; tools: string[]; name: string; signal: AbortSignal; cwd?: string; writeRoot?: string;
+  /** Called after the write scope is installed (and after reloads) with the guarded/refused write-like tools. */
+  onWriteScope?(report: WriteScopeReport): void }
 export type PiChildSession = Pick<AgentSession, "model" | "thinkingLevel" | "subscribe" | "prompt" | "abort" | "dispose" | "getLastAssistantText" | "extensionRunner">;
 type Execution = { abort: AbortController; done: Promise<void>; ready(): void; reason?: "cancelled" | "timed_out"; child?: PiChildSession };
 declare global { var __piWebSubagentSlots: Set<string> | undefined; var __piWebActiveSubagentOwners: Set<string> | undefined; }
@@ -73,7 +85,15 @@ export class PiSubagentRuntime {
     const tools = [...new Set(args.tools ?? allowed)];
     if (tools.some((tool) => !allowed.includes(tool))) throw new Error("Child tools must be enabled built-in tools of the parent session");
     const timeoutSeconds = args.timeoutSeconds ?? 600;
-    if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 1800) throw new Error("timeoutSeconds must be between 1 and 1800");
+    if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > PI_SUBAGENT_MAX_TIMEOUT) throw new Error(`timeoutSeconds must be between 1 and ${PI_SUBAGENT_MAX_TIMEOUT}`);
+    const directory = (value: unknown, field: "cwd" | "writeRoot") => {
+      if (value === undefined) return undefined;
+      let ok = false;
+      try { ok = typeof value === "string" && isAbsolute(value) && statSync(value).isDirectory(); } catch { /* Reported below. */ }
+      if (!ok) throw new Error(`${field} must be an existing absolute directory`);
+      return value as string;
+    };
+    const cwd = directory(args.cwd, "cwd"), writeRoot = directory(args.writeRoot, "writeRoot");
     const maxTurns = args.maxTurns ?? 20;
     if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 200) throw new Error("maxTurns must be between 1 and 200");
     await this.options.beforeStart?.();
@@ -82,7 +102,7 @@ export class PiSubagentRuntime {
     const id = randomUUID(), startedAt = this.now();
     const job: PiSubagentResult = { id, name: clean(args.agent?.trim() || "Worker", 80), status: "running", task: args.task, result: "", truncated: false,
       model: model.id, provider: model.provider, modelSource: "configured", thinkingLevel: args.thinkingLevel ?? ctx.thinkingLevel ?? "medium", thinkingSource: "configured",
-      tools, turns: 0, timeoutSeconds, startedAt, updatedAt: startedAt, activity: "Starting", steps: [], stepsVersion: 0, stepsTruncated: false };
+      tools, turns: 0, timeoutSeconds, cwd: cwd ?? ctx.cwd, startedAt, updatedAt: startedAt, activity: "Starting", steps: [], stepsVersion: 0, stepsTruncated: false };
     while (this.jobs.length >= PI_SUBAGENT_MAX_JOBS) {
       const index = this.jobs.findIndex((item) => !this.executions.has(item.id));
       if (index < 0) throw new Error("Sub-agent history is full");
@@ -93,12 +113,12 @@ export class PiSubagentRuntime {
     const initialized = new Promise<void>((resolve) => { ready = resolve; });
     const execution: Execution = { abort: new AbortController(), done: Promise.resolve(), ready };
     this.executions.set(id, execution); slots().add(id); (globalThis.__piWebActiveSubagentOwners ??= new Set()).add(this.sessionId); this.publish();
-    execution.done = this.run(job, execution, ctx, model, job.thinkingLevel as ThinkingLevel, maxTurns);
+    execution.done = this.run(job, execution, ctx, model, job.thinkingLevel as ThinkingLevel, maxTurns, { cwd, writeRoot });
     // Creation resolves after SDK capabilities have clamped thinking, before returning the tool result.
     await initialized;
     return piSubagentSummary(job);
   }
-  private async run(job: PiSubagentResult, execution: Execution, ctx: ExtensionContext, model: Model<Api>, thinkingLevel: ThinkingLevel, maxTurns: number) {
+  private async run(job: PiSubagentResult, execution: Execution, ctx: ExtensionContext, model: Model<Api>, thinkingLevel: ThinkingLevel, maxTurns: number, scope: { cwd?: string; writeRoot?: string }) {
     const signal = execution.abort.signal;
     let unsubscribe: (() => void) | undefined;
     let lastProgress = 0;
@@ -129,7 +149,13 @@ export class PiSubagentRuntime {
       }
     };
     try {
-      const childPromise = this.options.createChild({ ctx, model, thinkingLevel, tools: job.tools, name: job.name, signal });
+      const childPromise = this.options.createChild({ ctx, model, thinkingLevel, tools: job.tools, name: job.name, signal,
+        ...(scope.cwd ? { cwd: scope.cwd } : {}), ...(scope.writeRoot ? { writeRoot: scope.writeRoot, onWriteScope: (report: WriteScopeReport) => {
+          if (signal.aborted) return;
+          const notice = writeScopeNotice(report);
+          if (notice === job.writeScopeNotice) return;
+          job.writeScopeNotice = notice; job.updatedAt = this.now(); this.publish();
+        } } : {}) });
       const child = await abortable(childPromise, signal, (late) => { void disposeChild(late); });
       execution.child = child; refresh(); job.activity = "Working"; job.updatedAt = this.now(); lastProgress = this.now(); this.publish(); execution.ready();
       unsubscribe = child.subscribe((event) => {
@@ -222,6 +248,13 @@ async function abortable<T>(promise: Promise<T>, signal?: AbortSignal, late?: (v
   const guarded = promise.then((value) => { if (signal.aborted) { late?.(value); throw signal.reason; } return value; });
   try { return await Promise.race([guarded, new Promise<never>((_, reject) => { abort = () => reject(signal.reason); signal.addEventListener("abort", abort, { once: true }); if (signal.aborted) abort(); })]); }
   finally { signal.removeEventListener("abort", abort); }
+}
+
+/** Which extension write-like tools were confined by a path pre-check or refused outright. */
+export function writeScopeNotice(report: WriteScopeReport): string | undefined {
+  const parts = [report.wrapped.length ? `path-checked extension tools: ${report.wrapped.join(", ")}` : "",
+    report.refused.length ? `refused (cannot be confined): ${report.refused.join(", ")}` : ""].filter(Boolean);
+  return parts.length ? clean(`Write scope ${report.root}: ${parts.join("; ")}.`, 1000) : undefined;
 }
 
 export async function disposeChild(child: PiChildSession): Promise<void> {

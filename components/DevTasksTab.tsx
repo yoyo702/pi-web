@@ -4,17 +4,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, FileText, MessagesSquare, RefreshCw } from "lucide-react";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { useWorkspaceActions } from "@/components/workspace/WorkspaceActions";
+import { ProductStatusDot } from "@/components/ProductStatus";
 import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import {
-  DEV_TASK_ROLES, DEV_TASK_ROLE_LABELS, DEV_TASK_STAGE_LABELS, devTaskCompletable, devTaskContinuePrompt, devTaskPlanningPrompt, stageOf,
+  DEV_TASK_ROLES, DEV_TASK_ROLE_LABELS, DEV_TASK_SPEC_STATUS_LABELS, DEV_TASK_STAGE_LABELS, devTaskCompletable, devTaskContinuePrompt, devTaskPlanningPrompt, devTaskReviewAxes,
+  devTaskSpecProductStatus, devTaskSpecPrompt, devTaskSpecStatusLabel, stageOf,
   type DevTaskDoor, type DevTaskList, type DevTaskRecord, type DevTaskRoles, type DevTaskStatus, type DevelopmentTaskRecord,
-  type Dispute, type DraftDetail, type DraftRecord, type DraftState, type PlanSpec, type Review, type TaskV2Record,
+  type Dispute, type DraftDetail, type DraftRecord, type DraftState, type PlanChecks, type PlanSpec, type Review, type TaskSpec, type TaskSpecJob,
+  type TaskSpecIssueRecord, type TaskSpecJobPhase, type TaskSpecReviewIssue, type TaskV2Record, devTaskIssueCount,
 } from "@/lib/dev-tasks-types";
 import { EMPTY_CHOICES, allTicked, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, mergeChoicesAfterReload, tickedCount, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
 import type { DevTasksTab as DevTasksTabState } from "@/lib/workspace/tabs";
 import styles from "./DevTasksTab.module.css";
 
-type Target = { taskId?: string; draftId?: string };
+type Target = { taskId?: string; draftId?: string; specId?: string };
 interface DocumentFile { path: string; content: string; version: string }
 
 class RequestError extends Error {
@@ -40,7 +43,6 @@ const DRAFT_STATE_LABELS: Record<DraftState, string> = {
 };
 const STATUS_LABELS: Record<DevTaskStatus, string> = { planned: "待开始", in_progress: "开发中", blocked: "受阻", review: "待验收", completed: "已完成" };
 const STATUSES = Object.keys(STATUS_LABELS) as DevTaskStatus[];
-const SPEC_STATUS_LABELS = { pending: "待开始", in_progress: "进行中", completed: "已完成", blocked: "受阻" } as const;
 const DOOR_LABELS: Record<DevTaskDoor, string> = { "one-way": "单向门", "two-way": "双向门" };
 const SIZE_LABELS = { small: "小型", full: "完整" } as const;
 const SEVERITY_LABELS = { critical: "严重", important: "重要", minor: "次要" } as const;
@@ -118,7 +120,7 @@ function DevTasks({ tab, cwd, visible, onNavigate, onInsertPiDraft, onDirtyChang
       const data = await readJson<DevTaskList>(listUrl(cwd), request.signal);
       if (!alive.current || request.signal.aborted || current !== seq.current) return;
       setList(data); setListFor(requestedFor); setReadError(null); setTick((value) => value + 1);
-    } catch (cause) { if (alive.current && !request.signal.aborted && current === seq.current) setReadError(messageOf(cause, "无法读取开发任务")); }
+    } catch (cause) { if (alive.current && !request.signal.aborted && current === seq.current) setReadError(messageOf(cause, "无法读取任务")); }
     finally { if (controller.current === request) controller.current = null; }
   }, [cwd]);
 
@@ -179,8 +181,8 @@ function DevTasks({ tab, cwd, visible, onNavigate, onInsertPiDraft, onDirtyChang
   return <div className={styles.root}>
     <header className={styles.header}>
       {selected && <button type="button" className={styles.iconButton} onClick={() => navigate({})} disabled={busy} aria-label="返回任务列表" title="返回任务列表"><ArrowLeft size={15} /></button>}
-      <strong className={styles.headerTitle}>开发任务</strong>
-      <button type="button" className={styles.iconButton} onClick={() => void refresh()} disabled={busy} aria-label="刷新开发任务" title="刷新开发任务"><RefreshCw size={14} /></button>
+      <strong className={styles.headerTitle}>任务</strong>
+      <button type="button" className={styles.iconButton} onClick={() => void refresh()} disabled={busy} aria-label="刷新任务" title="刷新任务"><RefreshCw size={14} /></button>
       <button type="button" onClick={plan} disabled={busy}><MessagesSquare size={14} />在聊天中规划</button>
     </header>
     {(error || readError) && <div className={styles.error} role="alert">{error || readError}</div>}
@@ -194,8 +196,9 @@ function DevTasks({ tab, cwd, visible, onNavigate, onInsertPiDraft, onDirtyChang
           void insertPi(devTaskContinuePrompt(created), "方案已确认，任务已生成；接续提示已放入该任务主聊天的 Pi 输入框，由你发送。", created.mainSession.id);
         }} />}
       {tab.taskId && (task
-        ? <TaskView key={task.id} cwd={cwd} task={task} tick={tick} runner={runner} setDirty={setDirty}
-          onContinue={(record) => void insertPi(devTaskContinuePrompt(record), "接续提示已放入该任务主聊天的 Pi 输入框，由你发送。", record.mainSession.id)} />
+        ? <TaskView key={task.id} cwd={cwd} task={task} focusSpec={tab.specId} tick={tick} runner={runner} setDirty={setDirty}
+          onContinue={(record) => void insertPi(devTaskContinuePrompt(record), "接续提示已放入该任务主聊天的 Pi 输入框，由你发送。", record.mainSession.id)}
+          onContinueSpec={(record, spec) => void insertPi(devTaskSpecPrompt(record, spec), `子 Spec ${spec.id} 的接续提示已放入该任务主聊天的 Pi 输入框，由你发送。`, record.mainSession.id)} />
         : listCurrent ? <div className={styles.empty}><p>任务已被移动或删除。</p><button type="button" onClick={() => navigate({})}>返回任务列表</button></div>
         : !readError && <p className={styles.dim} role="status">正在读取任务…</p>)}
     </div>
@@ -215,7 +218,7 @@ function TaskList({ list, loading, onOpen }: { list: DevTaskList | null; loading
         <span data-attention={draft.state === "awaiting_confirmation" ? "true" : undefined}>{DRAFT_STATE_LABELS[draft.state]}</span>
       </button>)}
     </section>}
-    <section className={styles.section} aria-label="任务">
+    <section className={styles.section} aria-label="任务列表">
       <h3>任务</h3>
       {!list.tasks.length && <p className={styles.dim}>在 Pi 聊天中规划并确认方案后，任务会出现在这里。</p>}
       {list.tasks.map((task) => <button type="button" key={task.id} className={styles.row} onClick={() => onOpen({ taskId: task.id })}>
@@ -229,8 +232,9 @@ function TaskList({ list, loading, onOpen }: { list: DevTaskList | null; loading
 function taskSummary(task: DevTaskRecord): string {
   if (task.schemaVersion === 2) {
     const stage = stageOf(task);
-    const done = task.specs.filter((spec) => spec.status === "completed").length;
-    return [STATUS_LABELS[task.status], stage ? DEV_TASK_STAGE_LABELS[stage] : null, `子 Spec ${done}/${task.specs.length}`].filter(Boolean).join(" · ");
+    const done = task.specs.filter((spec) => spec.status === "completed" || spec.status === "merged").length;
+    const waiting = task.specs.filter((spec) => spec.status === "awaiting_approval").length;
+    return [STATUS_LABELS[task.status], stage ? DEV_TASK_STAGE_LABELS[stage] : null, `子 Spec ${done}/${task.specs.length}`, waiting ? `等你审 ${waiting}` : null].filter(Boolean).join(" · ");
   }
   const done = task.checklist.filter((item) => item.done).length;
   return `${STATUS_LABELS[task.status]} · ${task.checklist.length ? `${done}/${task.checklist.length} 项通过` : "待 AI 梳理"} · 旧版任务${task.legacy ? " · 只读" : ""}`;
@@ -335,7 +339,27 @@ function PlanSummary({ detail }: { detail: DraftDetail }) {
       <h4>文档变更</h4>
       <ul className={styles.plainList}>{plan.docs.map((item, index) => <li key={`${item.path}:${index}`}><code>{item.path}</code>：{item.change}</li>)}</ul>
     </>}
+    <PlanChecksView checks={plan.checks} />
   </section>;
+}
+
+/** The plan's check commands, read-only: they are copied into the task when you confirm. */
+function PlanChecksView({ checks }: { checks: PlanChecks | undefined }) {
+  if (!checks) return <><h4>检查命令</h4><p className={styles.dim}>方案没有提供检查命令；准备子 Spec 前需要补充。</p></>;
+  const commands = (items: string[]) => items.length ? <ul className={styles.plainList}>{items.map((item, index) => <li key={index}><code>{item}</code></li>)}</ul> : <span className={styles.dim}>无</span>;
+  return <>
+    <h4>检查命令</h4>
+    <table className={styles.table} aria-label="检查命令">
+      <tbody>
+        <tr><th scope="row">基线</th><td>{commands(checks.baseline)}</td></tr>
+        <tr><th scope="row">测试</th><td><code>{checks.test}</code></td></tr>
+        <tr><th scope="row">合并后</th><td>{commands(checks.postMerge)}</td></tr>
+        <tr><th scope="row">安装依赖</th><td>{checks.install ? <code>{checks.install}</code> : <span className={styles.dim}>无</span>}</td></tr>
+        <tr><th scope="row">超时</th><td>{checks.timeoutSeconds ? `${checks.timeoutSeconds} 秒` : "默认 15 分钟"}</td></tr>
+        <tr><th scope="row">依赖</th><td>{checks.linkDependencies === false ? "不链接主目录的 node_modules，在 worktree 中安装" : "lockfile 相同时链接主目录的 node_modules（Next.js 项目改为安装）"}</td></tr>
+      </tbody>
+    </table>
+  </>;
 }
 
 function SpecBody({ spec }: { spec: PlanSpec }) {
@@ -502,14 +526,20 @@ function ConfirmView({ cwd, detail, stale, readError, missing, runner, setDirty,
 
 // ---- Tasks ----
 
-function TaskView({ cwd, task, tick, runner, setDirty, onContinue }: {
-  cwd: string; task: DevTaskRecord; tick: number; runner: Runner; setDirty(dirty: boolean): void; onContinue(task: TaskV2Record): void;
+function TaskView({ cwd, task, focusSpec, tick, runner, setDirty, onContinue, onContinueSpec }: {
+  cwd: string; task: DevTaskRecord; focusSpec?: string; tick: number; runner: Runner; setDirty(dirty: boolean): void;
+  onContinue(task: TaskV2Record): void; onContinueSpec(task: TaskV2Record, spec: TaskSpec): void;
 }) {
   const [conflict, setConflict] = useState<string | null>(null);
-  const write = (body: Record<string, unknown>) => void runner.run(async () => {
+  // Documents and the checks form edit independently; either one keeps the tab dirty.
+  const [documentDirty, setDocumentDirty] = useState(false);
+  const [checksDirty, setChecksDirty] = useState(false);
+  useEffect(() => { setDirty(documentDirty || checksDirty); }, [documentDirty, checksDirty, setDirty]);
+  const write: Write = (body, after) => void runner.run(async () => {
     setConflict(null);
     try { await patchJson(cwd, body); }
     catch (cause) { if (cause instanceof RequestError && cause.status === 409) { setConflict("任务刚被其他地方修改，已重新读取，请核对后再改。"); return; } throw cause; }
+    after?.();
   });
   const readOnly = task.schemaVersion === 1 && task.legacy === true;
   return <div className={styles.stack}>
@@ -517,39 +547,280 @@ function TaskView({ cwd, task, tick, runner, setDirty, onContinue }: {
     {conflict && <p className={styles.conflict} role="alert">{conflict}</p>}
     {readOnly && <p className={styles.warning} role="note">这个任务位于未能迁移的旧 dev-notes 目录中，只读显示；迁移或合并到 dev-tasks 后才能修改。</p>}
     {task.schemaVersion === 2
-      ? <TaskV2Details task={task} busy={runner.busy} onDoor={(specId, door) => write({ action: "spec-door", id: task.id, version: task.version, specId, door })}
-        onComplete={() => write({ action: "complete", id: task.id, version: task.version })} onContinue={() => onContinue(task)} />
+      ? <TaskV2Details cwd={cwd} task={task} focusSpec={focusSpec} busy={runner.busy} write={write} setChecksDirty={setChecksDirty}
+        onComplete={() => write({ action: "complete", id: task.id, version: task.version })} onContinue={() => onContinue(task)} onContinueSpec={(spec) => onContinueSpec(task, spec)} />
       : <TaskV1Details task={task} busy={runner.busy || readOnly} onPatch={(patch) => write({ id: task.id, version: task.version, patch })} />}
-    <Documents cwd={cwd} task={task} tick={tick} runner={runner} setDirty={setDirty} readOnly={readOnly} />
+    <Documents cwd={cwd} task={task} tick={tick} runner={runner} setDirty={setDocumentDirty} readOnly={readOnly} />
   </div>;
 }
 
-function TaskV2Details({ task, busy, onDoor, onComplete, onContinue }: { task: TaskV2Record; busy: boolean; onDoor(specId: string, door: DevTaskDoor): void; onComplete(): void; onContinue(): void }) {
+/** A same-origin task mutation; `after` runs only when it succeeded. */
+type Write = (body: Record<string, unknown>, after?: () => void) => void;
+
+function TaskV2Details({ cwd, task, focusSpec, busy, write, setChecksDirty, onComplete, onContinue, onContinueSpec }: {
+  cwd: string; task: TaskV2Record; focusSpec?: string; busy: boolean; write: Write; setChecksDirty(dirty: boolean): void;
+  onComplete(): void; onContinue(): void; onContinueSpec(spec: TaskSpec): void;
+}) {
   const stage = stageOf(task);
   const completable = devTaskCompletable(task);
   return <>
-    <p className={styles.dim}>{[stage ? `阶段：${DEV_TASK_STAGE_LABELS[stage]}` : null, `规模：${SIZE_LABELS[task.size] ?? task.size}`].filter(Boolean).join(" · ")}</p>
+    <p className={styles.dim}>{[stage ? `阶段：${DEV_TASK_STAGE_LABELS[stage]}` : null, `规模：${SIZE_LABELS[task.size] ?? task.size}`, task.targetBranch ? `目标分支：${task.targetBranch}` : null].filter(Boolean).join(" · ")}</p>
     <ul className={styles.plainList}>{roleText(task.roles).map((line) => <li key={line}>{line}</li>)}</ul>
     {completable && <p className={styles.dim}>所有子 Spec 已完成、验收项全部通过，等你确认完成。</p>}
     {task.status !== "completed" && <div className={styles.actions}>
       {completable && <button type="button" className={styles.primary} disabled={busy} onClick={onComplete}>确认完成</button>}
       <button type="button" className={completable ? undefined : styles.primary} disabled={busy} onClick={onContinue}>在 Pi 中继续</button>
     </div>}
-    {task.specs.map((spec, index) => {
-      const steps = spec.steps.filter((item) => item.status === "completed").length;
-      const checks = spec.checklist.filter((item) => item.done).length;
-      return <section key={spec.id} className={styles.card} aria-label={`子 Spec ${spec.title}`}>
-        <div className={styles.titleRow}><h4>{index + 1}. {spec.title}</h4>
-          <label className={styles.inline}>门类<select aria-label={`${spec.title} 门类`} value={spec.door} disabled={busy} onChange={(event) => onDoor(spec.id, event.target.value as DevTaskDoor)}><option value="one-way">单向门</option><option value="two-way">双向门</option></select></label>
-        </div>
-        <p className={styles.dim}>{SPEC_STATUS_LABELS[spec.status]} · 步骤 {steps}/{spec.steps.length} · 验收 {checks}/{spec.checklist.length} · 门类由{spec.doorSetBy === "user" ? "你" : " AI "}设定{spec.dependsOn.length ? ` · 依赖 ${spec.dependsOn.join("、")}` : ""}</p>
-        {spec.steps.length > 0 && <details className={styles.details}><summary>步骤</summary><ul className={styles.plainList}>{spec.steps.map((item) => <li key={item.id}>{item.status === "completed" ? "✓" : item.status === "in_progress" ? "…" : "○"} {item.text}</li>)}</ul></details>}
-        {spec.checklist.length > 0 && <details className={styles.details}><summary>验收</summary><ul className={styles.plainList}>{spec.checklist.map((item) => <li key={item.id}>{item.done ? "✓" : "○"} {item.text}</li>)}</ul></details>}
-        {spec.testCases.length > 0 && <details className={styles.details}><summary>测试用例（{spec.testCases.length}）</summary><ul className={styles.plainList}>{spec.testCases.map((item) => <li key={item.id}><TestCaseText testCase={item} /></li>)}</ul></details>}
-      </section>;
-    })}
+    {task.targetBranch && <ChecksSection key={task.id} task={task} busy={busy} write={write} setDirty={setChecksDirty} />}
+    {task.specs.map((spec, index) => <SpecCard key={spec.id} cwd={cwd} task={task} spec={spec} index={index} focused={focusSpec === spec.id} busy={busy} write={write} onContinue={onContinueSpec} />)}
     {task.decisions.length > 0 && <details className={styles.details}><summary>决策记录（{task.decisions.length}）</summary><ul className={styles.plainList}>{task.decisions.map((item, index) => <li key={`${item.at}:${index}`}>{new Date(item.at).toLocaleString()} · {item.by === "user" ? "你" : "Agent"}{item.specId ? ` · ${item.specId}` : ""}：{item.detail}</li>)}</ul></details>}
   </>;
+}
+
+// Specs the user handles from the tab: "继续" puts a spec-specific prompt in the task's main chat.
+const HANDLE_STATUSES: ReadonlySet<TaskSpec["status"]> = new Set(["blocked", "conflict", "interrupted", "review_failed", "rejected"]);
+const PHASE_LABELS: Record<TaskSpecJobPhase, string> = { tests: "写测试", implement: "实施", fix: "修复", merge_target: "合入目标分支", test_review: "测试审查", code_review: "代码审查" };
+const JOB_STATUS_LABELS: Record<TaskSpecJob["status"], string> = { running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消", timed_out: "超时", interrupted: "已中断" };
+const REJECT_LIMIT = 500;
+const time = (value: string | undefined) => value ? new Date(value).toLocaleString() : "";
+const shortSha = (sha: string) => sha.slice(0, 10);
+const baseName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
+/** Where an interrupted spec stopped: its status label, or the merge_target phase (not a status). */
+const interruptedLabel = (from: NonNullable<TaskSpec["interruptedFrom"]>) => from === "merge_target" ? PHASE_LABELS.merge_target : DEV_TASK_SPEC_STATUS_LABELS[from] ?? from;
+
+function SpecCard({ cwd, task, spec, index, focused, busy, write, onContinue }: {
+  cwd: string; task: TaskV2Record; spec: TaskSpec; index: number; focused: boolean; busy: boolean; write: Write; onContinue(spec: TaskSpec): void;
+}) {
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
+  const [approved, setApproved] = useState(false);
+  const [open, setOpen] = useState(focused);
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!focused) return;
+    setOpen(true);
+    ref.current?.scrollIntoView?.({ block: "nearest" });
+  }, [focused]);
+  const steps = spec.steps.filter((item) => item.status === "completed").length;
+  const checks = spec.checklist.filter((item) => item.done).length;
+  const axes = devTaskReviewAxes(spec);
+  const label = devTaskSpecStatusLabel(spec);
+  const pipelineRecords = Boolean(task.targetBranch) || Boolean(spec.jobs?.length);
+  const reject = () => {
+    const text = reason.trim();
+    if (!text) return;
+    write({ action: "spec-reject", id: task.id, version: task.version, specId: spec.id, reason: text }, () => { setRejecting(false); setReason(""); });
+  };
+  return <section ref={ref} className={styles.card} aria-label={`子 Spec ${spec.title}`} data-focused={focused ? "true" : undefined}>
+    <div className={styles.titleRow}><h4>{index + 1}. {spec.title}</h4>
+      <label className={styles.inline}>门类<select aria-label={`${spec.title} 门类`} value={spec.door} disabled={busy} onChange={(event) => write({ action: "spec-door", id: task.id, version: task.version, specId: spec.id, door: event.target.value as DevTaskDoor })}><option value="one-way">单向门</option><option value="two-way">双向门</option></select></label>
+    </div>
+    <p className={styles.specStatus}>
+      <ProductStatusDot status={devTaskSpecProductStatus(spec.status)} size={7} title={label} />
+      <strong>{label}</strong>
+      {spec.status === "interrupted" && spec.interruptedFrom && <span className={styles.dim}>中断于{interruptedLabel(spec.interruptedFrom)}</span>}
+      <span className={styles.dim}>审查 {axes ?? "—"}</span>
+      {spec.worktree && <code title={spec.worktree.path}>{baseName(spec.worktree.path)}</code>}
+    </p>
+    <p className={styles.dim}>步骤 {steps}/{spec.steps.length} · 验收 {checks}/{spec.checklist.length} · 门类由{spec.doorSetBy === "user" ? "你" : " AI "}设定{spec.dependsOn.length ? ` · 依赖 ${spec.dependsOn.join("、")}` : ""}</p>
+    {spec.blockedReason && <p className={styles.warning}>{spec.blockedReason}</p>}
+    {spec.status === "awaiting_approval" && <div className={styles.conflict} role="group" aria-label={`${spec.title} 单向门审批`}>
+      <span>单向门：测试关卡与代码审查都已通过，等你审。通过后主聊天才能合并；驳回会让实施 Agent 按你的理由修复。</span>
+      {!rejecting ? <div className={styles.actions}>
+        <button type="button" className={styles.primary} disabled={busy} onClick={() => write({ action: "spec-approve", id: task.id, version: task.version, specId: spec.id }, () => setApproved(true))}>通过</button>
+        <button type="button" className={styles.danger} disabled={busy} onClick={() => setRejecting(true)}>驳回</button>
+      </div> : <div className={styles.rejectForm}>
+        <label className={styles.field}>驳回原因（必填，最多 {REJECT_LIMIT} 字）<textarea rows={3} maxLength={REJECT_LIMIT} value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
+        <div className={styles.actions}>
+          <button type="button" className={styles.danger} disabled={busy || !reason.trim()} onClick={reject}>确认驳回</button>
+          <button type="button" disabled={busy} onClick={() => { setRejecting(false); setReason(""); }}>取消</button>
+        </div>
+      </div>}
+    </div>}
+    {approved && spec.status === "ready_to_merge" && <div className={styles.conflict} role="status">
+      <span>已通过。接下来由主聊天合并这个子 Spec。</span>
+      <button type="button" className={styles.primary} disabled={busy} onClick={() => onContinue(spec)}>继续</button>
+    </div>}
+    {HANDLE_STATUSES.has(spec.status) && <div className={styles.actions}>
+      <button type="button" className={styles.primary} disabled={busy} onClick={() => onContinue(spec)}>继续</button>
+      <span className={styles.dim}>把针对这个子 Spec 的接续提示放入主聊天输入框，不会自动发送。</span>
+    </div>}
+    {spec.steps.length > 0 && <details className={styles.details}><summary>步骤</summary><ul className={styles.plainList}>{spec.steps.map((item) => <li key={item.id}>{item.status === "completed" ? "✓" : item.status === "in_progress" ? "…" : "○"} {item.text}</li>)}</ul></details>}
+    {spec.checklist.length > 0 && <details className={styles.details}><summary>验收</summary><ul className={styles.plainList}>{spec.checklist.map((item) => <li key={item.id}>{item.done ? "✓" : "○"} {item.text}</li>)}</ul></details>}
+    {spec.testCases.length > 0 && <details className={styles.details}><summary>测试用例（{spec.testCases.length}）</summary><ul className={styles.plainList}>{spec.testCases.map((item) => <li key={item.id}><TestCaseText testCase={item} /></li>)}</ul></details>}
+    {pipelineRecords && <details className={styles.details} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>流水线详情</summary>
+      {open && <PipelineDetail cwd={cwd} task={task} spec={spec} />}
+    </details>}
+  </section>;
+}
+
+type Artifact = { title: string; content: string; truncated: boolean };
+
+/** Jobs, test gate, code reviews, check logs, diff packages and merge result of one spec. Logs and diffs load on click only. */
+function PipelineDetail({ cwd, task, spec }: { cwd: string; task: TaskV2Record; spec: TaskSpec }) {
+  const [artifact, setArtifact] = useState<Artifact | null>(null);
+  const [loading, setLoading] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [diffs, setDiffs] = useState<number[] | null>(null);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  const base = `${listUrl(cwd)}&id=${encodeURIComponent(task.id)}&specId=${encodeURIComponent(spec.id)}`;
+  const load = async <T,>(key: string, query: string, apply: (data: T) => void) => {
+    controller.current?.abort();
+    const request = new AbortController();
+    controller.current = request;
+    setLoading(key); setError(null);
+    try {
+      const data = await readJson<T>(`${base}&${query}`, request.signal);
+      if (!request.signal.aborted) apply(data);
+    } catch (cause) { if (!request.signal.aborted) setError(messageOf(cause, "无法读取")); }
+    finally { if (controller.current === request) { controller.current = null; setLoading(null); } }
+  };
+  const show = (title: string, query: string) => {
+    if (artifact?.title === title) { setArtifact(null); return; }
+    void load<{ content: string; truncated: boolean }>(title, query, (data) => setArtifact({ title, content: data.content, truncated: data.truncated }));
+  };
+  // Only files directly in this spec's checks/ folder get a link (the API refuses anything else).
+  const checksPrefix = `specs/${spec.id}/checks/`;
+  const logLink = (file: string, label: string) => file.startsWith(checksPrefix) && !file.slice(checksPrefix.length).includes("/")
+    ? <button type="button" className={styles.link} disabled={loading !== null} aria-pressed={artifact?.title === baseName(file)} onClick={() => show(baseName(file), `log=${encodeURIComponent(baseName(file))}`)}>{label}</button>
+    : <code>{file}</code>;
+  const jobs = spec.jobs ?? [];
+  const reviews = spec.reviews ?? [];
+  const checksLog = spec.checksLog ?? [];
+  return <div className={styles.pipeline}>
+    <h5>状态时间线</h5>
+    {jobs.length ? <ol className={styles.plainList}>{jobs.map((job) => <li key={job.jobId}>
+      {PHASE_LABELS[job.phase] ?? job.phase} · {job.role === "codeReviewer" ? "代码审查者" : "实施者"} · {JOB_STATUS_LABELS[job.status] ?? job.status}
+      <small className={styles.dim}> {time(job.startedAt)}{job.endedAt ? ` – ${time(job.endedAt)}` : ""}</small>
+    </li>)}</ol> : <p className={styles.dim}>还没有派发子 Agent。</p>}
+
+    <h5>测试关卡</h5>
+    {spec.testGate ? <p>
+      红灯提交 <code>{shortSha(spec.testGate.redSha)}</code>（退出码 {spec.testGate.redExit}）· {logLink(spec.testGate.redLog, "红灯日志")} · 测试审查{spec.testGate.reviewPassed ? "已通过" : "未通过"}
+    </p> : <p className={styles.dim}>还没有红灯验证。</p>}
+    {spec.testReview && <IssueList title={`最近一次测试审查：${spec.testReview.passed ? "通过" : "未通过"} · ${time(spec.testReview.at)}`} record={spec.testReview} query="review=tests" base={base} />}
+    {spec.green ? <p>绿灯提交 <code>{shortSha(spec.green.sha)}</code> · {logLink(spec.green.log, "绿灯日志")} · {time(spec.green.at)}</p>
+      : spec.testGate?.reviewPassed ? <p className={styles.dim}>实现还没有通过绿灯验证（代码审查只审查通过绿灯的提交）。</p> : null}
+
+    <h5>代码审查（{reviews.length} 轮{spec.fixRounds ? ` · 已修复 ${spec.fixRounds}/5 轮` : ""}）</h5>
+    {reviews.length ? reviews.map((review) => <IssueList key={review.round} title={`第 ${review.round} 轮 · ${devTaskReviewAxes({ reviews: [review] })}${review.reviewedSha ? ` · 审查提交 ${shortSha(review.reviewedSha)}` : ""} · ${time(review.at)}`}
+      record={review} query={`review=${review.round}`} base={base} />)
+      : <p className={styles.dim}>还没有代码审查。</p>}
+
+    <h5>检查日志</h5>
+    {checksLog.length ? <ul className={styles.plainList}>{checksLog.map((entry, index) => <li key={`${entry.file}:${index}`}>
+      {entry.kind} · {entry.exit === null ? "未正常结束" : `退出码 ${entry.exit}`} · {time(entry.at)} · {logLink(entry.file, baseName(entry.file))}
+      {entry.restored?.length ? <small className={styles.dim}> · 已恢复检查改动的文件：{entry.restored.join("、")}</small> : null}
+      {entry.modified?.length ? <small className={styles.dim}> · 检查改动了已跟踪文件（未恢复）：{entry.modified.join("、")}</small> : null}
+    </li>)}</ul> : <p className={styles.dim}>还没有运行检查。</p>}
+
+    <h5>Diff 包</h5>
+    {diffs === null
+      ? <div className={styles.actions}><button type="button" className={styles.link} disabled={loading !== null} onClick={() => void load<{ diffs: number[] }>("diffs", "artifacts=1", (data) => setDiffs(data.diffs))}>列出 diff 包</button></div>
+      : diffs.length ? <div className={styles.actions}>{diffs.map((number) => {
+        const title = `review-${number}.diff`;
+        return <button type="button" key={number} className={styles.link} disabled={loading !== null} aria-pressed={artifact?.title === title} onClick={() => show(title, `diff=${number}`)}>{title}</button>;
+      })}</div> : <p className={styles.dim}>还没有 diff 包。</p>}
+
+    <h5>合并结果</h5>
+    {spec.merge ? <p>已合并：<code>{shortSha(spec.merge.commitSha)}</code> · 保留引用 <code>{spec.merge.hiddenRef}</code> · {time(spec.merge.mergedAt)}{spec.merge.note ? ` · ${spec.merge.note}` : ""}</p>
+      : <p className={styles.dim}>{spec.status === "conflict" ? "合并冲突：目标分支已回退，worktree 保留。" : "尚未合并。"}</p>}
+
+    {loading && <p className={styles.dim} role="status">正在读取…</p>}
+    {error && <p className={styles.error} role="alert">{error}</p>}
+    {artifact && <div className={styles.artifact} aria-label={artifact.title}>
+      <div className={styles.fileHeader}><code>{artifact.title}</code>{artifact.truncated && <span className={styles.dim}>只显示最后 64 KiB</span>}
+        <button type="button" className={styles.link} onClick={() => setArtifact(null)}>关闭</button></div>
+      <pre className={styles.log}>{artifact.content || "（空）"}</pre>
+    </div>}
+  </div>;
+}
+
+/**
+ * One review's issues: inline on older records; otherwise only the per-severity counts are in the
+ * task, and the full list is read from the review's file when the user asks for it.
+ */
+function IssueList({ title, record, query, base }: { title: string; record: TaskSpecIssueRecord; query: string; base: string }) {
+  const [loaded, setLoaded] = useState<{ issues: TaskSpecReviewIssue[]; issuesTruncated?: number } | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
+  const [error, setError] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const count = devTaskIssueCount(record);
+  const issues = record.issues ?? loaded?.issues ?? null;
+  const truncated = record.issues ? record.issuesTruncated : loaded?.issuesTruncated ?? record.issuesTruncated;
+  const load = async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setState("loading"); setError(null);
+    try {
+      const data = await readJson<{ issues: TaskSpecReviewIssue[]; issuesTruncated?: number }>(`${base}&${query}`, controller.signal);
+      if (!controller.signal.aborted) { setLoaded(data); setState("idle"); }
+    } catch (cause) { if (!controller.signal.aborted) { setError(messageOf(cause, "无法读取审查问题")); setState("error"); } }
+  };
+  const counts = record.counts ? (["critical", "important", "minor"] as const).filter((key) => record.counts![key]).map((key) => `${SEVERITY_LABELS[key]} ${record.counts![key]}`).join(" · ") : "";
+  return <div className={styles.issues}>
+    <p>{title}{count ? ` · ${count} 个问题` : " · 没有问题"}{counts ? `（${counts}）` : ""}</p>
+    {issues === null && count > 0 && <div className={styles.actions}>
+      <button type="button" className={styles.link} disabled={state === "loading"} onClick={() => void load()}>{state === "loading" ? "正在读取…" : "查看问题"}</button>
+    </div>}
+    {error && <p className={styles.error} role="alert">{error}</p>}
+    {issues && issues.length > 0 && <ul className={styles.plainList}>{issues.map((issue) => <li key={issue.id}>
+      <span className={styles.tag} data-severity={issue.severity}>{SEVERITY_LABELS[issue.severity]}</span>
+      {issue.file && <code>{issue.file}{issue.line ? `:${issue.line}` : ""}</code>} {issue.text}
+    </li>)}</ul>}
+    {truncated ? <p className={styles.dim}>另有 {truncated} 个较轻的问题未记录。</p> : null}
+  </div>;
+}
+
+const lines = (value: string) => value.split("\n").map((item) => item.trim()).filter(Boolean);
+type ChecksForm = { install: string; baseline: string; test: string; postMerge: string; timeout: string; link: boolean };
+const checksForm = (checks: PlanChecks | undefined): ChecksForm => ({
+  install: checks?.install ?? "", baseline: (checks?.baseline ?? []).join("\n"), test: checks?.test ?? "",
+  postMerge: (checks?.postMerge ?? []).join("\n"), timeout: checks?.timeoutSeconds ? String(checks.timeoutSeconds) : "",
+  link: checks?.linkDependencies !== false,
+});
+
+/** The task's check commands: filled in by the user when missing (phase-1 tasks), or edited. */
+function ChecksSection({ task, busy, write, setDirty }: { task: TaskV2Record; busy: boolean; write: Write; setDirty(dirty: boolean): void }) {
+  const [form, setForm] = useState<ChecksForm | null>(null);
+  const initial = checksForm(task.checks);
+  const dirty = form !== null && JSON.stringify(form) !== JSON.stringify(initial);
+  useEffect(() => { setDirty(dirty); }, [dirty, setDirty]);
+  useEffect(() => () => setDirty(false), [setDirty]);
+  const set = (key: keyof ChecksForm) => (event: { target: { value: string } }) => { const value = event.target.value; setForm((current) => current && { ...current, [key]: value }); };
+  const save = () => {
+    if (!form) return;
+    const checks: PlanChecks = { baseline: lines(form.baseline), test: form.test.trim(), postMerge: lines(form.postMerge) };
+    if (form.install.trim()) checks.install = form.install.trim();
+    if (form.timeout.trim()) checks.timeoutSeconds = Number(form.timeout);
+    if (!form.link) checks.linkDependencies = false;
+    write({ action: "checks", id: task.id, version: task.version, checks }, () => setForm(null));
+  };
+  return <section className={styles.section} aria-label="检查命令">
+    {!task.checks && !form && <div className={styles.conflict} role="status"><span>缺少检查命令：准备子 Spec 前需要补充。</span>
+      {task.status !== "completed" && <button type="button" className={styles.primary} disabled={busy} onClick={() => setForm(initial)}>填写检查命令</button>}</div>}
+    {task.checks && !form && <>
+      <PlanChecksView checks={task.checks} />
+      {task.status !== "completed" && <div className={styles.actions}><button type="button" disabled={busy} onClick={() => setForm(initial)}>编辑检查命令</button></div>}
+    </>}
+    {form && <div className={styles.card}>
+      <h4>检查命令</h4>
+      <label className={styles.field}>基线（每行一条，可留空）<textarea rows={2} value={form.baseline} disabled={busy} onChange={set("baseline")} /></label>
+      <label className={styles.field}>测试（必填，可用 {"{files}"} 代表子 Spec 的测试文件）<input className={styles.input} value={form.test} disabled={busy} onChange={set("test")} /></label>
+      <label className={styles.field}>合并后（每行一条，可留空）<textarea rows={2} value={form.postMerge} disabled={busy} onChange={set("postMerge")} /></label>
+      <label className={styles.field}>安装依赖（可留空）<input className={styles.input} value={form.install} disabled={busy} onChange={set("install")} /></label>
+      <label className={styles.field}>超时秒数（60–3600，留空为 15 分钟）<input className={styles.input} inputMode="numeric" value={form.timeout} disabled={busy} onChange={set("timeout")} /></label>
+      <label className={styles.inline}><input type="checkbox" checked={form.link} disabled={busy} onChange={(event) => { const link = event.target.checked; setForm((current) => current && { ...current, link }); }} />lockfile 相同时链接主目录的 node_modules（Next.js 项目总是安装）</label>
+      <div className={styles.actions}>
+        <button type="button" className={styles.primary} disabled={busy || !form.test.trim()} onClick={save}>保存检查命令</button>
+        <button type="button" disabled={busy} onClick={() => { if (!dirty || window.confirm("放弃检查命令的修改？")) setForm(null); }}>取消</button>
+      </div>
+    </div>}
+  </section>;
 }
 
 function TaskV1Details({ task, busy, onPatch }: { task: DevelopmentTaskRecord; busy: boolean; onPatch(patch: Partial<DevelopmentTaskRecord>): void }) {

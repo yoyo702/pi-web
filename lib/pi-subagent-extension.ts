@@ -2,21 +2,22 @@ import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir
 import type { AgentSessionLike } from "./pi-types";
 import { createBashWatchdogExtension } from "./bash-watchdog";
 import { createQuestionIntegrityExtension } from "./question-integrity";
-import { installTrackedWrite } from "./tracked-write";
+import { installTrackedWrite, installWriteScope, writeScopeReport } from "./tracked-write";
 import { normalizeConfiguredModelCompat } from "./models-config-file";
-import { disposeChild, PiSubagentRuntime, type PiChildOptions, type PiSubagentRequest } from "./pi-subagent-runtime";
+import { disposeChild, PI_SUBAGENT_PUBLIC_MAX_TIMEOUT, PiSubagentRuntime, type PiChildOptions, type PiSubagentRequest } from "./pi-subagent-runtime";
 
 export const PI_SUBAGENT_BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls", "powershell"];
 
 /** SDK sessions load the same native instruction/resource and extension policy path. */
 export async function createPiSubagentChild(options: PiChildOptions, parent: AgentSessionLike): Promise<AgentSession> {
-  const services = await createAgentSessionServices({ cwd: options.ctx.cwd, agentDir: getAgentDir(),
+  const cwd = options.cwd ?? options.ctx.cwd;
+  const services = await createAgentSessionServices({ cwd, agentDir: getAgentDir(),
     modelRuntime: parent.modelRuntime as ModelRuntime, modelRuntimeSignal: options.signal,
     resourceLoaderOptions: { extensionFactories: [createBashWatchdogExtension(), createQuestionIntegrityExtension()],
       appendSystemPrompt: [`You are the ${options.name} sub-agent. Complete the self-contained assigned task. Return a concise result with evidence. You have only the specified built-in tools; do not start other agents.`] },
   });
   if (options.signal.aborted) throw options.signal.reason;
-  const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(options.ctx.cwd),
+  const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(cwd),
     model: normalizeConfiguredModelCompat(options.model), thinkingLevel: options.thinkingLevel, tools: options.tools });
   try {
     // Dialogs still pass through the owner's UI and cancellation signal.
@@ -28,7 +29,21 @@ export async function createPiSubagentChild(options: PiChildOptions, parent: Age
       input: (label, placeholder, opts) => ui.input(title(label), placeholder, { ...opts, signal: options.signal }),
     };
     await session.bindExtensions({ mode: options.ctx.mode, uiContext: childUi });
-    installTrackedWrite(session, options.ctx.cwd);
+    if (options.writeRoot) {
+      // Install first: an optional call would skip evaluating its argument without a listener.
+      const report = installWriteScope(session, options.writeRoot);
+      options.onWriteScope?.(report);
+    } else installTrackedWrite(session, cwd);
+    // Children have no wrapper to reinstall after an SDK reload replaces the built-in
+    // definitions; reinstall here so change tracking and the write scope survive it.
+    const reload = session.reload.bind(session);
+    session.reload = async (...args: Parameters<typeof reload>) => {
+      try { return await reload(...args); } finally {
+        installTrackedWrite(session, cwd);
+        const report = writeScopeReport(session);
+        if (report) options.onWriteScope?.(report);
+      }
+    };
     if (options.signal.aborted) throw options.signal.reason;
     return session;
   } catch (error) { await disposeChild(session); throw error; }
@@ -72,7 +87,7 @@ export function createPiSubagentExtension(runtime: PiSubagentRuntime, changed: (
       // Inject only into an explicitly started parent turn. Pending state stays on disk
       // until a matching custom message is saved, including across reload and restart.
       return { message: { customType, display: false,
-        content: jobs.map((job) => `Sub-agent ${job.name} (${job.id}) ${job.status}. Model: ${job.provider}/${job.model}; thinking: ${job.thinkingLevel}. ${job.error || ""} Use tianforge_subagent_result to read its saved result.`).join("\n"),
+        content: jobs.map((job) => `Sub-agent ${job.name} (${job.id}) ${job.status}. Model: ${job.provider}/${job.model}; thinking: ${job.thinkingLevel}. ${job.error || ""} ${job.writeScopeNotice ? job.writeScopeNotice + " " : ""}Use tianforge_subagent_result to read its saved result.`).join("\n"),
         details: { jobIds: jobs.map((job) => job.id) } } };
     });
     // message_end hooks precede SDK persistence; acknowledge from saved entries instead.
@@ -86,10 +101,15 @@ export function createPiSubagentExtension(runtime: PiSubagentRuntime, changed: (
         task: { type: "string", minLength: 1, maxLength: 16000 }, provider: { type: "string", maxLength: 200 }, model: { type: "string", maxLength: 200 },
         thinkingLevel: { type: "string", enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
         tools: { type: "array", items: { type: "string", enum: PI_SUBAGENT_BUILTINS }, maxItems: 8 },
-        timeoutSeconds: { type: "integer", minimum: 1, maximum: 1800 },
+        timeoutSeconds: { type: "integer", minimum: 1, maximum: PI_SUBAGENT_PUBLIC_MAX_TIMEOUT },
       }, required: ["task"], additionalProperties: false },
       async execute(_id, input, signal, _update, ctx) {
-        const job = await runtime.spawn(input as PiSubagentRequest, ctx, signal);
+        // Pick public fields only: cwd, writeRoot and maxTurns are internal-only request fields.
+        const { agent, task, provider, model, thinkingLevel, tools, timeoutSeconds } = input as PiSubagentRequest;
+        if (timeoutSeconds !== undefined && timeoutSeconds > PI_SUBAGENT_PUBLIC_MAX_TIMEOUT) throw new Error(`timeoutSeconds must be between 1 and ${PI_SUBAGENT_PUBLIC_MAX_TIMEOUT}`);
+        const request: PiSubagentRequest = { task };
+        for (const [key, value] of Object.entries({ agent, provider, model, thinkingLevel, tools, timeoutSeconds })) if (value !== undefined) Object.assign(request, { [key]: value });
+        const job = await runtime.spawn(request, ctx, signal);
         return response({ agent: { ...job, agent: job.name, modelId: job.modelSource === "reported" ? job.model : undefined, effectiveThinkingLevel: job.thinkingSource === "reported" ? job.thinkingLevel : undefined } });
       },
     });

@@ -6,7 +6,7 @@
 
 | 功能 | 状态 | 产品入口 | 文档 |
 | --- | --- | --- | --- |
-| 开发任务 | 第一期已实现，后续分期迭代 | Pi 输入框上方任务卡片、右侧“开发任务”标签 | [development-tasks.md](../product/development-tasks.md) |
+| 任务 | 第一、二期已实现，后续分期迭代 | Pi 输入框上方任务卡片、右侧“任务”标签 | [development-tasks.md](../product/development-tasks.md) |
 | 多项目工作区 | 迭代中 | 页面最左侧项目栏 | [multi-project-workspaces.md](./multi-project-workspaces.md) |
 | Agents 工作区 | 迭代中 | 左侧 Agents、中央工作区标签 | [agent-workspace.md](./agent-workspace.md) |
 | Workspace Explorer | 已实现，持续优化 | 左侧 Explorer | [workspace-explorer.md](./workspace-explorer.md) |

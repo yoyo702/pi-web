@@ -36,7 +36,7 @@ async function setup(page: Page, options: { seed?(cwd: string): Promise<void> | 
     });
   }
   if (options.sidePanel) {
-    await page.addInitScript(({ key }) => { if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ tabs: [{ id: "dev-tasks", label: "开发任务", kind: "dev-tasks" }], activeId: "dev-tasks", open: true })); }, { key: `pi-web:right-panel-tabs:${encodeURIComponent(cwd)}` });
+    await page.addInitScript(({ key }) => { if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ tabs: [{ id: "dev-tasks", label: "任务", kind: "dev-tasks" }], activeId: "dev-tasks", open: true })); }, { key: `pi-web:right-panel-tabs:${encodeURIComponent(cwd)}` });
   }
   const launches: string[] = [];
   for (const engine of ["claude", "codex"]) await page.route(`**/api/${engine}/**`, (route) => {
@@ -135,11 +135,13 @@ async function seedLegacyTask(folder: string, id: string) {
   await writeFile(join(folder, id, "requirements.md"), "# 旧版需求\n\n恢复前台后补齐消息。\n");
 }
 
-const card = (page: Page) => page.getByRole("region", { name: "开发任务", exact: true }).filter({ visible: true });
+const card = (page: Page) => page.getByRole("region", { name: "任务", exact: true }).filter({ visible: true });
+// The side tab's list section (named apart from the card region "任务").
+const taskList = (scope: Page | ReturnType<Page["locator"]>) => scope.getByRole("region", { name: "任务列表", exact: true });
 const composer = (page: Page) => page.getByPlaceholder(COMPOSER).filter({ visible: true });
 const isMobile = (info: TestInfo) => info.project.name.startsWith("mobile");
 /** The dev-tasks side tab content (the side panel's own scroll root). */
-const sideTab = (page: Page) => page.getByRole("button", { name: "刷新开发任务", exact: true }).filter({ visible: true }).locator("xpath=ancestor::div[1]");
+const sideTab = (page: Page) => page.getByRole("button", { name: "刷新任务", exact: true }).filter({ visible: true }).locator("xpath=ancestor::div[1]");
 async function openCardBody(page: Page, info: TestInfo) {
   if (!isMobile(info)) return;
   // The card arrives with the first records read; checking before then left it collapsed.
@@ -167,6 +169,57 @@ function finishAllSpecs(cwd: string, task: TaskV2Record): TaskV2Record {
     }, "agent");
   }
   return current;
+}
+
+// ---- Pipeline seeding (phase 2): real core transitions, real git worktrees and check runs ----
+
+const gitops = createRequire(__filename)("../server/dev-tasks/gitops.cjs");
+const runner = createRequire(__filename)("../server/dev-tasks/run.cjs");
+const CHECKS = { baseline: ["echo 'baseline: 3 tests failing on main' >&2; exit 3"], test: "node --test {files}", postMerge: [] };
+type Worktree = { path: string; branch: string; baseSha: string };
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+/** A confirmed task locked to `main` of a fresh repository in `cwd`, as the confirm route would lock it. */
+function seedPipelineTask(cwd: string): TaskV2Record {
+  git(cwd, "init", "-q", "-b", "main");
+  git(cwd, "commit", "-q", "--allow-empty", "-m", "init");
+  const draft = seedDraft(cwd, { issues: [], plan: { ...PLAN, checks: CHECKS } });
+  return core.confirmDraft(cwd, draft.id, draft.version, { approvedTestCases: { storage: true }, targetBranch: "main", targetPath: cwd });
+}
+/** Applies pipeline events to one spec in order, each against the latest version. */
+function advance(cwd: string, task: TaskV2Record, specId: string, events: [string, Record<string, unknown>?][]): TaskV2Record {
+  return events.reduce((current, [event, data]) => core.transition(cwd, current.id, current.version, specId, event, data), task);
+}
+const createWorktree = (cwd: string, task: TaskV2Record, specId: string): Worktree => gitops.createSpecWorktree({ repoRoot: cwd, targetBranch: "main", taskId: task.id, specId });
+const ended = (jobId: string): [string, Record<string, unknown>] => ["job_ended", { jobId, status: "completed" }];
+/** storage: prepared in a real worktree, through the test gate, implemented; `implement-1` is still running. */
+function seedImplementing(cwd: string): { task: TaskV2Record; worktree: Worktree } {
+  let task = advance(cwd, seedPipelineTask(cwd), "storage", [["prepare_started"]]);
+  const worktree = createWorktree(cwd, task, "storage");
+  task = advance(cwd, task, "storage", [
+    ["prepared", { worktree }],
+    ["dispatched", { role: "implementer", phase: "tests", jobId: "tests-1" }], ended("tests-1"),
+    ["red_verified", { redSha: worktree.baseSha, redExit: 1, redLog: "specs/storage/checks/001-test.log" }],
+    ["dispatched", { role: "codeReviewer", phase: "test_review", jobId: "test-review-1" }], ended("test-review-1"),
+    ["test_review_recorded", { passed: true }],
+    ["dispatched", { role: "implementer", phase: "implement", jobId: "implement-1" }],
+  ]);
+  return { task, worktree };
+}
+/** storage: both review axes passed; as a one-way spec it now waits for the user's approval. */
+function seedAwaitingApproval(cwd: string): { task: TaskV2Record; worktree: Worktree } {
+  const { task, worktree } = seedImplementing(cwd);
+  return { worktree, task: advance(cwd, task, "storage", [
+    ended("implement-1"),
+    // The tests passed on the reviewed commit (the green check), and the reviewer reviewed that commit.
+    ["green_verified", { greenSha: worktree.baseSha, greenLog: "specs/storage/checks/002-green.log", exit: 0 }],
+    ["dispatched", { role: "codeReviewer", phase: "code_review", jobId: "review-1", headSha: worktree.baseSha }], ended("review-1"),
+    ["code_review_recorded", { jobId: "review-1", specAxis: "pass", standardsAxis: "pass", issues: [] }],
+  ]) };
+}
+/** Removes the project and the spec worktrees beside it. */
+async function removeProject(cwd: string) {
+  await rm(`${cwd}-worktrees`, { recursive: true, force: true });
+  await rm(cwd, { recursive: true, force: true });
 }
 
 test.afterEach(async ({ page }, info) => {
@@ -217,7 +270,7 @@ test("card appears only in the owning Pi chat from plan review onward", async ({
 });
 
 test("confirmation requires one-way test approvals and dispute rulings, then inserts a continuation draft", async ({ page }, info) => {
-  const { cwd, select, agentPosts, launches } = await setup(page, { seed: (dir) => { seedDraft(dir); } });
+  const { cwd, select, agentPosts, launches } = await setup(page, { seed: (dir) => { seedDraft(dir, { plan: { ...PLAN, checks: { ...CHECKS, linkDependencies: false } } }); } });
   try {
     await select(MAIN);
     await composer(page).fill("我的草稿");
@@ -225,6 +278,8 @@ test("confirmation requires one-way test approvals and dispute rulings, then ins
     await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
     const view = sideTab(page);
     await expect(view.getByRole("heading", { name: "消息恢复改造", level: 2 })).toBeVisible();
+    // The confirm view shows how dependencies reach the spec worktrees (checks.linkDependencies).
+    await expect(view.getByRole("table", { name: "检查命令" })).toContainText("不链接主目录的 node_modules，在 worktree 中安装");
     const blockers = view.getByRole("list", { name: "尚未满足的条件" });
     const confirm = view.getByRole("button", { name: "确认方案", exact: true });
     await expect(blockers).toContainText("“存储迁移”是单向门，还有 2 个测试用例未通过");
@@ -351,7 +406,7 @@ test("a draft abandoned elsewhere while the confirmation is open reports it is g
     await expect(gone).toContainText("你的勾选和裁决未提交");
     await expect(view.getByRole("button", { name: "确认方案", exact: true })).toBeDisabled();
     await gone.getByRole("button", { name: "返回任务列表", exact: true }).click();
-    await expect(view.getByRole("region", { name: "任务" })).toContainText("在 Pi 聊天中规划并确认方案后，任务会出现在这里。");
+    await expect(taskList(view)).toContainText("在 Pi 聊天中规划并确认方案后，任务会出现在这里。");
     await expect(view.getByRole("region", { name: "进行中的草稿" })).toHaveCount(0);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -413,7 +468,7 @@ test("history tab lists legacy and new tasks and edits documents", async ({ page
     await openCardBody(page, info);
     await card(page).getByRole("button", { name: "历史任务 · 文档", exact: true }).click();
     const view = sideTab(page);
-    const tasks = view.getByRole("region", { name: "任务" });
+    const tasks = taskList(view);
     await expect(tasks.getByRole("button", { name: /新版存储迁移/ })).toContainText("待开始 · 实施 · 子 Spec 0/2", { timeout: 3_000 }); // first read on open, not the 5 s poll
     await expect(tasks.getByRole("button", { name: /旧版手机恢复/ })).toContainText("开发中 · 1/2 项通过 · 旧版任务");
 
@@ -444,7 +499,7 @@ test("a project with only an app-managed legacy dev-notes shows its old task aft
   try {
     await select(MAIN);
     const view = sideTab(page);
-    await expect(view.getByRole("region", { name: "任务" }).getByRole("button", { name: /旧版手机恢复/ })).toContainText("旧版任务", { timeout: 12_000 });
+    await expect(taskList(view).getByRole("button", { name: /旧版手机恢复/ })).toContainText("旧版任务", { timeout: 12_000 });
     expect(existsSync(join(cwd, "dev-notes"))).toBe(false);
     expect(existsSync(join(cwd, "dev-tasks", "2026-05-01-legacy-recovery", "task.json"))).toBe(true);
     await expect(view.locator("footer")).toContainText(`${cwd}/dev-tasks`);
@@ -478,7 +533,7 @@ test("a dev-notes folder that cannot be migrated shows its tasks read-only", asy
   try {
     await select(MAIN);
     const view = sideTab(page);
-    const row = view.getByRole("region", { name: "任务" }).getByRole("button", { name: /旧版手机恢复/ });
+    const row = taskList(view).getByRole("button", { name: /旧版手机恢复/ });
     await expect(row).toContainText("旧版任务 · 只读", { timeout: 12_000 });
     await expect(view.getByText(/dev-notes/).first()).toBeVisible();
     await row.click();
@@ -499,7 +554,7 @@ test("a task the agents finished waits in review until the user confirms complet
     expect(task!.status).toBe("review");
     await select(MAIN);
     const view = sideTab(page);
-    await view.getByRole("region", { name: "任务" }).getByRole("button", { name: /待验收任务/ }).click({ timeout: 12_000 });
+    await taskList(view).getByRole("button", { name: /待验收任务/ }).click({ timeout: 12_000 });
     await expect(view.getByRole("heading", { name: "待验收任务", level: 2 })).toBeVisible();
     await expect(view.getByText("待验收", { exact: true })).toBeVisible();
     const complete = view.getByRole("button", { name: "确认完成", exact: true });
@@ -509,7 +564,8 @@ test("a task the agents finished waits in review until the user confirms complet
     const done = core.show(cwd, task!.id) as TaskV2Record;
     expect(done.stage).toBe("done");
     expect(done.decisions.at(-1)).toMatchObject({ kind: "confirm", by: "user" });
-    await expect(view.getByText("已完成", { exact: true })).toBeVisible();
+    // The task badge (each spec card also shows its own 已完成 status).
+    await expect(view.getByText("已完成", { exact: true }).and(view.locator("span"))).toBeVisible();
     await expect(complete).toHaveCount(0);
     await expect(view.getByRole("button", { name: "在 Pi 中继续", exact: true })).toHaveCount(0);
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -546,8 +602,8 @@ test("mobile collapses the card and keeps the composer in view", async ({ page }
     await card(page).getByRole("button", { name: "历史任务 · 文档", exact: true }).click();
     const view = sideTab(page);
     await expect(view).toBeInViewport();
-    await expect(view.getByRole("region", { name: "任务" })).toContainText("手机任务卡片");
-    await expect(page.getByRole("tab", { name: /开发任务/ }).filter({ visible: true })).toHaveAttribute("aria-selected", "true");
+    await expect(taskList(view)).toContainText("手机任务卡片");
+    await expect(page.getByRole("tab", { name: /^任务$/ }).filter({ visible: true })).toHaveAttribute("aria-selected", "true");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -576,4 +632,145 @@ test("at 320px the confirm bar wraps its blockers and keeps the confirm button r
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     await page.screenshot({ path: info.outputPath("confirm-320.png") });
   } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+// ---- Phase 2: the spec pipeline in the card and the tab ----
+
+test("card shows review axes, worktree and approval item", async ({ page }, info) => {
+  let worktree: Worktree | null = null;
+  const { cwd, select, agentPosts, launches } = await setup(page, { seed: (dir) => { worktree = seedAwaitingApproval(dir).worktree; } });
+  try {
+    await select(MAIN);
+    await expect(card(page)).toBeVisible({ timeout: 12_000 });
+    await openCardBody(page, info);
+    const row = card(page).getByRole("row").filter({ hasText: "存储迁移" });
+    await expect(row).toContainText("Spec✓ 规范✓");
+    await expect(row).toContainText("等你审");
+    await expect(row).toContainText(worktree!.path.split("/").at(-1)!);
+    await expect(card(page).getByRole("row").filter({ hasText: "面板调整" })).toContainText("待开始");
+    const item = card(page).getByRole("status").filter({ hasText: "等你处理：1. 存储迁移：单向门待审" });
+    await expect(item.getByRole("button", { name: "查看并通过", exact: true })).toBeVisible();
+    if (isMobile(info)) await expect(card(page).getByRole("button", { expanded: true })).toContainText("等你处理 1");
+    expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
+    expect(launches).toEqual([]);
+  } finally { await removeProject(cwd); }
+});
+
+test("approving a one-way spec from the tab records the decision", async ({ page }, info) => {
+  let task: TaskV2Record | null = null;
+  const { cwd, select, agentPosts } = await setup(page, { seed: (dir) => { task = seedAwaitingApproval(dir).task; } });
+  try {
+    await select(MAIN);
+    await composer(page).fill("我的草稿");
+    await openCardBody(page, info);
+    await card(page).getByRole("button", { name: "查看并通过", exact: true }).click();
+    const view = sideTab(page);
+    const specCard = view.getByRole("region", { name: "子 Spec 存储迁移" });
+    await expect(specCard).toContainText("审查 Spec✓ 规范✓");
+    const approval = specCard.getByRole("group", { name: "存储迁移 单向门审批" });
+    await approval.getByRole("button", { name: "通过", exact: true }).click();
+
+    await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).specs[0].status).toBe("ready_to_merge");
+    const saved = core.show(cwd, task!.id) as TaskV2Record;
+    expect(saved.decisions.at(-1)).toMatchObject({ kind: "approve", specId: "storage", by: "user" });
+    await expect(approval).toHaveCount(0);
+    const approved = specCard.getByRole("status").filter({ hasText: "已通过。接下来由主聊天合并这个子 Spec。" });
+    await approved.getByRole("button", { name: "继续", exact: true }).click();
+    await expect(composer(page)).toHaveValue(/子 Spec storage「存储迁移」，当前状态：待合并/);
+    await expect(composer(page)).toHaveValue(/我的草稿/);
+    expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
+  } finally { await removeProject(cwd); }
+});
+
+test("blocked spec shows its baseline log", async ({ page }, info) => {
+  let task: TaskV2Record | null = null;
+  const { cwd, select } = await setup(page, { seed: async (dir) => {
+    // As dev_task_spec_prepare does: the baseline fails in the new worktree, which is removed again.
+    const started = advance(dir, seedPipelineTask(dir), "storage", [["prepare_started"]]);
+    const worktree = createWorktree(dir, started, "storage");
+    const run = await runner.runCheck({ cwd: worktree.path, command: CHECKS.baseline[0], kind: "baseline", taskId: started.id, specId: "storage", logDir: join(dir, "dev-tasks", started.id, "specs", "storage", "checks"), timeoutSeconds: 60 });
+    expect(run.exit).toBe(3);
+    core.recordCheck(dir, started.id, "storage", { kind: "baseline", file: "specs/storage/checks/001-baseline.log", exit: run.exit });
+    gitops.removeSpecWorktree({ repoRoot: dir, path: worktree.path, branch: worktree.branch, force: true });
+    const current = core.show(dir, started.id) as TaskV2Record;
+    task = advance(dir, current, "storage", [["prepare_failed", { reason: `准备失败：baseline 检查退出码 3；日志：${run.logFile}` }]]);
+  } });
+  try {
+    expect(task!.specs[0].status).toBe("blocked");
+    await select(MAIN);
+    await expect(card(page)).toBeVisible({ timeout: 12_000 });
+    await openCardBody(page, info);
+    const item = card(page).getByRole("status").filter({ hasText: "等你处理：1. 存储迁移：受阻：准备失败：baseline 检查退出码 3" });
+    await expect(item.getByRole("button", { name: "继续", exact: true })).toBeVisible();
+    await item.getByRole("button", { name: "处理", exact: true }).click();
+    const specCard = sideTab(page).getByRole("region", { name: "子 Spec 存储迁移" });
+    await expect(specCard).toContainText("受阻");
+    // Focusing the spec opens its pipeline details; the log itself loads only on click.
+    await expect(specCard.getByText("baseline · 退出码 3")).toBeVisible();
+    await specCard.getByRole("button", { name: "001-baseline.log", exact: true }).click();
+    const log = specCard.locator('[aria-label="001-baseline.log"]');
+    await expect(log).toContainText("baseline: 3 tests failing on main");
+    await log.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(log).toHaveCount(0);
+  } finally { await removeProject(cwd); }
+});
+
+test("the tab shows the green and reviewed commits and loads review issues from their file on click", async ({ page }, info) => {
+  let worktree: Worktree | null = null;
+  const { cwd, select } = await setup(page, { seed: (dir) => {
+    const seeded = seedImplementing(dir);
+    worktree = seeded.worktree;
+    advance(dir, seeded.task, "storage", [
+      ended("implement-1"),
+      ["green_verified", { greenSha: seeded.worktree.baseSha, greenLog: "specs/storage/checks/002-green.log", exit: 0 }],
+      ["dispatched", { role: "codeReviewer", phase: "code_review", jobId: "review-1", headSha: seeded.worktree.baseSha }], ended("review-1"),
+      ["code_review_recorded", { jobId: "review-1", specAxis: "pass", standardsAxis: "pass", issues: [{ id: "m1", severity: "minor", text: "迁移脚本的日志可以更具体" }] }],
+    ]);
+  } });
+  try {
+    await select(MAIN);
+    await openCardBody(page, info);
+    await card(page).getByRole("button", { name: "查看并通过", exact: true }).click();
+    const specCard = sideTab(page).getByRole("region", { name: "子 Spec 存储迁移" });
+    const sha = worktree!.baseSha.slice(0, 10);
+    await expect(specCard).toContainText(`绿灯提交 ${sha}`);
+    await expect(specCard).toContainText(`第 1 轮 · Spec✓ 规范✓ · 审查提交 ${sha}`);
+    await expect(specCard).toContainText("1 个问题（次要 1）");
+    // Only counts are in task.json; the issue text is read from reviews/round-1.json on request.
+    await expect(specCard).not.toContainText("迁移脚本的日志可以更具体");
+    const read = page.waitForResponse((response) => response.url().includes("review=1"));
+    await specCard.getByRole("button", { name: "查看问题", exact: true }).click();
+    expect((await read).status()).toBe(200);
+    await expect(specCard).toContainText("迁移脚本的日志可以更具体");
+  } finally { await removeProject(cwd); }
+});
+
+test("interrupted spec offers 继续 which inserts a prompt into the main chat", async ({ page }, info) => {
+  let task: TaskV2Record | null = null;
+  const { cwd, select, agentPosts, launches } = await setup(page, { seed: (dir) => { task = seedImplementing(dir).task; } });
+  try {
+    expect(task!.specs[0].jobs?.at(-1)).toMatchObject({ jobId: "implement-1", status: "running" });
+    await select(MAIN);
+    // No runtime knows implement-1 (the main chat has none), so the list read marks the spec interrupted.
+    await expect(card(page)).toBeVisible({ timeout: 12_000 });
+    await openCardBody(page, info);
+    const item = card(page).getByRole("status").filter({ hasText: "等你处理：1. 存储迁移：已中断" });
+    await expect(item).toBeVisible({ timeout: 12_000 });
+    const saved = (core.show(cwd, task!.id) as TaskV2Record).specs[0];
+    expect([saved.status, saved.interruptedFrom, saved.jobs?.at(-1)?.status]).toEqual(["interrupted", "implementing", "interrupted"]);
+    expect(saved.worktree).not.toBeNull();
+
+    await item.getByRole("button", { name: "继续", exact: true }).click();
+    await expect(composer(page)).toHaveValue(new RegExp(`dev-tasks/${task!.id}）的子 Spec storage「存储迁移」，当前状态：已中断`));
+    await expect(composer(page)).toHaveValue(/dev_task_status/);
+    await expect(card(page).getByRole("status").filter({ hasText: "接续提示已放入输入框，由你发送。" })).toBeVisible();
+    expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
+    expect(launches).toEqual([]);
+
+    // The tab names where it stopped in words, not the raw status id.
+    await item.getByRole("button", { name: "处理", exact: true }).click();
+    const specCard = sideTab(page).getByRole("region", { name: "子 Spec 存储迁移" });
+    await expect(specCard).toContainText("中断于实施中");
+    await expect(specCard.getByText(/中断于/)).not.toContainText("implementing");
+  } finally { await removeProject(cwd); }
 });

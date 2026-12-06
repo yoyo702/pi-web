@@ -5,10 +5,11 @@
 // Every `cwd` argument may be a path or a `locateBase()` result, so a request resolves it once.
 const fs = require("node:fs");
 const { fail, lock } = require("./fsutil.cjs");
-const { resolveRoot, locateBase, install } = require("./root.cjs");
+const { resolveRoot, locateBase, install, excludeArtifacts } = require("./root.cjs");
 const tasks = require("./tasks.cjs");
 const config = require("./config.cjs");
 const drafts = require("./drafts.cjs");
+const pipeline = require("./pipeline.cjs");
 
 const existing = (cwd) => resolveRoot(cwd);
 function required(cwd) {
@@ -97,5 +98,19 @@ const updateSpec = (cwd, id, version, specId, patch, by) => tasks.updateSpec(req
 const setSpecDoor = (cwd, id, version, specId, door, by) => tasks.setSpecDoor(required(cwd), id, version, specId, door, by);
 // The user's final acceptance: web PATCH only, deliberately absent from the CLI and the Pi extension.
 const completeTask = (cwd, id, version) => tasks.completeTask(required(cwd), id, version);
+// The user's check commands (web PATCH only, like completeTask).
+const setChecks = (cwd, id, version, checks) => tasks.setChecks(required(cwd), id, version, checks);
+// Read-only spec artifacts for the web tab: check logs and review diff packages.
+const readSpecArtifact = (cwd, id, specId, kind, name) => tasks.readSpecArtifact(required(cwd), id, specId, kind, name);
+const listSpecArtifacts = (cwd, id, specId) => tasks.listSpecArtifacts(required(cwd), id, specId);
+// Spec pipeline (phase 2). transition is the server runner's step; approveSpec/rejectSpec are the user's
+// web PATCH decisions (absent from the CLI and the Pi extension, like completeTask).
+const transition = (cwd, id, version, specId, event, data) => pipeline.transition(required(cwd), id, version, specId, event, data);
+const approveSpec = (cwd, id, version, specId) => pipeline.approveSpec(required(cwd), id, version, specId);
+const rejectSpec = (cwd, id, version, specId, reason) => pipeline.rejectSpec(required(cwd), id, version, specId, reason);
+const { canMerge, deriveStage, checkTransition } = pipeline;
+// Server-side pipeline bookkeeping (Pi extension and API read paths), not exposed to the CLI.
+const markInterrupted = (cwd, id, activeJobIds, activeOperations) => pipeline.markInterrupted(required(cwd), id, activeJobIds, activeOperations);
+const recordCheck = (cwd, id, specId, entry) => pipeline.recordCheck(required(cwd), id, specId, entry);
 
-module.exports = { locateBase, resolveRoot, readConfig, writeConfig, sameModelWarning, ROLES, DRAFT_STATES, startDraft, listDrafts, loadDraft, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, loadReview, confirmDraft, updateSpec, setSpecDoor, completeTask, list, show, update, readDocument, writeDocument, linkSession, prepare, setup };
+module.exports = { locateBase, resolveRoot, excludeArtifacts, readConfig, writeConfig, sameModelWarning, ROLES, DRAFT_STATES, startDraft, listDrafts, loadDraft, setDraftState, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, loadReview, confirmDraft, updateSpec, setSpecDoor, completeTask, setChecks, readSpecArtifact, listSpecArtifacts, transition, checkTransition, markInterrupted, recordCheck, approveSpec, rejectSpec, canMerge, deriveStage, list, show, update, readDocument, writeDocument, linkSession, prepare, setup };

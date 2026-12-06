@@ -86,6 +86,15 @@
 .fileHeader { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
 .fileHeader code { flex: 1; min-width: 120px; color: var(--text-muted); }
 .root .editor { display: block; min-height: 220px; margin-bottom: 8px; font-family: var(--font-mono), monospace; line-height: 1.6; }
+.specStatus { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.card[data-focused=true] { border-color: var(--accent); }
+.rejectForm { display: grid; gap: 6px; flex-basis: 100%; }
+.root .input { width: 100%; min-width: 0; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.pipeline { display: grid; gap: 6px; min-width: 0; }
+.pipeline h5 { margin: 6px 0 0; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.issues { display: grid; gap: 4px; min-width: 0; }
+.artifact { min-width: 0; border-top: 1px solid var(--border); }
+.log { margin: 0; max-height: 360px; overflow: auto; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-panel); font-family: var(--font-mono), monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .markdown { min-width: 0; overflow-wrap: anywhere; }
 .markdown pre { max-width: 100%; overflow-x: auto; }

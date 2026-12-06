@@ -46,6 +46,9 @@ p.dim { margin: 5px 0 0; font-size: 11px; }
 .door { padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-muted); font-size: 10.5px; }
 .door[data-door="one-way"] { color: var(--status-approval); border-color: color-mix(in srgb, var(--status-approval) 55%, transparent); }
 .status { display: flex; align-items: center; gap: 5px; }
+.worktree { max-width: 120px; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono), monospace; font-size: 10.5px; }
+.waitText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.waitActions { display: flex; flex-shrink: 0; align-items: center; gap: 4px; }
 
 @media (max-width: 640px) {
   .root { padding: 6px 9px; }

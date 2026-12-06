@@ -9,8 +9,8 @@ import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import type { ModelListEntry } from "@/lib/model-display";
 import type { ProductStatusId } from "@/lib/product-status";
 import {
-  DEV_TASK_STAGES, DEV_TASK_STAGE_LABELS, devTasksForPiChat, stageOf,
-  type DevTaskConfig, type DevTaskDoor, type DevTaskList, type DevTaskRoleModel, type DevTaskRoles as Roles, type DevTaskSpecStatus, type DraftDetail, type DraftRecord,
+  DEV_TASK_STAGES, DEV_TASK_STAGE_LABELS, devTaskReviewAxes, devTaskSpecProductStatus, devTaskSpecPrompt, devTaskSpecStatusLabel, devTasksForPiChat, stageOf,
+  type DevTaskConfig, type DevTaskDoor, type DevTaskList, type DevTaskRoleModel, type DevTaskRoles as Roles, type DraftDetail, type DraftRecord, type TaskSpec, type TaskV2Record,
 } from "@/lib/dev-tasks-types";
 import styles from "./DevTaskCard.module.css";
 
@@ -25,15 +25,28 @@ interface Props {
   mainModel?: DevTaskRoleModel | null;
 }
 
-const SPEC_STATUS: Record<DevTaskSpecStatus, { label: string; status: ProductStatusId }> = {
-  pending: { label: "待开始", status: "idle" },
-  in_progress: { label: "进行中", status: "running" },
-  completed: { label: "已完成", status: "completed" },
-  blocked: { label: "受阻", status: "failed" },
-};
 const DOOR_LABEL: Record<DevTaskDoor, string> = { "one-way": "单向门", "two-way": "双向门" };
+// Specs the user handles: "处理" opens the spec detail, "继续" puts a spec prompt in this chat's composer.
+const HANDLE: ReadonlySet<TaskSpec["status"]> = new Set(["blocked", "conflict", "interrupted", "review_failed", "rejected"]);
+const lastSegment = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
 
-interface SpecRow { id: string; title: string; done: number; total: number; door: DevTaskDoor; label: string; status: ProductStatusId }
+interface SpecRow { id: string; title: string; done: number; total: number; door: DevTaskDoor; label: string; status: ProductStatusId; review: string | null; worktree: string | null }
+/** One "等你处理" item of a pipeline task. */
+interface WaitItem { key: string; text: string; specId?: string; approve?: boolean; prompt?: string }
+
+function waitItems(task: TaskV2Record): WaitItem[] {
+  const items: WaitItem[] = [];
+  if (task.targetBranch && !task.checks) items.push({ key: "checks", text: "缺少检查命令：请在任务标签中补充" });
+  task.specs.forEach((spec, index) => {
+    const name = `${index + 1}. ${spec.title}`;
+    if (spec.status === "awaiting_approval") items.push({ key: spec.id, specId: spec.id, approve: true, text: `${name}：单向门待审` });
+    else if (HANDLE.has(spec.status)) {
+      const reason = spec.blockedReason ? `：${spec.blockedReason}` : "";
+      items.push({ key: spec.id, specId: spec.id, prompt: devTaskSpecPrompt(task, spec), text: `${name}：${devTaskSpecStatusLabel(spec)}${reason}` });
+    }
+  });
+  return items;
+}
 
 const listUrl = (cwd: string) => `/api/development-tasks?cwd=${encodeURIComponent(cwd)}`;
 
@@ -61,6 +74,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
   const [expanded, setExpanded] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const detailKey = useRef<string | null>(null);
   const refreshRef = useRef<() => void>(() => {});
 
@@ -138,22 +152,29 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
   const awaiting = !task && draft?.state === "awaiting_confirmation";
   const currentDetail = draft && detail?.draft.id === draft.id ? detail : null;
   const disputes = currentDetail?.disputes.length ?? 0;
-  const waiting = awaiting ? 1 : 0;
+  const items = task ? waitItems(task) : [];
+  const waiting = (awaiting ? 1 : 0) + items.length;
+  const continueSpec = async (prompt: string) => {
+    if (!task) return;
+    const failure = await actions.insertPiDraft(prompt, task.mainSession.id);
+    setNotice(failure ?? "接续提示已放入输入框，由你发送。");
+  };
 
   const rows: SpecRow[] = task
     ? task.specs.map((spec) => ({
       id: spec.id, title: spec.title, door: spec.door,
       done: spec.steps.filter((step) => step.status === "completed").length, total: spec.steps.length,
-      ...SPEC_STATUS[spec.status] ?? SPEC_STATUS.pending,
+      label: devTaskSpecStatusLabel(spec), status: devTaskSpecProductStatus(spec.status),
+      review: devTaskReviewAxes(spec), worktree: spec.worktree ? lastSegment(spec.worktree.path) : null,
     }))
     : (currentDetail?.plan?.specs ?? []).map((spec) => ({
       id: spec.id, title: spec.title, door: spec.door, done: 0, total: spec.steps.length,
-      label: awaiting ? "待确认" : "评审中", status: awaiting ? "approval" as const : "running" as const,
+      label: awaiting ? "待确认" : "评审中", status: awaiting ? "approval" as const : "running" as const, review: null, worktree: null,
     }));
 
   const summary = [record.title, stage ? DEV_TASK_STAGE_LABELS[stage] : null, waiting ? `等你处理 ${waiting}` : null].filter(Boolean).join(" · ");
 
-  return <section className={styles.root} aria-label="开发任务" data-expanded={expanded ? "true" : "false"}>
+  return <section className={styles.root} aria-label="任务" data-expanded={expanded ? "true" : "false"}>
     <button type="button" className={styles.mobileSummary} aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
       <ListChecks size={13} /><span>{summary}</span>{expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
     </button>
@@ -180,15 +201,25 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
         <span>⚠ 等你处理：方案待你确认{disputes ? `（${disputes} 个分歧待裁决）` : ""}</span>
         <button type="button" className={styles.primary} onClick={() => actions.openDevelopmentTask(cwd, { draftId: draft!.id })}>查看并确认</button>
       </div>}
+      {task && items.map((item) => <div key={item.key} className={styles.wait} role="status">
+        <span className={styles.waitText} title={item.text}>⚠ 等你处理：{item.text}</span>
+        <span className={styles.waitActions}>
+          {item.approve
+            ? <button type="button" className={styles.primary} onClick={() => actions.openDevelopmentTask(cwd, { taskId: task.id, specId: item.specId })}>查看并通过</button>
+            : <button type="button" className={item.prompt ? styles.link : styles.primary} onClick={() => actions.openDevelopmentTask(cwd, { taskId: task.id, ...(item.specId ? { specId: item.specId } : {}) })}>处理</button>}
+          {item.prompt && <button type="button" className={styles.primary} onClick={() => void continueSpec(item.prompt!)}>继续</button>}
+        </span>
+      </div>)}
+      {notice && <div role="status" className={styles.saved}>{notice}<button type="button" className={styles.link} onClick={() => setNotice(null)}>关闭</button></div>}
       {rows.length > 0 && <div className={styles.specs}>
         <table>
-          <thead><tr><th scope="col">子 Spec</th><th scope="col">步骤</th><th scope="col" title="Spec 符合度 / 代码规范（第一期未启用）">审查</th><th scope="col">门类</th><th scope="col">状态</th></tr></thead>
+          <thead><tr><th scope="col">子 Spec</th><th scope="col">步骤</th><th scope="col" title="最新一轮代码审查：Spec 符合度 / 代码规范">审查</th><th scope="col">门类</th><th scope="col">状态</th></tr></thead>
           <tbody>{rows.map((row, index) => <tr key={row.id}>
             <td className={styles.specName} title={row.title}>{index + 1}. {row.title}</td>
             <td><span className={styles.bar} role="progressbar" aria-label={`${row.title} 步骤`} aria-valuemin={0} aria-valuemax={row.total} aria-valuenow={row.done}><i style={{ width: row.total ? `${row.done / row.total * 100}%` : 0 }} /></span><small>{row.done}/{row.total}</small></td>
-            <td className={styles.dim} title="第一期未启用两轴审查">—</td>
+            <td className={row.review ? undefined : styles.dim} title={row.review ? "最新一轮代码审查" : "还没有代码审查"}>{row.review ?? "—"}</td>
             <td><span className={styles.door} data-door={row.door}>{DOOR_LABEL[row.door]}</span></td>
-            <td className={styles.status}><ProductStatusDot status={row.status} size={6} title={row.label} /><span>{row.label}</span></td>
+            <td className={styles.status}><ProductStatusDot status={row.status} size={6} title={row.label} /><span>{row.label}</span>{row.worktree && <small className={styles.worktree} title={`worktree：${row.worktree}`}>{row.worktree}</small>}</td>
           </tr>)}</tbody>
         </table>
       </div>}

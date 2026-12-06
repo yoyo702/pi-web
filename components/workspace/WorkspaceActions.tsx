@@ -36,8 +36,13 @@ export interface ClaudeForkTarget extends ClaudeChatTarget {
  */
 export interface WorkspaceActions {
   refreshFiles(): void;
+  /**
+   * Prepends text to a Pi composer without sending: the current chat, or only chat `sessionId`.
+   * Resolves to null on success, else a message saying why nothing was inserted.
+   */
+  insertPiDraft(prompt: string, sessionId?: string): Promise<string | null>;
   /** Opens the project's dev-tasks side tab on a task, a draft, or the list; activates `cwd`'s project first. */
-  openDevelopmentTask(cwd: string, target?: { taskId?: string; draftId?: string }): void;
+  openDevelopmentTask(cwd: string, target?: { taskId?: string; draftId?: string; specId?: string }): void;
   isFileDirty(filePath: string): boolean;
   openTurnChanges(target: import("@/lib/turn-changes").TurnChangesTarget): void;
   openFile(filePath: string, options?: { sourceSessionId?: string | null }): void;

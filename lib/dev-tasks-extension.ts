@@ -1,13 +1,14 @@
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { PiSubagentRuntime } from "./pi-subagent-runtime";
+import { createPipeline, registerPipelineTools, type PipelineCore } from "./dev-tasks-pipeline-tools";
 
 // Minimal local view of the dev-tasks core; shared TS types arrive with the API types.
 type RoleModel = { provider: string; model: string; thinkingLevel: ThinkingLevel };
 type Roles = Record<string, RoleModel | null>;
 type Draft = { id: string; version: string; state: string; roles: Roles };
 type Session = { engine: "pi"; id: string };
-type Core = {
+type Core = PipelineCore & {
   startDraft(cwd: string, input: { title: string; mainSession: Session }): Draft;
   loadDraft(cwd: string, id: string): Draft;
   setDraftState(cwd: string, id: string, version: string, state: string): Draft;
@@ -15,7 +16,6 @@ type Core = {
   planReady(cwd: string, id: string, version: string): { draft: Draft; errors: string[]; disputes: unknown[] };
   loadPlan(cwd: string, id: string): unknown;
   list(cwd: string): unknown;
-  show(cwd: string, id: string): unknown;
   updateSpec(cwd: string, id: string, version: string, specId: string, patch: unknown, by: "agent"): unknown;
   setSpecDoor(cwd: string, id: string, version: string, specId: string, door: string, by: "agent"): unknown;
   sameModelWarning(roles: Roles, main: RoleModel | null): string | null;
@@ -44,6 +44,8 @@ const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
 
 export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: () => string): InlineExtension {
   return { name: "tianforge-dev-tasks", hidden: true, factory(pi) {
+    const deps = { runtime, sessionId, core, call, response, mainModel };
+    const pipeline = createPipeline(deps);
     pi.registerTool({ name: "dev_task_draft_start", label: "Start task draft",
       description: "Start a development-task alignment draft for this project, owned by this chat. Returns the draft and its version.",
       promptGuidelines: ["确认只能由用户在卡片中完成；不要声称任务已确认。"],
@@ -62,7 +64,8 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         if (!draftId && !taskId) return response(call(() => core().list(ctx.cwd)));
         return response(call(() => ({
           ...(draftId ? { draft: core().loadDraft(ctx.cwd, draftId), plan: core().loadPlan(ctx.cwd, draftId) } : {}),
-          ...(taskId ? { task: core().show(ctx.cwd, taskId) } : {}),
+          // Pipeline tasks: settle ended jobs, mark lost ones interrupted, add per-spec next steps.
+          ...(taskId ? pipeline.status(ctx.cwd, taskId) : {}),
         })));
       },
     });
@@ -116,8 +119,8 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       },
     });
     pi.registerTool({ name: "dev_task_spec_update", label: "Update task spec",
-      description: "Update a confirmed task's sub-spec status, steps or acceptance ticks. Acceptance items are the user's: send the existing items unchanged except `done`. When every spec is finished the task waits in review for the user to confirm completion.",
-      promptGuidelines: ["任务的最终完成只能由用户在开发任务标签中确认；不要声称任务已完成。"],
+      description: "Update a confirmed task's sub-spec status, steps or acceptance ticks. On pipeline tasks (with a target branch) only steps and acceptance ticks: their status moves through the dev_task_spec_* pipeline tools. Acceptance items are the user's: send the existing items unchanged except `done`. When every spec is finished the task waits in review for the user to confirm completion.",
+      promptGuidelines: ["任务的最终完成只能由用户在任务标签中确认；不要声称任务已完成。"],
       parameters: { type: "object", properties: { taskId: ID, version: VERSION, specId: ID,
         patch: { type: "object", properties: { status: { type: "string" }, steps: { type: "array" }, checklist: { type: "array" } }, additionalProperties: false } },
       required: ["taskId", "version", "specId", "patch"], additionalProperties: false },
@@ -134,6 +137,7 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         return response({ task: call(() => core().setSpecDoor(ctx.cwd, taskId, version, specId, door, "agent")) });
       },
     });
+    registerPipelineTools(pi, deps, pipeline);
   } };
 }
 

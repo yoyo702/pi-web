@@ -220,6 +220,8 @@ function validatePlan(plan) {
     str(item.path, `docs[${i}].path`, 300);
     str(item.change, `docs[${i}].change`, 2000);
   });
+  // Optional: plans written before phase 2 have no checks (their tasks ask the user later).
+  if (plan.checks !== undefined) errors.push(...tasks.checksErrors(plan.checks));
   return errors;
 }
 
@@ -408,9 +410,17 @@ function confirmDraft(base, id, version, input) {
     }
     decisions.push(decision("confirm", "用户确认方案", undefined));
     const taskId = newId(current.title);
+    // The caller (the web API) supplies the main chat cwd's current branch and real path; the
+    // pipeline later merges only into that branch. Validated by normalizeV2 (a detached HEAD is 400).
+    const locked = {};
+    if (input.targetBranch !== undefined) locked.targetBranch = input.targetBranch;
+    if (input.targetPath !== undefined) locked.targetPath = input.targetPath;
+    // targetPath relative to its repository's top level: the same folder inside spec worktrees.
+    if (input.targetRelative !== undefined) locked.targetRelative = input.targetRelative;
+    if (plan.checks !== undefined) locked.checks = plan.checks;
     const task = tasks.normalizeV2({
       schemaVersion: 2, id: taskId, title: current.title, status: "planned", stage: "implementation", mainSession: current.mainSession,
-      size: plan.size, roles: current.roles, decisions, createdAt: now, updatedAt: now,
+      size: plan.size, roles: current.roles, ...locked, decisions, createdAt: now, updatedAt: now,
       specs: plan.specs.map((spec) => ({
         id: spec.id, title: spec.title, door: finalDoor(spec), doorSetBy: doors[spec.id] !== undefined && doors[spec.id] !== spec.door ? "user" : "ai",
         dependsOn: spec.dependsOn, status: "pending",

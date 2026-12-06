@@ -13,6 +13,10 @@ export interface PiSubagent extends SubAgentModelInfo {
   tools: string[];
   turns: number;
   timeoutSeconds: number;
+  /** Working directory of the child; absent on records saved before it was recorded. */
+  cwd?: string;
+  /** Extension write-like tools that were path-checked or refused under a write scope. */
+  writeScopeNotice?: string;
   stepsVersion?: number;
 }
 export interface PiSubagentStep {
@@ -54,6 +58,8 @@ export function piSubagentSummary(job: PiSubagentResult): PiSubagent {
   return { id: job.id, name: job.name, status: job.status, startedAt: job.startedAt, updatedAt: job.updatedAt, completedAt: job.completedAt,
     model: job.model, provider: job.provider, modelSource: job.modelSource, thinkingLevel: job.thinkingLevel, thinkingSource: job.thinkingSource,
     activity: job.activity, error: job.error, tools: [...job.tools], turns: job.turns, timeoutSeconds: job.timeoutSeconds,
+    ...(job.cwd !== undefined ? { cwd: job.cwd } : {}),
+    ...(job.writeScopeNotice !== undefined ? { writeScopeNotice: job.writeScopeNotice } : {}),
     ...(job.stepsVersion !== undefined ? { stepsVersion: job.stepsVersion } : {}) };
 }
 
@@ -75,6 +81,8 @@ export function normalizePiSubagents(value: unknown): PiSubagent[] {
       tools: Array.isArray(row.tools) ? row.tools.filter((tool): tool is string => typeof tool === "string").slice(0, 10).map((tool) => tool.slice(0, 80)) : [],
       turns: Number.isSafeInteger(row.turns) && row.turns >= 0 ? row.turns : 0,
       timeoutSeconds: Number.isFinite(row.timeoutSeconds) ? row.timeoutSeconds : 600,
+      ...(typeof row.cwd === "string" && row.cwd ? { cwd: row.cwd.slice(0, 4096) } : {}),
+      ...(typeof row.writeScopeNotice === "string" && row.writeScopeNotice ? { writeScopeNotice: row.writeScopeNotice.slice(0, 1000) } : {}),
       ...(Number.isSafeInteger(row.stepsVersion) && row.stepsVersion! >= 0 ? { stepsVersion: row.stepsVersion } : {}) }];
   });
 }

@@ -62,7 +62,7 @@ export interface FileTab extends TabBase { kind: "file"; filePath: string; sourc
 export interface GitTab extends TabBase { kind: "git" }
 export interface TurnChangesTab extends TabBase, TurnChangesTarget { kind: "turn-changes" }
 /** Project dev-tasks history, documents and plan confirmation; at most one per project. */
-export interface DevTasksTab extends TabBase { kind: "dev-tasks"; taskId?: string; draftId?: string }
+export interface DevTasksTab extends TabBase { kind: "dev-tasks"; taskId?: string; draftId?: string; /** With taskId: the spec whose pipeline detail is shown. */ specId?: string }
 
 /** Tabs shown in the center workspace (scoped per cwd). */
 export type CenterTab = PiTab | TerminalTab | CodexChatTab | ClaudeChatTab;
