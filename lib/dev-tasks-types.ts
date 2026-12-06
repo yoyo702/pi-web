@@ -717,7 +717,7 @@ export function devTaskContinuePrompt(task: { id: string; title: string; targetB
   const directory = `dev-tasks/${task.id}`;
   // Tasks locked to a target branch move through the server-gated pipeline tools.
   const work = task.targetBranch
-    ? `这是流水线任务（目标分支 ${task.targetBranch}）：按 dev-tasks/SKILL.md 的“实施流水线”一节，用 dev_task_spec_prepare、dev_task_spec_dispatch、dev_task_spec_job_ended、dev_task_spec_red_check、dev_task_spec_green_check、dev_task_spec_review、dev_task_spec_review_record、dev_task_spec_merge 推进每个子 Spec，并按工具返回的 next 继续。不要用 dev_task_spec_update 修改状态；合并后服务器会自动勾选该子 Spec 的步骤和验收项；不要手动勾选。所有子 Spec 合并后按“收尾”一节：dev_task_final_review 整体审查、dev_task_final_review_record 记录结论（记录之前不能重新审查），修复后可完成时用 dev_task_add_fix_spec 追加一个修复子 Spec；自己做的取舍用 dev_task_ruling 记录；整体审查通过（或用户接受结果）后写 summary.md，再请用户确认完成。不提交 dev-tasks/，不推送。`
+    ? `这是流水线任务（目标分支 ${task.targetBranch}）：按 dev_task_guide {topic: "pipeline"} 的规则，用 dev_task_spec_prepare、dev_task_spec_dispatch、dev_task_spec_job_ended、dev_task_spec_red_check、dev_task_spec_green_check、dev_task_spec_review、dev_task_spec_review_record、dev_task_spec_merge 推进每个子 Spec，并按工具返回的 next 继续。不要用 dev_task_spec_update 修改状态；合并后服务器会自动勾选该子 Spec 的步骤和验收项；不要手动勾选。所有子 Spec 合并后按 dev_task_guide {topic: "closing"}：dev_task_final_review 整体审查、dev_task_final_review_record 记录结论（记录之前不能重新审查），修复后可完成时用 dev_task_add_fix_spec 追加一个修复子 Spec；自己做的取舍用 dev_task_ruling 记录；整体审查通过（或用户接受结果）后写 summary.md，再请用户确认完成。不提交 dev-tasks/，不推送。`
     : "按子 Spec 的依赖顺序继续实施，用 dev_task_spec_update 更新步骤和验收；验收只凭实际运行的证据勾选。不提交 dev-tasks/，不推送。";
   return [
     `继续处理开发任务：${JSON.stringify(task.title)}`,

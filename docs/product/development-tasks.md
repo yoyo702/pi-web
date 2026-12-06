@@ -88,6 +88,16 @@
 - 限制沿用：单文件 128 KiB、每项目 200 个任务、200 个草稿，ID 匹配 `^[a-z0-9][a-z0-9_-]{0,89}$`，API 请求体 256 KiB，网页与 CLI 共用写锁和内容版本（sha256），冲突返回 409。
 - task.json 只保存审查摘要：每轮 `{round, jobId, reviewedSha, specAxis, standardsAxis, counts, issuesFile, at}`，完整问题写入 `specs/<子 Spec ID>/reviews/`（原子写入，同样的路径安全规则），任务标签点击时经 `?review=<n>` / `?review=tests` 读取；旧记录中内联的问题照常读取。task.json 按“结构缩进、每条记录一行”写入，新写入时每个子 Spec 保留最近 8 个子 Agent 记录（各阶段最新的一个始终保留）和 20 次检查记录，旧记录最多 50 条仍可读取；20 个子 Spec 各 6 轮审查、每轮 20 个 300 字问题仍低于 128 KiB。
 
+## 提示词的交付方式（Skill 只有一页）
+
+Skill 在被调用时整份进入上下文，之后每一轮都带着，所以 `SKILL.md` 只保留入口：判断规模并只问一次、记录目录、永远适用的红线（只有用户确认方案和完成、不提交 `dev-tasks/`、服务器的拒绝就是规则）和阶段概览（约 3.7 KB，之前约 22.8 KB）。各阶段的详细规则由代码在需要的时候交给模型：
+
+- **每轮状态提示**：隐藏的 Pi 扩展在 `before_agent_start` 为本聊天的未结束草稿或任务生成几行 `<dev-task-state>`（当前阶段、下一步、点名的指南主题；流水线任务列出未合并子 Spec 及其 `next`，最多 6 个）。内容变了才发，未变时每 10 次提示补发一次，避免被压缩掉。没有草稿或任务的聊天不注入，也不创建任何文件。`dev_task_status` 的返回里带同样的 `stateNote`，自动唤醒等绕过该钩子的回合靠它。
+- **按需指南**：`dev_task_guide {topic}` 返回一个主题的完整规则（`align`、`plan`、`handover`、`implement`、`pipeline`、`control`、`closing`、`plan_contract`），文字在 `lib/dev-tasks-guides.ts`。
+- **方案编写角色**：`dev_task_run_role` 的 author 任务由服务器附上 `plan_contract`，不再要求读 Skill；`task` 因此最长约 13 KB，超出时明确报错。
+- **硬约束不变**：状态机、关卡和完成条件仍由服务器拒绝，提示只负责减少被拒绝的次数。
+- 提示文字里出现的每个工具名都由 `lib/dev-tasks-breadcrumb.test.mjs` 核对确实已注册；改工具名会让测试失败。
+
 ## 实施流水线
 
 确认时服务器把主聊天 cwd 的当前分支、真实路径和它在仓库中的相对路径锁定为任务的 `targetBranch` / `targetPath` / `targetRelative`（分离的 HEAD 拒绝确认；只有非 Git 目录或还没有提交的仓库不锁定，流水线步骤以“需要 Git 仓库”拒绝；其他 Git 失败如找不到 git、超时、锁文件返回 503 和 Git 的原因，不会悄悄去掉关卡）。子 Spec 状态只由流水线工具推进；子 Spec 合并（`merged`，完整任务、小任务与文档子 Spec 相同）时服务器自动把它的全部步骤标为完成、全部验收项勾选（它已通过测试关卡（文档子 Spec 除外）、Spec 轴核对验收的两轴代码审查，以及单向门的用户通过），不额外记录；Agent 不要手动勾选，也不能取消已合并子 Spec 的勾选（409）。被删除或取消的子 Spec 不受影响。主 Agent 在任务主聊天中按下列顺序调用扩展工具；每个工具返回任务摘要和下一步 `next`，`dev_task_status` 也给出每个子 Spec 的 `next`：
@@ -258,6 +268,7 @@
 ## 实现与验证
 
 - `server/dev-tasks/*.cjs`：核心层（存储根与迁移、草稿、方案校验、评审、确认、任务与子 Spec、角色配置、CLI），不依赖 pi-web；`pipeline.cjs` 是子 Spec 状态机与合并关卡，`gitops.cjs` 负责 worktree、diff 包与压缩合并，`run.cjs` 运行隔离的检查命令；`server/development-tasks.cjs` 只是兼容入口。
+- `lib/dev-tasks-guides.ts` / `lib/dev-tasks-breadcrumb.ts`：按需指南文字与每轮状态提示（见“提示词的交付方式”）。
 - `lib/dev-tasks-extension.ts`：隐藏的 Pi 内联扩展 `tianforge-dev-tasks`，提供 `dev_task_*` 工具，没有确认工具；流水线工具在 `lib/dev-tasks-pipeline-tools.ts`；`lib/write-scope.ts` 把实施子 Agent 的 edit / write（含扩展提供的写工具与硬链接）限制在 worktree 内；`lib/rpc-manager.ts` 用 `devTasksVersion`（当前 8）让空闲的旧运行时重新加载。
 - `lib/dev-tasks-usage.ts`：任务用量计数。流水线子 Agent 的每条助手消息在派发时绑定到（任务, 角色），主聊天的助手消息计入它名下唯一一个未结束的任务（暂停中也计）；内存累加，每 5 秒或作业结束时经 `addUsage` 写入，写入失败下次重试，进程退出时最后一批可能丢失；方案草稿阶段的作者/评审运行不计入。`usage.json` 损坏时按 0 读取并在记录上带 `usageWarning`，下次计数重写。
 - `lib/dev-tasks-wake.ts`：自动推进调度器；`server/dev-tasks-wakes-store.cjs` 保存待唤醒与 Stop 扣留，`server/dev-tasks-wakes-kick.cjs` 在 listen 后经 `app/api/development-tasks/wakes`（仅内部请求）启动调度器。

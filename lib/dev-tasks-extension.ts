@@ -1,9 +1,11 @@
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { PiSubagentRuntime } from "./pi-subagent-runtime";
-import { createPipeline, registerPipelineTools, type PipelineCore } from "./dev-tasks-pipeline-tools";
+import { createPipeline, nextStep, registerPipelineTools, type PipelineCore } from "./dev-tasks-pipeline-tools";
 import { recordMainUsage } from "./dev-tasks-usage";
 import { notifyDraftChange, notifyTaskChange } from "./dev-tasks-notify";
+import { GUIDES, GUIDE_TOPICS } from "./dev-tasks-guides";
+import { stageBreadcrumb } from "./dev-tasks-breadcrumb";
 
 // Minimal local view of the dev-tasks core; shared TS types arrive with the API types.
 type RoleModel = { provider: string; model: string; thinkingLevel: ThinkingLevel };
@@ -73,8 +75,11 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       async execute(_id, input, _signal, _update, ctx) {
         const { draftId, taskId } = fields<{ draftId?: string; taskId?: string }>(input);
         // list() already carries the drafts.
-        if (!draftId && !taskId) return response(call(() => core().list(ctx.cwd)));
+        // The same note the per-turn hook sends: wake turns bypass that hook and read it here.
+        const note = breadcrumbFor(ctx.cwd, sessionId());
+        if (!draftId && !taskId) return response(call(() => ({ ...(core().list(ctx.cwd) as object), ...(note ? { stateNote: note } : {}) })));
         return response(call(() => ({
+          ...(note ? { stateNote: note } : {}),
           ...(draftId ? { draft: core().loadDraft(ctx.cwd, draftId), plan: core().loadPlan(ctx.cwd, draftId) } : {}),
           // Pipeline tasks: settle ended jobs, mark lost ones interrupted, add per-spec next steps.
           ...(taskId ? withRevision(ctx.cwd, pipeline.status(ctx.cwd, taskId)) : {}),
@@ -112,7 +117,10 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         if (!selected) throw new Error(`Select a model before running the ${role} role`);
         const warning = core().sameModelWarning(draft.roles, main);
         const tools = role === "reviewer" ? runtime.enabledTools().filter((tool) => READ_ONLY_TOOLS.includes(tool)) : undefined;
-        const job = await runtime.spawn({ agent: AGENTS[role], task, tools, provider: selected.provider, model: selected.model, thinkingLevel: selected.thinkingLevel, maxTurns: 80, timeoutSeconds: 1800 }, ctx, signal);
+        // The author gets the plan.json contract from the server, so the main chat's Skill need not carry it.
+        const authorTask = role === "author" ? `${task}\n\n---\n## plan.json contract\n\n${GUIDES.plan_contract}` : task;
+        if (authorTask.length > 16000) throw new Error(`task 过长：作者任务会附上约 ${GUIDES.plan_contract.length} 字的 plan.json 契约，请把 task 缩短到 ${16000 - GUIDES.plan_contract.length - 40} 字以内（只给路径和要求）`);
+        const job = await runtime.spawn({ agent: AGENTS[role], task: authorTask, tools, provider: selected.provider, model: selected.model, thinkingLevel: selected.thinkingLevel, maxTurns: 80, timeoutSeconds: 1800 }, ctx, signal);
         // The role is running: move the draft's stage with it (best effort — the job is already started).
         try { core().enterRoleStage(ctx.cwd, draftId, role); } catch { /* stage stays; the model can still call dev_task_draft_state */ }
         return response({ job, warning });
@@ -178,8 +186,41 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         return response(call(() => core().addRuling(ctx.cwd, taskId, ruling)));
       },
     });
+    pi.registerTool({ name: "dev_task_guide", label: "Read task flow guide",
+      description: `Read the detailed rules of one stage of the development-tasks flow (${GUIDE_TOPICS.join(", ")}). The <dev-task-state> note names the topic that matches the current state; read it when you enter a stage or are unsure.`,
+      parameters: { type: "object", properties: { topic: { type: "string", enum: [...GUIDE_TOPICS] } }, required: ["topic"], additionalProperties: false },
+      async execute(_id, input) {
+        const { topic } = fields<{ topic: (typeof GUIDE_TOPICS)[number] }>(input);
+        if (!GUIDE_TOPICS.includes(topic)) throw new Error(`Unknown topic; use one of ${GUIDE_TOPICS.join(", ")}`);
+        return { content: [{ type: "text" as const, text: GUIDES[topic] }], details: { topic } };
+      },
+    });
+    // The chat's current state in a few lines, as a hidden message only when it changed (or every
+    // RESEND_EVERY prompts, in case compaction summarized the last one away). Read-only: it never
+    // creates files, starts runtimes or settles jobs. Wake turns bypass this hook; they tell the
+    // model to call dev_task_status, which carries the same text.
+    pi.on("before_agent_start", (_event, ctx) => {
+      const text = breadcrumbFor(ctx.cwd, sessionId());
+      const sent = (globalThis.__devTaskBreadcrumbs ??= new Map()).get(sessionId());
+      if (!text) { globalThis.__devTaskBreadcrumbs!.delete(sessionId()); return; }
+      if (sent && sent.text === text && sent.prompts < RESEND_EVERY) { sent.prompts += 1; return; }
+      globalThis.__devTaskBreadcrumbs!.set(sessionId(), { text, prompts: 1 });
+      return { message: { customType: "dev-task-state", display: false, content: text } };
+    });
     registerPipelineTools(pi, deps, pipeline);
   } };
+}
+
+declare global { var __devTaskBreadcrumbs: Map<string, { text: string; prompts: number }> | undefined }
+const RESEND_EVERY = 10;
+/** The breadcrumb for the open drafts/tasks this chat owns; null when none or when the records cannot be read. */
+export function breadcrumbFor(cwd: string, chatId: string): string | null {
+  try {
+    const listed = core().list(cwd) as { tasks?: Array<{ schemaVersion?: number; legacy?: boolean; mainSession?: { id?: string } }>; drafts?: Array<{ mainSession?: { id?: string } }> };
+    const own = <T extends { mainSession?: { id?: string } }>(items: T[] | undefined) => (items ?? []).filter((item) => item.mainSession?.id === chatId);
+    const tasks = own(listed.tasks).filter((task) => task.schemaVersion === 2 && !task.legacy);
+    return stageBreadcrumb({ drafts: own(listed.drafts) as never, tasks: tasks as never, next: (task, spec) => nextStep(task as never, spec as never) });
+  } catch { return null; }
 }
 
 /** A task under revision ("改需求"): its open revision draft with plan and review, read with the task. */
