@@ -281,7 +281,8 @@ test("a closed Pi session clears waiting immediately even when history reload fa
   await page.route(`**/api/sessions/${session.id}?*`, (route) => route.fulfill({ status: 500, json: { error: "History unavailable" } }));
   const closed = await page.evaluate((id) => {
     const streams = (window as unknown as { __piStreams: EventSource[] }).__piStreams;
-    const stream = streams.find((item) => item.url.endsWith(`/api/agent/${id}/events`));
+    // Development strict mode closes the first stream its effect opened: pick the live one.
+    const stream = streams.find((item) => item.url.endsWith(`/api/agent/${id}/events`) && item.readyState !== EventSource.CLOSED);
     if (!stream) return false;
     stream.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "session_closed" }) }));
     return stream.readyState === EventSource.CLOSED;
@@ -890,25 +891,28 @@ test("Codex reloads an evicted event gap and reconnects at the runtime high-wate
   test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
   const id = "66666666-6666-6666-6666-666666666666";
   const { chat, open } = await mockResumableCodexChat(page, id);
-  let loads = 0;
+  // Development strict mode loads the history twice when the chat opens: count reloads from the reset on.
+  let loads = 0, evicted = false;
   await page.route(`**/api/codex/chat/${id}*`, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     loads++;
     return route.fulfill({ json: {
       thread: { thread: { id, turns: [] } },
-      history: [{ role: "assistant", text: loads > 1 ? "History recovered after eviction" : "Before eviction" }],
-      events: [], runtime: { runtimeId: "run1", lastEventSeq: loads > 1 ? 4000 : 1 },
+      history: [{ role: "assistant", text: evicted ? "History recovered after eviction" : "Before eviction" }],
+      events: [], runtime: { runtimeId: "run1", lastEventSeq: evicted ? 4000 : 1 },
     } });
   });
   await open();
   await expect(chat.getByText("Before eviction", { exact: true })).toBeVisible();
+  const loadsBeforeReset = loads;
+  evicted = true;
   await emitCodexEvent(page, { method: "codex/reset" });
   await expect(chat.getByText("History recovered after eviction", { exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => {
     const streams = (window as unknown as { __codexStreams: Array<{ url: string }> }).__codexStreams;
     return new URL(streams.at(-1)!.url, location.href).searchParams.get("after");
   })).toBe("run1:4000");
-  expect(loads).toBe(2);
+  expect(loads).toBe(loadsBeforeReset + 1);
 });
 
 test("a queued Codex chat message survives a failed send and retries", async ({ page }, testInfo) => {

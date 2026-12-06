@@ -1217,7 +1217,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // This idle wrapper was already in sync. Re-parsing history on every
         // open device would immediately rebuild the cache we just released.
         if (sessionIdRef.current && event.reason !== "memory_pressure") {
-          void loadSession(sessionIdRef.current, false, false, { preferStoredLeaf: false });
+          // Quiet: this refresh is background housekeeping, so a failed read keeps the visible chat instead of replacing it with an error.
+          void loadSession(sessionIdRef.current, false, false, { preferStoredLeaf: false, quiet: true });
         }
         break;
       case "agent_start":
