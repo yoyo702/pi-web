@@ -29,7 +29,7 @@ export const DRAFT_STAGE_LINES: Record<string, { lines: string[]; topics: GuideT
   ] },
 };
 
-const RULES = "每轮先 dev_task_status 读磁盘状态；只有用户能确认方案和确认完成；不提交 dev-tasks/，不推送。";
+const RULES = "需要 version、完整记录或不确定状态时调用 dev_task_status（写操作会返回新 version）；只有用户能确认方案和确认完成；不提交 dev-tasks/，不推送。";
 const MAX_SPECS = 6;
 
 const topicsHint = (topics: GuideTopic[]) => `详细规则：${topics.map((topic) => `dev_task_guide {topic: "${topic}"}`).join("、")}`;

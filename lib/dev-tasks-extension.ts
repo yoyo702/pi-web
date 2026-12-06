@@ -70,7 +70,7 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       },
     });
     pi.registerTool({ name: "dev_task_status", label: "Read task status",
-      description: "Read the current on-disk state of a draft (with its plan and review) or a task. Without IDs, list this project's drafts and tasks. Read it at the start of every turn.",
+      description: "Read the current on-disk state of a draft (with its plan and review) or a task. Without IDs, list this project's drafts and tasks. Read it when you need a version for a write, the full records, or are unsure of the state; the <dev-task-state> note already shows where you are.",
       parameters: { type: "object", properties: { draftId: ID, taskId: ID }, additionalProperties: false },
       async execute(_id, input, _signal, _update, ctx) {
         const { draftId, taskId } = fields<{ draftId?: string; taskId?: string }>(input);
