@@ -165,6 +165,7 @@ function resolveRoot(cwd, { create = false } = {}) {
   if (exists && (migrated || create)) {
     try { excludeFromGit(where); } catch (error) { warnings.push(`Could not add dev-tasks to .git/info/exclude: ${error.message}`); }
   }
+  if (!migrated) refreshManagedCopies(resolved);
   if (migrated) {
     // The moved helper is the old full-module CLI; refresh only the managed assets.
     try {
@@ -174,6 +175,31 @@ function resolveRoot(cwd, { create = false } = {}) {
     } catch (error) { warnings.push(`Migrated dev-notes but could not refresh the managed workflow files: ${error.message}`); }
   }
   return resolved;
+}
+
+// Process-wide (HMR-safe): dev-tasks directory -> the stamp of the sources it was last refreshed from.
+const refreshStamps = (globalThis.__devTasksManagedRefresh ??= new Map());
+/**
+ * A project that already has the application's workflow files follows the application: when it reads
+ * the project and the bundled Skill or core files changed since this process last looked, the managed
+ * copies are refreshed (dev-tasks/SKILL.md, tool/*.cjs, the .agents/.claude Skill copies). Only copies
+ * the application wrote and nobody edited are overwritten (writeAsset), nothing is created in a project
+ * that was never set up (only "new task" / setup installs), and a copy running as the installed CLI
+ * never refreshes from itself. Costs a few stat calls per read; a failure is reported once as a warning.
+ */
+function refreshManagedCopies(resolved) {
+  if (!resolved.exists || path.basename(__dirname) === "tool") return;
+  if (read(path.join(resolved.directory, "SKILL.md"), true) === null) return;
+  try {
+    const skillSource = skillSourceFile();
+    const sources = [skillSource, ...CORE_FILES.map((name) => path.join(coreSourceDirectory(), name))];
+    const stamp = sources.map((file) => { const info = fs.statSync(file); return `${info.size}:${info.mtimeMs}`; }).join("|");
+    if (refreshStamps.get(resolved.directory) === stamp) return;
+    // Remembered before the attempt: a failing write is not retried on every poll.
+    refreshStamps.set(resolved.directory, stamp);
+    installAssets(resolved, skillSource);
+    refreshNativeSkills([...new Set([resolved.base, resolved.cwd])], skillSource);
+  } catch (error) { resolved.warnings.push(`Could not refresh the managed workflow files: ${error.message}`); }
 }
 
 // Updates already-present, untouched native Skill copies; never creates or overwrites user files.
