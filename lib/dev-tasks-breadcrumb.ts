@@ -46,7 +46,7 @@ function taskBlock(task: Task, next: (spec: TaskSpec) => string): string {
   } else if (task.status === "cancelled" || task.status === "reverted") {
     lines.push("任务已取消或已整体撤回：只读，不要推进。");
   } else if (!pipeline) {
-    lines.push("在主工作区按 dependsOn 顺序逐个子 Spec 实施：先写并确认失败的测试，再实现；验收项只在有命令证据时才勾选；全部完成后请用户确认完成。");
+    lines.push("在主工作区按 dependsOn 顺序逐个子 Spec 实施：先写并确认失败的测试，再实现；每完成一个开发步骤就立即 dev_task_spec_update 记录（用户在卡片上看的就是这份记录，不要攒到最后）；验收项只在有命令证据时才勾选；全部完成后请用户确认完成。");
     topics.push("implement");
   } else {
     const open = task.specs.filter((spec) => spec.status !== "merged" && spec.status !== "dropped");

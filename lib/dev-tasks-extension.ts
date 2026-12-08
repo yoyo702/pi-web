@@ -7,6 +7,7 @@ import { notifyDraftChange, notifyTaskChange } from "./dev-tasks-notify";
 import { GUIDES, GUIDE_TOPICS } from "./dev-tasks-guides";
 import { stageBreadcrumb } from "./dev-tasks-breadcrumb";
 import { syncedDevTaskTools } from "./dev-tasks-tools";
+import { countToolCall, progressNudgeText, resetToolCalls } from "./dev-tasks-progress-nudge";
 import { implementationTarget } from "./dev-tasks-implementation";
 import { targetNotice } from "./dev-tasks-implementation-notice";
 
@@ -217,6 +218,21 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       } catch { /* The tool set stays as it was; the flow still works with all tools active. */ }
     };
     pi.on("session_start", (_event, ctx) => { syncTools(ctx.cwd); });
+    // Mid-turn reminder to record progress (see dev-tasks-progress-nudge.ts). Counting is in memory; the
+    // records are read only when a reminder is due, and only a no-pipeline task with a spec in progress gets one.
+    pi.on("tool_result", (event, ctx) => {
+      try {
+        const chat = sessionId();
+        if (event.toolName === "dev_task_spec_update") { resetToolCalls(chat); return; }
+        if (event.toolName.startsWith("dev_task_") || event.toolName.startsWith("tianforge_subagent")) return;
+        if (!countToolCall(chat)) return;
+        const tasks = openWork(ctx.cwd, chat).tasks as Array<{ targetBranch?: string; status?: string; specs?: Array<{ id: string; status: string }> }>;
+        const working = tasks.filter((task) => !task.targetBranch && task.status === "in_progress");
+        const open = working.flatMap((task) => (task.specs ?? []).filter((spec) => spec.status === "in_progress"));
+        if (!working.length) return;
+        return { content: [...event.content, { type: "text" as const, text: `\n\n${progressNudgeText(open)}` }] };
+      } catch { return; }
+    });
     pi.on("before_agent_start", (_event, ctx) => {
       syncTools(ctx.cwd);
       const text = breadcrumbFor(ctx.cwd, sessionId());
