@@ -769,6 +769,7 @@ function updateSpec(base, id, version, specId, patch, by) {
     // The server ticked a merged spec at its merge (pipeline.cjs `merged`): an agent cannot untick it.
     if (by === "agent" && previous.status === "merged") mergedTicks(previous, patch);
     const spec = applyEditRules(previous, normalizeSpec({ ...previous, ...patch }), patch);
+    if (by === "agent" && !current.targetBranch) requireDependenciesFinished(current, previous, spec);
     // Changed work or acceptance invalidates an earlier completion.
     if (previous.status === "completed" && !Object.hasOwn(patch, "status") && unfinished(spec)) spec.status = "in_progress";
     if (spec.status === "completed") requireFinished(spec);
@@ -785,6 +786,22 @@ function taskStatus(status, specs) {
   if (specs.filter((item) => item.status !== "dropped").every((item) => FINISHED_SPEC.includes(item.status) && !unfinished(item))) return status === "completed" ? "completed" : "review";
   if (status === "completed" || status === "review" || status === "blocked" || (status === "planned" && specs.some((item) => item.status !== "pending"))) return "in_progress";
   return status;
+}
+/**
+ * Tasks without a pipeline have no server-run steps, so the dependency order is enforced where the agent
+ * records progress: a spec whose dependency is not finished cannot start, tick steps or acceptance items,
+ * or complete (pipeline tasks have prepare/merge gates for this). Undoing progress is always allowed; the
+ * user's own edits are not checked.
+ */
+function requireDependenciesFinished(current, previous, spec) {
+  const progressed = (spec.status !== previous.status && ["in_progress", "completed"].includes(spec.status))
+    || spec.steps.filter((item) => item.status === "completed").length > previous.steps.filter((item) => item.status === "completed").length
+    || spec.checklist.filter((item) => item.done).length > previous.checklist.filter((item) => item.done).length;
+  if (!progressed) return;
+  const waiting = previous.dependsOn
+    .map((dependency) => current.specs.find((item) => item.id === dependency))
+    .filter((dependency) => dependency && dependency.status !== "dropped" && !(FINISHED_SPEC.includes(dependency.status) && !unfinished(dependency)));
+  if (waiting.length) fail(409, `子 Spec ${previous.id} 依赖 ${waiting.map((item) => item.id).join("、")}，它还没有完成：先完成并验收依赖的子 Spec（步骤与验收项都要完成），再推进 ${previous.id}`);
 }
 function mergedTicks(previous, patch) {
   const message = `子 Spec ${previous.id} 已合并：合并时服务器已勾选它的步骤和验收项，Agent 不能取消`;
