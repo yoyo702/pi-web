@@ -19,6 +19,8 @@ import {
   type Dispute, type DraftDetail, type DraftRecord, type DraftState, type PlanChecks, type PlanSpec, type Review, type TaskSpec, type TaskSpecJob,
   type TaskSpecIssueRecord, type TaskSpecJobPhase, type TaskSpecReviewIssue, type TaskV2Record, devTaskIssueCount,
 } from "@/lib/dev-tasks-types";
+import { specWaves } from "@/lib/dev-tasks-parallel";
+import { targetNotice, type ImplementationTarget } from "@/lib/dev-tasks-implementation-notice";
 import { EMPTY_CHOICES, allTicked, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, mergeChoicesAfterReload, tickedCount, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
 import type { DevTasksSection, DevTasksTab as DevTasksTabState, DevTasksTarget } from "@/lib/workspace/tabs";
 import styles from "./DevTasksTab.module.css";
@@ -454,11 +456,31 @@ function RevisionSummary({ taskId, task, plan, tasksLoaded, onOpenTask }: { task
   </section>;
 }
 
+/** How confirming will carry the task out: sub-agents in worktrees (with the order and what can run together), or the main agent alone. */
+function ImplementationNote({ target, specs }: { target: NonNullable<DraftDetail["target"]>; specs: PlanSpec[] }) {
+  if (target.mode === "pipeline") {
+    const waves = specWaves(specs);
+    const parallel = waves.some((wave) => wave.length > 1);
+    const title = (id: string) => specs.find((spec) => spec.id === id)?.title ?? id;
+    return <div className={styles.note} role="note" aria-label="实施方式">
+      <strong>实施方式：子 Agent 流水线</strong>（目标分支 <code>{target.branch}</code>）：每个子 Spec 由实施子 Agent 在独立 worktree 里先写测试再实现，经代码审查后压缩合并。
+      {specs.length > 1 && <ol className={styles.plainList} aria-label="执行批次">{waves.map((wave, index) => <li key={wave.join(",")}>第 {index + 1} 批{wave.length > 1 ? "（可同时进行）" : ""}：{wave.map(title).join("、")}</li>)}</ol>}
+      {specs.length > 1 && !parallel && <span> 子 Spec 之间有依赖，只能一个接一个，没有可并行的。</span>}
+    </div>;
+  }
+  const text = targetNotice(target as ImplementationTarget);
+  return <div className={styles.note} data-warning="true" role="note" aria-label="实施方式">
+    <strong>实施方式：主 Agent 在主工作区完成（没有子 Agent、不能并行）</strong>
+    <span>{text}</span>
+  </div>;
+}
+
 function PlanSummary({ detail }: { detail: DraftDetail }) {
   const plan = detail.plan!;
   return <section className={styles.section} aria-label="方案概要">
     <h3>方案概要</h3>
     <p>规模：{SIZE_LABELS[plan.size] ?? plan.size} · {plan.specs.length} 个子 Spec</p>
+    {detail.target && <ImplementationNote target={detail.target} specs={plan.specs} />}
     {detail.errors.length > 0 && <div className={styles.error} role="alert"><strong>方案校验未通过</strong><ul>{detail.errors.map((item) => <li key={item}>{item}</li>)}</ul></div>}
     {plan.conflicts.length > 0 && <>
       <h4>文件冲突</h4>
@@ -869,7 +891,7 @@ function TaskV2Details({ cwd, task, focusSpec, focusSection, busy, write, contro
   const stage = stageOf(task);
   const complete = devTaskCompleteState(task);
   return <>
-    <p className={styles.dim}>{[stage ? `阶段：${DEV_TASK_STAGE_LABELS[stage]}` : null, `规模：${SIZE_LABELS[task.size] ?? task.size}`, task.targetBranch ? `目标分支：${task.targetBranch}` : null].filter(Boolean).join(" · ")}</p>
+    <p className={styles.dim}>{[stage ? `阶段：${DEV_TASK_STAGE_LABELS[stage]}` : null, `规模：${SIZE_LABELS[task.size] ?? task.size}`, task.targetBranch ? `目标分支：${task.targetBranch}` : "实施：主 Agent 在主工作区完成（没有子 Agent）"].filter(Boolean).join(" · ")}</p>
     <ul className={styles.plainList} aria-label="角色">{roleText(task.roles).map((line) => <li key={line}>{line}</li>)}</ul>
     {complete.enabled && <p className={styles.dim}>{task.finalReview
       ? "所有子 Spec 已合并，整体审查已通过（或已由你接受），等你确认完成；服务器会核对目标分支仍停在审查时的提交。"

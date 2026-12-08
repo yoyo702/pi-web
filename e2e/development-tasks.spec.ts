@@ -520,6 +520,27 @@ test("finished tasks are archived out of the list, restored, and deleted for goo
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("the plan view names the sub-agent pipeline, its target branch and which specs can run together", async ({ page }, info) => {
+  const parallel = { ...PLAN, specs: [spec("storage", "存储迁移", "two-way", ["storage-read"]), spec("panel", "面板调整", "two-way", ["panel-view"]), spec("wiring", "接线", "two-way", ["wiring-all"], ["storage", "panel"])] };
+  const { cwd, select } = await setup(page, { seed: (dir) => {
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "init");
+    seedDraft(dir, { issues: [], plan: { ...parallel, checks: CHECKS } });
+  } });
+  try {
+    await select(MAIN);
+    await composer(page).fill("我的草稿");
+    await openCardBody(page, info);
+    await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
+    const note = sideTab(page).getByRole("note", { name: "实施方式" });
+    await expect(note).toContainText("子 Agent 流水线");
+    await expect(note).toContainText("目标分支 main");
+    await expect(note.getByRole("list", { name: "执行批次" }).getByRole("listitem")).toHaveText([
+      "第 1 批（可同时进行）：存储迁移、面板调整", "第 2 批：接线",
+    ]);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("an open task has no archive button", async ({ page }) => {
   const { cwd, select } = await setup(page, { seed: (dir) => { seedTask(dir, "进行中的任务"); } });
   try {
@@ -576,6 +597,8 @@ test("confirmation requires one-way test approvals and dispute rulings, then ins
     await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
     const view = sideTab(page);
     await expect(view.getByRole("heading", { name: "消息恢复改造", level: 2 })).toBeVisible();
+    // The temporary project is not a Git repository: the plan view says there will be no sub-agents.
+    await expect(view.getByRole("note", { name: "实施方式" })).toContainText("主 Agent 在主工作区完成（没有子 Agent、不能并行）");
     // The confirm view shows how dependencies reach the spec worktrees (checks.linkDependencies).
     await expect(view.getByRole("table", { name: "检查命令" })).toContainText("不链接主目录的 node_modules，在 worktree 中安装");
     const blockers = view.getByRole("list", { name: "尚未满足的条件" });

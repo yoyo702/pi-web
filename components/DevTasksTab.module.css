@@ -140,3 +140,7 @@
 .section[data-focused=true] > h3 { color: var(--accent); }
 .ruling { display: grid; gap: 2px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .ruling + .ruling { margin-top: 6px; }
+
+.note { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-hover); font-size: 12px; line-height: 1.55; }
+.note[data-warning="true"] { border-color: var(--status-approval, #c58a1b); }
+.note ol { margin: 2px 0 0; padding-left: 18px; }

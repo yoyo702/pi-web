@@ -7,7 +7,7 @@ export const GUIDE_TOPICS = ["align", "plan", "handover", "implement", "pipeline
 export type GuideTopic = (typeof GUIDE_TOPICS)[number];
 
 export const GUIDES: Record<GuideTopic, string> = {
-  align: `- Once the user has agreed to the full flow, call \`dev_task_draft_start {title}\`. Keep the returned \`draftId\`.
+  align: `- Once the user has agreed to the full flow, call \`dev_task_draft_start {title}\`. Keep the returned \`draftId\`. If the result has a \`notice\` (the folder is not a Git repository, so there will be no sub-agents, worktrees or parallel work), tell the user that first, in your own words, before aligning.
 - Keep alignment cheap: every round trip re-reads the whole chat and every file write is another one. Answer from the code first; ask only what changes the result.
 - Ask in batches: put 3–5 related questions in ONE message, numbered, each with your recommended answer ("建议：…") so the user can reply "都按建议" or only correct some. Ask a single question on its own only when the answer decides what you ask next.
 - If the request is already specific (goal, scope and acceptance are clear from it and the code), do not interrogate: restate what you understood in a few lines, ask for one confirmation, then go straight to the plan.

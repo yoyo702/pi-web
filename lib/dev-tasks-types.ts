@@ -161,6 +161,8 @@ export interface DraftDetail {
   disputes: Dispute[];
   /** draft.md: the decisions the chat has aligned with the user so far (null until it wrote any). */
   alignment?: string | null;
+  /** How confirming would carry the task out: the spec pipeline, or the main agent in the main workspace (lib/dev-tasks-target.ts). */
+  target?: { mode: "pipeline" | "main" | "detached"; branch?: string; reason?: string; repositories?: string[] };
 }
 /** dev_task_plan_ready result. */
 export interface PlanReadyResult { draft: DraftRecord; errors: string[]; disputes: Dispute[] }

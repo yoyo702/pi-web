@@ -7,6 +7,8 @@ import { notifyDraftChange, notifyTaskChange } from "./dev-tasks-notify";
 import { GUIDES, GUIDE_TOPICS } from "./dev-tasks-guides";
 import { stageBreadcrumb } from "./dev-tasks-breadcrumb";
 import { syncedDevTaskTools } from "./dev-tasks-tools";
+import { implementationTarget } from "./dev-tasks-implementation";
+import { targetNotice } from "./dev-tasks-implementation-notice";
 
 // Minimal local view of the dev-tasks core; shared TS types arrive with the API types.
 type RoleModel = { provider: string; model: string; thinkingLevel: ThinkingLevel };
@@ -69,7 +71,9 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         const { title } = fields<{ title: string }>(input);
         const draft = call(() => core().startDraft(ctx.cwd, { title, mainSession: { engine: "pi", id: sessionId() } }));
         syncTools(ctx.cwd, true);
-        return response({ draft });
+        // Say up front when this folder cannot run the sub-agent pipeline, so the user hears it before aligning.
+        const target = implementationTarget(ctx.cwd), notice = targetNotice(target);
+        return response({ draft, implementation: target, ...(notice ? { notice: `${notice} 现在就告诉用户这一点，再继续对齐。` } : {}) });
       },
     });
     pi.registerTool({ name: "dev_task_status", label: "Read task status",

@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
+import { implementationTarget } from "@/lib/dev-tasks-implementation";
 import { NextResponse } from "next/server";
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
@@ -290,7 +291,11 @@ export async function GET(request: Request) {
     const document = params.get("document");
     const headers = { "Cache-Control": "no-store" };
     const draftId = params.get("draftId");
-    if (draftId) return NextResponse.json({ draft: store.loadDraft(cwd, draftId), ...store.loadPlan(cwd, draftId), alignment: store.readAlignment(cwd, draftId) }, { headers });
+    if (draftId) {
+      const draft = store.loadDraft(cwd, draftId) as { revisionOf?: string };
+      // A revision keeps its task's own target; a new draft shows how confirming would carry the task out.
+      return NextResponse.json({ draft, ...store.loadPlan(cwd, draftId), alignment: store.readAlignment(cwd, draftId), ...(draft.revisionOf ? {} : { target: implementationTarget(cwd.actual) }) }, { headers });
+    }
     if (params.get("config")) return NextResponse.json(store.readConfig(cwd), { headers });
     // A final review round's issues (final-review/round-<n>.json), read only on request.
     if (id && params.has("finalReview")) return NextResponse.json(store.readFinalReviewIssues(cwd, id, params.get("finalReview")), { headers });
