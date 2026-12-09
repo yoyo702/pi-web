@@ -8,6 +8,9 @@ import { interruptedPiSubagents, savePiSubagents } from "./pi-subagent-store";
 import type { WriteScopeReport } from "./tracked-write";
 import { PI_SUBAGENT_MAX_JOBS, PI_SUBAGENT_MAX_RESULT, PI_SUBAGENT_MAX_STEPS, piSubagentSummary, type PiSubagent, type PiSubagentResult } from "./pi-subagent-types";
 
+/** The SDK built-ins that cannot change anything. */
+export const PI_SUBAGENT_READ_ONLY = ["read", "grep", "find", "ls"];
+
 export interface PiSubagentRequest {
   agent?: string;
   task: string;
@@ -18,6 +21,11 @@ export interface PiSubagentRequest {
   timeoutSeconds?: number;
   /** Internal only (dev-task role runs); never part of the public spawn tool schema. */
   maxTurns?: number;
+  /**
+   * Internal only (dev-task reviewers): `tools` are the SDK's read-only built-ins (read, grep, find, ls) and are
+   * granted whatever the parent has enabled or replaced: a reviewer that cannot read the change cannot review it.
+   */
+  readOnlyBuiltins?: boolean;
   /** Internal only: absolute directory the child runs in (defaults to the parent cwd). */
   cwd?: string;
   /** Internal only: built-in edit/write may only modify files inside this absolute directory. */
@@ -99,7 +107,9 @@ export class PiSubagentRuntime {
     if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
     const allowed = this.options.allowedTools();
     const tools = [...new Set(args.tools ?? allowed)];
-    if (tools.some((tool) => !allowed.includes(tool))) throw new Error("Child tools must be enabled built-in tools of the parent session");
+    if (args.readOnlyBuiltins === true) {
+      if (!tools.length || tools.some((tool) => !PI_SUBAGENT_READ_ONLY.includes(tool))) throw new Error("Read-only children get only the read, grep, find and ls built-in tools");
+    } else if (tools.some((tool) => !allowed.includes(tool))) throw new Error("Child tools must be enabled built-in tools of the parent session");
     const timeoutSeconds = args.timeoutSeconds ?? 600;
     if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > PI_SUBAGENT_MAX_TIMEOUT) throw new Error(`timeoutSeconds must be between 1 and ${PI_SUBAGENT_MAX_TIMEOUT}`);
     const directory = (value: unknown, field: "cwd" | "writeRoot") => {

@@ -4,7 +4,7 @@ import { createBashWatchdogExtension } from "./bash-watchdog";
 import { createQuestionIntegrityExtension } from "./question-integrity";
 import { installTrackedWrite, installWriteScope, writeScopeReport } from "./tracked-write";
 import { normalizeConfiguredModelCompat } from "./models-config-file";
-import { disposeChild, PI_SUBAGENT_PUBLIC_MAX_TIMEOUT, PiSubagentRuntime, type PiChildOptions, type PiSubagentRequest } from "./pi-subagent-runtime";
+import { disposeChild, PI_SUBAGENT_PUBLIC_MAX_TIMEOUT, PI_SUBAGENT_READ_ONLY, PiSubagentRuntime, type PiChildOptions, type PiSubagentRequest } from "./pi-subagent-runtime";
 
 export const PI_SUBAGENT_BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls", "powershell"];
 
@@ -53,7 +53,7 @@ export function createPiSubagentRuntime(sessionId: string, parent: () => AgentSe
   return new PiSubagentRuntime(sessionId, {
     allowedTools: () => {
       const host = parent();
-      return host?.getActiveToolNames().filter((name) => PI_SUBAGENT_BUILTINS.includes(name) && host.getAllTools().some((tool) => tool.name === name && tool.sourceInfo?.source === "builtin")) ?? [];
+      return host?.getActiveToolNames().filter((name) => PI_SUBAGENT_BUILTINS.includes(name) && host.getAllTools().some((tool) => tool.name === name && (tool.sourceInfo?.source === "builtin" || PI_SUBAGENT_READ_ONLY.includes(name)))) ?? [];
     }, beforeStart,
     createChild: (options) => {
       const host = parent(); if (!host) throw new Error("Parent session is unavailable");

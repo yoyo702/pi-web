@@ -512,6 +512,7 @@ export function createPipeline(deps: PipelineDeps) {
   async function spawnRecorded(cwd: string, task: Task, ctx: ExtensionContext, signal: AbortSignal | undefined,
     input: SpawnInput, selected: RoleModel, maxTurns: number, hooks: SpawnHooks) {
     const job = await runtime.spawn({ agent: AGENT_NAMES[input.role], task: clip(input.text, MAX_TEXT), tools: input.tools,
+      ...(input.role === "implementer" ? {} : { readOnlyBuiltins: true }),
       provider: selected.provider, model: selected.model, thinkingLevel: input.thinkingLevel ?? selected.thinkingLevel,
       maxTurns, timeoutSeconds: 3600, cwd: input.dir, ...(input.writeRoot ? { writeRoot: input.writeRoot } : {}),
       // The job → task/role mapping is bound here, at spawn, so no assistant message can arrive unattributed.
@@ -843,7 +844,8 @@ export function createPipeline(deps: PipelineDeps) {
         : "按两个轴审查：Spec 轴（是否实现了 spec.md 的目标、范围与验收，不多不少；无法判断时为 unknown）与规范轴（是否符合项目规范与代码质量）。只报告实际问题，不提风格偏好。",
       `最后的回复只输出一个 JSON 对象，格式：${format}`,
     ].join("\n\n");
-    const tools = runtime.enabledTools().filter((tool) => READ_ONLY_TOOLS.includes(tool));
+    // Always the read-only built-ins, whatever the parent has enabled or replaced: a blind reviewer only produces unusable output.
+    const tools = [...READ_ONLY_TOOLS];
     const { job, task: next } = await spawnFor(cwd, task, spec, ctx, signal, { role: "codeReviewer", phase: input.kind === "tests" ? "test_review" : "code_review", text, tools, dir,
       ...(input.kind === "code" ? { dispatch: reviewExtra } : {}) });
     return result(next, spec.id, { job, diff: outFile });
@@ -1066,7 +1068,8 @@ export function createPipeline(deps: PipelineDeps) {
       `最后的回复只输出一个 JSON 对象，格式：${format}`,
       ...(input.note ? [`主 Agent 补充说明：\n${input.note}`] : []),
     ].join("\n\n");
-    const tools = runtime.enabledTools().filter((tool) => READ_ONLY_TOOLS.includes(tool));
+    // Always the read-only built-ins, whatever the parent has enabled or replaced: a blind reviewer only produces unusable output.
+    const tools = [...READ_ONLY_TOOLS];
     const spawn: SpawnInput = { role: "finalReviewer", phase: "final_review", text, tools, dir: target };
     const { job, task: next } = await spawnFor(cwd, task, null, ctx, signal, spawn, {
       record: (jobId) => finalStep(cwd, task.id, (version) => core().finalReviewDispatched(cwd, task.id, version, { jobId, ...observed })),

@@ -124,11 +124,12 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         const selected = configured ?? main;
         if (!selected) throw new Error(`Select a model before running the ${role} role`);
         const warning = core().sameModelWarning(draft.roles, main);
-        const tools = role === "reviewer" ? runtime.enabledTools().filter((tool) => READ_ONLY_TOOLS.includes(tool)) : undefined;
+        // Reviewers always get the read-only built-ins: a parent that replaced `read` (an editing extension) or has grep/find/ls off must not leave them blind.
+        const tools = role === "reviewer" ? [...READ_ONLY_TOOLS] : undefined;
         // The author gets the plan.json contract from the server, so the main chat's Skill need not carry it.
         const authorTask = role === "author" ? `${task}\n\n---\n## plan.json contract\n\n${GUIDES.plan_contract}` : task;
         if (authorTask.length > 16000) throw new Error(`task 过长：作者任务会附上约 ${GUIDES.plan_contract.length} 字的 plan.json 契约，请把 task 缩短到 ${16000 - GUIDES.plan_contract.length - 40} 字以内（只给路径和要求）`);
-        const job = await runtime.spawn({ agent: AGENTS[role], task: authorTask, tools, provider: selected.provider, model: selected.model, thinkingLevel: selected.thinkingLevel, maxTurns: 80, timeoutSeconds: 1800 }, ctx, signal);
+        const job = await runtime.spawn({ agent: AGENTS[role], task: authorTask, tools, ...(role === "reviewer" ? { readOnlyBuiltins: true } : {}), provider: selected.provider, model: selected.model, thinkingLevel: selected.thinkingLevel, maxTurns: 80, timeoutSeconds: 1800 }, ctx, signal);
         // The role is running: move the draft's stage with it (best effort — the job is already started).
         try { core().enterRoleStage(ctx.cwd, draftId, role); } catch { /* stage stays; the model can still call dev_task_draft_state */ }
         return response({ job, warning });
