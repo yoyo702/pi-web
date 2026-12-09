@@ -603,18 +603,19 @@ test("confirmation requires one-way test approvals and dispute rulings, then ins
     await expect(view.getByRole("table", { name: "检查命令" })).toContainText("不链接主目录的 node_modules，在 worktree 中安装");
     const blockers = view.getByRole("list", { name: "尚未满足的条件" });
     const confirm = view.getByRole("button", { name: "确认方案", exact: true });
-    await expect(blockers).toContainText("“存储迁移”是单向门，还有 2 个测试用例未通过");
+    await expect(blockers).toContainText("“存储迁移”是单向门，需要你先确认它的验收标准");
     await expect(blockers).toContainText("还有 1 个分歧需要你的裁决");
     await expect(confirm).toBeDisabled();
 
-    await view.getByRole("checkbox", { name: "通过测试用例 storage-read" }).check();
-    await expect(blockers).toContainText("还有 1 个测试用例未通过");
-    await view.getByRole("checkbox", { name: "通过测试用例 storage-write" }).check();
+    // The person approves what the spec delivers (its acceptance criteria), not its machine-facing test cases.
+    await expect(view.getByRole("heading", { name: /存储迁移/ })).toBeVisible();
+    await expect(view.getByText("完成后应该做到（1）").first()).toBeVisible();
+    await view.getByRole("checkbox", { name: "确认验收标准 存储迁移" }).check();
     await expect(blockers).not.toContainText("存储迁移");
-    // Raising the two-way spec to one-way makes its tests mandatory too.
+    // Raising the two-way spec to one-way makes its approval mandatory too.
     await view.getByRole("combobox", { name: "面板调整 门类" }).selectOption("one-way");
-    await expect(blockers).toContainText("“面板调整”是单向门，还有 1 个测试用例未通过");
-    await view.getByRole("checkbox", { name: "通过测试用例 panel-view" }).check();
+    await expect(blockers).toContainText("“面板调整”是单向门，需要你先确认它的验收标准");
+    await view.getByRole("checkbox", { name: "确认验收标准 面板调整" }).check();
     await view.getByRole("textbox", { name: /你的裁决/ }).fill("先补回退脚本再迁移");
     await expect(blockers).toHaveCount(0);
     await expect(confirm).toBeEnabled();
@@ -663,7 +664,7 @@ test("confirming from the tab inserts the continuation into the task's main chat
     await composer(page).fill("另一个聊天的草稿");
     await expect(card(page)).toHaveCount(0);
 
-    for (const id of ["storage-read", "storage-write"]) await view.getByRole("checkbox", { name: `通过测试用例 ${id}` }).check();
+    await view.getByRole("checkbox", { name: "确认验收标准 存储迁移" }).check();
     await view.getByRole("button", { name: "确认方案", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`session=${MAIN}`));
     await expect(page.getByText("主聊天的回复", { exact: true })).toBeVisible();
@@ -686,15 +687,14 @@ test("stale confirmation keeps choices and offers reload", async ({ page }, info
     await openCardBody(page, info);
     await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
     const view = sideTab(page);
-    await view.getByRole("checkbox", { name: "通过测试用例 storage-read" }).check();
-    await view.getByRole("checkbox", { name: "通过测试用例 storage-write" }).check();
+    await view.getByRole("checkbox", { name: "确认验收标准 存储迁移" }).check();
     await view.getByRole("textbox", { name: /你的裁决/ }).fill("保留旧格式一个版本");
 
     // Another device changes the draft's roles: its version moves on under the open view.
     core.setDraftRoles(cwd, draft!.id, draft!.version, { reviewer: { provider: "anthropic", model: "opus-e2e", thinkingLevel: "high" } });
     const banner = view.getByRole("alert").filter({ hasText: "方案已被更新，重新载入后核对。" });
     await expect(banner).toBeVisible({ timeout: 12_000 });
-    await expect(view.getByRole("checkbox", { name: "通过测试用例 storage-read" })).toBeChecked();
+    await expect(view.getByRole("checkbox", { name: "确认验收标准 存储迁移" })).toBeChecked();
     await expect(view.getByRole("textbox", { name: /你的裁决/ })).toHaveValue("保留旧格式一个版本");
 
     // A confirm with the old version is refused (409) and explained in the same banner.
@@ -704,7 +704,7 @@ test("stale confirmation keeps choices and offers reload", async ({ page }, info
 
     await banner.getByRole("button", { name: "重新载入", exact: true }).click();
     await expect(banner).toHaveCount(0);
-    await expect(view.getByRole("checkbox", { name: "通过测试用例 storage-write" })).toBeChecked();
+    await expect(view.getByRole("checkbox", { name: "确认验收标准 存储迁移" })).toBeChecked();
     await expect(view.getByRole("textbox", { name: /你的裁决/ })).toHaveValue("保留旧格式一个版本");
     await view.getByRole("button", { name: "确认方案", exact: true }).click();
     await expect.poll(() => list(cwd).tasks.length).toBe(1);
@@ -720,7 +720,7 @@ test("a draft abandoned elsewhere while the confirmation is open reports it is g
     await openCardBody(page, info);
     await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
     const view = sideTab(page);
-    await view.getByRole("checkbox", { name: "通过测试用例 storage-read" }).check();
+    await view.getByRole("checkbox", { name: "确认验收标准 存储迁移" }).check();
     core.abandonDraft(cwd, draft!.id, draft!.version);
     const banner = view.getByRole("alert").filter({ hasText: "方案已被更新" });
     await expect(banner).toBeVisible({ timeout: 12_000 });

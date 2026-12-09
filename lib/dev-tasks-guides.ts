@@ -19,7 +19,7 @@ export const GUIDES: Record<GuideTopic, string> = {
 3. Wait with \`tianforge_subagent_result {id: job.id, waitSeconds: 30}\` (at most 30), repeating until the job ends. Report progress to the user briefly between waits.
 
 1. \`dev_task_draft_state {draftId, version, state: "reviewing"}\`.
-2. \`dev_task_run_role {draftId, role: "reviewer", task}\`. \`task\` is limited to 16000 characters: give the reviewer only the draft path, the \`plan.json\` path and, from round 2, the previous issue list (or a file holding it). Keep \`job.id\` and wait as in section 2. Do not pass the author's reasoning. Ask it to return issues as \`{id, severity: critical|important|minor, target: plan|tests, specId?, text}\` plus a verdict (\`resolved\` true/false) for every earlier issue. Check: acceptance covered by tests, specs independent, dependencies and file conflicts, door classification, missing edge cases.
+2. \`dev_task_run_role {draftId, role: "reviewer", task}\`. \`task\` is limited to 16000 characters: give the reviewer only the draft path, the \`plan.json\` path and, from round 2, the previous issue list (or a file holding it). Keep \`job.id\` and wait as in section 2. Do not pass the author's reasoning. Ask it to return issues as \`{id, severity: critical|important|minor, target: plan|tests, specId?, text}\` plus a verdict (\`resolved\` true/false) for every earlier issue. Check: acceptance covered by tests, specs independent, dependencies and file conflicts, door classification, missing edge cases; and that the plan is readable for a person: few specs, acceptance written as observable behavior (3 to 6 per spec), no splitting by technical layer.
 3. Record the result with \`dev_task_plan_review_record {draftId, version, round, verdicts, issues, replies?}\`. Round numbers are 1, 2, 3 in order; new issue ids must be unique across rounds.
 4. If critical or important issues remain, set state \`planning\`, run the author again with the issues and the plan path ("change the plan or rebut with a reason"), then review again. Record the author's answer as \`replies: [{issueId, action: "changed"|"rebutted", note}]\` in the next round.
 5. After round 3, stop. Unresolved critical/important issues stay as disputes that the user must rule on when confirming.`,
@@ -99,15 +99,15 @@ Then tell the user: "请在任务标签中确认完成". Only the user presses �
   "specs": [ 1-20 of {
     "id": "^[a-z0-9][a-z0-9_-]{0,89}$", "title": ≤120, "position": ≤500 (may be ""),
     "goal": ≤4000, "scope": ≤4000,
-    "acceptance": [1-50 strings ≤500],
-    "steps": [1-100 strings ≤500],
+    "acceptance": [1-8 strings ≤500],   // what a person can check, in plain words
+    "steps": [1-12 strings ≤500],
     "files": [0-200 of {"path": ≤300, "action": "create"|"modify"|"test"}],
     "interfaces": {"consumes": [0-50 ≤500], "produces": [0-50 ≤500]},
     "constraints": [0-50 ≤500], "reviewFocus": [0-50 ≤500],
     "context": [0-20 of {"path": ≤300 repo-relative file or "dir/", "reason": ≤300}],   // optional
     "door": "one-way" | "two-way", "doorReason": ≤500,
     "dependsOn": [spec ids, ≤20, no cycles, no self],
-    "testCases": [1-100 of {"id": segment, "acceptance": index into acceptance, "given","when","then": ≤500,
+    "testCases": [1-12 of {"id": segment, "acceptance": index into acceptance, "given","when","then": ≤500,
                  "kind": "unit"|"api"|"browser", "file": ≤300}] } ],
   "conflicts": [0-50 of {"path": ≤300, "specIds": [existing ids], "note": ≤2000}],
   "docs": [0-50 of {"path": ≤300, "change": ≤2000,   // path relative to the repository top level, unique, not under dev-tasks/
@@ -123,6 +123,12 @@ Then tell the user: "请在任务标签中确认完成". Only the user presses �
     "timeoutSeconds": 60-3600,           // optional, default 900
     "linkDependencies": false } }        // optional: never link node_modules (Next.js projects never are)
 \`\`\`
+
+Write the plan for a person first. The user confirms goals and acceptance criteria; steps, files, interfaces and test cases are for the agents and are folded away in the confirmation view.
+
+- Few specs: usually 1 to 3. Split only into slices that can be built and reviewed on their own (or in parallel), never by technical layer alone (model / service / UI of the same feature).
+- \`goal\`: one or two plain sentences. \`acceptance\`: 3 to 6 per spec, each one observable behavior in the user's words (what someone can do or see; no file or function names); never implementation tasks or restated steps.
+- \`testCases\`: one per acceptance item; fold edge cases into that case's \`then\` text instead of adding more cases. \`steps\`: 4 to 8 coarse steps. The server refuses a spec with more than 8 acceptance items, 12 steps or 12 test cases.
 
 Rules: \`context\` lists the few files the implementer and reviewers must follow (the AGENTS.md or docs that state the conventions, the interface file the spec builds on, one good example); the server inlines them in the briefs (12 KB per file, 32 KB in total, directories only as a name list), so keep it to about 8 and never list files the spec itself changes; derive \`checks\` from the project's \`package.json\` scripts and existing CI, never invent commands; the \`test\` command must accept \`{files}\` (for a Node project typically \`node --test {files}\` or \`npx vitest run {files}\`, with \`npm test\` as a post-merge check); every acceptance item needs at least one test case; two specs that create or modify the same file need a dependsOn order; one-way door means hard to undo (public API, data format, migration, deletion); each spec should be a coherent, independently verifiable slice; write strings as UTF-8 JSON.`,
 };

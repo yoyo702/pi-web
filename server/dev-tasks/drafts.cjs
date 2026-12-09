@@ -244,8 +244,8 @@ function validatePlan(plan) {
     str(spec.position, `${name}.position`, 500, true);
     str(spec.goal, `${name}.goal`, 4000);
     str(spec.scope, `${name}.scope`, 4000);
-    strings(spec.acceptance, `${name}.acceptance`, 1, 50, 500);
-    strings(spec.steps, `${name}.steps`, 1, 100, 500);
+    strings(spec.acceptance, `${name}.acceptance`, 1, 8, 500);
+    strings(spec.steps, `${name}.steps`, 1, 12, 500);
     if (list(spec.files, `${name}.files`, 0, 200)) spec.files.forEach((file, i) => {
       if (!isObject(file) || !FILE_ACTIONS.includes(file.action)) errors.push(`${name}.files[${i}] 需要 path 与 action（create/modify/test）`);
       else str(file.path, `${name}.files[${i}].path`, 300);
@@ -270,7 +270,7 @@ function validatePlan(plan) {
     if (!tasks.DOORS.includes(spec.door)) errors.push(`${name}.door 必须为 one-way 或 two-way`);
     str(spec.doorReason, `${name}.doorReason`, 500);
     list(spec.dependsOn, `${name}.dependsOn`, 0, 20);
-    if (!list(spec.testCases, `${name}.testCases`, 1, 100)) return;
+    if (!list(spec.testCases, `${name}.testCases`, 1, 12)) return;
     const caseIds = new Set();
     const covered = new Set();
     spec.testCases.forEach((item, i) => {

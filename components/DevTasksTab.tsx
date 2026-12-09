@@ -21,7 +21,7 @@ import {
 } from "@/lib/dev-tasks-types";
 import { specWaves } from "@/lib/dev-tasks-parallel";
 import { targetNotice, type ImplementationTarget } from "@/lib/dev-tasks-implementation-notice";
-import { EMPTY_CHOICES, allTicked, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, mergeChoicesAfterReload, tickedCount, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
+import { EMPTY_CHOICES, acceptanceKey, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, isApproved, mergeChoicesAfterReload, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
 import type { DevTasksSection, DevTasksTab as DevTasksTabState, DevTasksTarget } from "@/lib/workspace/tabs";
 import styles from "./DevTasksTab.module.css";
 
@@ -516,20 +516,34 @@ function PlanChecksView({ checks }: { checks: PlanChecks | undefined }) {
   </>;
 }
 
+/**
+ * What a person decides on: the goal, what it depends on and the acceptance criteria, in plain view. How the
+ * agents will get there (scope, files, interfaces, test cases) is folded away: it is for them, and can be read
+ * when something looks off.
+ */
 function SpecBody({ spec }: { spec: PlanSpec }) {
   return <>
     <dl className={styles.fields}>
       <dt>目标</dt><dd>{spec.goal}</dd>
-      <dt>范围</dt><dd>{spec.scope}</dd>
       {spec.dependsOn.length > 0 && <><dt>依赖</dt><dd>{spec.dependsOn.join("、")}</dd></>}
-      <dt>Files</dt><dd><ul className={styles.plainList}>{spec.files.map((file, index) => <li key={`${file.path}:${index}`}><span className={styles.tag}>{FILE_ACTION_LABELS[file.action] ?? file.action}</span><code>{file.path}</code></li>)}</ul></dd>
-      <dt>Interfaces</dt><dd>
-        {spec.interfaces.consumes.length > 0 && <p>使用：{spec.interfaces.consumes.join("；")}</p>}
-        {spec.interfaces.produces.length > 0 && <p>提供：{spec.interfaces.produces.join("；")}</p>}
-        {!spec.interfaces.consumes.length && !spec.interfaces.produces.length && <p className={styles.dim}>无</p>}
-      </dd>
     </dl>
-    {spec.acceptance.length > 0 && <details className={styles.details}><summary>验收条件（{spec.acceptance.length}）</summary><ul className={styles.plainList}>{spec.acceptance.map((item) => <li key={item}>{item}</li>)}</ul></details>}
+    {spec.acceptance.length > 0 && <div className={styles.acceptance}>
+      <strong>完成后应该做到（{spec.acceptance.length}）</strong>
+      <ul className={styles.plainList}>{spec.acceptance.map((item) => <li key={item}>{item}</li>)}</ul>
+    </div>}
+    <details className={styles.details}>
+      <summary>技术细节（给 Agent 用，一般不用看）</summary>
+      <dl className={styles.fields}>
+        <dt>范围</dt><dd>{spec.scope}</dd>
+        <dt>Files</dt><dd><ul className={styles.plainList}>{spec.files.map((file, index) => <li key={`${file.path}:${index}`}><span className={styles.tag}>{FILE_ACTION_LABELS[file.action] ?? file.action}</span><code>{file.path}</code></li>)}</ul></dd>
+        <dt>Interfaces</dt><dd>
+          {spec.interfaces.consumes.length > 0 && <p>使用：{spec.interfaces.consumes.join("；")}</p>}
+          {spec.interfaces.produces.length > 0 && <p>提供：{spec.interfaces.produces.join("；")}</p>}
+          {!spec.interfaces.consumes.length && !spec.interfaces.produces.length && <p className={styles.dim}>无</p>}
+        </dd>
+      </dl>
+      {spec.testCases.length > 0 && <><strong>测试用例（{spec.testCases.length}）</strong><ul className={styles.plainList}>{spec.testCases.map((item) => <li key={item.id}><TestCaseText testCase={item} /></li>)}</ul></>}
+    </details>
   </>;
 }
 
@@ -537,7 +551,6 @@ function SpecPreview({ spec, index }: { spec: PlanSpec; index: number }) {
   return <section className={styles.card} aria-label={`子 Spec ${spec.title}`}>
     <div className={styles.titleRow}><h4>{index + 1}. {spec.title}</h4><span className={styles.door} data-door={spec.door}>{DOOR_LABELS[spec.door]}</span></div>
     <SpecBody spec={spec} />
-    {spec.testCases.length > 0 && <details className={styles.details}><summary>测试用例（{spec.testCases.length}）</summary><ul className={styles.plainList}>{spec.testCases.map((item) => <li key={item.id}><TestCaseText testCase={item} /></li>)}</ul></details>}
   </section>;
 }
 
@@ -580,7 +593,7 @@ function ConfirmView({ cwd, detail: rawDetail, stale, readError, missing, runner
   const [choices, setChoices] = useState<ConfirmChoices>(EMPTY_CHOICES);
   /** Server message of the last 409, kept until a successful reload. */
   const [conflict, setConflict] = useState<string | null>(null);
-  const changed = Object.keys(choices.doors).length > 0 || Object.values(choices.ticks).some((ids) => ids.length > 0) || Object.values(choices.rulings).some((text) => text.trim());
+  const changed = Object.keys(choices.doors).length > 0 || Object.keys(choices.approved).length > 0 || Object.values(choices.rulings).some((text) => text.trim());
   useEffect(() => { setDirty(changed); }, [changed, setDirty]);
   useEffect(() => () => setDirty(false), [setDirty]);
 
@@ -588,10 +601,10 @@ function ConfirmView({ cwd, detail: rawDetail, stale, readError, missing, runner
   const blockers = confirmBlockers(detail, choices);
   const conflictKind = conflict ? confirmConflictKind(conflict) : null;
 
-  const toggle = (specId: string, caseId: string, on: boolean) => setChoices((current) => {
-    const ids = new Set(current.ticks[specId] ?? []);
-    if (on) ids.add(caseId); else ids.delete(caseId);
-    return { ...current, ticks: { ...current.ticks, [specId]: [...ids] } };
+  const approve = (spec: PlanSpec, on: boolean) => setChoices((current) => {
+    const approved = { ...current.approved };
+    if (on) approved[spec.id] = acceptanceKey(spec); else delete approved[spec.id];
+    return { ...current, approved };
   });
   const setDoor = (spec: PlanSpec, value: DevTaskDoor) => setChoices((current) => {
     const doors = { ...current.doors };
@@ -653,14 +666,10 @@ function ConfirmView({ cwd, detail: rawDetail, stale, readError, missing, runner
         </div>
         {spec.doorReason && <p className={styles.dim}>AI 判断：{DOOR_LABELS[spec.door]}，{spec.doorReason}</p>}
         <SpecBody spec={spec} />
-        <div className={styles.testCases}>
-          <strong>测试用例 · {tickedCount(spec, choices)}/{spec.testCases.length} 通过{door === "one-way" ? (allTicked(spec, choices) ? "" : "（单向门需逐个通过）") : "（双向门可跳过）"}</strong>
-          {spec.testCases.map((item) => <label key={item.id} className={styles.check}>
-            <input type="checkbox" checked={choices.ticks[spec.id]?.includes(item.id) ?? false} disabled={runner.busy} onChange={(event) => toggle(spec.id, item.id, event.target.checked)} aria-label={`通过测试用例 ${item.id}`} />
-            <TestCaseText testCase={item} />
-          </label>)}
-          {!spec.testCases.length && <p className={styles.dim}>没有测试用例。</p>}
-        </div>
+        {door === "one-way" && <label className={styles.check}>
+          <input type="checkbox" checked={isApproved(spec, choices)} disabled={runner.busy} onChange={(event) => approve(spec, event.target.checked)} aria-label={`确认验收标准 ${spec.title}`} />
+          <span>我确认这个单向门子 Spec 要做到的就是上面“完成后应该做到”的内容（不可逆的改动，合并前还会再让你审一次）</span>
+        </label>}
       </section>;
     })}
     <ReviewRounds review={detail.review} />
