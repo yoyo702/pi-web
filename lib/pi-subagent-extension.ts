@@ -4,7 +4,7 @@ import { createBashWatchdogExtension } from "./bash-watchdog";
 import { createQuestionIntegrityExtension } from "./question-integrity";
 import { installTrackedWrite, installWriteScope, writeScopeReport } from "./tracked-write";
 import { normalizeConfiguredModelCompat } from "./models-config-file";
-import { disposeChild, PI_SUBAGENT_PUBLIC_MAX_TIMEOUT, PI_SUBAGENT_READ_ONLY, PiSubagentRuntime, type PiChildOptions, type PiSubagentRequest } from "./pi-subagent-runtime";
+import { disposeChild, PI_SUBAGENT_PUBLIC_MAX_TIMEOUT, PiSubagentRuntime, type PiChildOptions, type PiSubagentRequest } from "./pi-subagent-runtime";
 
 export const PI_SUBAGENT_BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls", "powershell"];
 
@@ -51,9 +51,11 @@ export async function createPiSubagentChild(options: PiChildOptions, parent: Age
 
 export function createPiSubagentRuntime(sessionId: string, parent: () => AgentSessionLike | null, beforeStart: () => Promise<void>) {
   return new PiSubagentRuntime(sessionId, {
+    // By name, whoever provides the tool: an editing extension that replaces read/edit/write/bash is the parent's own
+    // tool, and a child with a write scope gets the path guard on any write-like tool (tracked-write.ts).
     allowedTools: () => {
       const host = parent();
-      return host?.getActiveToolNames().filter((name) => PI_SUBAGENT_BUILTINS.includes(name) && host.getAllTools().some((tool) => tool.name === name && (tool.sourceInfo?.source === "builtin" || PI_SUBAGENT_READ_ONLY.includes(name)))) ?? [];
+      return host?.getActiveToolNames().filter((name) => PI_SUBAGENT_BUILTINS.includes(name) && host.getAllTools().some((tool) => tool.name === name)) ?? [];
     }, beforeStart,
     createChild: (options) => {
       const host = parent(); if (!host) throw new Error("Parent session is unavailable");

@@ -8,6 +8,16 @@ import { interruptedPiSubagents, savePiSubagents } from "./pi-subagent-store";
 import type { WriteScopeReport } from "./tracked-write";
 import { PI_SUBAGENT_MAX_JOBS, PI_SUBAGENT_MAX_RESULT, PI_SUBAGENT_MAX_STEPS, piSubagentSummary, type PiSubagent, type PiSubagentResult } from "./pi-subagent-types";
 
+/** Built-ins that can change files. */
+export const PI_SUBAGENT_WRITERS = ["write", "edit", "bash", "powershell"];
+/**
+ * A role that must change files (a plan author, an implementer) cannot work without a writing tool: refuse before
+ * spawning, naming the cause, instead of starting an agent that can only say it was unable to do the work.
+ */
+export function requireWriterTools(role: string, tools: string[]): void {
+  if (!tools.some((tool) => PI_SUBAGENT_WRITERS.includes(tool))) throw new Error(`${role}需要能修改文件的工具（write、edit 或 bash），但这个会话没有启用任何一个：请在聊天的工具设置里启用后再试（当前可用：${tools.join("、") || "无"}）`);
+}
+
 /** The SDK built-ins that cannot change anything. */
 export const PI_SUBAGENT_READ_ONLY = ["read", "grep", "find", "ls"];
 

@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpat
 import { dirname, isAbsolute, join, relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { PiSubagentRuntime } from "./pi-subagent-runtime";
+import { requireWriterTools, type PiSubagentRuntime } from "./pi-subagent-runtime";
 import type { DevTaskUsageRole } from "./dev-tasks-types";
 import { flushDevTaskUsage, recordTaskUsage } from "./dev-tasks-usage";
 import { notifyTaskChange } from "./dev-tasks-notify";
@@ -511,6 +511,7 @@ export function createPipeline(deps: PipelineDeps) {
   }
   async function spawnRecorded(cwd: string, task: Task, ctx: ExtensionContext, signal: AbortSignal | undefined,
     input: SpawnInput, selected: RoleModel, maxTurns: number, hooks: SpawnHooks) {
+    if (input.role === "implementer") requireWriterTools("实施子 Agent", input.tools ?? runtime.enabledTools());
     const job = await runtime.spawn({ agent: AGENT_NAMES[input.role], task: clip(input.text, MAX_TEXT), tools: input.tools,
       ...(input.role === "implementer" ? {} : { readOnlyBuiltins: true }),
       provider: selected.provider, model: selected.model, thinkingLevel: input.thinkingLevel ?? selected.thinkingLevel,

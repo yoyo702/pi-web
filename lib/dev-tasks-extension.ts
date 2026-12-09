@@ -1,6 +1,6 @@
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { PiSubagentRuntime } from "./pi-subagent-runtime";
+import { requireWriterTools, type PiSubagentRuntime } from "./pi-subagent-runtime";
 import { createPipeline, nextStep, registerPipelineTools, type PipelineCore } from "./dev-tasks-pipeline-tools";
 import { recordMainUsage } from "./dev-tasks-usage";
 import { notifyDraftChange, notifyTaskChange } from "./dev-tasks-notify";
@@ -122,6 +122,7 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         const configured = draft.roles[role] ?? null;
         if (configured && !ctx.modelRegistry.find(configured.provider, configured.model)) throw new Error(`Model for role ${role} not found: ${configured.provider}/${configured.model}`);
         const selected = configured ?? main;
+        if (role === "author") requireWriterTools("方案作者", runtime.enabledTools());
         if (!selected) throw new Error(`Select a model before running the ${role} role`);
         const warning = core().sameModelWarning(draft.roles, main);
         // Reviewers always get the read-only built-ins: a parent that replaced `read` (an editing extension) or has grep/find/ls off must not leave them blind.
