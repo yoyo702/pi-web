@@ -369,7 +369,7 @@ async function mutate(request: Request) {
       if (input.autonomy === "hands-off") {
         // One-way specs already waiting for the person are approved now, as the switch pre-authorizes.
         for (const spec of (task.specs as Array<{ id: string; status: string }>).filter((item) => item.status === "awaiting_approval")) task = store.approveSpec(cwd, task.id, task.version, spec.id);
-        wake(cwd, task, "用户设为无人介入：不可逆与任务完成由你按预授权自动完成");
+        wake(cwd, task, "用户设为无人介入：单向门与任务完成由你按预授权自动完成");
       }
       return NextResponse.json({ task });
     }

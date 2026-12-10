@@ -51,7 +51,7 @@ const DRAFT_STATE_LABELS: Record<DraftState, string> = {
 };
 // v2 tasks may also be cancelled or reverted; the v1 status picker offers only the v1 statuses.
 const STATUSES: DevTaskStatus[] = ["planned", "in_progress", "blocked", "review", "completed"];
-const DOOR_LABELS: Record<DevTaskDoor, string> = { "one-way": "不可逆", "two-way": "可撤回" };
+const DOOR_LABELS: Record<DevTaskDoor, string> = { "one-way": "单向门", "two-way": "双向门" };
 const SIZE_LABELS = { small: "小型", full: "完整" } as const;
 const SEVERITY_LABELS = { critical: "严重", important: "重要", minor: "次要" } as const;
 const FILE_ACTION_LABELS = { create: "新建", modify: "修改", test: "测试" } as const;
@@ -418,7 +418,7 @@ function DraftView({ cwd, draftId, listDraft, listLoaded, tasks, tick, runner, s
     {OPEN_DRAFT_STATES.has(draft.state) && !draft.revisionOf && <label className={styles.handsOff}>
       <input type="checkbox" role="switch" checked={draft.autonomy === "hands-off"} disabled={runner.busy} aria-label="无人介入"
         onChange={(event) => void runner.run(async () => { await patchJson(cwd, { action: "draft-autonomy", draftId: draft.id, version: draft.version, autonomy: event.target.checked ? "hands-off" : "manual" }); await load(); })} />
-      <span><strong>无人介入</strong>：需求对齐清楚后可以选。打开后方案评审完自动确认、不可逆的改动通过审查后自动通过、做完自动完成，你不用再点任何东西；预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。不可逆的改动（数据迁移、删除、对外接口等）也会自动通过，打开前请确认。</span>
+      <span><strong>无人介入</strong>：需求对齐清楚后可以选。打开后方案评审完自动确认、单向门通过审查后自动通过、做完自动完成，你不用再点任何东西；预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。单向门是不可逆的改动（数据迁移、删除、对外接口等），打开前请确认。</span>
     </label>}
     {draft.state === "aligning" && <p className={styles.dim}>正在聊天中对齐需求；方案写好并评审后会在这里等你确认。</p>}
     {draft.state === "planning" && <p className={styles.dim}>方案编写正在编写子 Spec；下面是写到一半的方案，还没有评审。</p>}
@@ -557,7 +557,7 @@ function SpecBody({ spec }: { spec: PlanSpec }) {
 
 function SpecPreview({ spec, index }: { spec: PlanSpec; index: number }) {
   return <section className={styles.card} aria-label={`子 Spec ${spec.title}`}>
-    <div className={styles.titleRow}><h4>{index + 1}. {spec.title}</h4><span className={styles.door} data-door={spec.door} title="不可逆（也叫单向门）：难以撤销的改动，如对外接口、数据格式、数据迁移、删除；审查通过后还要你确认才合并。可撤回（双向门）：出问题能回退，审查通过就合并。">{DOOR_LABELS[spec.door]}</span></div>
+    <div className={styles.titleRow}><h4>{index + 1}. {spec.title}</h4><span className={styles.door} data-door={spec.door}>{DOOR_LABELS[spec.door]}</span></div>
     <SpecBody spec={spec} />
   </section>;
 }
@@ -670,13 +670,13 @@ function ConfirmView({ cwd, detail: rawDetail, stale, readError, missing, runner
       const door = finalDoor(spec, choices);
       return <section key={spec.id} className={styles.card} aria-label={`子 Spec ${spec.title}`}>
         <div className={styles.titleRow}><h4>{index + 1}. {spec.title}</h4>
-          <label className={styles.inline} title="不可逆（也叫单向门）：难以撤销的改动，如对外接口、数据格式、数据迁移、删除；审查通过后还要你确认才合并。可撤回（双向门）：出问题能回退，审查通过就合并。">门类<select aria-label={`${spec.title} 门类`} value={door} disabled={runner.busy} onChange={(event) => setDoor(spec, event.target.value as DevTaskDoor)}><option value="one-way">不可逆</option><option value="two-way">可撤回</option></select></label>
+          <label className={styles.inline}>门类<select aria-label={`${spec.title} 门类`} value={door} disabled={runner.busy} onChange={(event) => setDoor(spec, event.target.value as DevTaskDoor)}><option value="one-way">单向门</option><option value="two-way">双向门</option></select></label>
         </div>
         {spec.doorReason && <p className={styles.dim}>AI 判断：{DOOR_LABELS[spec.door]}，{spec.doorReason}</p>}
         <SpecBody spec={spec} />
         {door === "one-way" && <label className={styles.check}>
           <input type="checkbox" checked={isApproved(spec, choices)} disabled={runner.busy} onChange={(event) => approve(spec, event.target.checked)} aria-label={`确认验收标准 ${spec.title}`} />
-          <span>我确认这个不可逆子 Spec 要做到的就是上面“完成后应该做到”的内容（不可逆的改动，合并前还会再让你审一次）</span>
+          <span>我确认这个单向门子 Spec 要做到的就是上面“完成后应该做到”的内容（不可逆的改动，合并前还会再让你审一次）</span>
         </label>}
       </section>;
     })}
@@ -851,7 +851,7 @@ function ControlSection({ task, drafts, busy, control, onOpenDraft, onRevise }: 
       {(item.kind === "dropped-merged" || item.kind === "partial-revert") && <button type="button" className={styles.primary} disabled={busy || !controls.canRevert} onClick={() => setConfirming("revert")}>{item.kind === "partial-revert" ? "继续撤回" : "整体撤回"}</button>}
     </div>)}
     <div className={styles.actions}>
-      <label className={styles.inline} title="打开后：方案评审完自动确认、不可逆的改动通过审查后自动通过、做完自动完成，你不用再点任何东西。预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。不可逆的改动（数据迁移、删除、对外接口等）也会自动通过，打开前请确认。">
+      <label className={styles.inline} title="打开后：方案评审完自动确认、单向门通过审查后自动通过、做完自动完成，你不用再点任何东西。预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。单向门是不可逆的改动，打开前请确认。">
         <input type="checkbox" role="switch" checked={task.autonomy === "hands-off"} disabled={busy || DEV_TASK_ENDED.has(task.status)} aria-label="无人介入" onChange={(event) => control({ action: "task-autonomy", ...base, autonomy: event.target.checked ? "hands-off" : "manual" })} />无人介入
       </label>
       <label className={styles.inline} title="开启时，子 Agent 结束或你在卡片上操作后会自动唤醒主聊天继续推进">
@@ -1076,7 +1076,7 @@ function SpecCard({ cwd, task, spec, index, focused, busy, write, onContinue }: 
   return <section ref={ref} className={styles.card} aria-label={`子 Spec ${spec.title}`} data-focused={focused ? "true" : undefined}>
     <div className={styles.titleRow}><h4>{index + 1}. {spec.title}</h4>
       {kindBadge && <span className={styles.badge} data-kind={spec.kind} data-testid="dev-task-spec-kind" data-spec-id={spec.id}>{kindBadge}</span>}
-      <label className={styles.inline} title="不可逆（也叫单向门）：难以撤销的改动，如对外接口、数据格式、数据迁移、删除；审查通过后还要你确认才合并。可撤回（双向门）：出问题能回退，审查通过就合并。">门类<select aria-label={`${spec.title} 门类`} value={spec.door} disabled={busy || DEV_TASK_ENDED.has(task.status)} onChange={(event) => write({ action: "spec-door", id: task.id, version: task.version, specId: spec.id, door: event.target.value as DevTaskDoor })}><option value="one-way">不可逆</option><option value="two-way">可撤回</option></select></label>
+      <label className={styles.inline}>门类<select aria-label={`${spec.title} 门类`} value={spec.door} disabled={busy || DEV_TASK_ENDED.has(task.status)} onChange={(event) => write({ action: "spec-door", id: task.id, version: task.version, specId: spec.id, door: event.target.value as DevTaskDoor })}><option value="one-way">单向门</option><option value="two-way">双向门</option></select></label>
     </div>
     <p className={styles.specStatus}>
       <ProductStatusDot status={devTaskSpecProductStatus(spec.status)} size={7} title={label} />
@@ -1088,8 +1088,8 @@ function SpecCard({ cwd, task, spec, index, focused, busy, write, onContinue }: 
     <p className={styles.dim}>步骤 {steps}/{spec.steps.length} · 验收 {checks}/{spec.checklist.length} · 门类由{spec.doorSetBy === "user" ? "你" : " AI "}设定{dependency ? ` · ${dependency}` : ""}</p>
     {spec.kind === "docs" && <p className={styles.dim}>文档子 Spec：只修改列出的文档{spec.files?.length ? `（${spec.files.map((file) => file.path).join("、")}）` : ""}，依据已合并的代码核对；没有测试关卡。</p>}
     {spec.blockedReason && <p className={styles.warning}>{spec.blockedReason}</p>}
-    {(spec.status === "awaiting_approval" || unusableBlock) && <div className={styles.conflict} role="group" aria-label={unusableBlock ? `${spec.title} 审查受阻` : `${spec.title} 不可逆审批`}>
-      <span>{unusableBlock ? "审查子 Agent 多次没有给出可解析的结论，这个子 Spec 停下等你处理。驳回后主聊天才能继续：代码审查之后按你的理由修复，测试审查之后重写测试。" : "这是不可逆改动：测试关卡与代码审查都已通过，等你审。通过后主聊天才能合并；驳回会让实施 Agent 按你的理由修复。"}</span>
+    {(spec.status === "awaiting_approval" || unusableBlock) && <div className={styles.conflict} role="group" aria-label={unusableBlock ? `${spec.title} 审查受阻` : `${spec.title} 单向门审批`}>
+      <span>{unusableBlock ? "审查子 Agent 多次没有给出可解析的结论，这个子 Spec 停下等你处理。驳回后主聊天才能继续：代码审查之后按你的理由修复，测试审查之后重写测试。" : "单向门：测试关卡与代码审查都已通过，等你审。通过后主聊天才能合并；驳回会让实施 Agent 按你的理由修复。"}</span>
       {!rejecting ? <div className={styles.actions}>
         {!unusableBlock && <button type="button" className={styles.primary} disabled={busy} onClick={() => write({ action: "spec-approve", id: task.id, version: task.version, specId: spec.id }, () => setApproved(true))}>通过</button>}
         <button type="button" className={styles.danger} disabled={busy} onClick={() => setRejecting(true)}>驳回</button>

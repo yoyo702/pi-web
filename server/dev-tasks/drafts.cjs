@@ -394,7 +394,7 @@ function docsPlanSpec(plan, id) {
     constraints: ["只修改列出的文档路径，不改代码、测试或 dev-tasks/", "依据已合并的代码核对事实，不写未实现的行为", "遵循项目现有的文档写法与 AGENTS.md"],
     reviewFocus: ["文档与合并后的代码一致", "每条文档条目都已覆盖", "符合项目文档写法"],
     door: oneWay.length ? "one-way" : "two-way",
-    doorReason: oneWay.length ? `方案把这些文档标为不可逆：${oneWay.join("、")}` : "只改文档，可以随时修改",
+    doorReason: oneWay.length ? `方案把这些文档标为单向门：${oneWay.join("、")}` : "只改文档，可以随时修改",
     dependsOn: plan.specs.map((item) => item.id), testCases: [],
   };
   DOCS_SPECS.add(spec);
@@ -584,7 +584,7 @@ function confirmation(base, id, version, input) {
   const finalDoor = (spec) => doors[spec.id] ?? defaultDoor(spec);
   // The door a door decision is measured from: the live spec's current door, else the plan's.
   const priorDoor = (spec) => live.get(spec.id)?.door ?? spec.door;
-  for (const spec of plan.specs) if (finalDoor(spec) === "one-way" && approved[spec.id] !== true) fail(400, `子 Spec ${spec.id} 是不可逆改动，需要先确认它的验收标准`);
+  for (const spec of plan.specs) if (finalDoor(spec) === "one-way" && approved[spec.id] !== true) fail(400, `子 Spec ${spec.id} 是单向门，需要先逐个通过测试用例`);
   return { current, plan, review, disputes, specIds, doors, approved, rulings, finalDoor, defaultDoor, priorDoor, live };
 }
 /** The user's door (only when they chose one that changes it), test approval and ruling decisions. */
@@ -630,8 +630,8 @@ function confirmDraft(base, id, version, input) {
     const now = new Date().toISOString();
     const planned = hasDocs(plan) ? [...plan.specs, docsPlanSpec(plan, "docs")] : plan.specs;
     const handsOff = current.autonomy === "hands-off";
-    const decisions = [...choiceDecisions(checked, now), { at: now, kind: "confirm", detail: handsOff ? "按你选择的“无人介入”确认方案（分歧按推荐处理，不可逆验收标准视为已通过）" : "用户确认方案", by: "user" },
-      ...(handsOff ? [{ at: now, kind: "autonomy", detail: "无人介入：方案确认、不可逆通过与任务完成都由你的预授权自动完成；预算用完、受阻、冲突、审查未通过仍会停下等你", by: "user" }] : [])];
+    const decisions = [...choiceDecisions(checked, now), { at: now, kind: "confirm", detail: handsOff ? "按你选择的“无人介入”确认方案（分歧按推荐处理，单向门验收标准视为已通过）" : "用户确认方案", by: "user" },
+      ...(handsOff ? [{ at: now, kind: "autonomy", detail: "无人介入：方案确认、单向门通过与任务完成都由你的预授权自动完成；预算用完、受阻、冲突、审查未通过仍会停下等你", by: "user" }] : [])];
     const taskId = newId(current.title);
     // The caller (the web API) supplies the main chat cwd's current branch and real path; the
     // pipeline later merges only into that branch. Validated by normalizeV2 (a detached HEAD is 400).
@@ -901,7 +901,7 @@ function fixSpecChange(current, input) {
     id: specId, title: input.title, position: "整体审查之后的修复：在所有其他子 Spec 合并之后修复整体审查发现的问题。",
     goal: input.goal, scope: input.goal, acceptance: input.acceptance, steps: input.steps, files: [],
     interfaces: { consumes: [], produces: [] }, constraints: ["只修复整体审查指出的问题，不扩大范围"], reviewFocus: ["整体审查问题已修复", "没有破坏已合并的子 Spec"],
-    door, doorReason: door === "one-way" ? "任务中有不可逆子 Spec：修复取已有的最高门类" : "修复取已有的最高门类（可撤回）",
+    door, doorReason: door === "one-way" ? "任务中有单向门子 Spec：修复取已有的最高门类" : "修复取已有的最高门类（双向门）",
     dependsOn: live.map((spec) => spec.id), testCases: input.testCases,
   };
   // Validated like a plan spec (placeholder id: the real one is the server's).

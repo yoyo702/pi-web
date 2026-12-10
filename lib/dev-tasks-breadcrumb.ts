@@ -38,7 +38,7 @@ function taskBlock(task: Task, next: (spec: TaskSpec) => string): string {
   const pipeline = Boolean(task.targetBranch);
   const lines = [`任务 ${task.id}「${task.title}」 · ${pipeline ? `流水线（目标分支 ${task.targetBranch}）` : "主工作区实施"} · 阶段 ${task.stage} · 状态 ${task.status}`];
   const topics: GuideTopic[] = [];
-  if (task.autonomy === "hands-off") lines.push("无人介入：用户已把剩下的交给你。不可逆通过审查后服务器自动通过；全部完成后写好 summary.md，用 dev_task_finish 完成任务，不要等用户确认。预算用完、受阻、冲突、审查未通过、目标工作区不干净仍然停下并告诉用户。");
+  if (task.autonomy === "hands-off") lines.push("无人介入：用户已把剩下的交给你。单向门通过审查后服务器自动通过；全部完成后写好 summary.md，用 dev_task_finish 完成任务，不要等用户确认。预算用完、受阻、冲突、审查未通过、目标工作区不干净仍然停下并告诉用户。");
   if (task.paused) {
     lines.push(task.paused.reason === "revision"
       ? `需求修订中（草稿 ${task.paused.draftId ?? "未知"}）：按修订草稿走对齐、方案与评审；用户确认或放弃修订前不要推进子 Spec。`

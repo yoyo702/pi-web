@@ -157,7 +157,7 @@ function canMerge(task, specId, target) {
     // The approval must follow the latest review and name its reviewed commit: a new review round needs a new approval.
     const approved = latest && task.decisions.some((item) => item.kind === "approve" && item.by === "user" && item.specId === spec.id && item.at >= latest.at
       && item.sha !== undefined && item.sha === latest.reviewedSha);
-    if (!approved) missing.push("不可逆改动需要你的通过（approve）");
+    if (!approved) missing.push("单向门需要你的通过（approve）");
   }
   for (const dep of spec.dependsOn) {
     if (!depDone(task, task.specs.find((item) => item.id === dep))) missing.push(`依赖的子 Spec ${dep} 尚未合并`);
@@ -608,7 +608,7 @@ function approveSpec(base, id, version, specId) {
     delete next.blockedReason;
     // The approval is bound to the reviewed commit: a later commit needs a new review and approval.
     const reviewed = spec.reviews.at(-1)?.reviewedSha;
-    return { spec: next, decision: { at: now, kind: "approve", specId: spec.id, ...(reviewed ? { sha: reviewed } : {}), detail: "用户通过不可逆子 Spec", by: "user" } };
+    return { spec: next, decision: { at: now, kind: "approve", specId: spec.id, ...(reviewed ? { sha: reviewed } : {}), detail: "用户通过单向门子 Spec", by: "user" } };
   });
 }
 function rejectSpec(base, id, version, specId, reason) {
