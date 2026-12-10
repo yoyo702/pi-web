@@ -990,3 +990,12 @@ export function devTaskRevisionPrompt(task: { id: string; title: string }, draft
     "我修改的需求是：",
   ].join("\n");
 }
+
+/** What 单向门 / 双向门 mean, shown when the person clicks the explanation next to a door (components/DoorHelp.tsx). */
+export const DOOR_HELP = {
+  summary: "什么是单向门 / 双向门？",
+  intro: "这是一个决策分类（来自亚马逊的决策方法）：做错了回不了头的是单向门，出了问题还能退回来的是双向门。每个子 Spec 都会标一个门类。",
+  oneWay: "单向门：走过去就难以回头的改动，比如对外接口和配置格式、数据迁移、删除数据或文件、发布。出错代价大，所以确认方案时要你确认一次它的验收标准，代码审查通过后还要你点“通过”才会合并。",
+  twoWay: "双向门：出了问题可以退回来的改动，比如内部实现、能回退的重构。代码审查两个轴都通过就直接合并，不再等你。",
+  rules: "作者会给每个子 Spec 标门类，你可以在确认方案和任务页里改；执行中 AI 只能把双向门升为单向门，不能自己降级。整个任务的最终完成永远算单向门。打开“无人介入”后，单向门也由系统按你的预授权自动通过。",
+} as const;

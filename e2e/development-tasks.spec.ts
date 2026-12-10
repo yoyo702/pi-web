@@ -634,6 +634,10 @@ test("confirmation requires one-way approvals, then tells the person the main ch
     await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
     const view = sideTab(page);
     await expect(view.getByRole("heading", { name: "消息恢复改造", level: 2 })).toBeVisible();
+    // The industry terms stay, and a click explains them (a disclosure, so touch screens need no hover).
+    await view.getByText("什么是单向门 / 双向门？").first().click();
+    await expect(view.getByText(/做错了回不了头的是单向门/)).toBeVisible();
+    await expect(view.getByText(/双向门：出了问题可以退回来的改动/)).toBeVisible();
     // The temporary project is not a Git repository: the plan view says there will be no sub-agents.
     await expect(view.getByRole("note", { name: "实施方式" })).toContainText("主 Agent 在主工作区完成（没有子 Agent、不能并行）");
     // The confirm view shows how dependencies reach the spec worktrees (checks.linkDependencies).

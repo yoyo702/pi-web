@@ -19,6 +19,7 @@ import {
   type Dispute, type DraftDetail, type DraftRecord, type DraftState, type PlanChecks, type PlanSpec, type Review, type TaskSpec, type TaskSpecJob,
   type TaskSpecIssueRecord, type TaskSpecJobPhase, type TaskSpecReviewIssue, type TaskV2Record, devTaskIssueCount,
 } from "@/lib/dev-tasks-types";
+import DoorHelp from "@/components/DoorHelp";
 import { specWaves } from "@/lib/dev-tasks-parallel";
 import { targetNotice, type ImplementationTarget } from "@/lib/dev-tasks-implementation-notice";
 import { EMPTY_CHOICES, acceptanceKey, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, isApproved, mergeChoicesAfterReload, rulingOf, rulingOptions, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
@@ -488,6 +489,7 @@ function PlanSummary({ detail }: { detail: DraftDetail }) {
   return <section className={styles.section} aria-label="方案概要">
     <h3>方案概要</h3>
     <p>规模：{SIZE_LABELS[plan.size] ?? plan.size} · {plan.specs.length} 个子 Spec</p>
+    <DoorHelp />
     {detail.target && <ImplementationNote target={detail.target} specs={plan.specs} />}
     {detail.errors.length > 0 && <div className={styles.error} role="alert"><strong>方案校验未通过</strong><ul>{detail.errors.map((item) => <li key={item}>{item}</li>)}</ul></div>}
     {plan.conflicts.length > 0 && <>
@@ -934,6 +936,7 @@ function TaskV2Details({ cwd, task, focusSpec, focusSection, busy, write, contro
     </div>}
     {complete.show && complete.reason && <p className={styles.warning} data-testid="dev-task-tab-complete-reason">{complete.reason}</p>}
     {task.targetBranch && <ChecksSection key={task.id} task={task} busy={busy} write={write} setDirty={setChecksDirty} />}
+    <DoorHelp />
     {task.specs.map((spec, index) => <SpecCard key={spec.id} cwd={cwd} task={task} spec={spec} index={index} focused={focusSpec === spec.id} busy={busy} write={write} onContinue={onContinueSpec} />)}
     {task.finalReview && <FinalReviewSection key={task.id} cwd={cwd} task={task} focused={focusSection === "final-review"} busy={busy} control={control} />}
     <RulingsSection task={task} busy={busy} onOpenSummary={onOpenSummary} />

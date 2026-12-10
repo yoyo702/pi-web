@@ -1,5 +1,6 @@
 "use client";
 
+import DoorHelp from "@/components/DoorHelp";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Ellipsis, ListChecks } from "lucide-react";
 import { useWorkspaceActions } from "@/components/workspace/WorkspaceActions";
@@ -403,6 +404,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
       {notice && <div role="status" className={styles.saved}>{notice}<button type="button" className={styles.link} onClick={() => setNotice(null)}>关闭</button></div>}
       {rows.length > 0 && <details className={styles.specs} open>
         <summary>子 Spec（{rows.length}）</summary>
+        <DoorHelp />
         <table>
           <thead><tr><th scope="col">子 Spec</th><th scope="col">步骤</th><th scope="col" title="最新一轮代码审查：Spec 符合度 / 代码规范">审查</th><th scope="col">门类</th><th scope="col">状态</th></tr></thead>
           <tbody>{rows.map((row, index) => <tr key={row.id} data-spec-id={row.id}>

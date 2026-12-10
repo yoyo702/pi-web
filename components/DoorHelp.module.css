@@ -1,0 +1,5 @@
+.root { font-size: 12px; }
+.root > summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.body { display: grid; gap: 4px; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-hover); line-height: 1.55; color: var(--text); }
+.body p, .body ul { margin: 0; }
+.body ul { padding-left: 18px; }
