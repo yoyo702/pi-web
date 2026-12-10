@@ -62,7 +62,7 @@ export function confirmBlockers(detail: Pick<DraftDetail, "plan" | "errors" | "d
   if (!detail.plan) blockers.push("方案文件不存在或无法读取");
   if (detail.errors.length) blockers.push("方案校验未通过");
   for (const spec of detail.plan?.specs ?? []) {
-    if (finalDoor(spec, choices) === "one-way" && !isApproved(spec, choices)) blockers.push(`“${spec.title}”是单向门，需要你先确认它的验收标准`);
+    if (finalDoor(spec, choices) === "one-way" && !isApproved(spec, choices)) blockers.push(`“${spec.title}”是不可逆改动，需要你先确认它的验收标准`);
   }
   // Only when the person cleared the recommended text: an untouched dispute carries the recommendation.
   const missing = detail.disputes.filter((item) => !rulingOf(item, choices).trim()).length;

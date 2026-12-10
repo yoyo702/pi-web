@@ -698,7 +698,7 @@ function specNextStep(spec: PromptSpec): string {
     case "reviewing": return "dev_task_spec_review kind=code，审查结束后 dev_task_spec_review_record kind=code";
     case "fixing": return `dev_task_spec_dispatch phase=fix（第 ${spec.fixRounds ?? 0}/5 轮修复），完成后 dev_task_spec_green_check 再 dev_task_spec_review kind=code`;
     case "ready_to_merge": return "dev_task_spec_merge";
-    case "awaiting_approval": return "单向门需要我在任务标签中通过；通过后 dev_task_spec_merge";
+    case "awaiting_approval": return "不可逆改动需要我在任务标签中通过；通过后 dev_task_spec_merge";
     case "merging": return "合并进行中：用 dev_task_status 确认结果";
     case "merged": return "已合并；继续其他子 Spec";
     case "conflict": return `合并冲突${reason}：dev_task_spec_dispatch phase=merge_target 合入目标分支解决冲突，然后 dev_task_spec_green_check、dev_task_spec_review kind=code`;
@@ -933,7 +933,7 @@ export function devTaskWaitItems(task: TaskV2Record, drafts?: Pick<DraftRecord, 
     if (task.targetBranch && !task.checks) items.push({ key: "checks", kind: "checks", text: "缺少检查命令：请在任务标签中补充" });
     task.specs.forEach((spec, index) => {
       const name = `${index + 1}. ${spec.title}`;
-      if (spec.status === "awaiting_approval") items.push({ key: spec.id, kind: "approve", specId: spec.id, text: `${name}：单向门待审` });
+      if (spec.status === "awaiting_approval") items.push({ key: spec.id, kind: "approve", specId: spec.id, text: `${name}：不可逆改动待审` });
       else if (HANDLE_SPEC.has(spec.status)) {
         const reason = spec.blockedReason ? `：${spec.blockedReason}` : "";
         items.push({ key: spec.id, kind: "spec", specId: spec.id, prompt: devTaskSpecPrompt(task, spec), text: `${name}：${devTaskSpecStatusLabel(spec)}${reason}` });

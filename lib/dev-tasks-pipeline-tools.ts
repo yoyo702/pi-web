@@ -278,7 +278,7 @@ export function nextStep(task: Task, spec: Spec): string {
       return `dev_task_spec_dispatch phase=fix（第 ${spec.fixRounds}/5 轮修复）`;
     }
     case "ready_to_merge": return "dev_task_spec_merge";
-    case "awaiting_approval": return "停下：单向门需要用户在任务标签中通过（approve），之后 dev_task_spec_merge";
+    case "awaiting_approval": return "停下：不可逆改动需要用户在任务标签中通过（approve），之后 dev_task_spec_merge";
     case "merging": return "合并进行中，等待 dev_task_spec_merge 返回";
     case "dropped": return "已被需求修订删除，不再推进";
     case "merged": return task.specs.every((item) => item.status === "merged" || item.status === "dropped")
@@ -891,7 +891,7 @@ export function createPipeline(deps: PipelineDeps) {
       next = core().approveSpec(cwd, next.id, next.version, spec.id) as Task;
       autoApproved = true;
     }
-    return result(next, spec.id, { verdict, reviewer: reviewer.jobId, ...ignored, ...(autoApproved ? { autoApproved: "单向门已按你选择的“无人介入”自动通过，可以合并" } : {}) });
+    return result(next, spec.id, { verdict, reviewer: reviewer.jobId, ...ignored, ...(autoApproved ? { autoApproved: "不可逆已按你选择的“无人介入”自动通过，可以合并" } : {}) });
   }
 
   async function merge(cwd: string, input: { taskId: string; specId: string }) {

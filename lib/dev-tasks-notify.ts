@@ -29,7 +29,7 @@ const FAILED_REASONS: Record<string, string> = {
 
 function specNotices(spec: SpecLike): Notice | null {
   const label = `子 Spec ${spec.id}${spec.title ? `「${spec.title}」` : ""}`;
-  if (spec.status === "awaiting_approval") return { event: "approval", detail: `${label} 是单向门，等你审批` };
+  if (spec.status === "awaiting_approval") return { event: "approval", detail: `${label} 是不可逆改动，等你审批` };
   const reason = FAILED_REASONS[spec.status ?? ""];
   if (!reason) return null;
   const why = spec.status === "blocked" && spec.blockedReason ? `：${spec.blockedReason}` : "";

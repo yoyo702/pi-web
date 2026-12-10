@@ -849,7 +849,7 @@ function setTaskAutonomy(base, id, version, autonomy) {
     if (autonomy === (current.autonomy ?? "manual")) return current;
     const next = { ...current };
     if (autonomy === "hands-off") next.autonomy = "hands-off"; else delete next.autonomy;
-    const detail = autonomy === "hands-off" ? "无人介入：单向门通过与任务完成交给 Agent 按你的预授权自动完成" : "恢复人工把关：单向门通过与任务完成由你确认";
+    const detail = autonomy === "hands-off" ? "无人介入：不可逆通过与任务完成交给 Agent 按你的预授权自动完成" : "恢复人工把关：不可逆通过与任务完成由你确认";
     next.decisions = addDecision(current.decisions, { at: new Date().toISOString(), kind: "autonomy", detail, by: "user" });
     return next;
   });
@@ -916,7 +916,7 @@ function setSpecDoor(base, id, version, specId, door, by) {
     const index = specIndex(current, specId);
     const spec = current.specs[index];
     if (spec.door === door) return current;
-    if (by === "agent" && door === "two-way") fail(403, "只有用户可以把单向门降为双向门");
+    if (by === "agent" && door === "two-way") fail(403, "只有用户可以把不可逆降为可撤回");
     const decision = { at: new Date().toISOString(), kind: "door", specId, detail: `${spec.door} → ${door}`, by };
     return { ...current, specs: current.specs.map((item, at) => at === index ? { ...item, door, doorSetBy: by === "user" ? "user" : "ai" } : item), decisions: addDecision(current.decisions, decision) };
   });

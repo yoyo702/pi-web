@@ -640,7 +640,7 @@ test("confirmation requires one-way approvals, then tells the person the main ch
     await expect(view.getByRole("table", { name: "检查命令" })).toContainText("不链接主目录的 node_modules，在 worktree 中安装");
     const blockers = view.getByRole("list", { name: "尚未满足的条件" });
     const confirm = view.getByRole("button", { name: "确认方案", exact: true });
-    await expect(blockers).toContainText("“存储迁移”是单向门，需要你先确认它的验收标准");
+    await expect(blockers).toContainText("“存储迁移”是不可逆改动，需要你先确认它的验收标准");
     // The dispute needs no typing: its recommended answer is already filled in and selected.
     await expect(blockers).not.toContainText("分歧");
     const options = view.getByRole("radiogroup", { name: "分歧 r1-limit 的处理" });
@@ -660,7 +660,7 @@ test("confirmation requires one-way approvals, then tells the person the main ch
     await expect(blockers).not.toContainText("存储迁移");
     // Raising the two-way spec to one-way makes its approval mandatory too.
     await view.getByRole("combobox", { name: "面板调整 门类" }).selectOption("one-way");
-    await expect(blockers).toContainText("“面板调整”是单向门，需要你先确认它的验收标准");
+    await expect(blockers).toContainText("“面板调整”是不可逆改动，需要你先确认它的验收标准");
     await view.getByRole("checkbox", { name: "确认验收标准 面板调整" }).check();
     await view.getByRole("textbox", { name: /你的裁决/ }).fill("先补回退脚本再迁移");
     await expect(blockers).toHaveCount(0);
@@ -1070,7 +1070,7 @@ test("card shows review axes, worktree and approval item", async ({ page }, info
     await expect(row).toContainText("等你审");
     await expect(row).toContainText(worktree!.path.split("/").at(-1)!);
     await expect(card(page).getByRole("row").filter({ hasText: "面板调整" })).toContainText("待开始");
-    const item = card(page).getByRole("status").filter({ hasText: "等你处理：1. 存储迁移：单向门待审" });
+    const item = card(page).getByRole("status").filter({ hasText: "等你处理：1. 存储迁移：不可逆改动待审" });
     await expect(item.getByRole("button", { name: "查看并通过", exact: true })).toBeVisible();
     if (isMobile(info)) await expect(card(page).getByRole("button", { expanded: true })).toContainText("等你处理 1");
     expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
@@ -1089,7 +1089,7 @@ test("approving a one-way spec from the tab records the decision", async ({ page
     const view = sideTab(page);
     const specCard = view.getByRole("region", { name: "子 Spec 存储迁移" });
     await expect(specCard).toContainText("审查 Spec✓ 规范✓");
-    const approval = specCard.getByRole("group", { name: "存储迁移 单向门审批" });
+    const approval = specCard.getByRole("group", { name: "存储迁移 不可逆审批" });
     await approval.getByRole("button", { name: "通过", exact: true }).click();
 
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).specs[0].status).toBe("ready_to_merge");

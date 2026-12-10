@@ -31,7 +31,7 @@ interface Props {
   mainModel?: DevTaskRoleModel | null;
 }
 
-const DOOR_LABEL: Record<DevTaskDoor, string> = { "one-way": "单向门", "two-way": "双向门" };
+const DOOR_LABEL: Record<DevTaskDoor, string> = { "one-way": "不可逆", "two-way": "可撤回" };
 const lastSegment = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
 
 interface SpecRow {
@@ -308,12 +308,12 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
       <div className={styles.heading}>
         <span className={styles.title}><ListChecks size={14} />{!task && draft ? <DevTaskTitleEdit key={draft.id} title={draft.title} onSave={(title) => saveDraftTitle(draft, title)} /> : <strong>{record.title}</strong>}{marker && <span className={styles.marker}>{marker}</span>}</span>
         <span className={styles.headingActions}>
-          {!task && draft && !draft.revisionOf && <label className={styles.switch} title="打开后：方案评审完自动确认、单向门通过审查后自动通过、做完自动完成，你不用再点任何东西。预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。单向门是不可逆的改动，打开前请确认。">
+          {!task && draft && !draft.revisionOf && <label className={styles.switch} title="打开后：方案评审完自动确认、不可逆的改动通过审查后自动通过、做完自动完成，你不用再点任何东西。预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。不可逆的改动（数据迁移、删除、对外接口等）也会自动通过，打开前请确认。">
             <input type="checkbox" role="switch" checked={draft.autonomy === "hands-off"} disabled={busy}
               onChange={(event) => void saveDraftAutonomy(draft, event.target.checked).then((error) => { if (error) setControlError(error); })} />无人介入
           </label>}
           {task && controls && <span className={styles.controls} role="group" aria-label="任务控制">
-            <label className={styles.switch} title="打开后：方案评审完自动确认、单向门通过审查后自动通过、做完自动完成，你不用再点任何东西。预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。单向门是不可逆的改动，打开前请确认。">
+            <label className={styles.switch} title="打开后：方案评审完自动确认、不可逆的改动通过审查后自动通过、做完自动完成，你不用再点任何东西。预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。不可逆的改动（数据迁移、删除、对外接口等）也会自动通过，打开前请确认。">
               <input type="checkbox" role="switch" checked={task.autonomy === "hands-off"} disabled={busy || !controls.canCancel}
                 onChange={(event) => void control({ action: "task-autonomy", autonomy: event.target.checked ? "hands-off" : "manual" })} />无人介入
             </label>
@@ -411,7 +411,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
             </td>
             <td><span className={styles.bar} role="progressbar" aria-label={`${row.title} 步骤`} aria-valuemin={0} aria-valuemax={row.total} aria-valuenow={row.done}><i style={{ width: row.total ? `${row.done / row.total * 100}%` : 0 }} /></span><small>{row.done}/{row.total}</small></td>
             <td className={row.review ? undefined : styles.dim} title={row.review ? "最新一轮代码审查" : "还没有代码审查"}>{row.review ?? "—"}</td>
-            <td><span className={styles.door} data-door={row.door}>{DOOR_LABEL[row.door]}</span></td>
+            <td><span className={styles.door} data-door={row.door} title="不可逆（也叫单向门）：难以撤销的改动，如对外接口、数据格式、数据迁移、删除；审查通过后还要你确认才合并。可撤回（双向门）：出问题能回退，审查通过就合并。">{DOOR_LABEL[row.door]}</span></td>
             <td className={styles.status}><ProductStatusDot status={row.status} size={6} title={row.label} /><span>{row.label}</span>{row.worktree && <small className={styles.worktree} title={`worktree：${row.worktree}`}>{row.worktree}</small>}</td>
           </tr>)}</tbody>
         </table>
