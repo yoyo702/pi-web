@@ -43,6 +43,8 @@ const store = require("@/server/development-tasks.cjs") as {
   confirmDraft(cwd: Project, id: unknown, version: unknown, input: Loose): Loose;
   setSpecDoor(cwd: Project, id: unknown, version: unknown, specId: unknown, door: unknown, by: string): Loose;
   archiveTask(cwd: Project, id: unknown, version: unknown, archived: unknown): Loose;
+  setTaskAutonomy(cwd: Project, id: unknown, version: unknown, autonomy: unknown): Loose;
+  setDraftAutonomy(cwd: Project, id: unknown, version: unknown, autonomy: unknown): Loose;
   deleteTask(cwd: Project, id: unknown, version: unknown): Loose;
   completeTask(cwd: Project, id: unknown, version: unknown, gate?: { targetHead: string | null | (() => string | null) }): Loose;
   acceptFinalReview(cwd: Project, id: unknown, version: unknown, input: { reason: unknown; targetHead: string | null }): Loose;
@@ -360,6 +362,17 @@ async function mutate(request: Request) {
     }
     if (input.action === "spec-door") return NextResponse.json({ task: store.setSpecDoor(cwd, input.id, input.version, input.specId, input.door, "user") });
     if (input.action === "draft-roles") return NextResponse.json({ draft: store.setDraftRoles(cwd, input.draftId, input.version, input.roles) });
+    // The hands-off switch (the person's alone): chosen on a draft once the alignment is clear, or later on a task.
+    if (input.action === "draft-autonomy") return NextResponse.json({ draft: store.setDraftAutonomy(cwd, input.draftId, input.version, input.autonomy) });
+    if (input.action === "task-autonomy") {
+      let task = store.setTaskAutonomy(cwd, input.id, input.version, input.autonomy);
+      if (input.autonomy === "hands-off") {
+        // One-way specs already waiting for the person are approved now, as the switch pre-authorizes.
+        for (const spec of (task.specs as Array<{ id: string; status: string }>).filter((item) => item.status === "awaiting_approval")) task = store.approveSpec(cwd, task.id, task.version, spec.id);
+        wake(cwd, task, "用户设为无人介入：单向门与任务完成由你按预授权自动完成");
+      }
+      return NextResponse.json({ task });
+    }
     if (input.action === "draft-title") return NextResponse.json({ draft: store.setDraftTitle(cwd, input.draftId, input.version, input.title) });
     if (input.action === "draft-state") {
       if (input.state !== "reviewing" && input.state !== "planning") throw badRequest("Only reviewing or planning can be requested here");

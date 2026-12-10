@@ -42,6 +42,7 @@ type Task = {
   mainSession: { id: string }; roles: Record<string, RoleModel | null>; specs: Spec[]; decisions: Decision[];
   targetBranch?: string; targetPath?: string; targetRelative?: string; checks?: Checks;
   paused?: { reason: string; draftId?: string } | null;
+  autonomy?: "hands-off";
   budget?: { maxCalls: number | null; maxCost: number | null };
   usage?: { calls: number; cost?: number };
   autoAdvance?: boolean;
@@ -64,6 +65,7 @@ export type PipelineCore = {
   recordCheck(cwd: string, id: string, specId: string, entry: { kind: string; file: string; exit: number | null; restored?: string[]; modified?: string[] }): unknown;
   checkTransition(task: unknown, specId: string, event: string, data?: unknown): void;
   list(cwd: string): { tasks: unknown[] };
+  approveSpec(cwd: string, id: string, version: string, specId: string): unknown;
   canMerge(task: unknown, specId: string, target: { targetClean: boolean; currentBranch: string; headSha: string; changedFiles?: string[] }): string[];
   readSpecArtifact(cwd: string, id: string, specId: string, kind: "review", name: string): unknown;
   addUsage(cwd: string, id: string, usage: { calls: number; cost: number; role: DevTaskUsageRole }): unknown;
@@ -311,9 +313,10 @@ const FINAL_LABEL: Record<FinalVerdict, string> = { can_complete: "可完成", c
 export function finalNext(task: Task): string | null {
   if (!task.specs.every((item) => item.status === "merged" || item.status === "dropped")) return null;
   const review = task.finalReview;
-  if (!review) return "所有子 Spec 已合并：写 summary.md，请用户在任务标签中确认完成";
+  const finish = task.autonomy === "hands-off" ? "写 summary.md，再 dev_task_finish 完成任务（用户已设为无人介入，不用等他）" : "写 summary.md，请用户在任务标签中确认完成";
+  if (!review) return `所有子 Spec 已合并：${finish}`;
   if (review.blockedReason || task.status === "blocked") return `停下交给用户：${review.blockedReason ?? "整体审查未通过"}。任务受阻，等用户处理（修订需求，或在任务标签中接受整体审查结果）`;
-  if (review.acceptedHead) return "用户已接受整体审查结果：写 summary.md，请用户在任务标签中确认完成";
+  if (review.acceptedHead) return `用户已接受整体审查结果：${finish}`;
   const job = review.job;
   const cycle = review.rounds.filter((item) => item.round >= review.cycleStart);
   const last = cycle.at(-1);
@@ -323,7 +326,7 @@ export function finalNext(task: Task): string | null {
   if (job?.status === "completed" && !review.rounds.some((item) => item.jobId === job.jobId)) return "读取整体审查结果后 dev_task_final_review_record（记录之前不能重新整体审查）";
   if (job && job.status !== "completed" && !review.rounds.some((item) => item.jobId === job.jobId)) return `整体审查子 Agent 没有正常结束（${job.status}）：重新 dev_task_final_review`;
   if (!last) return "所有子 Spec 已合并：dev_task_final_review（整体审查，结论由审查子 Agent 给出）";
-  if (last.verdict === "can_complete") return "整体审查已通过：写 summary.md，请用户在任务标签中确认完成（之后目标分支再有新提交需要重新 dev_task_final_review）";
+  if (last.verdict === "can_complete") return `整体审查已通过：${finish}（之后目标分支再有新提交需要重新 dev_task_final_review）`;
   if (last.verdict === "fix_then_complete" && !review.fixSpecId) return `整体审查结论：修复后可完成（第 ${last.round} 轮）。读取问题后 dev_task_add_fix_spec 追加一个修复子 Spec（只允许一轮修复），再按流水线推进它`;
   return `修复子 Spec 已合并：dev_task_final_review（第二次整体审查；再不通过任务会受阻）`;
 }
@@ -880,8 +883,15 @@ export function createPipeline(deps: PipelineDeps) {
     if (verdict.kind === "tests") {
       return result(step(cwd, task, spec, "test_review_recorded", { passed: verdict.pass, issues: verdict.issues }), spec.id, { verdict, reviewer: reviewer.jobId, ...ignored });
     }
-    const next = step(cwd, task, spec, "code_review_recorded", { jobId: reviewer.jobId, specAxis: verdict.specAxis, standardsAxis: verdict.standardsAxis, issues: verdict.issues });
-    return result(next, spec.id, { verdict, reviewer: reviewer.jobId, ...ignored });
+    let next = step(cwd, task, spec, "code_review_recorded", { jobId: reviewer.jobId, specAxis: verdict.specAxis, standardsAxis: verdict.standardsAxis, issues: verdict.issues });
+    // The person chose "hands-off": a one-way spec that passed its review is approved on their pre-authorization
+    // (recorded as their approval, bound to the reviewed commit like any other). Only the web can set the switch.
+    let autoApproved = false;
+    if (task.autonomy === "hands-off" && specOf(next, spec.id).status === "awaiting_approval") {
+      next = core().approveSpec(cwd, next.id, next.version, spec.id) as Task;
+      autoApproved = true;
+    }
+    return result(next, spec.id, { verdict, reviewer: reviewer.jobId, ...ignored, ...(autoApproved ? { autoApproved: "单向门已按你选择的“无人介入”自动通过，可以合并" } : {}) });
   }
 
   async function merge(cwd: string, input: { taskId: string; specId: string }) {

@@ -184,6 +184,13 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
     return result.error;
   }, [cwd]);
 
+  const saveDraftAutonomy = useCallback(async (target: DraftRecord, on: boolean) => {
+    const result = await patchTasks<{ draft: DraftRecord }>({ action: "draft-autonomy", cwd, draftId: target.id, version: target.version, autonomy: on ? "hands-off" : "manual" });
+    if (result.body) setList((current) => current && { ...current, drafts: current.drafts.map((item) => item.id === result.body.draft.id ? result.body.draft : item) });
+    refreshRef.current();
+    return result.error;
+  }, [cwd]);
+
   const saveTaskRoles = useCallback(async (target: TaskV2Record, roles: Roles) => {
     const result = await patchTasks<{ task: TaskV2Record }>({ action: "task-roles", cwd, id: target.id, version: target.version, roles });
     if (result.body) setList((current) => current && { ...current, tasks: current.tasks.map((item) => item.id === result.body.task.id ? result.body.task : item) });
@@ -301,7 +308,15 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
       <div className={styles.heading}>
         <span className={styles.title}><ListChecks size={14} />{!task && draft ? <DevTaskTitleEdit key={draft.id} title={draft.title} onSave={(title) => saveDraftTitle(draft, title)} /> : <strong>{record.title}</strong>}{marker && <span className={styles.marker}>{marker}</span>}</span>
         <span className={styles.headingActions}>
+          {!task && draft && !draft.revisionOf && <label className={styles.switch} title="打开后：方案评审完自动确认、单向门通过审查后自动通过、做完自动完成，你不用再点任何东西。预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。单向门是不可逆的改动，打开前请确认。">
+            <input type="checkbox" role="switch" checked={draft.autonomy === "hands-off"} disabled={busy}
+              onChange={(event) => void saveDraftAutonomy(draft, event.target.checked).then((error) => { if (error) setControlError(error); })} />无人介入
+          </label>}
           {task && controls && <span className={styles.controls} role="group" aria-label="任务控制">
+            <label className={styles.switch} title="打开后：方案评审完自动确认、单向门通过审查后自动通过、做完自动完成，你不用再点任何东西。预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。单向门是不可逆的改动，打开前请确认。">
+              <input type="checkbox" role="switch" checked={task.autonomy === "hands-off"} disabled={busy || !controls.canCancel}
+                onChange={(event) => void control({ action: "task-autonomy", autonomy: event.target.checked ? "hands-off" : "manual" })} />无人介入
+            </label>
             <label className={styles.switch} title="开启时，子 Agent 结束或你在卡片上操作后会自动唤醒主聊天继续推进">
               <input type="checkbox" role="switch" checked={task.autoAdvance} disabled={busy || !controls.canToggleAdvance}
                 onChange={(event) => void control({ action: "auto-advance", value: event.target.checked })} />自动推进

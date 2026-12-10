@@ -415,6 +415,11 @@ function DraftView({ cwd, draftId, listDraft, listLoaded, tasks, tick, runner, s
     })()}
     {revision}
     <ul className={styles.plainList}>{roleText(draft.roles).map((line) => <li key={line}>{line}</li>)}</ul>
+    {OPEN_DRAFT_STATES.has(draft.state) && !draft.revisionOf && <label className={styles.handsOff}>
+      <input type="checkbox" role="switch" checked={draft.autonomy === "hands-off"} disabled={runner.busy} aria-label="无人介入"
+        onChange={(event) => void runner.run(async () => { await patchJson(cwd, { action: "draft-autonomy", draftId: draft.id, version: draft.version, autonomy: event.target.checked ? "hands-off" : "manual" }); await load(); })} />
+      <span><strong>无人介入</strong>：需求对齐清楚后可以选。打开后方案评审完自动确认、单向门通过审查后自动通过、做完自动完成，你不用再点任何东西；预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。单向门是不可逆的改动（数据迁移、删除、对外接口等），打开前请确认。</span>
+    </label>}
     {draft.state === "aligning" && <p className={styles.dim}>正在聊天中对齐需求；方案写好并评审后会在这里等你确认。</p>}
     {draft.state === "planning" && <p className={styles.dim}>方案编写正在编写子 Spec；下面是写到一半的方案，还没有评审。</p>}
     {draft.state === "reviewing" && <p className={styles.dim}>评审角色正在审阅方案…</p>}
@@ -846,6 +851,9 @@ function ControlSection({ task, drafts, busy, control, onOpenDraft, onRevise }: 
       {(item.kind === "dropped-merged" || item.kind === "partial-revert") && <button type="button" className={styles.primary} disabled={busy || !controls.canRevert} onClick={() => setConfirming("revert")}>{item.kind === "partial-revert" ? "继续撤回" : "整体撤回"}</button>}
     </div>)}
     <div className={styles.actions}>
+      <label className={styles.inline} title="打开后：方案评审完自动确认、单向门通过审查后自动通过、做完自动完成，你不用再点任何东西。预算用完、受阻、冲突、审查未通过仍会停下等你，永远不会 push。单向门是不可逆的改动，打开前请确认。">
+        <input type="checkbox" role="switch" checked={task.autonomy === "hands-off"} disabled={busy || DEV_TASK_ENDED.has(task.status)} aria-label="无人介入" onChange={(event) => control({ action: "task-autonomy", ...base, autonomy: event.target.checked ? "hands-off" : "manual" })} />无人介入
+      </label>
       <label className={styles.inline} title="开启时，子 Agent 结束或你在卡片上操作后会自动唤醒主聊天继续推进">
         <input type="checkbox" role="switch" checked={task.autoAdvance} disabled={busy || !controls.canToggleAdvance} onChange={(event) => control({ action: "auto-advance", ...base, value: event.target.checked })} />自动推进
       </label>

@@ -37,6 +37,9 @@ function normalize(value, id) {
   // A revision draft (phase 3) revises an existing task; confirming it updates that task.
   if (value.revisionOf !== undefined) record.revisionOf = segment(value.revisionOf);
   if (value.taskId !== undefined) record.taskId = segment(value.taskId);
+  // The person's choice, made after the alignment is clear, to leave the rest to the agents ("hands-off"): the plan is
+  // confirmed from the recommended answers, one-way specs are approved after their review and the task completes itself.
+  if (value.autonomy === "hands-off") record.autonomy = "hands-off";
   for (const key of ["planVersion", "reviewVersion"]) {
     if (value[key] === undefined) continue;
     if (typeof value[key] !== "string" || !HASH.test(value[key])) fail(400, `Invalid ${key}`);
@@ -171,6 +174,17 @@ function setDraftTitle(base, id, version, title) {
   return mutate(base, id, version, (current) => {
     if (current.state === "confirmed" || current.state === "abandoned") fail(400, "This draft is closed");
     return { ...current, title: value };
+  });
+}
+/** The user's hands-off choice (web PATCH only: neither the CLI nor the Pi extension can set it). */
+function setDraftAutonomy(base, id, version, autonomy) {
+  if (!["manual", "hands-off"].includes(autonomy)) fail(400, "autonomy must be manual or hands-off");
+  return mutate(base, id, version, (current) => {
+    if (current.state === "confirmed" || current.state === "abandoned") fail(400, "This draft is closed");
+    if (current.revisionOf) fail(400, "需求修订由你确认，不能设为无人介入");
+    const next = { ...current };
+    if (autonomy === "hands-off") next.autonomy = "hands-off"; else delete next.autonomy;
+    return next;
   });
 }
 function setDraftRoles(base, id, version, roles) {
@@ -615,7 +629,9 @@ function confirmDraft(base, id, version, input) {
 
     const now = new Date().toISOString();
     const planned = hasDocs(plan) ? [...plan.specs, docsPlanSpec(plan, "docs")] : plan.specs;
-    const decisions = [...choiceDecisions(checked, now), { at: now, kind: "confirm", detail: "用户确认方案", by: "user" }];
+    const handsOff = current.autonomy === "hands-off";
+    const decisions = [...choiceDecisions(checked, now), { at: now, kind: "confirm", detail: handsOff ? "按你选择的“无人介入”确认方案（分歧按推荐处理，单向门验收标准视为已通过）" : "用户确认方案", by: "user" },
+      ...(handsOff ? [{ at: now, kind: "autonomy", detail: "无人介入：方案确认、单向门通过与任务完成都由你的预授权自动完成；预算用完、受阻、冲突、审查未通过仍会停下等你", by: "user" }] : [])];
     const taskId = newId(current.title);
     // The caller (the web API) supplies the main chat cwd's current branch and real path; the
     // pipeline later merges only into that branch. Validated by normalizeV2 (a detached HEAD is 400).
@@ -631,7 +647,7 @@ function confirmDraft(base, id, version, input) {
     const { autoAdvance, budget } = readConfig(base);
     const task = tasks.normalizeV2({
       schemaVersion: 2, id: taskId, title: current.title, status: "planned", stage: "implementation", mainSession: current.mainSession,
-      size: plan.size, roles: current.roles, ...locked, autoAdvance, budget, paused: null, revert: null, decisions, createdAt: now, updatedAt: now,
+      size: plan.size, roles: current.roles, ...locked, ...(handsOff ? { autonomy: "hands-off" } : {}), autoAdvance, budget, paused: null, revert: null, decisions, createdAt: now, updatedAt: now,
       specs: planned.map((spec) => specRecord(spec, checked, kindOf(spec))),
     }, taskId);
 
@@ -917,4 +933,4 @@ function confirmRevision(base, id, version, input, options = {}) {
   });
 }
 
-module.exports = { DRAFT_STATES, addFixSpec, startDraft, startRevision, listDrafts: list, loadDraft: load, setDraftState, enterRoleStage, readAlignment, setDraftTitle, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, confirmDraft, confirmRevision };
+module.exports = { setDraftAutonomy, DRAFT_STATES, addFixSpec, startDraft, startRevision, listDrafts: list, loadDraft: load, setDraftState, enterRoleStage, readAlignment, setDraftTitle, setDraftRoles, abandonDraft, validatePlan, recordReview, planReady, loadPlan, confirmDraft, confirmRevision };

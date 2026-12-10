@@ -83,6 +83,8 @@ export interface DraftRecord {
   roles: DevTaskRoles;
   /** A revision draft ("改需求"): the task it revises; confirming it updates that task in place. */
   revisionOf?: string;
+  /** "hands-off": the person chose, after the alignment, to leave the rest to the agents (see lib/dev-tasks-autonomy.ts). */
+  autonomy?: "hands-off";
   taskId?: string;
   /** sha256 of plan.json / review.json, pinned when the draft awaits confirmation. */
   planVersion?: string;
@@ -288,7 +290,7 @@ export function devTaskIssueCount(record: TaskSpecIssueRecord): number {
   return record.counts ? record.counts.critical + record.counts.important + record.counts.minor : record.issues?.length ?? 0;
 }
 /** `sha`: an approval's reviewed commit. Phase 3 adds the task controls; "advance" is an autoAdvance toggle. */
-export type TaskDecisionKind = "door" | "tests" | "ruling" | "confirm" | "approve" | "reject" | "pause" | "resume" | "cancel" | "revert" | "budget" | "revise" | "advance" | "fix-spec" | "accept" | "roles";
+export type TaskDecisionKind = "door" | "tests" | "ruling" | "confirm" | "approve" | "reject" | "pause" | "resume" | "cancel" | "revert" | "budget" | "revise" | "advance" | "fix-spec" | "accept" | "roles" | "autonomy";
 export interface TaskDecision { at: string; kind: TaskDecisionKind; specId?: string; detail: string; by: "user" | "agent"; sha?: string }
 /** Why new work stopped: the user, the budget, or an open revision draft (`draftId`). */
 export interface TaskPause {
@@ -347,6 +349,8 @@ export interface TaskV2 {
   checks?: PlanChecks;
   /** Task control (phase 3); older tasks load with autoAdvance true, the default budget and zero usage. */
   autoAdvance: boolean;
+  /** "hands-off": the person pre-authorized the agents to approve one-way specs and complete the task themselves. */
+  autonomy?: "hands-off";
   /** Set when the user archived this finished task: it leaves the default list (finished tasks only). */
   archivedAt?: string;
   paused: TaskPause | null;

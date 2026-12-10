@@ -148,3 +148,5 @@
 .acceptance ul { margin: 0; padding-left: 18px; }
 .rulingOptions { display: grid; gap: 3px; margin: 4px 0; }
 .recommended { margin-left: 6px; padding: 0 6px; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); font-size: 10.5px; }
+.handsOff { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; line-height: 1.55; }
+.handsOff input { margin-top: 3px; }

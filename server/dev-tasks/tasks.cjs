@@ -108,7 +108,7 @@ const SPEC_KINDS = ["code", "docs", "fix"];
 const FILE_ACTIONS = ["create", "modify"];
 // Phase 3 adds the user's task controls; "advance" records an autoAdvance toggle.
 // Phase 4: "fix-spec" (the agent added the final review's fix spec), "accept" (the user accepted a blocked final review).
-const DECISION_KINDS = ["door", "tests", "ruling", "confirm", "approve", "reject", "pause", "resume", "cancel", "revert", "budget", "revise", "advance", "fix-spec", "accept", "roles"];
+const DECISION_KINDS = ["door", "tests", "ruling", "confirm", "approve", "reject", "pause", "resume", "cancel", "revert", "budget", "revise", "advance", "fix-spec", "accept", "roles", "autonomy"];
 const PAUSE_REASONS = ["user", "budget", "revision"];
 // Who spent the usage: the main chat or one of the task's sub-agent roles.
 const USAGE_ROLES = ["main", "author", "reviewer", "implementer", "codeReviewer", "finalReviewer"];
@@ -424,6 +424,8 @@ function normalizeV2(value, id) {
   task.budget = value.budget === undefined ? { ...DEFAULT_BUDGET } : normalizeBudget(value.budget);
   task.usage = normalizeUsage(value.usage);
   task.revert = normalizeRevert(value.revert);
+  // The user pre-authorized the agents to finish without them ("hands-off"); set at confirmation or from the task tab.
+  if (value.autonomy === "hands-off") task.autonomy = "hands-off";
   // Hidden from the default list by the user (finished tasks only); the record is otherwise untouched.
   if (value.archivedAt !== undefined && value.archivedAt !== null) task.archivedAt = date(value.archivedAt, "archive");
   // The whole-task final review (phase 4): pipeline tasks confirmed since then carry it (and its gate).
@@ -830,8 +832,26 @@ function completeTask(base, id, version, gate = {}) {
     const head = current.finalReview && typeof gate?.targetHead === "function" ? gate.targetHead() : gate?.targetHead;
     const missing = finalReviewGate(current, head);
     if (missing.length) fail(409, `不能确认完成：${missing.join("；")}`);
-    const decision = { at: new Date().toISOString(), kind: "confirm", detail: "用户确认任务完成", by: "user" };
+    const decision = { at: new Date().toISOString(), kind: "confirm", detail: typeof gate?.detail === "string" ? gate.detail : "用户确认任务完成", by: "user" };
     return { ...current, status: "completed", stage: "done", decisions: addDecision(current.decisions, decision) };
+  });
+}
+/**
+ * The user's hands-off switch on an open task (web PATCH only): with it on, the agents approve one-way specs after
+ * their review and finish the task themselves; the stops that need a person (budget, blocked, conflict, failed
+ * reviews, a dirty target) stay. Recorded as a decision either way.
+ */
+function setTaskAutonomy(base, id, version, autonomy) {
+  if (!["manual", "hands-off"].includes(autonomy)) fail(400, "autonomy must be manual or hands-off");
+  return mutateV2(base, id, version, (current) => {
+    requireOpen(current);
+    if (current.status === "completed") fail(409, closedMessage(current));
+    if (autonomy === (current.autonomy ?? "manual")) return current;
+    const next = { ...current };
+    if (autonomy === "hands-off") next.autonomy = "hands-off"; else delete next.autonomy;
+    const detail = autonomy === "hands-off" ? "无人介入：单向门通过与任务完成交给 Agent 按你的预授权自动完成" : "恢复人工把关：单向门通过与任务完成由你确认";
+    next.decisions = addDecision(current.decisions, { at: new Date().toISOString(), kind: "autonomy", detail, by: "user" });
+    return next;
   });
 }
 /**
@@ -1319,4 +1339,4 @@ function listSpecArtifacts(base, id, specId) {
   return { logs, diffs };
 }
 
-module.exports = { MAX_UNUSABLE, setTaskRoles, addRuling, MAX_RULINGS, SUMMARY_TEMPLATE, summaryWritten, acceptFinalReview, FINAL_VERDICTS, MAX_FINAL_ROUNDS, finalCycle, finalReviewGate, writeFinalReviewIssues, readFinalReviewIssues, requireOpen, addDecision, saveV2: save, restorePause, ENDED, closedMessage, PAUSE_TEXT, STATUSES, TASK_STATUSES, CLOSED, USAGE_ROLES, DECISION_KINDS, SPEC_STATUSES, canProceed, budgetReasons, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, FINISHED_SPEC, MAX_JOBS, MAX_CHECKS_LOG, MAX_CHECK_PATHS, KEEP_JOBS, KEEP_CHECKS, MAX_REVIEWS, MAX_ISSUES, MAX_FIX_ROUNDS, DOCUMENTS, MAX_TASKS, DOORS, TEST_KINDS, SPEC_KINDS, checksErrors, deriveStage, taskStatus, mutateV2, specIndex, normalize, normalizeV2, serialize, load, list, update, updateSpec, setSpecDoor, completeTask, archiveTask, deleteTask, setChecks, readSpecArtifact, listSpecArtifacts, writeReviewIssues, readDocument, writeDocument, linkSession, taskDirectory };
+module.exports = { MAX_UNUSABLE, setTaskRoles, addRuling, MAX_RULINGS, SUMMARY_TEMPLATE, summaryWritten, acceptFinalReview, FINAL_VERDICTS, MAX_FINAL_ROUNDS, finalCycle, finalReviewGate, writeFinalReviewIssues, readFinalReviewIssues, requireOpen, addDecision, saveV2: save, restorePause, ENDED, closedMessage, PAUSE_TEXT, STATUSES, TASK_STATUSES, CLOSED, USAGE_ROLES, DECISION_KINDS, SPEC_STATUSES, canProceed, budgetReasons, pauseTask, resumeTask, setBudget, setAutoAdvance, cancelTask, recordRevert, addUsage, FINISHED_SPEC, MAX_JOBS, MAX_CHECKS_LOG, MAX_CHECK_PATHS, KEEP_JOBS, KEEP_CHECKS, MAX_REVIEWS, MAX_ISSUES, MAX_FIX_ROUNDS, DOCUMENTS, MAX_TASKS, DOORS, TEST_KINDS, SPEC_KINDS, checksErrors, deriveStage, taskStatus, mutateV2, specIndex, normalize, normalizeV2, serialize, load, list, update, updateSpec, setSpecDoor, completeTask, setTaskAutonomy, archiveTask, deleteTask, setChecks, readSpecArtifact, listSpecArtifacts, writeReviewIssues, readDocument, writeDocument, linkSession, taskDirectory };

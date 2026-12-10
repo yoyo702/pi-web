@@ -7,8 +7,9 @@ import { notifyDraftChange, notifyTaskChange } from "./dev-tasks-notify";
 import { GUIDES, GUIDE_TOPICS } from "./dev-tasks-guides";
 import { stageBreadcrumb } from "./dev-tasks-breadcrumb";
 import { syncedDevTaskTools } from "./dev-tasks-tools";
+import { autoConfirmChoices, targetHead } from "./dev-tasks-autonomy";
 import { countToolCall, progressNudgeText, resetToolCalls } from "./dev-tasks-progress-nudge";
-import { implementationTarget } from "./dev-tasks-implementation";
+import { implementationTarget, lockedTarget } from "./dev-tasks-implementation";
 import { targetNotice } from "./dev-tasks-implementation-notice";
 
 // Minimal local view of the dev-tasks core; shared TS types arrive with the API types.
@@ -30,6 +31,9 @@ type Core = PipelineCore & {
   updateSpec(cwd: string, id: string, version: string, specId: string, patch: unknown, by: "agent"): unknown;
   setSpecDoor(cwd: string, id: string, version: string, specId: string, door: string, by: "agent"): unknown;
   sameModelWarning(roles: Roles, main: RoleModel | null): string | null;
+  confirmDraft(cwd: string, id: string, version: string, input: unknown): { id: string; version: string; title: string; status: string };
+  completeTask(cwd: string, id: string, version: string, gate?: { targetHead?: string | null | (() => string | null); detail?: string }): { id: string; version: string; title: string; status: string; targetPath?: string };
+  summaryWritten(cwd: string, id: string): boolean;
   addRuling(cwd: string, id: string, ruling: { decision: string; reason: string; cost: string; specId?: string }): { ruling: unknown; duplicate: boolean; count: number };
 };
 // Loaded on first tool use so plain importers of rpc-manager (tests without the @/ alias) still load.
@@ -159,8 +163,23 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         let prior: unknown = null;
         try { prior = core().loadDraft(ctx.cwd, draftId); } catch { /* the call below reports the real error */ }
         const ready = call(() => core().planReady(ctx.cwd, draftId, version));
-        notifyDraftChange(prior as never, (ready as { draft?: unknown }).draft as never, { cwd: ctx.cwd });
-        return response(ready);
+        // "Hands-off": the person chose, after the alignment, to leave the confirmation to the agents. The plan is
+        // confirmed from the recommended answers (what the confirm view would send untouched); any failure leaves it
+        // waiting for them, with the reason.
+        const handsOff = (ready.draft as { autonomy?: string; revisionOf?: string }).autonomy === "hands-off" && !(ready.draft as { revisionOf?: string }).revisionOf;
+        let auto: { task?: { id: string; title: string }; reason?: string } = {};
+        if (handsOff && ready.errors.length === 0) {
+          try {
+            const { plan } = core().loadPlan(ctx.cwd, draftId) as { plan: { specs: Array<{ id: string; door: string }> } };
+            const task = core().confirmDraft(ctx.cwd, draftId, ready.draft.version, { ...autoConfirmChoices(plan, ready.disputes as never), ...lockedTarget(ctx.cwd) });
+            auto = { task };
+          } catch (error) { auto = { reason: error instanceof Error ? error.message : String(error) }; }
+        }
+        // A confirmation that needs the person pushes a notification; one the agents already made does not.
+        if (!auto.task) notifyDraftChange(prior as never, (ready as { draft?: unknown }).draft as never, { cwd: ctx.cwd });
+        return response({ ...ready,
+          ...(auto.task ? { autoConfirmed: { taskId: auto.task.id, message: `无人介入：方案已按你的预授权自动确认，任务 ${auto.task.id} 已创建。现在直接开始实施：dev_task_status {taskId} 读取状态，按提示和 dev_task_guide 继续，不用再等用户。` } } : {}),
+          ...(auto.reason ? { autoConfirmFailed: `无人介入：自动确认失败，方案仍在等用户确认。原因：${auto.reason}` } : {}) });
       },
     });
     pi.registerTool({ name: "dev_task_spec_update", label: "Update task spec",
@@ -243,6 +262,23 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       if (sent && sent.text === text && sent.prompts < RESEND_EVERY) { sent.prompts += 1; return; }
       globalThis.__devTaskBreadcrumbs!.set(sessionId(), { text, prompts: 1 });
       return { message: { customType: "dev-task-state", display: false, content: text } };
+    });
+    pi.registerTool({ name: "dev_task_finish", label: "Finish hands-off task",
+      description: "Complete a task the user set to hands-off (无人介入) once everything is merged, the final review passed and summary.md is written. Refuses when the task is not hands-off: then the user confirms completion in the task tab.",
+      parameters: { type: "object", properties: { taskId: ID }, required: ["taskId"], additionalProperties: false },
+      async execute(_id, input, _signal, _update, ctx) {
+        const { taskId } = fields<{ taskId: string }>(input);
+        const task = call(() => core().show(ctx.cwd, taskId)) as { id: string; version: string; autonomy?: string; finalReview?: unknown; status: string; targetPath?: string; targetBranch?: string };
+        if (task.autonomy !== "hands-off") throw new Error("这个任务没有设为无人介入：完成由用户在任务标签中确认，不要声称任务已完成。");
+        // A pipeline task's closing summary is part of the work: it must exist before the task can complete.
+        if (task.finalReview && !core().summaryWritten(ctx.cwd, taskId)) throw new Error("先写好 summary.md（最终行为、关键决定、代码入口、验证证据、遗留限制、裁定清单），再完成任务");
+        const done = call(() => core().completeTask(ctx.cwd, taskId, task.version, { targetHead: () => targetHead(task), detail: "无人介入：按你的预授权自动确认任务完成" }));
+        try { notifyTaskChange(task as never, done as never, { cwd: ctx.cwd }); } catch { /* A notification never undoes the completion. */ }
+        // The merge refs kept for a whole-task revert are not needed once the task is completed.
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        try { if (task.targetPath) (require("@/server/dev-tasks/gitops.cjs") as { deleteHiddenRefs(cwd: string, taskId: string): string[] }).deleteHiddenRefs(task.targetPath, task.id); } catch { /* Left for the next clean-up. */ }
+        return response({ task: { id: done.id, title: done.title, status: done.status }, message: "任务已按用户的无人介入授权完成。向用户简要汇报结果即可。" });
+      },
     });
     registerPipelineTools(pi, deps, pipeline);
   } };

@@ -12,7 +12,7 @@ Records live in the ignored `dev-tasks/` folder: drafts in `dev-tasks/drafts/<dr
 Rules that always apply:
 
 - Disk state wins over chat memory. The `<dev-task-state>` note shows where you are; call `dev_task_status` (with `draftId` or `taskId`) when you need a `version` for a write, the full records (`full: true`), or the note is missing or looks outdated. Every write returns the new version.
-- Only the user confirms a plan (Confirm in the card) and confirms completion (in the task tab). Never say a task is confirmed or completed; never change a draft to confirmed yourself.
+- Only the user confirms a plan (Confirm in the card) and confirms completion (in the task tab). Never say a task is confirmed or completed; never change a draft to confirmed yourself. One exception, the user's own switch: when they turn on 无人介入 (hands-off) in the web, the server confirms the plan, approves one-way specs and `dev_task_finish` completes the task on their pre-authorization, and the tool results say so. You can never turn it on yourself.
 - Do not implement anything before the user has confirmed.
 - Never commit `dev-tasks/` or push.
 - Server refusals (409/403/400) are the rules, not obstacles: report them, never work around them.

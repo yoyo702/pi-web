@@ -4,8 +4,8 @@
 import type { DraftRecord, TaskSpec, TaskV2 } from "./dev-tasks-types";
 import { GUIDE_TOPICS, type GuideTopic } from "./dev-tasks-guides";
 
-type Draft = Pick<DraftRecord, "id" | "title" | "state" | "revisionOf">;
-type Task = Pick<TaskV2, "id" | "title" | "status" | "stage" | "specs" | "paused" | "targetBranch" | "autoAdvance" | "finalReview">;
+type Draft = Pick<DraftRecord, "id" | "title" | "state" | "revisionOf" | "autonomy">;
+type Task = Pick<TaskV2, "id" | "title" | "status" | "stage" | "specs" | "paused" | "targetBranch" | "autoAdvance" | "finalReview" | "autonomy">;
 
 /** What the model should do in each draft state; every line names real tools (checked by a test). */
 export const DRAFT_STAGE_LINES: Record<string, { lines: string[]; topics: GuideTopic[] }> = {
@@ -38,6 +38,7 @@ function taskBlock(task: Task, next: (spec: TaskSpec) => string): string {
   const pipeline = Boolean(task.targetBranch);
   const lines = [`任务 ${task.id}「${task.title}」 · ${pipeline ? `流水线（目标分支 ${task.targetBranch}）` : "主工作区实施"} · 阶段 ${task.stage} · 状态 ${task.status}`];
   const topics: GuideTopic[] = [];
+  if (task.autonomy === "hands-off") lines.push("无人介入：用户已把剩下的交给你。单向门通过审查后服务器自动通过；全部完成后写好 summary.md，用 dev_task_finish 完成任务，不要等用户确认。预算用完、受阻、冲突、审查未通过、目标工作区不干净仍然停下并告诉用户。");
   if (task.paused) {
     lines.push(task.paused.reason === "revision"
       ? `需求修订中（草稿 ${task.paused.draftId ?? "未知"}）：按修订草稿走对齐、方案与评审；用户确认或放弃修订前不要推进子 Spec。`
@@ -68,7 +69,10 @@ function taskBlock(task: Task, next: (spec: TaskSpec) => string): string {
 function draftBlock(draft: Draft): string {
   const stage = DRAFT_STAGE_LINES[draft.state];
   if (!stage) return `草稿 ${draft.id}「${draft.title}」 · 状态 ${draft.state}`;
-  return [`${draft.revisionOf ? "修订草稿" : "草稿"} ${draft.id}「${draft.title}」 · 状态 ${draft.state}`, ...stage.lines, topicsHint(stage.topics)].join("\n");
+  const mode = draft.autonomy === "hands-off"
+    ? "无人介入已开启（用户选的）：plan_ready 通过后服务器会自动确认方案并创建任务，你接着直接实施，不用等用户。"
+    : draft.state === "aligning" ? "对齐清楚后告诉用户：想让剩下的全部自动完成、不再需要他介入，可以在任务卡片里打开“无人介入”（只有用户能打开，你不能替他开，也不要自己决定）。" : null;
+  return [`${draft.revisionOf ? "修订草稿" : "草稿"} ${draft.id}「${draft.title}」 · 状态 ${draft.state}`, ...stage.lines, ...(mode ? [mode] : []), topicsHint(stage.topics)].join("\n");
 }
 
 const OPEN_DRAFT = new Set(Object.keys(DRAFT_STAGE_LINES));

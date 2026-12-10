@@ -541,6 +541,43 @@ test("the plan view names the sub-agent pipeline, its target branch and which sp
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("the person switches 无人介入 on for a draft once the alignment is clear, and for a running task, and can switch it off", async ({ page }) => {
+  let draft: DraftRecord | null = null;
+  let task: TaskV2Record | null = null;
+  const { cwd, select } = await setup(page, { seed: (dir) => {
+    draft = seedDraft(dir, { until: "aligning", title: "对齐完的需求", main: OTHER });
+    task = seedTask(dir, "已经确认的任务");
+  } });
+  try {
+    await select(MAIN);
+    await openDockMenu(page);
+    await dockHistory(page).click();
+    const view = sideTab(page);
+    // The draft's page: the switch is there with what it covers and what it never does.
+    await taskList(view).getByRole("button", { name: /对齐完的需求/ }).click();
+    const draftSwitch = view.getByRole("switch", { name: "无人介入" });
+    await expect(view.getByText(/永远不会 push/)).toBeVisible();
+    await expect(draftSwitch).not.toBeChecked();
+    await draftSwitch.click();
+    await expect(draftSwitch).toBeChecked();
+    await expect.poll(() => (core.loadDraft(cwd, draft!.id) as DraftRecord).autonomy).toBe("hands-off");
+    await draftSwitch.click();
+    await expect(draftSwitch).not.toBeChecked();
+    await expect.poll(() => (core.loadDraft(cwd, draft!.id) as DraftRecord).autonomy).toBeUndefined();
+    // A running task: the switch is on the task's page and records the decision both ways.
+    await view.getByRole("button", { name: "返回任务列表" }).click();
+    await taskList(view).getByRole("button", { name: /已经确认的任务/ }).click();
+    const taskSwitch = view.getByRole("switch", { name: "无人介入" });
+    await taskSwitch.click();
+    await expect(taskSwitch).toBeChecked();
+    await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).autonomy).toBe("hands-off");
+    expect((core.show(cwd, task!.id) as TaskV2Record).decisions.at(-1)).toMatchObject({ kind: "autonomy", by: "user" });
+    await taskSwitch.click();
+    await expect(taskSwitch).not.toBeChecked();
+    await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).autonomy).toBeUndefined();
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("an open task has no archive button", async ({ page }) => {
   const { cwd, select } = await setup(page, { seed: (dir) => { seedTask(dir, "进行中的任务"); } });
   try {
