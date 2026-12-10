@@ -1124,7 +1124,8 @@ export function AppShell() {
     const reveal = () => { if (isMobile) setRightPanelOpen(false); };
     if (!sessionId || selectedSession?.id === sessionId) {
       if (!chatInputRef.current) return "没有可用的 Pi 输入框。请打开 Pi 聊天后再试；内容未发送。";
-      chatInputRef.current.prependText(prompt);
+      // An empty prompt only brings the chat forward (e.g. the plan was confirmed and the chat continues by itself).
+      if (prompt) chatInputRef.current.prependText(prompt);
       activateWorkspaceTab("pi");
       reveal();
       return null;

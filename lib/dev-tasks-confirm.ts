@@ -1,6 +1,6 @@
 // Pure rules of the plan confirmation view (components/DevTasksTab.tsx). Mirrors the checks of
 // server/dev-tasks/drafts.cjs `confirmDraft`, so the button is only enabled when the server would accept.
-import type { DevTaskDoor, DraftDetail, PlanSpec } from "./dev-tasks-types";
+import type { DevTaskDoor, Dispute, DraftDetail, PlanSpec } from "./dev-tasks-types";
 
 export interface ConfirmChoices {
   /** Door overrides, only where they differ from the plan's door. */
@@ -33,6 +33,27 @@ export function withLiveDoors<T extends Pick<DraftDetail, "plan">>(detail: T, li
   return { ...detail, plan: { ...detail.plan, specs: detail.plan.specs.map((spec) => oneWay.has(spec.id) ? { ...spec, door: "one-way" as const } : spec) } };
 }
 
+export interface RulingOption { key: "adopt" | "handle" | "as-is"; label: string; text: string; recommended: boolean }
+const clip = (value: string, limit: number) => (value.length > limit ? `${value.slice(0, limit - 1)}…` : value);
+/**
+ * Ready-made answers for a dispute (an issue the reviewer and the author could not settle), the recommended one
+ * first. Confirming without touching a dispute records the recommendation, so the person only decides where
+ * they disagree: the author's answer when there is one, otherwise "handle it during implementation".
+ */
+export function rulingOptions(dispute: Dispute): RulingOption[] {
+  const reply = dispute.lastReply;
+  const handle: RulingOption = { key: "handle", label: "实施时按评审意见处理", text: clip(`实施时按评审意见处理：${dispute.text}`, 1900), recommended: !reply };
+  const asIs: RulingOption = { key: "as-is", label: "按方案现状实施，接受这个风险", text: clip(`按方案现状实施，接受这个风险：${dispute.text}`, 1900), recommended: false };
+  if (!reply) return [handle, asIs];
+  const adopt: RulingOption = reply.action === "changed"
+    ? { key: "adopt", label: "采纳作者的修改", text: clip(`采纳作者的修改：${reply.note}`, 1900), recommended: true }
+    : { key: "adopt", label: "采纳作者的反驳，按方案现状实施", text: clip(`采纳作者的反驳，按方案现状实施：${reply.note}`, 1900), recommended: true };
+  return reply.action === "changed" ? [adopt, handle, asIs] : [adopt, handle];
+}
+export const recommendedRuling = (dispute: Dispute) => (rulingOptions(dispute).find((option) => option.recommended) ?? rulingOptions(dispute)[0]).text;
+/** What would be recorded for a dispute: the person's text, else the recommendation. */
+export const rulingOf = (dispute: Dispute, choices: ConfirmChoices) => choices.rulings[dispute.id] ?? recommendedRuling(dispute);
+
 export const finalDoor = (spec: PlanSpec, choices: ConfirmChoices): DevTaskDoor => choices.doors[spec.id] ?? spec.door;
 
 /** Why "确认方案" is disabled; empty when the confirmation can be submitted. */
@@ -43,8 +64,9 @@ export function confirmBlockers(detail: Pick<DraftDetail, "plan" | "errors" | "d
   for (const spec of detail.plan?.specs ?? []) {
     if (finalDoor(spec, choices) === "one-way" && !isApproved(spec, choices)) blockers.push(`“${spec.title}”是单向门，需要你先确认它的验收标准`);
   }
-  const missing = detail.disputes.filter((item) => !choices.rulings[item.id]?.trim()).length;
-  if (missing) blockers.push(`还有 ${missing} 个分歧需要你的裁决`);
+  // Only when the person cleared the recommended text: an untouched dispute carries the recommendation.
+  const missing = detail.disputes.filter((item) => !rulingOf(item, choices).trim()).length;
+  if (missing) blockers.push(`还有 ${missing} 个分歧的裁决被清空了：选一个处理方式，或写上你的裁决`);
   return blockers;
 }
 
@@ -54,7 +76,7 @@ export function confirmPayload(detail: Pick<DraftDetail, "plan" | "disputes">, c
   return {
     doors: Object.fromEntries(specs.filter((spec) => finalDoor(spec, choices) !== spec.door).map((spec) => [spec.id, finalDoor(spec, choices)])),
     approvedTestCases: Object.fromEntries(specs.filter((spec) => isApproved(spec, choices)).map((spec) => [spec.id, true as const])),
-    rulings: Object.fromEntries(detail.disputes.map((item) => [item.id, (choices.rulings[item.id] ?? "").trim()])),
+    rulings: Object.fromEntries(detail.disputes.map((item) => [item.id, rulingOf(item, choices).trim()])),
   };
 }
 

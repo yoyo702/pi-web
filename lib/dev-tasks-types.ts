@@ -721,6 +721,15 @@ export function devTaskSpecPrompt(task: { id: string; title: string; targetBranc
   ].join("\n");
 }
 
+/**
+ * What follows a confirmed plan (or revision): with auto-advance on and the task not paused the server has already
+ * woken the task's main chat, so nothing is put in the composer (it would ask the person to send what is already
+ * running); otherwise the continuation prompt is prepared for them to send.
+ */
+export function devTaskAfterConfirm(task: { autoAdvance?: boolean; paused?: unknown }): "woken" | "prompt" {
+  return task.autoAdvance && !task.paused ? "woken" : "prompt";
+}
+
 export function devTaskContinuePrompt(task: { id: string; title: string; targetBranch?: string }): string {
   const directory = `dev-tasks/${task.id}`;
   // Tasks locked to a target branch move through the server-gated pipeline tools.

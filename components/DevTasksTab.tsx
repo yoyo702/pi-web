@@ -13,7 +13,7 @@ import {
   devTaskRoleLines, devTaskRulingsWarningText, devTaskSpecDependencyText, devTaskSpecKindBadge, devTaskSummaryText, type TaskFinalReviewRound,
   DEV_TASK_ENDED, DEV_TASK_ROLE_LABELS, DEV_TASK_SPEC_STATUS_LABELS, DEV_TASK_STAGE_LABELS, DEV_TASK_STATUS_LABELS as STATUS_LABELS, DEV_TASK_USAGE_ROLES,
   devTaskBudgetExceeded, devTaskBudgetRaise, devTaskCancelText, devTaskConfirmFor, devTaskPendingConfirm, type DevTaskConfirmKind, type DevTaskPendingConfirm,
-  devTaskBudgetText, devTaskContinuePrompt, devTaskControls, devTaskFormatCost, devTaskParseBudget, devTaskPauseMarker, devTaskPlanningPrompt, devTaskReviewAxes,
+  devTaskAfterConfirm, devTaskBudgetText, devTaskContinuePrompt, devTaskControls, devTaskFormatCost, devTaskParseBudget, devTaskPauseMarker, devTaskPlanningPrompt, devTaskReviewAxes,
   devTaskRevisionDiff, devTaskRevisionPrompt, devTaskSpecProductStatus, devTaskSpecPrompt, devTaskSpecStatusLabel, devTaskStatusProductStatus, devTaskUnreverted, devTaskWaitItems, devTaskWakeStatusText, stageOf, devTaskFlowNodes,
   type DevTaskDoor, type DevTaskList, type DevTaskRecord, type DevTaskRoles, type DevTaskStatus, type DevelopmentTaskRecord,
   type Dispute, type DraftDetail, type DraftRecord, type DraftState, type PlanChecks, type PlanSpec, type Review, type TaskSpec, type TaskSpecJob,
@@ -21,7 +21,7 @@ import {
 } from "@/lib/dev-tasks-types";
 import { specWaves } from "@/lib/dev-tasks-parallel";
 import { targetNotice, type ImplementationTarget } from "@/lib/dev-tasks-implementation-notice";
-import { EMPTY_CHOICES, acceptanceKey, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, isApproved, mergeChoicesAfterReload, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
+import { EMPTY_CHOICES, acceptanceKey, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, isApproved, mergeChoicesAfterReload, rulingOf, rulingOptions, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
 import type { DevTasksSection, DevTasksTab as DevTasksTabState, DevTasksTarget } from "@/lib/workspace/tabs";
 import styles from "./DevTasksTab.module.css";
 
@@ -199,13 +199,16 @@ function DevTasks({ tab, cwd, visible, onNavigate, onInsertPiDraft, onDirtyChang
         setDirty={setDirty} onNavigate={navigate} onLeave={go} onConfirmed={(created, revision) => {
           actions.refreshFiles();
           go({ taskId: created.id });
+          // With auto-advance on, the server already woke the main chat (unless the task stays paused): nothing to send.
+          const woken = devTaskAfterConfirm(created) === "woken";
           if (!revision) {
-            void insertPi(devTaskContinuePrompt(created), "方案已确认，任务已生成；接续提示已放入该任务主聊天的 Pi 输入框，由你发送。", created.mainSession.id);
+            // The chat opens so the work can be watched; nothing is typed into it.
+            if (woken) void insertPi("", "方案已确认，任务已生成。主聊天会自动开始实施，不用再发送任何消息。", created.mainSession.id);
+            else void insertPi(devTaskContinuePrompt(created), "方案已确认，任务已生成；自动推进已关闭或任务已暂停，接续提示已放入该任务主聊天的 Pi 输入框，由你发送。", created.mainSession.id);
             return;
           }
           const summary = revisionText(revision);
-          // With auto-advance on, the server already woke the main chat (unless the task stays paused).
-          if (created.autoAdvance && !created.paused) setNotice(`需求修订已确认：${summary}。主聊天会自动继续。`);
+          if (woken) setNotice(`需求修订已确认：${summary}。主聊天会自动继续。`);
           else void insertPi(devTaskContinuePrompt(created), `需求修订已确认：${summary}。接续提示已放入该任务主聊天的 Pi 输入框，由你发送。`, created.mainSession.id);
         }} />}
       {tab.taskId && (task
@@ -675,11 +678,23 @@ function ConfirmView({ cwd, detail: rawDetail, stale, readError, missing, runner
     <ReviewRounds review={detail.review} />
     {detail.disputes.length > 0 && <section className={styles.section} aria-label="分歧">
       <h3>分歧（{detail.disputes.length}）</h3>
-      {detail.disputes.map((item: Dispute) => <div key={item.id} className={styles.card}>
-        <p><span className={styles.tag} data-severity={item.severity}>{SEVERITY_LABELS[item.severity]}</span><code>{item.id}</code>：{item.text}</p>
-        {item.lastReply && <p className={styles.reply}>作者{item.lastReply.action === "changed" ? "已修改" : "反驳"}：{item.lastReply.note}</p>}
-        <label className={styles.field}>你的裁决（必填）<textarea rows={2} maxLength={2000} value={choices.rulings[item.id] ?? ""} disabled={runner.busy} onChange={(event) => { const value = event.target.value; setChoices((current) => ({ ...current, rulings: { ...current.rulings, [item.id]: value } })); }} /></label>
-      </div>)}
+      <p className={styles.dim}>评审和作者没谈拢的地方。不用逐条写：不动就按推荐处理，想换的点一下选项，也可以直接改下面的文字。</p>
+      {detail.disputes.map((item: Dispute) => {
+        const value = rulingOf(item, choices);
+        const options = rulingOptions(item);
+        const setRuling = (text: string) => setChoices((current) => ({ ...current, rulings: { ...current.rulings, [item.id]: text } }));
+        return <div key={item.id} className={styles.card}>
+          <p><span className={styles.tag} data-severity={item.severity}>{SEVERITY_LABELS[item.severity]}</span><code>{item.id}</code>：{item.text}</p>
+          {item.lastReply && <p className={styles.reply}>作者{item.lastReply.action === "changed" ? "已修改" : "反驳"}：{item.lastReply.note}</p>}
+          <div role="radiogroup" aria-label={`分歧 ${item.id} 的处理`} className={styles.rulingOptions}>
+            {options.map((option) => <label key={option.key} className={styles.check}>
+              <input type="radio" name={`ruling-${item.id}`} checked={value === option.text} disabled={runner.busy} onChange={() => setRuling(option.text)} />
+              <span>{option.label}{option.recommended && <span className={styles.recommended}>推荐</span>}</span>
+            </label>)}
+          </div>
+          <label className={styles.field}>你的裁决（已按所选处理填好，可修改）<textarea rows={2} maxLength={2000} value={value} disabled={runner.busy} onChange={(event) => setRuling(event.target.value)} /></label>
+        </div>;
+      })}
     </section>}
     <div className={styles.confirmBar}>
       {blockers.length > 0 && <ul className={styles.blockers} aria-label="尚未满足的条件">{blockers.map((item) => <li key={item}>{item}</li>)}</ul>}

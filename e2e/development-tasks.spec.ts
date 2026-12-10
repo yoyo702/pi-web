@@ -588,7 +588,7 @@ test("at 320px the icon row and its menu fit the viewport and keep the composer 
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("confirmation requires one-way test approvals and dispute rulings, then inserts a continuation draft", async ({ page }, info) => {
+test("confirmation requires one-way approvals, then tells the person the main chat continues by itself", async ({ page }, info) => {
   const { cwd, select, agentPosts, launches } = await setup(page, { seed: (dir) => { seedDraft(dir, { plan: { ...PLAN, checks: { ...CHECKS, linkDependencies: false } } }); } });
   try {
     await select(MAIN);
@@ -604,7 +604,16 @@ test("confirmation requires one-way test approvals and dispute rulings, then ins
     const blockers = view.getByRole("list", { name: "尚未满足的条件" });
     const confirm = view.getByRole("button", { name: "确认方案", exact: true });
     await expect(blockers).toContainText("“存储迁移”是单向门，需要你先确认它的验收标准");
-    await expect(blockers).toContainText("还有 1 个分歧需要你的裁决");
+    // The dispute needs no typing: its recommended answer is already filled in and selected.
+    await expect(blockers).not.toContainText("分歧");
+    const options = view.getByRole("radiogroup", { name: "分歧 r1-limit 的处理" });
+    await expect(options.getByRole("radio", { name: /实施时按评审意见处理.*推荐/ })).toBeChecked();
+    await expect(view.getByRole("textbox", { name: /你的裁决/ })).toHaveValue(/^实施时按评审意见处理：迁移失败时没有回退方案/);
+    // Picking another option rewrites the text; clearing it makes the ruling missing again.
+    await options.getByRole("radio", { name: /按方案现状实施，接受这个风险/ }).check();
+    await expect(view.getByRole("textbox", { name: /你的裁决/ })).toHaveValue(/^按方案现状实施，接受这个风险/);
+    await view.getByRole("textbox", { name: /你的裁决/ }).fill("");
+    await expect(blockers).toContainText("裁决被清空了");
     await expect(confirm).toBeDisabled();
 
     // The person approves what the spec delivers (its acceptance criteria), not its machine-facing test cases.
@@ -627,7 +636,7 @@ test("confirmation requires one-way test approvals and dispute rulings, then ins
     // The tab opens the new task without flashing "moved or deleted" from the pre-confirmation list
     // (phones close the panel to show the composer, so only desktop sees the task view itself).
     if (!isMobile(info)) await expect(view.getByRole("region", { name: "子 Spec 存储迁移" })).toBeVisible();
-    else await expect(composer(page)).toHaveValue(new RegExp(`dev-tasks/${task.id}/task.json`));
+    else await expect(composer(page)).toHaveValue("我的草稿");
     expect(await sawMissingTask(page)).toBe(false);
     expect(task.schemaVersion).toBe(2);
     expect(task.mainSession).toEqual({ engine: "pi", id: MAIN });
@@ -639,8 +648,8 @@ test("confirmation requires one-way test approvals and dispute rulings, then ins
     expect(task.decisions.find((item) => item.kind === "ruling")!.detail).toContain("先补回退脚本再迁移");
     expect(existsSync(join(cwd, "dev-tasks", task.id, "specs", "storage", "spec.md"))).toBe(true);
 
-    await expect(composer(page)).toHaveValue(new RegExp(`dev-tasks/${task.id}/task.json`));
-    await expect(composer(page)).toHaveValue(/我的草稿$/);
+    // Auto-advance woke the main chat server-side: no continuation prompt is put in front of the draft.
+    await expect(composer(page)).toHaveValue("我的草稿");
     await expect(composer(page)).toBeInViewport();
     await openCardBody(page, info);
     await expect(card(page).getByRole("list", { name: "流程" }).locator("[aria-current=step]")).toContainText("实施", { timeout: 12_000 });
@@ -666,11 +675,12 @@ test("confirming from the tab inserts the continuation into the task's main chat
 
     await view.getByRole("checkbox", { name: "确认验收标准 存储迁移" }).check();
     await view.getByRole("button", { name: "确认方案", exact: true }).click();
+    // Auto-advance is on: the server woke the main chat (the e2e server disables wake delivery), so the chat opens
+    // to be watched but no prompt is prepared for the person to send.
     await expect(page).toHaveURL(new RegExp(`session=${MAIN}`));
     await expect(page.getByText("主聊天的回复", { exact: true })).toBeVisible();
-    const task = list(cwd).tasks[0];
-    await expect(composer(page)).toHaveValue(new RegExp(`dev-tasks/${task.id}/task.json`));
-    await expect(view.getByRole("status").filter({ hasText: "接续提示已放入该任务主聊天" })).toBeVisible();
+    await expect(composer(page)).toHaveValue("");
+    await expect(view.getByRole("status").filter({ hasText: "主聊天会自动开始实施，不用再发送任何消息" })).toBeVisible();
 
     await page.getByText("另一个聊天", { exact: true }).first().click();
     await expect(page).toHaveURL(new RegExp(`session=${OTHER}`));
@@ -993,7 +1003,8 @@ test("at 320px the confirm bar wraps its blockers and keeps the confirm button r
     await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
     const view = sideTab(page);
     const blockers = view.getByRole("list", { name: "尚未满足的条件" });
-    await expect(blockers.getByRole("listitem")).toHaveCount(3);
+    // Two one-way specs need approval; the two disputes carry their recommended rulings and block nothing.
+    await expect(blockers.getByRole("listitem")).toHaveCount(2);
     const confirm = view.getByRole("button", { name: "确认方案", exact: true });
     await confirm.scrollIntoViewIfNeeded();
     await expect(confirm).toBeInViewport();
