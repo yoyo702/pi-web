@@ -150,3 +150,5 @@
 .recommended { margin-left: 6px; padding: 0 6px; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); font-size: 10.5px; }
 .handsOff { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; line-height: 1.55; }
 .handsOff input { margin-top: 3px; }
+.workspace { display: grid; gap: 4px; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; line-height: 1.55; }
+.workspace legend { padding: 0 4px; font-weight: 600; }

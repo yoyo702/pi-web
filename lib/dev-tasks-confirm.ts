@@ -13,6 +13,8 @@ export interface ConfirmChoices {
   approved: Record<string, string>;
   /** Ruling text per dispute id. */
   rulings: Record<string, string>;
+  /** "main": run the specs one after another in the project's own workspace instead of in worktrees. */
+  workspace?: "main";
 }
 
 export const EMPTY_CHOICES: ConfirmChoices = { doors: {}, approved: {}, rulings: {} };
@@ -77,6 +79,7 @@ export function confirmPayload(detail: Pick<DraftDetail, "plan" | "disputes">, c
     doors: Object.fromEntries(specs.filter((spec) => finalDoor(spec, choices) !== spec.door).map((spec) => [spec.id, finalDoor(spec, choices)])),
     approvedTestCases: Object.fromEntries(specs.filter((spec) => isApproved(spec, choices)).map((spec) => [spec.id, true as const])),
     rulings: Object.fromEntries(detail.disputes.map((item) => [item.id, rulingOf(item, choices).trim()])),
+    ...(choices.workspace === "main" ? { workspace: "main" as const } : {}),
   };
 }
 
@@ -88,6 +91,7 @@ export function mergeChoicesAfterReload(choices: ConfirmChoices, next: Pick<Draf
     doors: Object.fromEntries(Object.entries(choices.doors).filter(([id, door]) => specs.has(id) && specs.get(id)!.door !== door)),
     approved: Object.fromEntries(Object.entries(choices.approved).filter(([id, key]) => specs.has(id) && acceptanceKey(specs.get(id)!) === key)),
     rulings: Object.fromEntries(Object.entries(choices.rulings).filter(([id]) => disputeIds.has(id))),
+    ...(choices.workspace ? { workspace: choices.workspace } : {}),
   };
 }
 

@@ -485,6 +485,17 @@ function ImplementationNote({ target, specs }: { target: NonNullable<DraftDetail
   </div>;
 }
 
+/** Where the sub-specs of a full plan run: their own worktrees (parallel, isolated, a dependency install each) or the project's workspace (one after another). */
+function WorkspaceChoice({ value, chain, disabled, onChange }: { value: "worktree" | "main"; chain: boolean; disabled: boolean; onChange(value: "worktree" | "main"): void }) {
+  return <fieldset className={styles.workspace} disabled={disabled}>
+    <legend>实施环境</legend>
+    <label className={styles.check}><input type="radio" name="workspace" checked={value === "worktree"} onChange={() => onChange("worktree")} />
+      <span><strong>独立 worktree</strong>（默认）：每个子 Spec 在自己的 worktree 里做，互不干扰，没有依赖关系的可以同时做；每个 worktree 要单独装依赖（按检查命令里的 install），环境特殊时可能装不上。</span></label>
+    <label className={styles.check}><input type="radio" name="workspace" checked={value === "main"} onChange={() => onChange("main")} />
+      <span><strong>主工作区</strong>{chain ? <span className={styles.recommended}>推荐</span> : null}：子 Spec 一个接一个，直接在你的项目目录里改并提交，不建 worktree，用你现有的环境和依赖。{chain ? "这个方案是一条依赖链，本来就没有可并行的。" : "这个方案里有可以并行的子 Spec，选它会变成逐个做。"}任务进行时目标分支要保持干净：不要同时在这个仓库里改别的。</span></label>
+  </fieldset>;
+}
+
 function PlanSummary({ detail }: { detail: DraftDetail }) {
   const plan = detail.plan!;
   return <section className={styles.section} aria-label="方案概要">
@@ -604,7 +615,7 @@ function ConfirmView({ cwd, detail: rawDetail, stale, readError, missing, runner
   const [choices, setChoices] = useState<ConfirmChoices>(EMPTY_CHOICES);
   /** Server message of the last 409, kept until a successful reload. */
   const [conflict, setConflict] = useState<string | null>(null);
-  const changed = Object.keys(choices.doors).length > 0 || Object.keys(choices.approved).length > 0 || Object.values(choices.rulings).some((text) => text.trim());
+  const changed = Object.keys(choices.doors).length > 0 || Object.keys(choices.approved).length > 0 || choices.workspace === "main" || Object.values(choices.rulings).some((text) => text.trim());
   useEffect(() => { setDirty(changed); }, [changed, setDirty]);
   useEffect(() => () => setDirty(false), [setDirty]);
 
@@ -669,6 +680,9 @@ function ConfirmView({ cwd, detail: rawDetail, stale, readError, missing, runner
       <span>方案已被更新，重新载入后核对。{conflict ? `（${conflict}）` : ""}</span>{reloadButton}
     </div>}
     {plan && <PlanSummary detail={detail} />}
+    {plan && plan.size === "full" && detail.target?.mode === "pipeline" && !detail.draft.revisionOf && <WorkspaceChoice
+      value={choices.workspace === "main" ? "main" : "worktree"} chain={!specWaves(plan.specs).some((wave) => wave.length > 1)} disabled={runner.busy}
+      onChange={(value) => setChoices((current) => ({ ...current, workspace: value === "main" ? "main" : undefined }))} />}
     {specs.map((spec, index) => {
       const door = finalDoor(spec, choices);
       return <section key={spec.id} className={styles.card} aria-label={`子 Spec ${spec.title}`}>

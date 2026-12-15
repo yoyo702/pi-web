@@ -546,6 +546,15 @@ test("the plan view names the sub-agent pipeline, its target branch and which sp
     await expect(note.getByRole("list", { name: "执行批次" }).getByRole("listitem")).toHaveText([
       "第 1 批（可同时进行）：存储迁移、面板调整", "第 2 批：接线",
     ]);
+    // Where the specs run: worktrees by default; with parallel specs the main workspace is not the recommended one.
+    const workspace = sideTab(page).getByRole("group", { name: "实施环境" });
+    await expect(workspace.getByRole("radio", { name: /独立 worktree/ })).toBeChecked();
+    await expect(workspace).not.toContainText("推荐");
+    await expect(workspace).toContainText("选它会变成逐个做");
+    await workspace.getByRole("radio", { name: /主工作区/ }).check();
+    await sideTab(page).getByRole("button", { name: "确认方案", exact: true }).click();
+    await expect.poll(() => (list(cwd).tasks[0] as TaskV2Record | undefined)?.workspace).toBe("main");
+    expect((list(cwd).tasks[0] as TaskV2Record).decisions.find((item) => item.kind === "confirm")!.detail).toContain("实施环境：主工作区");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 

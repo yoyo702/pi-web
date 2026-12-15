@@ -225,10 +225,11 @@ function step(task, spec, event, data, now) {
       return { ...next, status: "preparing" };
     case "prepared":
       expect(spec, event, ["preparing"]);
-      if (task.size === "full" && !data.worktree) fail(400, "完整任务的子 Spec 需要一个 worktree");
-      if (task.size === "small" && data.worktree) fail(400, "小任务不建 worktree");
-      // A small spec works in the target workspace and remembers the HEAD it started from.
-      if (task.size === "small") {
+      const inPlace = task.size === "small" || task.workspace === "main";
+      if (!inPlace && !data.worktree) fail(400, "完整任务的子 Spec 需要一个 worktree");
+      if (inPlace && data.worktree) fail(400, "小任务和主工作区模式的任务不建 worktree");
+      // An in-place spec (a small task, or a task set to the main workspace) works in the target workspace and remembers the HEAD it started from.
+      if (inPlace) {
         if (typeof data.baseSha !== "string") fail(400, "小任务的子 Spec 需要记录起始提交 baseSha");
         return { ...next, status: "ready", worktree: null, baseSha: data.baseSha };
       }
@@ -244,7 +245,7 @@ function step(task, spec, event, data, now) {
       if (spec.blockedBy === "unusable_reviews") fail(409, `子 Spec ${spec.id} 因审查输出多次无法使用而受阻，等用户在任务标签中驳回后才能继续`);
       expectOrResume(spec, `${event}(${data.phase})`, rule.from, rule.resumes);
       idle(spec, event);
-      if (task.size === "full" && !spec.worktree) fail(400, `子 Spec ${spec.id} 还没有准备好的 worktree，不能派发子 Agent`);
+      if (task.size === "full" && task.workspace !== "main" && !spec.worktree) fail(400, `子 Spec ${spec.id} 还没有准备好的 worktree，不能派发子 Agent`);
       if (!docs && rule.gate === "red" && !spec.testGate) fail(400, `子 Spec ${spec.id} 还没有红灯验证，不能派发测试审查`);
       if (!docs && rule.gate === "passed" && !spec.testGate?.reviewPassed) fail(400, `子 Spec ${spec.id} 的测试关卡还没有通过，不能派发 ${data.phase}`);
       if (spec.jobs.some((job) => job.jobId === data.jobId)) fail(400, "Duplicate job ID");

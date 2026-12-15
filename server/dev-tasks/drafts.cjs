@@ -637,7 +637,7 @@ function confirmDraft(base, id, version, input) {
     const now = new Date().toISOString();
     const planned = hasDocs(plan) ? [...plan.specs, docsPlanSpec(plan, "docs")] : plan.specs;
     const handsOff = current.autonomy === "hands-off";
-    const decisions = [...choiceDecisions(checked, now), { at: now, kind: "confirm", detail: handsOff ? "按你选择的“无人介入”确认方案（分歧按推荐处理，单向门验收标准视为已通过）" : "用户确认方案", by: "user" },
+    const decisions = [...choiceDecisions(checked, now), { at: now, kind: "confirm", detail: (handsOff ? "按你选择的“无人介入”确认方案（分歧按推荐处理，单向门验收标准视为已通过）" : "用户确认方案") + (input.workspace === "main" && plan.size === "full" ? "；实施环境：主工作区（子 Spec 一个接一个，不建 worktree）" : ""), by: "user" },
       ...(handsOff ? [{ at: now, kind: "autonomy", detail: "无人介入：方案确认、单向门通过与任务完成都由你的预授权自动完成；预算用完、受阻、冲突、审查未通过仍会停下等你", by: "user" }] : [])];
     const taskId = newId(current.title);
     // The caller (the web API) supplies the main chat cwd's current branch and real path; the
@@ -648,6 +648,12 @@ function confirmDraft(base, id, version, input) {
     // targetPath relative to its repository's top level: the same folder inside spec worktrees.
     if (input.targetRelative !== undefined) locked.targetRelative = input.targetRelative;
     if (plan.checks !== undefined) locked.checks = plan.checks;
+    // The person's choice to run the specs one after another in their own workspace instead of in worktrees.
+    if (input.workspace !== undefined && input.workspace !== null && input.workspace !== "worktree") {
+      if (input.workspace !== "main") fail(400, "workspace must be worktree or main");
+      if (locked.targetBranch === undefined) fail(400, "主工作区模式需要一个 Git 目标分支：这个目录不是 Git 仓库或还没有提交");
+      if (plan.size === "full") locked.workspace = "main";
+    }
     // Pipeline tasks end with the whole-task final review, which gates the user's completion.
     if (locked.targetBranch !== undefined) locked.finalReview = { cycleStart: 1, rounds: [], job: null };
     // Task control defaults from the project configuration (phase 3).

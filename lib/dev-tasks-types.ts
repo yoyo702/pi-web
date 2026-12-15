@@ -351,6 +351,8 @@ export interface TaskV2 {
   autoAdvance: boolean;
   /** "hands-off": the person pre-authorized the agents to approve one-way specs and complete the task themselves. */
   autonomy?: "hands-off";
+  /** "main": the specs run one after another in the user's own workspace, no worktrees (the person's choice when confirming). */
+  workspace?: "main";
   /** Set when the user archived this finished task: it leaves the default list (finished tasks only). */
   archivedAt?: string;
   paused: TaskPause | null;

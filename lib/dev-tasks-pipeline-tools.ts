@@ -44,6 +44,8 @@ type Task = {
   targetBranch?: string; targetPath?: string; targetRelative?: string; checks?: Checks;
   paused?: { reason: string; draftId?: string } | null;
   autonomy?: "hands-off";
+  /** "main": specs run one after another in the user's own workspace, no worktrees (like a small task). */
+  workspace?: "main";
   budget?: { maxCalls: number | null; maxCost: number | null };
   usage?: { calls: number; cost?: number };
   autoAdvance?: boolean;
@@ -336,7 +338,7 @@ export function finalNext(task: Task): string | null {
 const BLIND_REVIEW = /(未能|无法|不能|没法).{0,8}(执行|读取|审查|访问|查看)|没有.{0,6}(工具|权限)|unable to (read|run|review|access)|no tools?/i;
 
 function summary(task: Task) {
-  return { id: task.id, version: task.version, title: task.title, status: task.status, stage: task.stage, size: task.size, targetBranch: task.targetBranch,
+  return { id: task.id, version: task.version, title: task.title, status: task.status, stage: task.stage, size: task.size, targetBranch: task.targetBranch, ...(task.workspace ? { workspace: task.workspace } : {}),
     specs: task.specs.map((spec) => ({ id: spec.id, title: spec.title, status: spec.status, door: spec.door, dependsOn: spec.dependsOn, fixRounds: spec.fixRounds,
       ...(spec.blockedReason ? { blockedReason: spec.blockedReason } : {}), ...(spec.interruptedFrom ? { interruptedFrom: spec.interruptedFrom } : {}),
       worktree: spec.worktree?.path ?? null, jobs: spec.jobs.map(({ jobId, phase, status }) => ({ jobId, phase, status })),
@@ -368,6 +370,8 @@ export function createPipeline(deps: PipelineDeps) {
     return value;
   };
   // Where the agents and checks run: the target folder inside the spec worktree (small tasks: the target itself).
+  /** A small task, or one set to the main workspace: no worktrees, the target workspace itself is the work directory. */
+  const inPlace = (task: Task) => task.size === "small" || task.workspace === "main";
   const workdir = (task: Task, spec: Spec) => spec.worktree ? join(spec.worktree.path, relativeOf(task)) : task.targetPath!;
   // Where the implementer may write: the whole spec worktree (small tasks: the target folder).
   const writeRootOf = (task: Task, spec: Spec) => spec.worktree?.path ?? task.targetPath!;
@@ -582,13 +586,16 @@ export function createPipeline(deps: PipelineDeps) {
     const task = pipelineTask(cwd, taskId), spec = specOf(task, specId);
     const waiting = spec.dependsOn.filter((id) => task.specs.find((item) => item.id === id)?.status !== "merged");
     if (waiting.length) throw new Error(`409：依赖的子 Spec 尚未合并（${waiting.join("、")}），先合并它们再准备 ${spec.id}`);
-    if (task.size === "small") {
+    if (inPlace(task)) {
+      // One spec at a time in the shared workspace: its edits and checks would collide with a second one.
+      const active = task.specs.find((item) => item.id !== spec.id && !["pending", "merged", "dropped", "cancelled"].includes(item.status));
+      if (active) throw new Error(`409：主工作区模式一次只做一个子 Spec：先让 ${active.id}（${active.status}）合并或处理掉，再准备 ${spec.id}`);
       call(() => core().checkTransition(task, spec.id, "prepare_started"));
       // The user's own uncommitted work must never end up in agent commits.
       requireCleanTarget(task);
     }
     return exclusive(task, spec, async () => {
-      if (task.size === "small") {
+      if (inPlace(task)) {
         let current = step(cwd, task, spec, "prepare_started");
         try {
           onTarget(task);
@@ -624,7 +631,10 @@ export function createPipeline(deps: PipelineDeps) {
         if ((linked === "next" || linked === "disabled") && !install && existsSync(join(dir, "package.json")) && !existsSync(join(dir, "node_modules"))) throw new Error(INSTALL_NEEDED);
         const commands = [...(linked !== "linked" && install ? [["install", install]] : []), ...task.checks!.baseline.map((command) => ["baseline", command])];
         for (const [kind, command] of commands) {
-          const run = await check(cwd, task, spec, kind, command, dir);
+          let run = await check(cwd, task, spec, kind, command, dir);
+          // An install can fail once and pass on the next try (a flaky network; on an exFAT volume macOS races uv's copy of its "._" sidecar files, which
+          // is what blocked a real task's first prepare): up to three tries, each with its own log. A baseline failure is real and is not retried.
+          for (let attempt = 1; kind === "install" && !run.ok && attempt < 3; attempt++) run = await check(cwd, task, spec, kind, command, dir);
           if (!run.ok) throw new Error(run.describe);
         }
         current = step(cwd, current, spec, "prepared", { worktree });
@@ -673,7 +683,7 @@ export function createPipeline(deps: PipelineDeps) {
     const task = pipelineTask(cwd, input.taskId), spec = specOf(task, input.specId);
     // The core decides whether this phase may start now; check before spawning anything.
     precheck(task, spec, "implementer", input.phase);
-    if (task.size === "small") { onTarget(task); requireCleanTarget(task); }
+    if (inPlace(task)) { onTarget(task); requireCleanTarget(task); }
     const dir = workdir(task, spec);
     const base = roleModel(task, "implementer", ctx).thinkingLevel;
     const thinkingLevel = input.phase === "fix" && spec.fixRounds >= 4 ? raiseThinking(base) : base;
@@ -754,7 +764,7 @@ export function createPipeline(deps: PipelineDeps) {
 
   /** The committed HEAD of a spec's work directory, after its test files exist (shared by red and green checks). */
   function committedHead(task: Task, spec: Spec, what: string) {
-    if (task.size === "small") onTarget(task);
+    if (inPlace(task)) onTarget(task);
     const dir = workdir(task, spec);
     if (!gitops().isClean(dir)) throw new Error(`工作目录 ${dir} 有未提交的修改：${what}需要先提交`);
     const missing = testFiles(spec).filter((file) => !existsSync(join(dir, file)));
@@ -967,7 +977,7 @@ export function createPipeline(deps: PipelineDeps) {
       const commitMessage = `${commitSubject(isDocs(spec) ? `docs: ${spec.title}` : spec.title)}\n\n${body ? `${body}\n\n` : ""}${trailer}\n`;
       try {
         let note: string | undefined;
-        if (task.size === "small") {
+        if (inPlace(task)) {
           git(target, ["update-ref", hiddenRef, preHead]);
           const squashed = gitops().squashInPlace({ cwd: target, baseSha: baseOf(spec)!, trailer, message: commitMessage });
           mergeSha = squashed.commitSha ?? preHead;

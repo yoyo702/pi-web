@@ -5,7 +5,7 @@ import type { DraftRecord, TaskSpec, TaskV2 } from "./dev-tasks-types";
 import { GUIDE_TOPICS, type GuideTopic } from "./dev-tasks-guides";
 
 type Draft = Pick<DraftRecord, "id" | "title" | "state" | "revisionOf" | "autonomy">;
-type Task = Pick<TaskV2, "id" | "title" | "status" | "stage" | "specs" | "paused" | "targetBranch" | "autoAdvance" | "finalReview" | "autonomy">;
+type Task = Pick<TaskV2, "id" | "title" | "status" | "stage" | "specs" | "paused" | "targetBranch" | "autoAdvance" | "finalReview" | "autonomy" | "workspace">;
 
 /** What the model should do in each draft state; every line names real tools (checked by a test). */
 export const DRAFT_STAGE_LINES: Record<string, { lines: string[]; topics: GuideTopic[] }> = {
@@ -38,6 +38,7 @@ function taskBlock(task: Task, next: (spec: TaskSpec) => string): string {
   const pipeline = Boolean(task.targetBranch);
   const lines = [`任务 ${task.id}「${task.title}」 · ${pipeline ? `流水线（目标分支 ${task.targetBranch}）` : "主工作区实施"} · 阶段 ${task.stage} · 状态 ${task.status}`];
   const topics: GuideTopic[] = [];
+  if (task.workspace === "main") lines.push("实施环境是主工作区：子 Spec 一个接一个在用户的项目目录里做，不建 worktree；一次只准备一个子 Spec，目标工作区要保持干净（有未提交改动就停下告诉用户）。");
   if (task.autonomy === "hands-off") lines.push("无人介入：用户已把剩下的交给你。单向门通过审查后服务器自动通过；全部完成后写好 summary.md，用 dev_task_finish 完成任务，不要等用户确认。预算用完、受阻、冲突、审查未通过、目标工作区不干净仍然停下并告诉用户。");
   if (task.paused) {
     lines.push(task.paused.reason === "revision"

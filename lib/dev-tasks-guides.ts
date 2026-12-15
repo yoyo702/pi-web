@@ -54,6 +54,8 @@ Per sub-spec, in this order:
 
 Documentation sub-spec (\`kind: "docs"\`, id \`docs\`, or \`docs-2\`, \`docs-3\`, … after a revision that changes a merged one): full tasks whose plan has \`docs\` get it automatically; it depends on every other spec. After all code specs are merged, run it in this order: \`dev_task_spec_prepare\` → \`dev_task_spec_dispatch {phase: "implement"}\` (the implementer updates only the listed doc paths against the merged code) → \`dev_task_spec_review {kind: "code"}\` + \`dev_task_spec_review_record\` → \`dev_task_spec_merge\` (one \`docs: …\` commit). It has no tests: skip the tests dispatch, red check, test review and green check (the server refuses them). Its change may only touch the listed doc paths: the review and the merge are refused (409, naming the other paths) otherwise. Fix rounds, one-way approval and the merge gates work as for other specs.
 
+Main workspace mode (the task says \`workspace: "main"\`, chosen by the user when confirming): no worktrees; each spec is prepared, implemented, reviewed and squashed into one commit directly on the target branch in the project directory, one spec at a time (preparing a second one is refused until the first is merged or handled). The target workspace must stay clean: stop and tell the user when it is dirty.
+
 Parallel work: specs without unmerged dependencies may be prepared and dispatched at the same time, but at most 2 sub-agents run per chat (4 across the server); start the next one when a job ends. Merge one spec at a time.
 
 Stop and hand over to the user (explain the reason and the log path) when a spec is:

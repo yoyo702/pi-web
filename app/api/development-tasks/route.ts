@@ -338,7 +338,7 @@ async function mutate(request: Request) {
       const revisionOf = (store.loadDraft(cwd, input.draftId) as { revisionOf?: string }).revisionOf;
       if (revisionOf) return NextResponse.json(await confirmRevision(cwd, input, revisionOf));
       const target = await targetOf(cwd);
-      const task = store.confirmDraft(cwd, input.draftId, input.version, { doors: input.doors, approvedTestCases: input.approvedTestCases, rulings: input.rulings, ...target });
+      const task = store.confirmDraft(cwd, input.draftId, input.version, { doors: input.doors, approvedTestCases: input.approvedTestCases, rulings: input.rulings, workspace: input.workspace, ...target });
       wake(cwd, task, "用户确认了方案，任务已创建");
       return NextResponse.json({ task });
     }

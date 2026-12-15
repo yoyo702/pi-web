@@ -413,6 +413,11 @@ function normalizeV2(value, id) {
   };
   // Locked at confirmation since phase 2; phase-1 tasks have none of these.
   if (value.targetBranch !== undefined) task.targetBranch = branchName(value.targetBranch);
+  // "main": the specs run one after another in the user's own workspace (no worktrees), like a small task does.
+  if (value.workspace !== undefined) {
+    if (value.workspace !== "main" || task.targetBranch === undefined) fail(400, "Invalid workspace: only main, and only for a task locked to a branch");
+    task.workspace = "main";
+  }
   if (value.targetPath !== undefined) task.targetPath = absolutePath(value.targetPath, "target path");
   // targetPath relative to its repository's top level ("" at the top): the same folder inside spec worktrees.
   if (value.targetRelative !== undefined) task.targetRelative = relativePath(value.targetRelative);
