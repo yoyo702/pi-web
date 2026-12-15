@@ -22,8 +22,16 @@ function sessionInfo(cwd: string, id: string, firstMessage: string) {
   return { id, path: join(cwd, `${id}.jsonl`), cwd, projectRoot: cwd, created: "2026-12-03T00:00:00.000Z", modified: "2026-12-03T00:01:00.000Z", messageCount: 2, firstMessage };
 }
 
+// React reports duplicate keys as a development console error; with duplicate keys it also appends copies of a
+// section on every re-render (the task page grew a new "检查命令" section every poll). No test may produce one.
+const keyWarnings = new WeakMap<Page, string[]>();
+test.afterEach(({ page }) => { expect(keyWarnings.get(page) ?? [], "React key warnings").toEqual([]); });
+
 async function setup(page: Page, options: { seed?(cwd: string): Promise<void> | void; centerTabs?: boolean; sidePanel?: boolean } = {}): Promise<Fixture> {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-web-dev-tasks-")));
+  const warnings: string[] = [];
+  keyWarnings.set(page, warnings);
+  page.on("console", (message) => { if (/same key|unique "key" prop/i.test(message.text())) warnings.push(message.text().slice(0, 240)); });
   await options.seed?.(cwd);
   await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
   if (options.centerTabs) {

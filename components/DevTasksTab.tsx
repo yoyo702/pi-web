@@ -937,10 +937,10 @@ function TaskV2Details({ cwd, task, drafts, focusSpec, focusSection, busy, write
       <button type="button" className={complete.enabled ? undefined : styles.primary} disabled={busy} onClick={onContinue}>在 Pi 中继续</button>
     </div>}
     {complete.show && complete.reason && <p className={styles.warning} data-testid="dev-task-tab-complete-reason">{complete.reason}</p>}
-    {task.targetBranch && <ChecksSection key={task.id} task={task} busy={busy} write={write} setDirty={setChecksDirty} />}
+    {task.targetBranch && <ChecksSection key={`checks:${task.id}`} task={task} busy={busy} write={write} setDirty={setChecksDirty} />}
     <DoorHelp />
     {task.specs.map((spec, index) => <SpecCard key={spec.id} cwd={cwd} task={task} spec={spec} index={index} focused={focusSpec === spec.id} busy={busy} write={write} onContinue={onContinueSpec} />)}
-    {task.finalReview && <FinalReviewSection key={task.id} cwd={cwd} task={task} focused={focusSection === "final-review"} busy={busy} control={control} />}
+    {task.finalReview && <FinalReviewSection key={`final-review:${task.id}`} cwd={cwd} task={task} focused={focusSection === "final-review"} busy={busy} control={control} />}
     <RulingsSection task={task} busy={busy} onOpenSummary={onOpenSummary} />
     {task.decisions.length > 0 && <details className={styles.details}><summary>决策记录（{task.decisions.length}）</summary><ul className={styles.plainList}>{task.decisions.map((item, index) => <li key={`${item.at}:${index}`}>{new Date(item.at).toLocaleString()} · {devTaskDecisionLabel(item)}{item.specId ? ` · ${item.specId}` : ""}：{item.detail}</li>)}</ul></details>}
   </>;
