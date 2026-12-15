@@ -1,5 +1,6 @@
 "use client";
 
+import DevTaskRunState from "@/components/DevTaskRunState";
 import DoorHelp from "@/components/DoorHelp";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Ellipsis, ListChecks } from "lucide-react";
@@ -306,6 +307,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
       <ListChecks size={13} /><span>{summary}</span>{expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
     </button>
     <div className={styles.body}>
+      {task && <DevTaskRunState task={task} drafts={list?.drafts} busy={busy} onNudge={() => void control({ action: "wake" })} />}
       <div className={styles.heading}>
         <span className={styles.title}><ListChecks size={14} />{!task && draft ? <DevTaskTitleEdit key={draft.id} title={draft.title} onSave={(title) => saveDraftTitle(draft, title)} /> : <strong>{record.title}</strong>}{marker && <span className={styles.marker}>{marker}</span>}</span>
         <span className={styles.headingActions}>

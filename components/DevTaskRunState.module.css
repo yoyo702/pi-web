@@ -1,0 +1,12 @@
+.root { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; line-height: 1.5; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); flex-shrink: 0; }
+.parts { color: var(--text-muted); }
+.root[data-kind="running"] { border-color: var(--status-running, #3fa063); }
+.root[data-kind="running"] .dot { background: var(--status-running, #3fa063); animation: runPulse 1.6s ease-in-out infinite; }
+.root[data-kind="waiting-you"], .root[data-kind="held"], .root[data-kind="paused"] { border-color: var(--status-approval, #c58a1b); }
+.root[data-kind="waiting-you"] .dot, .root[data-kind="held"] .dot, .root[data-kind="paused"] .dot { background: var(--status-approval, #c58a1b); }
+.root[data-kind="idle"] .dot { background: var(--text-dim); }
+.nudge { margin-left: auto; padding: 2px 9px; border: 1px solid var(--accent); border-radius: 6px; background: var(--bg); color: var(--accent); font-size: 11.5px; cursor: pointer; }
+.nudge:disabled { opacity: .5; cursor: default; }
+@keyframes runPulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .root[data-kind="running"] .dot { animation: none; } }

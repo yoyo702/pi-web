@@ -20,6 +20,7 @@ import {
   type TaskSpecIssueRecord, type TaskSpecJobPhase, type TaskSpecReviewIssue, type TaskV2Record, devTaskIssueCount,
 } from "@/lib/dev-tasks-types";
 import DoorHelp from "@/components/DoorHelp";
+import DevTaskRunState from "@/components/DevTaskRunState";
 import { specWaves } from "@/lib/dev-tasks-parallel";
 import { targetNotice, type ImplementationTarget } from "@/lib/dev-tasks-implementation-notice";
 import { EMPTY_CHOICES, acceptanceKey, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, isApproved, mergeChoicesAfterReload, rulingOf, rulingOptions, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
@@ -762,7 +763,7 @@ function TaskView({ cwd, task, drafts, focusSpec, focusSection, tick, runner, se
         });
       }} />}
     {task.schemaVersion === 2
-      ? <TaskV2Details cwd={cwd} task={task} focusSpec={focusSpec} focusSection={focusSection} busy={runner.busy} write={write} control={control} setChecksDirty={setChecksDirty}
+      ? <TaskV2Details cwd={cwd} task={task} drafts={drafts} focusSpec={focusSpec} focusSection={focusSection} busy={runner.busy} write={write} control={control} setChecksDirty={setChecksDirty}
         // Completion refusals (the final review gate, a target that moved) are shown verbatim.
         onComplete={() => control({ action: "complete", id: task.id, version: task.version }, () => recordTaskResult(task.id, "任务已确认完成。"))}
         onOpenSummary={() => setDocumentRequest((current) => ({ name: "summary", seq: (current?.seq ?? 0) + 1 }))}
@@ -918,13 +919,14 @@ function ControlSection({ task, drafts, busy, control, onOpenDraft, onRevise }: 
   </section>;
 }
 
-function TaskV2Details({ cwd, task, focusSpec, focusSection, busy, write, control, setChecksDirty, onComplete, onOpenSummary, onContinue, onContinueSpec }: {
-  cwd: string; task: TaskV2Record; focusSpec?: string; focusSection?: DevTasksSection; busy: boolean; write: Write; control: Control; setChecksDirty(dirty: boolean): void;
+function TaskV2Details({ cwd, task, drafts, focusSpec, focusSection, busy, write, control, setChecksDirty, onComplete, onOpenSummary, onContinue, onContinueSpec }: {
+  cwd: string; task: TaskV2Record; drafts?: DraftRecord[]; focusSpec?: string; focusSection?: DevTasksSection; busy: boolean; write: Write; control: Control; setChecksDirty(dirty: boolean): void;
   onComplete(): void; onOpenSummary(): void; onContinue(): void; onContinueSpec(spec: TaskSpec): void;
 }) {
   const stage = stageOf(task);
   const complete = devTaskCompleteState(task);
   return <>
+    <DevTaskRunState task={task} drafts={drafts} busy={busy} onNudge={() => control({ action: "wake", id: task.id, version: task.version })} />
     <p className={styles.dim}>{[stage ? `阶段：${DEV_TASK_STAGE_LABELS[stage]}` : null, `规模：${SIZE_LABELS[task.size] ?? task.size}`, task.targetBranch ? `目标分支：${task.targetBranch}` : "实施：主 Agent 在主工作区完成（没有子 Agent）"].filter(Boolean).join(" · ")}</p>
     <ul className={styles.plainList} aria-label="角色">{roleText(task.roles).map((line) => <li key={line}>{line}</li>)}</ul>
     {complete.enabled && <p className={styles.dim}>{task.finalReview

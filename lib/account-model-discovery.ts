@@ -6,13 +6,15 @@ import { getAgentDir, type ModelRuntime } from "@earendil-works/pi-coding-agent"
 
 const PROVIDER = "openai-codex";
 // Codex catalog protocol compatibility, independent of Pi's package version.
-const CODEX_CATALOG_VERSION = "0.171.0";
+const CODEX_CATALOG_VERSION = "0.177.3";
+// Bump when cached metadata changes meaning. Older entries remain usable offline.
+const CACHE_VERSION = `${CODEX_CATALOG_VERSION}:max-context-v1`;
 const TTL_MS = 5 * 60_000;
 const RETRY_MS = 60_000;
 const MAX_ACCOUNTS = 16;
 const MAX_BYTES = 2 * 1024 * 1024;
 type CatalogModel = Pick<Model<Api>, "id" | "name" | "input" | "reasoning" | "thinkingLevelMap" | "contextWindow" | "maxTokens">;
-type Entry = { checkedAt: number; models: CatalogModel[] };
+type Entry = { version?: string; checkedAt: number; models: CatalogModel[] };
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -38,7 +40,7 @@ export function parseAccountModels(body: unknown): CatalogModel[] {
       const effort = level === "off" ? "none" : level === "minimal" ? "low" : level;
       thinkingLevelMap[level] = efforts.has(effort) ? effort : null;
     }
-    const contextWindow = positive(item.context_window, 128_000);
+    const contextWindow = positive(item.max_context_window, positive(item.context_window, 128_000));
     const input: ("text" | "image")[] = ["text"];
     if (Array.isArray(item.input_modalities) && item.input_modalities.includes("image")) input.push("image");
     models.set(item.slug, {
@@ -113,7 +115,7 @@ export function createAccountModelDiscovery(options: { file: string; fetch?: typ
               context_window: m.contextWindow, max_output_tokens: m.maxTokens,
               supported_reasoning_levels: Object.values(record(m.thinkingLevelMap)).filter((effort) => typeof effort === "string").map((effort) => ({ effort })) };
           }) });
-          entries.set(key, { checkedAt: Math.min(entry.checkedAt, now()), models });
+          entries.set(key, { version: entry.version === CACHE_VERSION ? CACHE_VERSION : undefined, checkedAt: Math.min(entry.checkedAt, now()), models });
         }
       } catch { /* Missing/corrupt cache must not prevent model selection. */ }
     })();
@@ -144,7 +146,7 @@ export function createAccountModelDiscovery(options: { file: string; fetch?: typ
     await load();
     const cached = entries.get(auth.key);
     if (parent?.aborted) return cached?.models ?? [];
-    if (!allowNetwork || (cached && now() - cached.checkedAt < TTL_MS) || now() < (retryAt.get(auth.key) ?? 0)) return cached?.models ?? [];
+    if (!allowNetwork || (cached?.version === CACHE_VERSION && now() - cached.checkedAt < TTL_MS) || now() < (retryAt.get(auth.key) ?? 0)) return cached?.models ?? [];
     const existing = pending.get(auth.key);
     if (existing) return existing;
     if (pending.size >= MAX_ACCOUNTS) return cached?.models ?? [];
@@ -167,7 +169,7 @@ export function createAccountModelDiscovery(options: { file: string; fetch?: typ
         }
         signal.throwIfAborted();
         entries.delete(auth.key);
-        entries.set(auth.key, { checkedAt: now(), models });
+        entries.set(auth.key, { version: CACHE_VERSION, checkedAt: now(), models });
         while (entries.size > MAX_ACCOUNTS) entries.delete(entries.keys().next().value!);
         retryAt.delete(auth.key);
         await persist();
@@ -181,7 +183,7 @@ export function createAccountModelDiscovery(options: { file: string; fetch?: typ
     pending.set(auth.key, task);
     return task;
   }
-  return { get };
+  return { get, catalogVersion: CACHE_VERSION };
 }
 
 declare global {
@@ -189,7 +191,9 @@ declare global {
 }
 function discovery() {
   const file = join(getAgentDir(), "account-models.json");
-  if (globalThis.__piAccountModelDiscovery?.file !== file) globalThis.__piAccountModelDiscovery = { file, discovery: createAccountModelDiscovery({ file }) };
+  if (globalThis.__piAccountModelDiscovery?.file !== file || globalThis.__piAccountModelDiscovery.discovery.catalogVersion !== CACHE_VERSION) {
+    globalThis.__piAccountModelDiscovery = { file, discovery: createAccountModelDiscovery({ file }) };
+  }
   return globalThis.__piAccountModelDiscovery.discovery;
 }
 

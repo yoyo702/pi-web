@@ -202,6 +202,15 @@ async function control(cwd: Project, input: Loose): Promise<Loose | null> {
   const { id, version } = input;
   switch (input.action) {
     case "pause": return { task: store.pauseTask(cwd, id, version) };
+    // "继续推进": the person nudges a task that stopped moving. Same as the automatic wake (and a user action,
+    // so it releases a Stop hold); the core's rules still decide whether the chat may proceed.
+    case "wake": {
+      const task = store.show(cwd, id);
+      if (task.schemaVersion !== 2 || ["completed", "cancelled", "reverted"].includes(String(task.status))) throw badRequest("这个任务已经结束或不是新版任务，没有可唤醒的主聊天");
+      wake(cwd, task, "用户点了继续推进");
+      retryWakes(String(task.id));
+      return { task };
+    }
     case "resume": {
       const before = store.show(cwd, id);
       const task = store.resumeTask(cwd, id, version);

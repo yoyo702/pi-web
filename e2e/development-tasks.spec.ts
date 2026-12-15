@@ -578,6 +578,35 @@ test("the person switches 无人介入 on for a draft once the alignment is clea
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("the card and the task page say whether the task is running, stopped or idle, with the last record and the progress", async ({ page }, info) => {
+  let task: TaskV2Record | null = null;
+  const { cwd, select } = await setup(page, { seed: (dir) => {
+    task = seedTask(dir, "要看进展的任务");
+    // Quiet for half an hour: the record's own clock decides, not the page's.
+    const file = join(dir, "dev-tasks", task.id, "task.json");
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    raw.updatedAt = new Date(Date.now() - 30 * 60_000).toISOString();
+    writeFileSync(file, JSON.stringify(raw, null, 2));
+  } });
+  try {
+    await select(MAIN);
+    await expect(card(page)).toBeVisible({ timeout: 12_000 });
+    await openCardBody(page, info);
+    const state = card(page).getByTestId("dev-task-run-state");
+    await expect(state).toContainText("没有在运行：已空闲 30 分钟，可能停住了");
+    await expect(state).toContainText("最近一次记录：30 分钟前");
+    await expect(state).toContainText(/子 Spec 0\/\d+ · 步骤 0\/\d+/);
+    await expect(state).toContainText("自动推进开着");
+    // The nudge asks the server to wake the main chat (the e2e server never delivers wakes) and reports no error.
+    await state.getByRole("button", { name: "继续推进" }).click();
+    await expect(card(page).getByRole("alert")).toHaveCount(0);
+    // Pausing explains the silence instead.
+    await controlsOf(page).getByRole("button", { name: "暂停", exact: true }).click();
+    await expect(state).toContainText("已停下：任务已暂停（你暂停了）");
+    await expect(state.getByRole("button", { name: "继续推进" })).toHaveCount(0);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("an open task has no archive button", async ({ page }) => {
   const { cwd, select } = await setup(page, { seed: (dir) => { seedTask(dir, "进行中的任务"); } });
   try {
