@@ -34,6 +34,8 @@ export interface PiSubagentResult extends PiSubagent {
   stepsTruncated?: boolean;
   /** Durable acknowledgement; false/absent terminal records await the next parent prompt. */
   notificationDelivered?: boolean;
+  /** Dev-task reviewers: the arguments of their dev_task_submit_review call (JSON text, at most 32 KiB). Internal. */
+  submitted?: string;
 }
 export const PI_SUBAGENT_PREFIX = "tianforge_subagent_";
 export const PI_SUBAGENT_MAX_RESULT = 32 * 1024;

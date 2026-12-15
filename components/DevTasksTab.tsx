@@ -1094,9 +1094,10 @@ function SpecCard({ cwd, task, spec, index, focused, busy, write, onContinue }: 
     {spec.kind === "docs" && <p className={styles.dim}>文档子 Spec：只修改列出的文档{spec.files?.length ? `（${spec.files.map((file) => file.path).join("、")}）` : ""}，依据已合并的代码核对；没有测试关卡。</p>}
     {spec.blockedReason && <p className={styles.warning}>{spec.blockedReason}</p>}
     {(spec.status === "awaiting_approval" || unusableBlock) && <div className={styles.conflict} role="group" aria-label={unusableBlock ? `${spec.title} 审查受阻` : `${spec.title} 单向门审批`}>
-      <span>{unusableBlock ? "审查子 Agent 多次没有给出可解析的结论，这个子 Spec 停下等你处理。驳回后主聊天才能继续：代码审查之后按你的理由修复，测试审查之后重写测试。" : "单向门：测试关卡与代码审查都已通过，等你审。通过后主聊天才能合并；驳回会让实施 Agent 按你的理由修复。"}</span>
+      <span>{unusableBlock ? "审查子 Agent 多次没有给出可解析的结论，这个子 Spec 停下等你处理。如果审查本身没问题、只是没交结论：点“重新审查”，测试和代码保持不变。要改动的话再驳回：代码审查之后按你的理由修复，测试审查之后重写测试。" : "单向门：测试关卡与代码审查都已通过，等你审。通过后主聊天才能合并；驳回会让实施 Agent 按你的理由修复。"}</span>
       {!rejecting ? <div className={styles.actions}>
         {!unusableBlock && <button type="button" className={styles.primary} disabled={busy} onClick={() => write({ action: "spec-approve", id: task.id, version: task.version, specId: spec.id }, () => setApproved(true))}>通过</button>}
+        {unusableBlock && <button type="button" className={styles.primary} disabled={busy} title="测试和代码保持不变，只让审查再来一次（审查子 Agent 现在通过工具提交结论）" onClick={() => write({ action: "spec-retry-review", id: task.id, version: task.version, specId: spec.id })}>重新审查</button>}
         <button type="button" className={styles.danger} disabled={busy} onClick={() => setRejecting(true)}>驳回</button>
       </div> : <div className={styles.rejectForm}>
         <label className={styles.field}>驳回原因（必填，最多 {REJECT_LIMIT} 字）<textarea rows={3} maxLength={REJECT_LIMIT} value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>

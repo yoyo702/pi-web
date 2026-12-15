@@ -1170,6 +1170,37 @@ test("blocked spec shows its baseline log", async ({ page }, info) => {
   } finally { await removeProject(cwd); }
 });
 
+test("three review outputs without a verdict block the spec; 重新审查 runs the review again on the same tests", async ({ page }, info) => {
+  let task: TaskV2Record | null = null;
+  const { cwd, select } = await setup(page, { seed: (dir) => {
+    let current = advance(dir, seedPipelineTask(dir), "storage", [["prepare_started"]]);
+    const worktree = createWorktree(dir, current, "storage");
+    current = advance(dir, current, "storage", [
+      ["prepared", { worktree }],
+      ["dispatched", { role: "implementer", phase: "tests", jobId: "tests-1" }], ended("tests-1"),
+      ["red_verified", { redSha: worktree.baseSha, redExit: 1, redLog: "specs/storage/checks/001-test.log" }],
+    ]);
+    // Three test reviews that finished with a report but no verdict: the third blocks the spec for the person.
+    for (const jobId of ["test-review-1", "test-review-2", "test-review-3"]) {
+      current = advance(dir, current, "storage", [["dispatched", { role: "codeReviewer", phase: "test_review", jobId }], ended(jobId), ["review_unusable", { jobId }]]);
+    }
+    task = current;
+  } });
+  try {
+    await select(MAIN);
+    await openCardBody(page, info);
+    await card(page).getByRole("button", { name: "处理", exact: true }).first().click();
+    const group = sideTab(page).getByRole("group", { name: "存储迁移 审查受阻" });
+    await expect(group).toContainText("点“重新审查”，测试和代码保持不变");
+    await group.getByRole("button", { name: "重新审查", exact: true }).click();
+    await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).specs[0].status).toBe("test_review");
+    const after = (core.show(cwd, task!.id) as TaskV2Record).specs[0];
+    expect(after.blockedBy).toBeUndefined();
+    expect(after.testGate?.redSha).toBeTruthy();
+    await expect(sideTab(page).getByRole("group", { name: "存储迁移 审查受阻" })).toHaveCount(0);
+  } finally { await removeProject(cwd); }
+});
+
 test("the tab shows the green and reviewed commits and loads review issues from their file on click", async ({ page }, info) => {
   let worktree: Worktree | null = null;
   const { cwd, select } = await setup(page, { seed: (dir) => {

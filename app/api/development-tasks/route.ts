@@ -50,6 +50,7 @@ const store = require("@/server/development-tasks.cjs") as {
   acceptFinalReview(cwd: Project, id: unknown, version: unknown, input: { reason: unknown; targetHead: string | null }): Loose;
   approveSpec(cwd: Project, id: unknown, version: unknown, specId: unknown): Loose;
   rejectSpec(cwd: Project, id: unknown, version: unknown, specId: unknown, reason: unknown): Loose;
+  retryReview(cwd: Project, id: unknown, version: unknown, specId: unknown): Loose;
   setChecks(cwd: Project, id: unknown, version: unknown, checks: unknown): Loose;
   readSpecArtifact(cwd: Project, id: unknown, specId: unknown, kind: "log" | "diff" | "review", name: unknown): Loose;
   listSpecArtifacts(cwd: Project, id: unknown, specId: unknown): Loose;
@@ -362,6 +363,12 @@ async function mutate(request: Request) {
       if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 500) throw badRequest("驳回需要填写原因（最多 500 字）");
       const task = store.rejectSpec(cwd, input.id, input.version, input.specId, input.reason);
       wake(cwd, task, `用户驳回了子 Spec ${String(input.specId)}：${input.reason.trim().slice(0, 300)}`);
+      return NextResponse.json({ task });
+    }
+    // After three review outputs without a verdict: run the review again on the same tests/code (not a rejection).
+    if (input.action === "spec-retry-review") {
+      const task = store.retryReview(cwd, input.id, input.version, input.specId);
+      wake(cwd, task, `用户让子 Spec ${String(input.specId)} 的审查重新进行`);
       return NextResponse.json({ task });
     }
     if (input.action === "checks") {

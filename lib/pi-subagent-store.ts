@@ -25,7 +25,8 @@ export function readPiSubagents(sessionId: string): PiSubagentResult[] {
       const row = rows.find((value) => value?.id === summary.id);
       return { ...summary, task: typeof row?.task === "string" ? row.task.slice(0, 16000) : "", result: typeof row?.result === "string" ? row.result.slice(0, PI_SUBAGENT_MAX_RESULT) : "", truncated: row?.truncated === true,
         ...(Array.isArray(row?.steps) ? { steps: normalizePiSubagentSteps(row.steps), stepsTruncated: row.stepsTruncated === true || row.steps.length > PI_SUBAGENT_MAX_STEPS } : {}),
-        ...(typeof row?.notificationDelivered === "boolean" ? { notificationDelivered: row.notificationDelivered } : {}) };
+        ...(typeof row?.notificationDelivered === "boolean" ? { notificationDelivered: row.notificationDelivered } : {}),
+        ...(typeof row?.submitted === "string" ? { submitted: row.submitted.slice(0, PI_SUBAGENT_MAX_RESULT) } : {}) };
     });
   } catch { return []; } finally { if (fd !== undefined) closeSync(fd); }
 }

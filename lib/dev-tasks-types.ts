@@ -290,7 +290,7 @@ export function devTaskIssueCount(record: TaskSpecIssueRecord): number {
   return record.counts ? record.counts.critical + record.counts.important + record.counts.minor : record.issues?.length ?? 0;
 }
 /** `sha`: an approval's reviewed commit. Phase 3 adds the task controls; "advance" is an autoAdvance toggle. */
-export type TaskDecisionKind = "door" | "tests" | "ruling" | "confirm" | "approve" | "reject" | "pause" | "resume" | "cancel" | "revert" | "budget" | "revise" | "advance" | "fix-spec" | "accept" | "roles" | "autonomy";
+export type TaskDecisionKind = "door" | "tests" | "ruling" | "confirm" | "approve" | "reject" | "pause" | "resume" | "cancel" | "revert" | "budget" | "revise" | "advance" | "fix-spec" | "accept" | "roles" | "autonomy" | "retry-review";
 export interface TaskDecision { at: string; kind: TaskDecisionKind; specId?: string; detail: string; by: "user" | "agent"; sha?: string }
 /** Why new work stopped: the user, the budget, or an open revision draft (`draftId`). */
 export interface TaskPause {

@@ -6,6 +6,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { interruptedPiSubagents, savePiSubagents } from "./pi-subagent-store";
 import type { WriteScopeReport } from "./tracked-write";
+import { SUBMIT_REVIEW_TOOL } from "./dev-tasks-submit-review";
 import { PI_SUBAGENT_MAX_JOBS, PI_SUBAGENT_MAX_RESULT, PI_SUBAGENT_MAX_STEPS, piSubagentSummary, type PiSubagent, type PiSubagentResult } from "./pi-subagent-types";
 
 /** Built-ins that can change files. */
@@ -36,6 +37,8 @@ export interface PiSubagentRequest {
    * granted whatever the parent has enabled or replaced: a reviewer that cannot read the change cannot review it.
    */
   readOnlyBuiltins?: boolean;
+  /** Internal only (dev-task reviewers): the child gets the dev_task_submit_review tool for this kind of verdict. */
+  verdictKind?: "tests" | "code" | "final";
   /** Internal only: absolute directory the child runs in (defaults to the parent cwd). */
   cwd?: string;
   /** Internal only: built-in edit/write may only modify files inside this absolute directory. */
@@ -53,7 +56,7 @@ export interface PiSubagentUsage { input: number; output: number; cacheRead: num
 /** Public spawn limit; internal callers (dev-task pipelines) may use up to PI_SUBAGENT_MAX_TIMEOUT. */
 export const PI_SUBAGENT_PUBLIC_MAX_TIMEOUT = 1800;
 export const PI_SUBAGENT_MAX_TIMEOUT = 3600;
-export interface PiChildOptions { ctx: ExtensionContext; model: Model<Api>; thinkingLevel: ThinkingLevel; tools: string[]; name: string; signal: AbortSignal; cwd?: string; writeRoot?: string;
+export interface PiChildOptions { verdictKind?: "tests" | "code" | "final"; ctx: ExtensionContext; model: Model<Api>; thinkingLevel: ThinkingLevel; tools: string[]; name: string; signal: AbortSignal; cwd?: string; writeRoot?: string;
   /** Called after the write scope is installed (and after reloads) with the guarded/refused write-like tools. */
   onWriteScope?(report: WriteScopeReport): void }
 export type PiChildSession = Pick<AgentSession, "model" | "thinkingLevel" | "subscribe" | "prompt" | "abort" | "dispose" | "getLastAssistantText" | "extensionRunner">;
@@ -118,7 +121,7 @@ export class PiSubagentRuntime {
     const allowed = this.options.allowedTools();
     const tools = [...new Set(args.tools ?? allowed)];
     if (args.readOnlyBuiltins === true) {
-      if (!tools.length || tools.some((tool) => !PI_SUBAGENT_READ_ONLY.includes(tool))) throw new Error("Read-only children get only the read, grep, find and ls built-in tools");
+      if (!tools.length || tools.some((tool) => !PI_SUBAGENT_READ_ONLY.includes(tool) && !(args.verdictKind && tool === SUBMIT_REVIEW_TOOL))) throw new Error("Read-only children get only the read, grep, find and ls built-in tools (and a reviewer's submit tool)");
     } else if (tools.some((tool) => !allowed.includes(tool))) throw new Error("Child tools must be enabled built-in tools of the parent session");
     const timeoutSeconds = args.timeoutSeconds ?? 600;
     if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > PI_SUBAGENT_MAX_TIMEOUT) throw new Error(`timeoutSeconds must be between 1 and ${PI_SUBAGENT_MAX_TIMEOUT}`);
@@ -149,12 +152,12 @@ export class PiSubagentRuntime {
     const initialized = new Promise<void>((resolve) => { ready = resolve; });
     const execution: Execution = { abort: new AbortController(), done: Promise.resolve(), ready, onUsage: args.onUsage, onEnd: args.onEnd };
     this.executions.set(id, execution); slots().add(id); (globalThis.__piWebActiveSubagentOwners ??= new Set()).add(this.sessionId); this.publish();
-    execution.done = this.run(job, execution, ctx, model, job.thinkingLevel as ThinkingLevel, maxTurns, { cwd, writeRoot });
+    execution.done = this.run(job, execution, ctx, model, job.thinkingLevel as ThinkingLevel, maxTurns, { cwd, writeRoot, ...(args.verdictKind ? { verdictKind: args.verdictKind } : {}) });
     // Creation resolves after SDK capabilities have clamped thinking, before returning the tool result.
     await initialized;
     return piSubagentSummary(job);
   }
-  private async run(job: PiSubagentResult, execution: Execution, ctx: ExtensionContext, model: Model<Api>, thinkingLevel: ThinkingLevel, maxTurns: number, scope: { cwd?: string; writeRoot?: string }) {
+  private async run(job: PiSubagentResult, execution: Execution, ctx: ExtensionContext, model: Model<Api>, thinkingLevel: ThinkingLevel, maxTurns: number, scope: { cwd?: string; writeRoot?: string; verdictKind?: "tests" | "code" | "final" }) {
     const signal = execution.abort.signal;
     let unsubscribe: (() => void) | undefined;
     let lastProgress = 0;
@@ -185,7 +188,7 @@ export class PiSubagentRuntime {
       }
     };
     try {
-      const childPromise = this.options.createChild({ ctx, model, thinkingLevel, tools: job.tools, name: job.name, signal,
+      const childPromise = this.options.createChild({ ctx, model, thinkingLevel, tools: job.tools, name: job.name, signal, ...(scope.verdictKind ? { verdictKind: scope.verdictKind } : {}),
         ...(scope.cwd ? { cwd: scope.cwd } : {}), ...(scope.writeRoot ? { writeRoot: scope.writeRoot, onWriteScope: (report: WriteScopeReport) => {
           if (signal.aborted) return;
           const notice = writeScopeNotice(report);
@@ -197,6 +200,10 @@ export class PiSubagentRuntime {
       unsubscribe = child.subscribe((event) => {
         if (signal.aborted) return;
         refresh(); job.updatedAt = this.now();
+        // A reviewer's verdict: the arguments of its (last) dev_task_submit_review call, kept as JSON text.
+        if (event.type === "tool_execution_start" && event.toolName === SUBMIT_REVIEW_TOOL) {
+          try { job.submitted = JSON.stringify(event.args ?? {}).slice(0, PI_SUBAGENT_MAX_RESULT); } catch { /* No verdict recorded. */ }
+        }
         if (event.type === "tool_execution_start") {
           job.activity = `Running ${clean(event.toolName, 80)}`;
           if (event.toolCallId && !job.steps!.some((step) => step.id === event.toolCallId)) {

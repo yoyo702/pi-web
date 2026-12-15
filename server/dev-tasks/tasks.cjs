@@ -108,7 +108,7 @@ const SPEC_KINDS = ["code", "docs", "fix"];
 const FILE_ACTIONS = ["create", "modify"];
 // Phase 3 adds the user's task controls; "advance" records an autoAdvance toggle.
 // Phase 4: "fix-spec" (the agent added the final review's fix spec), "accept" (the user accepted a blocked final review).
-const DECISION_KINDS = ["door", "tests", "ruling", "confirm", "approve", "reject", "pause", "resume", "cancel", "revert", "budget", "revise", "advance", "fix-spec", "accept", "roles", "autonomy"];
+const DECISION_KINDS = ["door", "tests", "ruling", "confirm", "approve", "reject", "pause", "resume", "cancel", "revert", "budget", "revise", "advance", "fix-spec", "accept", "roles", "autonomy", "retry-review"];
 const PAUSE_REASONS = ["user", "budget", "revision"];
 // Who spent the usage: the main chat or one of the task's sub-agent roles.
 const USAGE_ROLES = ["main", "author", "reviewer", "implementer", "codeReviewer", "finalReviewer"];

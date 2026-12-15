@@ -611,6 +611,25 @@ function approveSpec(base, id, version, specId) {
     return { spec: next, decision: { at: now, kind: "approve", specId: spec.id, ...(reviewed ? { sha: reviewed } : {}), detail: "用户通过单向门子 Spec", by: "user" } };
   });
 }
+/**
+ * The user's way out of three unusable review outputs that does not throw the work away: the spec goes back to the
+ * review it was blocked in (the tests and their red evidence, or the committed code, stay as they are) with the
+ * unusable count cleared. Rejecting also unblocks it but rewrites the tests or fixes the code, which is wrong when the
+ * reviewer only failed to hand in a verdict.
+ */
+function retryReview(base, id, version, specId) {
+  return changeSpec(base, id, version, specId, "review_retry", (task, spec, now) => {
+    if (!(spec.status === "blocked" && spec.blockedBy === "unusable_reviews")) fail(409, "只有因审查输出多次无法使用而受阻的子 Spec 可以重新审查");
+    const last = spec.jobs.findLast((job) => REVIEW_TEXT[job.phase]);
+    const test = last?.phase === "test_review";
+    // A tests review needs its red evidence, a code review its green check: a spec that lost them goes through the normal rejection instead.
+    if (test && !spec.testGate?.redSha) fail(409, "测试关卡的红灯记录已经没有了：请驳回，让测试重写");
+    if (!test && !spec.green && !isDocs(spec)) fail(409, "绿灯验证记录已经没有了：请驳回，让实施者重新修复");
+    const next = { ...spec, status: test ? "test_review" : "reviewing" };
+    delete next.blockedReason; delete next.blockedBy; delete next.unusableReviews;
+    return { spec: next, decision: { at: now, kind: "retry-review", specId: spec.id, detail: `用户让${test ? "测试" : "代码"}审查重新进行（上一轮审查子 Agent 没有按约定交结论，测试与代码保持不变）`, by: "user" } };
+  });
+}
 function rejectSpec(base, id, version, specId, reason) {
   const detail = text(reason, "rejection reason", 2000);
   return changeSpec(base, id, version, specId, "rejected", (task, spec, now) => {
@@ -626,4 +645,4 @@ function rejectSpec(base, id, version, specId, reason) {
   });
 }
 
-module.exports = { EVENTS, ACTIVE, NEW_WORK, SETTLING, finalReviewCheck, finalReviewDispatched, finalReviewJobEnded, recordFinalReview, finalReviewUnusable, transition, checkTransition, markInterrupted, recordCheck, canMerge, approveSpec, rejectSpec, deriveStage: tasks.deriveStage };
+module.exports = { EVENTS, ACTIVE, NEW_WORK, SETTLING, finalReviewCheck, finalReviewDispatched, finalReviewJobEnded, recordFinalReview, finalReviewUnusable, transition, checkTransition, markInterrupted, recordCheck, canMerge, approveSpec, rejectSpec, retryReview, deriveStage: tasks.deriveStage };

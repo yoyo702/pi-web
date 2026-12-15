@@ -1,4 +1,5 @@
 import { contextBlock } from "./dev-tasks-context";
+import { SUBMIT_REVIEW_TOOL, type VerdictKind } from "./dev-tasks-submit-review";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -331,6 +332,9 @@ export function finalNext(task: Task): string | null {
   return `修复子 Spec 已合并：dev_task_final_review（第二次整体审查；再不通过任务会受阻）`;
 }
 
+/** A reply that says the reviewer could not review (no tools, nothing readable): never salvaged into issues. */
+const BLIND_REVIEW = /(未能|无法|不能|没法).{0,8}(执行|读取|审查|访问|查看)|没有.{0,6}(工具|权限)|unable to (read|run|review|access)|no tools?/i;
+
 function summary(task: Task) {
   return { id: task.id, version: task.version, title: task.title, status: task.status, stage: task.stage, size: task.size, targetBranch: task.targetBranch,
     specs: task.specs.map((spec) => ({ id: spec.id, title: spec.title, status: spec.status, door: spec.door, dependsOn: spec.dependsOn, fixRounds: spec.fixRounds,
@@ -490,7 +494,7 @@ export function createPipeline(deps: PipelineDeps) {
     if (!selected) throw new Error(`Select a model before running the ${role} role`);
     return selected;
   }
-  type SpawnInput = { role: PipelineRole; phase: string; text: string; thinkingLevel?: ThinkingLevel; tools?: string[]; dir: string; writeRoot?: string; dispatch?: Record<string, unknown> };
+  type SpawnInput = { verdictKind?: VerdictKind; role: PipelineRole; phase: string; text: string; thinkingLevel?: ThinkingLevel; tools?: string[]; dir: string; writeRoot?: string; dispatch?: Record<string, unknown> };
   // How a spawned job is recorded (the spec's `dispatched`, or the task's final review) and settled.
   type SpawnHooks = { record(jobId: string): Task; ended(jobId: string, status: string, turnLimit: boolean): void };
   const specHooks = (cwd: string, task: Task, spec: Spec, input: SpawnInput): SpawnHooks => ({
@@ -517,6 +521,7 @@ export function createPipeline(deps: PipelineDeps) {
     if (input.role === "implementer") requireWriterTools("实施子 Agent", input.tools ?? runtime.enabledTools());
     const job = await runtime.spawn({ agent: AGENT_NAMES[input.role], task: clip(input.text, MAX_TEXT), tools: input.tools,
       ...(input.role === "implementer" ? {} : { readOnlyBuiltins: true }),
+      ...(input.verdictKind ? { verdictKind: input.verdictKind } : {}),
       provider: selected.provider, model: selected.model, thinkingLevel: input.thinkingLevel ?? selected.thinkingLevel,
       maxTurns, timeoutSeconds: 3600, cwd: input.dir, ...(input.writeRoot ? { writeRoot: input.writeRoot } : {}),
       // The job → task/role mapping is bound here, at spawn, so no assistant message can arrive unattributed.
@@ -846,11 +851,11 @@ export function createPipeline(deps: PipelineDeps) {
         : docs
         ? `这是文档子 Spec（只改文档）。按两个轴审查：Spec 轴（文档与合并后的代码一致——在工作目录中核对代码，不写未实现的行为——并覆盖 spec.md 的每一条文档条目，只改了列出的文档路径：${(spec.files ?? []).map((file) => file.path).join("、") || "见 spec.md"}；无法判断时为 unknown）与规范轴（符合项目现有的文档写法与项目规范）。只报告实际问题，不提风格偏好。`
         : "按两个轴审查：Spec 轴（是否实现了 spec.md 的目标、范围与验收，不多不少；无法判断时为 unknown）与规范轴（是否符合项目规范与代码质量）。只报告实际问题，不提风格偏好。",
-      `最后的回复只输出一个 JSON 对象，格式：${format}`,
+      `完成审查后，必须调用工具 ${SUBMIT_REVIEW_TOOL} 提交结论（参数的结构与下面的 JSON 一致），每个问题一条 issue，理由写在 issue 的 text 里；这是唯一被系统采用的方式。提交之后的最后一条回复只用一两句话说明，不要再写长篇报告。\n万一该工具不可用，才在最后的回复里只输出一个 JSON 对象，格式：${format}`,
     ].join("\n\n");
     // Always the read-only built-ins, whatever the parent has enabled or replaced: a blind reviewer only produces unusable output.
-    const tools = [...READ_ONLY_TOOLS];
-    const { job, task: next } = await spawnFor(cwd, task, spec, ctx, signal, { role: "codeReviewer", phase: input.kind === "tests" ? "test_review" : "code_review", text, tools, dir,
+    const tools = [...READ_ONLY_TOOLS, SUBMIT_REVIEW_TOOL];
+    const { job, task: next } = await spawnFor(cwd, task, spec, ctx, signal, { role: "codeReviewer", phase: input.kind === "tests" ? "test_review" : "code_review", text, tools, dir, verdictKind: input.kind,
       ...(input.kind === "code" ? { dispatch: reviewExtra } : {}) });
     return result(next, spec.id, { job, diff: outFile });
   }
@@ -877,8 +882,24 @@ export function createPipeline(deps: PipelineDeps) {
     // A cut-off output may have lost its real verdict; an earlier object must not stand in for it.
     if (record?.truncated) refuse(`审查子 Agent ${reviewer.jobId} 的输出被截断，结论不可信；请重新运行 dev_task_spec_review kind=${input.kind}，要求最后的回复只输出结论 JSON`);
     const output = record?.result ?? "";
-    const verdict = parseVerdict(output, input.kind);
-    if (!verdict || verdict.kind === "final") return refuse(`审查子 Agent ${reviewer.jobId} 的输出里没有可解析的结论 JSON，请重新运行 dev_task_spec_review kind=${input.kind}`);
+    // The submitted tool call first (structured by construction), then a JSON object in the reply text.
+    const verdict = (record?.submitted ? parseVerdict(record.submitted, input.kind) : null) ?? parseVerdict(output, input.kind);
+    if (!verdict || verdict.kind === "final") {
+      // A substantive review that did not come in the required form (neither the submit tool nor a JSON object) is not
+      // thrown away: failing closed it is recorded as "not passed" with the text as the issue, so the implementer
+      // gets what the reviewer wrote. It can never pass, so re-running reviews cannot shop for a verdict. A reply that
+      // says the reviewer could not do the review is still unusable.
+      const prose = output.trim();
+      if (!record?.submitted && prose.length >= 80 && !BLIND_REVIEW.test(prose)) {
+        const issue = { id: "prose-review", severity: "important", text: clip(prose, 1800) };
+        const note = { salvaged: "审查子 Agent 没有按约定提交结论（工具或 JSON），已按“未通过”记录，它写的内容作为审查意见交给实施者" };
+        const recorded = input.kind === "tests"
+          ? step(cwd, task, spec, "test_review_recorded", { passed: false, issues: [issue] })
+          : step(cwd, task, spec, "code_review_recorded", { jobId: reviewer.jobId, specAxis: "unknown", standardsAxis: "fail", issues: [issue] });
+        return result(recorded, spec.id, { reviewer: reviewer.jobId, ...note });
+      }
+      return refuse(`审查子 Agent ${reviewer.jobId} 的输出里没有可解析的结论（既没有调用 ${SUBMIT_REVIEW_TOOL}，也没有 JSON），请重新运行 dev_task_spec_review kind=${input.kind}`);
+    }
     const ignored = input.result !== undefined ? { ignoredResult: "result 参数不参与结论；已记录审查子 Agent 自己输出的结论" } : {};
     if (verdict.kind === "tests") {
       return result(step(cwd, task, spec, "test_review_recorded", { passed: verdict.pass, issues: verdict.issues }), spec.id, { verdict, reviewer: reviewer.jobId, ...ignored });
@@ -1076,12 +1097,12 @@ export function createPipeline(deps: PipelineDeps) {
         "结论：can_complete（可以完成，最多只有不影响完成的小问题）；fix_then_complete（有需要修复的问题，修复后可完成——只允许一轮修复）；cannot_complete（有无法通过一轮修复解决的问题，需要用户处理）。",
         "需要时在工作目录中阅读代码核对。只报告实际问题，不提风格偏好；issues 中能对应到子 Spec 时写 specId。",
       ].join("\n"),
-      `最后的回复只输出一个 JSON 对象，格式：${format}`,
+      `完成审查后，必须调用工具 ${SUBMIT_REVIEW_TOOL} 提交结论（参数的结构与下面的 JSON 一致），每个问题一条 issue，理由写在 issue 的 text 里；这是唯一被系统采用的方式。提交之后的最后一条回复只用一两句话说明，不要再写长篇报告。\n万一该工具不可用，才在最后的回复里只输出一个 JSON 对象，格式：${format}`,
       ...(input.note ? [`主 Agent 补充说明：\n${input.note}`] : []),
     ].join("\n\n");
     // Always the read-only built-ins, whatever the parent has enabled or replaced: a blind reviewer only produces unusable output.
-    const tools = [...READ_ONLY_TOOLS];
-    const spawn: SpawnInput = { role: "finalReviewer", phase: "final_review", text, tools, dir: target };
+    const tools = [...READ_ONLY_TOOLS, SUBMIT_REVIEW_TOOL];
+    const spawn: SpawnInput = { role: "finalReviewer", phase: "final_review", text, tools, dir: target, verdictKind: "final" };
     const { job, task: next } = await spawnFor(cwd, task, null, ctx, signal, spawn, {
       record: (jobId) => finalStep(cwd, task.id, (version) => core().finalReviewDispatched(cwd, task.id, version, { jobId, ...observed })),
       ended: (jobId, status, turnLimit) => finalEndedByServer(cwd, task.id, jobId, status, turnLimit),
@@ -1111,7 +1132,7 @@ export function createPipeline(deps: PipelineDeps) {
     if (job.unusable) throw new Error(`409：整体审查子 Agent ${job.jobId} 的输出已标记为无法使用，请重新运行 dev_task_final_review`);
     if (job.superseded) throw new Error(`409：整体审查子 Agent ${job.jobId} 审查的是修订之前的需求，结论不再记录：请重新运行 dev_task_final_review`);
     if (record?.truncated) refuse(`整体审查子 Agent ${job.jobId} 的输出被截断，结论不可信；请重新运行 dev_task_final_review，要求最后的回复只输出结论 JSON`);
-    const verdict = parseVerdict(record?.result ?? "", "final");
+    const verdict = (record?.submitted ? parseVerdict(record.submitted, "final") : null) ?? parseVerdict(record?.result ?? "", "final");
     if (!verdict || verdict.kind !== "final") return refuse(`整体审查子 Agent ${job.jobId} 的输出里没有可解析的结论 JSON，请重新运行 dev_task_final_review`);
     const next = finalStep(cwd, task.id, (version) => core().recordFinalReview(cwd, task.id, version, { jobId: job.jobId, verdict: verdict.verdict, issues: verdict.issues }));
     const ignored = input.result !== undefined ? { ignoredResult: "result 参数不参与结论；已记录整体审查子 Agent 自己输出的结论" } : {};

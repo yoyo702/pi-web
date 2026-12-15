@@ -1,6 +1,7 @@
 import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, SessionManager, type AgentSession, type ExtensionContext, type ExtensionUIContext, type InlineExtension, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionLike } from "./pi-types";
 import { createBashWatchdogExtension } from "./bash-watchdog";
+import { createSubmitReviewExtension } from "./dev-tasks-submit-review";
 import { createQuestionIntegrityExtension } from "./question-integrity";
 import { installTrackedWrite, installWriteScope, writeScopeReport } from "./tracked-write";
 import { normalizeConfiguredModelCompat } from "./models-config-file";
@@ -13,7 +14,7 @@ export async function createPiSubagentChild(options: PiChildOptions, parent: Age
   const cwd = options.cwd ?? options.ctx.cwd;
   const services = await createAgentSessionServices({ cwd, agentDir: getAgentDir(),
     modelRuntime: parent.modelRuntime as ModelRuntime, modelRuntimeSignal: options.signal,
-    resourceLoaderOptions: { extensionFactories: [createBashWatchdogExtension(), createQuestionIntegrityExtension()],
+    resourceLoaderOptions: { extensionFactories: [createBashWatchdogExtension(), createQuestionIntegrityExtension(), ...(options.verdictKind ? [createSubmitReviewExtension(options.verdictKind)] : [])],
       appendSystemPrompt: [`You are the ${options.name} sub-agent. Complete the self-contained assigned task. Return a concise result with evidence. You have only the specified built-in tools; do not start other agents.`] },
   });
   if (options.signal.aborted) throw options.signal.reason;
