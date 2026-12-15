@@ -29,7 +29,7 @@ export function devTaskSameModelWarning(roles: Partial<DevTaskRoles> | null | un
 export interface DevTaskBudget { maxCalls: number | null; maxCost: number | null }
 export const DEV_TASK_DEFAULT_BUDGET: DevTaskBudget = { maxCalls: 300, maxCost: null };
 /** GET /api/development-tasks?config=1. autoAdvance/budget: defaults copied into each task at confirmation. */
-export interface DevTaskConfig { roles: DevTaskRoles; autoAdvance: boolean; budget: DevTaskBudget; version: string }
+export interface DevTaskConfig { roles: DevTaskRoles; autoAdvance: boolean; budget: DevTaskBudget; /** false: the project never set a budget (pipeline tasks then get one sized from their plan). */ budgetSet?: boolean; version: string }
 
 export interface DevTaskMainSession { engine: "pi"; id: string }
 export type DevTaskDoor = "one-way" | "two-way";

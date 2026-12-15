@@ -48,13 +48,13 @@ const configFile = (base) => path.join(base.directory, "config.json");
 
 function readConfig(base) {
   const content = read(configFile(base), true);
-  if (content === null) return { roles: normalizeRoles(null), autoAdvance: true, budget: { ...DEFAULT_BUDGET }, version: "missing" };
+  if (content === null) return { roles: normalizeRoles(null), autoAdvance: true, budget: { ...DEFAULT_BUDGET }, budgetSet: false, version: "missing" };
   let parsed;
   try { parsed = JSON.parse(content); } catch { fail(400, "config.json is not valid JSON"); }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) fail(400, "Malformed config.json");
   // Configs written before phase 3 have neither setting.
   const settings = normalizeSettings({ autoAdvance: parsed.autoAdvance, budget: parsed.budget });
-  return { roles: normalizeRoles(parsed.roles), autoAdvance: settings.autoAdvance ?? true, budget: settings.budget ?? { ...DEFAULT_BUDGET }, version: hash(content) };
+  return { roles: normalizeRoles(parsed.roles), autoAdvance: settings.autoAdvance ?? true, budget: settings.budget ?? { ...DEFAULT_BUDGET }, budgetSet: settings.budget !== undefined, version: hash(content) };
 }
 /** `settings` (optional): `{autoAdvance?, budget?}`; omitted keys keep their stored values. */
 function writeConfig(base, roles, version, settings) {

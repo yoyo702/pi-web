@@ -8,7 +8,7 @@ import { GUIDES, GUIDE_TOPICS } from "./dev-tasks-guides";
 import { stageBreadcrumb } from "./dev-tasks-breadcrumb";
 import { syncedDevTaskTools } from "./dev-tasks-tools";
 import { autoConfirmChoices, targetHead } from "./dev-tasks-autonomy";
-import { countToolCall, progressNudgeText, resetToolCalls } from "./dev-tasks-progress-nudge";
+import { coordinatorNudgeText, countHandsOnCall, countToolCall, progressNudgeText, resetCoordinatorRun, resetToolCalls } from "./dev-tasks-progress-nudge";
 import { implementationTarget, lockedTarget } from "./dev-tasks-implementation";
 import { targetNotice } from "./dev-tasks-implementation-notice";
 
@@ -244,14 +244,18 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
     pi.on("tool_result", (event, ctx) => {
       try {
         const chat = sessionId();
-        if (event.toolName === "dev_task_spec_update") { resetToolCalls(chat); return; }
-        if (event.toolName.startsWith("dev_task_") || event.toolName.startsWith("tianforge_subagent")) return;
-        if (!countToolCall(chat)) return;
-        const tasks = openWork(ctx.cwd, chat).tasks as Array<{ targetBranch?: string; status?: string; specs?: Array<{ id: string; status: string }> }>;
+        if (event.toolName === "dev_task_spec_update") resetToolCalls(chat);
+        // A pipeline step ends the run of hands-on calls.
+        if (event.toolName.startsWith("dev_task_") || event.toolName.startsWith("tianforge_subagent")) { resetCoordinatorRun(chat); return; }
+        const coordinator = countHandsOnCall(chat), progress = countToolCall(chat);
+        if (!coordinator && !progress) return;
+        const tasks = openWork(ctx.cwd, chat).tasks as Array<{ id: string; targetBranch?: string; status?: string; paused?: unknown; specs?: Array<{ id: string; status: string }> }>;
+        const note = (text: string) => ({ content: [...event.content, { type: "text" as const, text: `\n\n${text}` }] });
+        const pipeline = tasks.find((task) => task.targetBranch && task.status !== "completed" && !task.paused);
+        if (coordinator && pipeline) return note(coordinatorNudgeText(pipeline.id));
         const working = tasks.filter((task) => !task.targetBranch && task.status === "in_progress");
-        const open = working.flatMap((task) => (task.specs ?? []).filter((spec) => spec.status === "in_progress"));
-        if (!working.length) return;
-        return { content: [...event.content, { type: "text" as const, text: `\n\n${progressNudgeText(open)}` }] };
+        if (!progress || !working.length) return;
+        return note(progressNudgeText(working.flatMap((task) => (task.specs ?? []).filter((spec) => spec.status === "in_progress"))));
       } catch { return; }
     });
     pi.on("before_agent_start", (_event, ctx) => {

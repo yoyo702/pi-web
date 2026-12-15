@@ -618,6 +618,13 @@ function specRecord(spec, { doors, finalDoor, defaultDoor, live }, kind) {
   };
 }
 
+/** Calls for a pipeline plan: 100 for the main chat's own work plus 130 per code spec and 60 for the docs spec; at least 300. */
+function scaledBudget(specs) {
+  const docs = specs.filter((spec) => kindOf(spec) === "docs").length;
+  const code = specs.length - docs;
+  return { maxCalls: Math.max(300, 100 + 130 * code + 60 * docs), maxCost: null };
+}
+
 function confirmDraft(base, id, version, input) {
   return lock(base, () => {
     const checked = confirmation(base, id, version, input);
@@ -644,7 +651,12 @@ function confirmDraft(base, id, version, input) {
     // Pipeline tasks end with the whole-task final review, which gates the user's completion.
     if (locked.targetBranch !== undefined) locked.finalReview = { cycleStart: 1, rounds: [], job: null };
     // Task control defaults from the project configuration (phase 3).
-    const { autoAdvance, budget } = readConfig(base);
+    const config = readConfig(base);
+    const { autoAdvance } = config;
+    // The built-in 300-call default cannot cover a pipeline: a real 3-spec task needed ~65 sub-agent calls per spec in the
+    // happy path (tests, test review, implementation, code review), more with fix rounds, plus the main chat's own calls.
+    // Unless the project set its own budget, a pipeline task gets one sized from its plan (never below the default).
+    const budget = locked.targetBranch !== undefined && !config.budgetSet ? scaledBudget(planned) : config.budget;
     const task = tasks.normalizeV2({
       schemaVersion: 2, id: taskId, title: current.title, status: "planned", stage: "implementation", mainSession: current.mainSession,
       size: plan.size, roles: current.roles, ...locked, ...(handsOff ? { autonomy: "hands-off" } : {}), autoAdvance, budget, paused: null, revert: null, decisions, createdAt: now, updatedAt: now,
