@@ -23,7 +23,7 @@ import DoorHelp from "@/components/DoorHelp";
 import DevTaskRunState from "@/components/DevTaskRunState";
 import { specWaves } from "@/lib/dev-tasks-parallel";
 import { targetNotice, type ImplementationTarget } from "@/lib/dev-tasks-implementation-notice";
-import { EMPTY_CHOICES, acceptanceKey, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, isApproved, mergeChoicesAfterReload, rulingOf, rulingOptions, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
+import { EMPTY_CHOICES, acceptanceKey, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, offersWorkspaceChoice, isApproved, mergeChoicesAfterReload, rulingOf, rulingOptions, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
 import type { DevTasksSection, DevTasksTab as DevTasksTabState, DevTasksTarget } from "@/lib/workspace/tabs";
 import styles from "./DevTasksTab.module.css";
 
@@ -680,7 +680,7 @@ function ConfirmView({ cwd, detail: rawDetail, stale, readError, missing, runner
       <span>方案已被更新，重新载入后核对。{conflict ? `（${conflict}）` : ""}</span>{reloadButton}
     </div>}
     {plan && <PlanSummary detail={detail} />}
-    {plan && plan.size === "full" && detail.target?.mode === "pipeline" && !detail.draft.revisionOf && <WorkspaceChoice
+    {plan && offersWorkspaceChoice(detail) && <WorkspaceChoice
       value={choices.workspace === "main" ? "main" : "worktree"} chain={!specWaves(plan.specs).some((wave) => wave.length > 1)} disabled={runner.busy}
       onChange={(value) => setChoices((current) => ({ ...current, workspace: value === "main" ? "main" : undefined }))} />}
     {specs.map((spec, index) => {

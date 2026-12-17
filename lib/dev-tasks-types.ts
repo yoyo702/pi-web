@@ -935,10 +935,10 @@ export function devTaskWaitItems(task: TaskV2Record, drafts?: Pick<DraftRecord, 
     if (task.targetBranch && !task.checks) items.push({ key: "checks", kind: "checks", text: "缺少检查命令：请在任务标签中补充" });
     task.specs.forEach((spec, index) => {
       const name = `${index + 1}. ${spec.title}`;
-      if (spec.status === "awaiting_approval") items.push({ key: spec.id, kind: "approve", specId: spec.id, text: `${name}：单向门待审` });
+      if (spec.status === "awaiting_approval") items.push({ key: `spec:${spec.id}`, kind: "approve", specId: spec.id, text: `${name}：单向门待审` });
       else if (HANDLE_SPEC.has(spec.status)) {
         const reason = spec.blockedReason ? `：${spec.blockedReason}` : "";
-        items.push({ key: spec.id, kind: "spec", specId: spec.id, prompt: devTaskSpecPrompt(task, spec), text: `${name}：${devTaskSpecStatusLabel(spec)}${reason}` });
+        items.push({ key: `spec:${spec.id}`, kind: "spec", specId: spec.id, prompt: devTaskSpecPrompt(task, spec), text: `${name}：${devTaskSpecStatusLabel(spec)}${reason}` });
       }
     });
   }

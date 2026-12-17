@@ -72,26 +72,33 @@ export function confirmBlockers(detail: Pick<DraftDetail, "plan" | "errors" | "d
   return blockers;
 }
 
+type WorkspaceDetail = Pick<DraftDetail, "plan" | "disputes"> & Partial<Pick<DraftDetail, "target" | "draft">>;
+/** Whether the confirm view offers the "where it runs" choice at all: a full plan on a pipeline target, not a revision. */
+export function offersWorkspaceChoice(detail: WorkspaceDetail): boolean {
+  return detail.plan?.size === "full" && detail.target?.mode === "pipeline" && !detail.draft?.revisionOf;
+}
+
 /** PATCH action:"confirm" fields. The server asks only that every one-way spec is approved (the key name is historical). */
-export function confirmPayload(detail: Pick<DraftDetail, "plan" | "disputes">, choices: ConfirmChoices) {
+export function confirmPayload(detail: WorkspaceDetail, choices: ConfirmChoices) {
   const specs = detail.plan?.specs ?? [];
   return {
     doors: Object.fromEntries(specs.filter((spec) => finalDoor(spec, choices) !== spec.door).map((spec) => [spec.id, finalDoor(spec, choices)])),
     approvedTestCases: Object.fromEntries(specs.filter((spec) => isApproved(spec, choices)).map((spec) => [spec.id, true as const])),
     rulings: Object.fromEntries(detail.disputes.map((item) => [item.id, rulingOf(item, choices).trim()])),
-    ...(choices.workspace === "main" ? { workspace: "main" as const } : {}),
+    // A hidden choice (the reloaded plan no longer offers it) is never sent.
+    ...(choices.workspace === "main" && offersWorkspaceChoice(detail) ? { workspace: "main" as const } : {}),
   };
 }
 
 /** After reloading a changed plan, keep every choice that still refers to something in it (an approval only while its acceptance criteria are unchanged). */
-export function mergeChoicesAfterReload(choices: ConfirmChoices, next: Pick<DraftDetail, "plan" | "disputes">): ConfirmChoices {
+export function mergeChoicesAfterReload(choices: ConfirmChoices, next: WorkspaceDetail): ConfirmChoices {
   const specs = new Map((next.plan?.specs ?? []).map((spec) => [spec.id, spec]));
   const disputeIds = new Set(next.disputes.map((item) => item.id));
   return {
     doors: Object.fromEntries(Object.entries(choices.doors).filter(([id, door]) => specs.has(id) && specs.get(id)!.door !== door)),
     approved: Object.fromEntries(Object.entries(choices.approved).filter(([id, key]) => specs.has(id) && acceptanceKey(specs.get(id)!) === key)),
     rulings: Object.fromEntries(Object.entries(choices.rulings).filter(([id]) => disputeIds.has(id))),
-    ...(choices.workspace ? { workspace: choices.workspace } : {}),
+    ...(choices.workspace && offersWorkspaceChoice(next) ? { workspace: choices.workspace } : {}),
   };
 }
 

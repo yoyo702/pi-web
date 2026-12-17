@@ -34,6 +34,14 @@ const ago = (ms: number) => (ms < 60_000 ? "刚刚" : `${durationText(ms)}前`);
 
 type Job = { phase: string; status: string; startedAt: string; endedAt?: string };
 
+/** No final review gate (older tasks), an accepted one, or the current cycle's latest round passed. */
+function awaitingCompletion(task: TaskV2Record): boolean {
+  const review = task.finalReview as { cycleStart?: number; rounds?: Array<{ round?: number; verdict?: string }>; acceptedHead?: string } | null | undefined;
+  if (!review || review.acceptedHead) return true;
+  const latest = (review.rounds ?? []).filter((item) => (item.round ?? 0) >= (review.cycleStart ?? 1)).at(-1);
+  return latest?.verdict === "can_complete";
+}
+
 export function devTaskRunState(task: TaskV2Record, context: { now: number; mainRunning: boolean; waiting: number; wakeStatus?: DevTaskWakeStatus }): RunState {
   const { now } = context;
   if (["completed", "cancelled", "reverted"].includes(task.status)) return { kind: "ended", headline: task.status === "completed" ? "已完成" : task.status === "cancelled" ? "已取消" : "已整体撤回", parts: [], stalled: false };
@@ -53,10 +61,16 @@ export function devTaskRunState(task: TaskV2Record, context: { now: number; main
 
   const running = jobs.filter(({ job }) => job.status === "running");
   if (task.paused) {
+    // A pause stops new work; sub-agents already running finish their job (the rest of the UI says so too).
+    if (running.length) return { kind: "paused", headline: `已暂停：${running.length} 个运行中的子 Agent 会跑完，之后不再派发新的`, parts: [lastActivity, progress], stalled: false };
     const why = task.paused.reason === "budget" ? "预算用完" : task.paused.reason === "revision" ? "需求修订中，确认或放弃修订草稿后继续" : "你暂停了";
     return { kind: "paused", headline: `已停下：任务已暂停（${why}）`, parts: [lastActivity, progress], stalled: false };
   }
   if (context.wakeStatus) return { kind: "held", headline: "已停下：自动推进在等你", parts: [lastActivity, progress], stalled: false };
+  // Everything is merged and the final review (if any) passed: only the person's "confirm completion" is left.
+  if (task.status === "review" && task.autonomy !== "hands-off" && awaitingCompletion(task)) {
+    return { kind: "waiting-you", headline: "在等你确认完成", parts: [lastActivity, progress], stalled: false };
+  }
   if (context.waiting > 0) return { kind: "waiting-you", headline: `在等你处理 ${context.waiting} 项`, parts: [lastActivity, progress], stalled: false };
   if (running.length) {
     const first = running.reduce((a, b) => (Date.parse(a.job.startedAt) <= Date.parse(b.job.startedAt) ? a : b));
