@@ -197,12 +197,19 @@ export class PiSubagentRuntime {
         } } : {}) });
       const child = await abortable(childPromise, signal, (late) => { void disposeChild(late); });
       execution.child = child; refresh(); job.activity = "Working"; job.updatedAt = this.now(); lastProgress = this.now(); this.publish(); execution.ready();
+      const submitAttempts = new Map<string, string>();
       unsubscribe = child.subscribe((event) => {
         if (signal.aborted) return;
         refresh(); job.updatedAt = this.now();
-        // A reviewer's verdict: the arguments of its (last) dev_task_submit_review call, kept as JSON text.
+        // A reviewer's verdict: the arguments of its first dev_task_submit_review call that the tool accepted, kept as
+        // JSON text. Later calls never replace it, so a reviewer cannot shop for a better verdict.
         if (event.type === "tool_execution_start" && event.toolName === SUBMIT_REVIEW_TOOL) {
-          try { job.submitted = JSON.stringify(event.args ?? {}).slice(0, PI_SUBAGENT_MAX_RESULT); } catch { /* No verdict recorded. */ }
+          try { submitAttempts.set(event.toolCallId, JSON.stringify(event.args ?? {}).slice(0, PI_SUBAGENT_MAX_RESULT)); } catch { /* No verdict recorded. */ }
+        }
+        if (event.type === "tool_execution_end" && event.toolName === SUBMIT_REVIEW_TOOL) {
+          const attempt = submitAttempts.get(event.toolCallId);
+          submitAttempts.delete(event.toolCallId);
+          if (attempt !== undefined && !event.isError && job.submitted === undefined) job.submitted = attempt;
         }
         if (event.type === "tool_execution_start") {
           job.activity = `Running ${clean(event.toolName, 80)}`;

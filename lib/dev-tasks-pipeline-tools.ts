@@ -181,6 +181,9 @@ const MAX_JOB_TURNS = 200;
  * used up. No call limit: 200.
  */
 export function budgetTurns(task: Pick<Task, "budget" | "usage"> & { specs: { jobs?: { status: string }[] }[]; finalReview?: { job?: { status: string } | null } | null }, reserved = 0): number {
+  // A spent cost limit stops new work like a spent call limit (the server pauses the task on it as well).
+  const maxCost = task.budget?.maxCost;
+  if (typeof maxCost === "number" && (task.usage?.cost ?? 0) >= maxCost) return 0;
   const max = task.budget?.maxCalls;
   if (max === null || max === undefined) return MAX_JOB_TURNS;
   const remaining = max - (task.usage?.calls ?? 0);
@@ -694,7 +697,7 @@ export function createPipeline(deps: PipelineDeps) {
   const precheck = (task: Task, spec: Spec, role: string, phase: string, extra: Record<string, unknown> = {}) =>
     call(() => core().checkTransition(task, spec.id, "dispatched", { role, phase, jobId: "preflight-check", ...extra }));
   const testFiles = (spec: Spec) => [...new Set(spec.testCases.map((item) => item.file))];
-  const testCommand = (task: Task, spec: Spec) => task.checks!.test.replace(/\{files\}/g, testFiles(spec).map(quote).join(" "));
+  const testCommand = (task: Task, spec: Spec) => task.checks!.test.replace(/\{files\}/g, () => testFiles(spec).map(quote).join(" "));
   /** The spec's plan `context` files (read from the work directory's repository root), inlined within a byte budget. */
   const contextParts = (_task: Task, spec: Spec, root: string): string[] => {
     try { const block = contextBlock(root, spec.context); return block ? [block] : []; }
@@ -919,8 +922,8 @@ export function createPipeline(deps: PipelineDeps) {
     // (recorded as their approval, bound to the reviewed commit like any other). Only the web can set the switch.
     let autoApproved = false;
     if (task.autonomy === "hands-off" && specOf(next, spec.id).status === "awaiting_approval") {
-      next = core().approveSpec(cwd, next.id, next.version, spec.id) as Task;
-      autoApproved = true;
+      // The verdict is already recorded: a failed approval leaves the spec waiting for the user, never an error.
+      try { next = core().approveSpec(cwd, next.id, next.version, spec.id) as Task; autoApproved = true; } catch { /* Stays awaiting_approval. */ }
     }
     return result(next, spec.id, { verdict, reviewer: reviewer.jobId, ...ignored, ...(autoApproved ? { autoApproved: "单向门已按你选择的“无人介入”自动通过，可以合并" } : {}) });
   }

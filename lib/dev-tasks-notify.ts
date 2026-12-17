@@ -7,6 +7,7 @@ type Log = { add(entry: { kind: "pi"; event: Event; targetId: string; cwd: strin
 
 type SpecLike = { id?: string; title?: string; status?: string; blockedReason?: string; merge?: unknown };
 type TaskLike = {
+  autonomy?: string;
   id?: string; title?: string; status?: string; mainSession?: { engine?: string; id?: string }; paused?: { reason?: string } | null; specs?: SpecLike[];
   revert?: { commits?: { specId?: string; revertSha?: string; empty?: boolean }[] } | null;
   /** The whole-task final review (phase 4); tasks without it have no final review gate. */
@@ -27,9 +28,10 @@ const FAILED_REASONS: Record<string, string> = {
   blocked: "受阻，需要你处理", conflict: "合并冲突，需要你处理", review_failed: "审查未通过，需要你处理", interrupted: "被中断，需要你处理",
 };
 
-function specNotices(spec: SpecLike): Notice | null {
+function specNotices(spec: SpecLike, handsOff: boolean): Notice | null {
   const label = `子 Spec ${spec.id}${spec.title ? `「${spec.title}」` : ""}`;
-  if (spec.status === "awaiting_approval") return { event: "approval", detail: `${label} 是单向门，等你审批` };
+  // Hands-off: the server approves a passed one-way door itself, so nobody is waited for.
+  if (spec.status === "awaiting_approval") return handsOff ? null : { event: "approval", detail: `${label} 是单向门，等你审批` };
   const reason = FAILED_REASONS[spec.status ?? ""];
   if (!reason) return null;
   const why = spec.status === "blocked" && spec.blockedReason ? `：${spec.blockedReason}` : "";
@@ -42,7 +44,7 @@ function statesOf(task: TaskLike): Map<string, Notice> {
   const prefix = `${task.id}|`;
   const reverted = new Set((task.revert?.commits ?? []).filter((item) => item.revertSha || item.empty).map((item) => item.specId));
   for (const spec of task.specs ?? []) {
-    const notice = specNotices(spec);
+    const notice = specNotices(spec, task.autonomy === "hands-off");
     if (notice) states.set(`${prefix}${spec.id}|${spec.status}`, notice);
     // A revision removed a spec that had already merged: its code stays on the target until the user reverts it.
     if (spec.status === "dropped" && spec.merge && !reverted.has(spec.id ?? "")) {
@@ -51,7 +53,7 @@ function statesOf(task: TaskLike): Map<string, Notice> {
   }
   if (task.paused?.reason === "budget") states.set(`${prefix}task|budget`, { event: "approval", detail: "任务预算已用完，已暂停，等你决定是否追加预算" });
   // A task with a final review asks for the user's completion only once the review passed.
-  if (task.status === "review" && finalPassed(task)) states.set(`${prefix}task|review`, { event: "completed", detail: completedDetail(task) });
+  if (task.status === "review" && finalPassed(task) && task.autonomy !== "hands-off") states.set(`${prefix}task|review`, { event: "completed", detail: completedDetail(task) });
   if (task.status === "blocked") states.set(`${prefix}task|blocked`, { event: "failed", detail: `任务受阻，需要你处理：${task.finalReview?.blockedReason ?? "整体审查未通过"}` });
   return states;
 }

@@ -170,6 +170,9 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
         let auto: { task?: { id: string; title: string }; reason?: string } = {};
         if (handsOff && ready.errors.length === 0) {
           try {
+            // A critical plan-review issue the reviewer never marked resolved is the user's call, never an automatic ruling.
+            const open = (ready.disputes as Array<{ id: string; severity: string }>).filter((item) => item.severity === "critical");
+            if (open.length) throw new Error(`方案评审还有 ${open.length} 个严重问题没有解决（${open.map((item) => item.id).join("、")}）：需要你确认或裁决`);
             const { plan } = core().loadPlan(ctx.cwd, draftId) as { plan: { specs: Array<{ id: string; door: string }> } };
             const task = core().confirmDraft(ctx.cwd, draftId, ready.draft.version, { ...autoConfirmChoices(plan, ready.disputes as never), ...lockedTarget(ctx.cwd) });
             auto = { task };
@@ -272,7 +275,8 @@ export function createDevTasksExtension(runtime: PiSubagentRuntime, sessionId: (
       parameters: { type: "object", properties: { taskId: ID }, required: ["taskId"], additionalProperties: false },
       async execute(_id, input, _signal, _update, ctx) {
         const { taskId } = fields<{ taskId: string }>(input);
-        const task = call(() => core().show(ctx.cwd, taskId)) as { id: string; version: string; autonomy?: string; finalReview?: unknown; status: string; targetPath?: string; targetBranch?: string };
+        const task = call(() => core().show(ctx.cwd, taskId)) as { id: string; version: string; autonomy?: string; mainSession?: { id?: string }; finalReview?: unknown; status: string; targetPath?: string; targetBranch?: string };
+        if (task.mainSession?.id !== sessionId()) throw new Error("这个任务属于另一个对话：只有它的主对话才能完成它。");
         if (task.autonomy !== "hands-off") throw new Error("这个任务没有设为无人介入：完成由用户在任务标签中确认，不要声称任务已完成。");
         // A pipeline task's closing summary is part of the work: it must exist before the task can complete.
         if (task.finalReview && !core().summaryWritten(ctx.cwd, taskId)) throw new Error("先写好 summary.md（最终行为、关键决定、代码入口、验证证据、遗留限制、裁定清单），再完成任务");

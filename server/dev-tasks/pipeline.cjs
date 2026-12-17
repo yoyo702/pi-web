@@ -184,6 +184,8 @@ function countIssues(issues) {
   for (const issue of Array.isArray(issues) ? issues : []) if (issue && Object.hasOwn(counts, issue.severity)) counts[issue.severity]++;
   return counts;
 }
+/** A "pass" never stands next to a critical issue: the issue list wins over the verdict word. */
+const hasCritical = (issues) => countIssues(issues).critical > 0;
 /**
  * Moves the issues of a just-recorded review into their own file (specs/<specId>/reviews/), so
  * task.json keeps only the counts and the file name and stays far below its 128 KiB cap.
@@ -323,9 +325,10 @@ function step(task, spec, event, data, now) {
       if (!unrecordedReview(spec, "test_review")) fail(409, `子 Spec ${spec.id} 还没有在红灯验证之后完成、结论可用的测试审查`);
       delete next.unusableReviews;
       // The latest test review's issues stay on the spec, so the next tests dispatch can carry them.
-      next.testReview = { passed: data.passed, ...trimIssues(data.issues), counts: countIssues(data.issues), at: now };
+      const testsPassed = data.passed && !hasCritical(data.issues);
+      next.testReview = { passed: testsPassed, ...trimIssues(data.issues), counts: countIssues(data.issues), at: now };
       // Rejected tests are rewritten and need a new red run.
-      return data.passed ? { ...next, status: "implementing", testGate: { ...spec.testGate, reviewPassed: true } } : { ...next, status: "writing_tests", testGate: null };
+      return testsPassed ? { ...next, status: "implementing", testGate: { ...spec.testGate, reviewPassed: true } } : { ...next, status: "writing_tests", testGate: null };
     }
     case "code_review_recorded": {
       expect(spec, event, ["reviewing"]);
@@ -343,7 +346,7 @@ function step(task, spec, event, data, now) {
       const review = { round, jobId: data.jobId, ...(reviewer.headSha ? { reviewedSha: reviewer.headSha } : {}), specAxis: data.specAxis, standardsAxis: data.standardsAxis,
         ...trimIssues(data.issues), counts: countIssues(data.issues), at: now };
       next.reviews = [...spec.reviews, review].slice(-tasks.MAX_REVIEWS);
-      if (data.specAxis === "pass" && data.standardsAxis === "pass") return { ...next, status: spec.door === "one-way" ? "awaiting_approval" : "ready_to_merge" };
+      if (data.specAxis === "pass" && data.standardsAxis === "pass" && !hasCritical(data.issues)) return { ...next, status: spec.door === "one-way" ? "awaiting_approval" : "ready_to_merge" };
       if (spec.fixRounds >= tasks.MAX_FIX_ROUNDS) return { ...next, status: "review_failed" };
       return { ...next, status: "fixing", fixRounds: spec.fixRounds + 1 };
     }
@@ -568,13 +571,14 @@ function recordFinalReview(base, id, version, data) {
     if (current.finalReview.rounds.some((item) => item.jobId === job.jobId)) fail(409, `整体审查子 Agent ${job.jobId} 的结论已经记录过`);
     const round = (current.finalReview.rounds.at(-1)?.round ?? 0) + 1;
     const { issues, issuesTruncated } = trimIssues(input.issues);
+    const verdict = input.verdict === "can_complete" && hasCritical(input.issues) ? "fix_then_complete" : input.verdict;
     const issuesFile = tasks.writeFinalReviewIssues(base, current.id, round, { issues, ...(issuesTruncated ? { issuesTruncated } : {}) });
-    const summary = { round, verdict: input.verdict, reviewedHead: job.headSha, jobId: job.jobId, counts: countIssues(input.issues), issuesFile, ...(issuesTruncated ? { issuesTruncated } : {}), at: new Date().toISOString() };
+    const summary = { round, verdict, reviewedHead: job.headSha, jobId: job.jobId, counts: countIssues(input.issues), issuesFile, ...(issuesTruncated ? { issuesTruncated } : {}), at: new Date().toISOString() };
     const failed = tasks.finalCycle(current).filter((item) => item.verdict !== "can_complete").length;
     const finalReview = { ...current.finalReview, rounds: [...current.finalReview.rounds, summary].slice(-tasks.MAX_FINAL_ROUNDS) };
     let blockedReason = null;
-    if (input.verdict === "cannot_complete") blockedReason = `整体审查结论：不可完成（第 ${round} 轮）`;
-    else if (input.verdict === "fix_then_complete" && failed >= 1) blockedReason = `整体审查第二次仍未通过（第 ${round} 轮：修复后可完成），只允许一轮修复`;
+    if (verdict === "cannot_complete") blockedReason = `整体审查结论：不可完成（第 ${round} 轮）`;
+    else if (verdict === "fix_then_complete" && failed >= 1) blockedReason = `整体审查第二次仍未通过（第 ${round} 轮：修复后可完成），只允许一轮修复`;
     if (!blockedReason) return { ...current, finalReview };
     return { ...current, status: "blocked", finalReview: { ...finalReview, blockedReason } };
   });
