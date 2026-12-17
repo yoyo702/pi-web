@@ -75,7 +75,8 @@ function migrate(cwdReal, directory) {
     }
     return legacyWarning(`dev-notes (${name})`);
   }
-  fs.renameSync(legacy, directory);
+  // Two first reads can migrate at once: whoever loses finds the folder already moved, which is the same result.
+  try { fs.renameSync(legacy, directory); } catch (error) { if (!fs.existsSync(directory) || fs.existsSync(legacy)) throw error; }
   return null;
 }
 

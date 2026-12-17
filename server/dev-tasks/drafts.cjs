@@ -753,7 +753,7 @@ function applyRevision(base, checked, { cancelledJobs = [], dryRun = false } = {
   const settle = (spec) => ({ ...spec, jobs: spec.jobs.map((job) => job.status === "running" ? { ...job, status: stopped.has(job.jobId) ? "cancelled" : "interrupted", endedAt: now } : job) });
   const clearState = (spec) => {
     const next = { ...spec };
-    for (const key of ["blockedReason", "blockedFrom", "blockedBy", "interruptedFrom", "testReview"]) delete next[key];
+    for (const key of ["blockedReason", "blockedFrom", "blockedBy", "interruptedFrom", "testReview", "unusableReviews"]) delete next[key];
     return next;
   };
   const existing = new Map(task.specs.map((spec) => [spec.id, spec]));
@@ -769,7 +769,7 @@ function applyRevision(base, checked, { cancelledJobs = [], dryRun = false } = {
     if (unchanged(prior, fresh, readOptional(specFile(spec.id)), renderSpec(spec, finalDoor(spec)))) { revision.kept.push(spec.id); return prior; }
     // Restarting a merged spec would lose its merge record on the next merge (and with it the
     // whole-task revert of that commit): it may only be dropped and replaced under a new id.
-    if (prior.status === "merged") fail(400, `已合并的子 Spec 不能修改：请删除它并用新的 id 新增（${spec.id}）`);
+    if (prior.status === "merged" || (prior.status === "dropped" && prior.merge)) fail(400, `已合并的子 Spec 不能修改：请删除它并用新的 id 新增（${spec.id}）`);
     revision.changed.push(spec.id);
     restarted.push(prior);
     return { ...clearState(settle(prior)), ...fresh, testGate: null, green: null, reviews: [], fixRounds: 0 };

@@ -326,6 +326,10 @@ export async function GET(request: Request) {
 async function mutate(request: Request) {
   try {
     if (!isSameOrigin(request)) throw new HttpError(403, "Cross-origin mutation rejected");
+    // These actions are the user's (confirm, hands-off, archive, rulings…); the agents have tools of their own. A
+    // browser always sends Origin or Sec-Fetch-Site, so a bare script request is refused. This is a guard rail, not a
+    // boundary: an agent on the same machine can still forge the header.
+    if (!request.headers.get("origin") && !request.headers.get("sec-fetch-site")) throw new HttpError(403, "需要来自浏览器页面的请求");
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) throw new HttpError(415, "Expected application/json");
     const body = await parseJsonWithinLimit(request, 256 * 1024);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("Expected task settings");

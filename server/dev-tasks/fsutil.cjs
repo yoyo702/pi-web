@@ -63,8 +63,12 @@ function atomic(file, content) {
   const previous = read(file, true);
   const mode = previous === null ? 0o600 : fs.lstatSync(file).mode & 0o777;
   const temp = path.join(path.dirname(file), `.write-${crypto.randomUUID()}`);
-  try { fs.writeFileSync(temp, content, { flag: "wx", mode }); fs.chmodSync(temp, mode); fs.renameSync(temp, file); }
-  finally { fs.rmSync(temp, { force: true }); }
+  try {
+    // Flushed before the rename, so a power loss leaves the old record or the new one, never an empty file.
+    const fd = fs.openSync(temp, "wx", mode);
+    try { fs.writeSync(fd, content); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.chmodSync(temp, mode); fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
 }
 function releaseOwned(file, fd) {
   try {
@@ -73,6 +77,12 @@ function releaseOwned(file, fd) {
     try { current = fs.lstatSync(file); } catch (error) { if (!missing(error)) throw error; }
     if (current && owned.dev === current.dev && owned.ino === current.ino) fs.unlinkSync(file);
   } finally { fs.closeSync(fd); }
+}
+// Every lock is held for one synchronous operation: one older than this is a leftover, whatever its PID says
+// (PIDs are reused) or whether its file is empty (a crash between create and write).
+const STALE_LOCK_MS = 60_000;
+function lockAged(file) {
+  try { return Date.now() - fs.lstatSync(file).mtimeMs > STALE_LOCK_MS; } catch { return false; }
 }
 function lock(base, operation) {
   const file = path.join(base.directory, ".write.lock");
@@ -87,15 +97,24 @@ function lock(base, operation) {
       let recoveryFd;
       try {
         try { recoveryFd = fs.openSync(recoveryFile, "wx", 0o600); }
-        catch (cause) { if (cause.code === "EEXIST") fail(409, "Development records are recovering a write lock; retry shortly"); throw cause; }
+        catch (cause) {
+          if (cause.code !== "EEXIST") throw cause;
+          // A reclaimer that died leaves its lock behind; one more attempt after removing an aged one.
+          if (!lockAged(recoveryFile)) fail(409, "Development records are recovering a write lock; retry shortly");
+          try { fs.unlinkSync(recoveryFile); recoveryFd = fs.openSync(recoveryFile, "wx", 0o600); }
+          catch { fail(409, "Development records are recovering a write lock; retry shortly"); }
+        }
         fs.writeFileSync(recoveryFd, String(process.pid));
         const value = read(file, true);
         if (value !== null) {
           const pid = Number(value);
-          if (!Number.isSafeInteger(pid) || pid < 1) fail(409, "Development records are locked; retry shortly");
-          let dead = false;
-          try { process.kill(pid, 0); } catch (cause) { dead = cause.code === "ESRCH"; }
-          if (!dead) fail(409, "Development records are being updated; retry shortly");
+          const aged = lockAged(file);
+          if (!Number.isSafeInteger(pid) || pid < 1) { if (!aged) fail(409, "Development records are locked; retry shortly"); }
+          else {
+            let dead = false;
+            try { process.kill(pid, 0); } catch (cause) { dead = cause.code === "ESRCH"; }
+            if (!dead && !aged) fail(409, "Development records are being updated; retry shortly");
+          }
           fs.unlinkSync(file);
         }
         try { fd = fs.openSync(file, "wx", 0o600); }
@@ -107,4 +126,4 @@ function lock(base, operation) {
   } finally { if (fd !== undefined) releaseOwned(file, fd); }
 }
 
-module.exports = { MAX_FILE, newId, fail, hash, missing, segment, text, safeDirectory, read, atomic, lock };
+module.exports = { STALE_LOCK_MS, MAX_FILE, newId, fail, hash, missing, segment, text, safeDirectory, read, atomic, lock };

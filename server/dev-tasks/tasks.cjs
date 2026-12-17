@@ -582,6 +582,13 @@ function readUsageState(base, id) {
 }
 const readUsage = (base, id) => readUsageState(base, id).usage;
 function writeUsage(base, id, usage) {
+  // An unreadable usage.json is about to be replaced by counts that restart from the inline fallback or zero:
+  // keep its bytes beside it, so the recorded numbers can still be recovered by hand.
+  try {
+    const file = usageFile(base, id);
+    const old = read(file, true);
+    if (old !== null) { try { normalizeUsage(JSON.parse(old)); } catch { atomic(`${file}.corrupt`, old); } }
+  } catch { /* A backup that cannot be made never blocks recording. */ }
   const record = { calls: usage.calls, cost: usage.cost, byRole: usage.byRole, updatedAt: new Date().toISOString() };
   atomic(usageFile(base, id), JSON.stringify(record, null, 2) + "\n");
   return record;
@@ -663,7 +670,11 @@ function list(base) {
   if (base.exists) {
     const entries = fs.readdirSync(base.directory, { withFileTypes: true });
     const candidates = entries.filter((entry) => !entry.name.startsWith(".") && entry.name !== "tool" && entry.name !== "drafts" && (entry.isDirectory() || entry.isSymbolicLink()));
-    for (const entry of candidates.slice(0, MAX_TASKS)) {
+    // Over the cap, keep the most recently changed folders (directory order says nothing about age).
+    const shown = candidates.length <= MAX_TASKS ? candidates : candidates
+      .map((entry) => { try { return { entry, at: fs.statSync(path.join(base.directory, entry.name, "task.json")).mtimeMs }; } catch { return { entry, at: 0 }; } })
+      .sort((a, b) => b.at - a.at).slice(0, MAX_TASKS).map((item) => item.entry);
+    for (const entry of shown) {
       try { tasks.push(load(base, entry.name)); }
       catch (error) { warnings.push(`${entry.name}: ${error.message}`); }
     }

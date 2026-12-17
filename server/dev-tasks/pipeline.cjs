@@ -248,6 +248,8 @@ function step(task, spec, event, data, now) {
       expectOrResume(spec, `${event}(${data.phase})`, rule.from, rule.resumes);
       idle(spec, event);
       if (task.size === "full" && task.workspace !== "main" && !spec.worktree) fail(400, `子 Spec ${spec.id} 还没有准备好的 worktree，不能派发子 Agent`);
+      // In place, preparation is what records the starting commit: a spec blocked while preparing has none.
+      if ((task.size === "small" || task.workspace === "main") && !spec.baseSha) fail(400, `子 Spec ${spec.id} 还没有完成准备（没有起始提交），不能派发子 Agent`);
       if (!docs && rule.gate === "red" && !spec.testGate) fail(400, `子 Spec ${spec.id} 还没有红灯验证，不能派发测试审查`);
       if (!docs && rule.gate === "passed" && !spec.testGate?.reviewPassed) fail(400, `子 Spec ${spec.id} 的测试关卡还没有通过，不能派发 ${data.phase}`);
       if (spec.jobs.some((job) => job.jobId === data.jobId)) fail(400, "Duplicate job ID");
