@@ -713,9 +713,10 @@ export class AgentSessionWrapper {
             this.captureFileMtime();
           }
           if (!this._alive) throw conflict("Session is closing; reopen it before sending a command");
+          // Inside the try: a throw here must not leave the wake counted.
+          installTrackedWrite(this.inner, this.inner.sessionManager.getCwd());
         } catch (error) { releaseWake(); throw error; }
         // Fire and forget — events come via subscribe
-        installTrackedWrite(this.inner, this.inner.sessionManager.getCwd());
         const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         let streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
         // A user prompt racing a wake queues behind it instead of being refused as "already processing".

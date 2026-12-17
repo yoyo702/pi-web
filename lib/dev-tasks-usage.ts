@@ -58,7 +58,24 @@ export function recordMainUsage(core: UsageCore, target: { cwd: string; sessionI
 type Listed = { schemaVersion?: number; id?: string; status?: string; legacy?: boolean; mainSession?: { engine?: string; id?: string } };
 // The chat's single open v2 task (paused ones included: their work still costs). None, or more than
 // one (ambiguous), counts for nothing.
+// "This chat has no open task" is remembered briefly: such a chat would otherwise make every 5 s flush read and
+// parse every task file of the project. A task found is never cached, so a cancel or finish counts at once.
+const RESOLVE_TTL_MS = 15_000;
+declare global { var __devTasksMainResolved: Map<string, { at: number }> | undefined }
 function mainTask(core: UsageCore, cwd: string, sessionId: string, cache: Map<string, Listed[]>): string | null {
+  const memo = globalThis.__devTasksMainResolved ??= new Map();
+  const key = `${cwd}\0${sessionId}`;
+  const known = memo.get(key);
+  if (known && Date.now() - known.at < RESOLVE_TTL_MS) return null;
+  const taskId = resolveMainTask(core, cwd, sessionId, cache);
+  memo.delete(key);
+  if (taskId === null) {
+    memo.set(key, { at: Date.now() });
+    while (memo.size > 200) memo.delete(memo.keys().next().value as string);
+  }
+  return taskId;
+}
+function resolveMainTask(core: UsageCore, cwd: string, sessionId: string, cache: Map<string, Listed[]>): string | null {
   let tasks = cache.get(cwd);
   if (!tasks) {
     try { tasks = core.list(cwd).tasks as Listed[]; } catch { tasks = []; }

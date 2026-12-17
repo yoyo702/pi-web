@@ -16,6 +16,7 @@ export function countToolCall(chat: string, now = Date.now()): boolean {
   const all = states();
   const state = all.get(chat) ?? { calls: 0, since: now };
   state.calls += 1;
+  if (all.size >= 200 && !all.has(chat)) all.delete(all.keys().next().value!);
   all.set(chat, state);
   if (state.calls < NUDGE_AFTER_CALLS && now - state.since < NUDGE_AFTER_MS) return false;
   all.set(chat, { calls: 0, since: now });

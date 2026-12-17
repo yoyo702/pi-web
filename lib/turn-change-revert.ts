@@ -20,7 +20,10 @@ function within(root: string, target: string) {
 
 function authorizePath(cwd: string, path: string) {
   if (resolve(path) !== path || !within(resolve(cwd), path) || relative(cwd, path).split(sep).includes(".git")) throw new HttpError(403, "This file cannot be reverted in this workspace");
-  if (!within(realpathSync(cwd), realpathSync(dirname(path)))) throw new HttpError(403, "The file's parent leaves the workspace");
+  let parent: string;
+  try { parent = realpathSync(dirname(path)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new HttpError(409, "The file's folder no longer exists"); throw error; }
+  if (!within(realpathSync(cwd), parent)) throw new HttpError(403, "The file's parent leaves the workspace");
 }
 
 function plan(file: TurnFileChange) {
@@ -36,7 +39,8 @@ function plan(file: TurnFileChange) {
 }
 
 export function previewTurnFileRevert(cwd: string, file: TurnFileChange, busy = false): RevertPreview {
-  authorizePath(cwd, file.path);
+  try { authorizePath(cwd, file.path); }
+  catch (error) { if (error instanceof HttpError && error.status === 409) return { status: "conflict", reason: error.message }; throw error; }
   if (busy) return { status: "conflict", reason: "Wait for the session to finish before reverting a file." };
   const saved = plan(file);
   if (!saved) return { status: "unavailable", reason: "Complete version checkpoints are unavailable for these edits. Older records, incomplete changes, and expired checkpoints remain read-only." };

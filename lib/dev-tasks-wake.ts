@@ -418,15 +418,22 @@ declare global {
   var __devTasksJobFailuresCapped: Map<string, string> | undefined;
 }
 export const MAX_FAILED_JOB_WAKES = 5;
+const MAX_TRACKED_TASKS = 200;
+/** Sets a key, dropping the oldest entries past the cap: a task that never succeeds again cannot grow the map forever. */
+function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_TRACKED_TASKS) map.delete(map.keys().next().value as string);
+}
 /** Counts a job end; returns how many failed/timed-out ends in a row the task has now (0 after a success). */
 export function noteJobEnd(taskId: string, status: string): number {
   const failures = globalThis.__devTasksJobFailures ??= new Map();
   if (status === "completed") { resetJobFailures(taskId); return 0; }
   if (status !== "failed" && status !== "timed_out") return failures.get(taskId) ?? 0;
   const count = (failures.get(taskId) ?? 0) + 1;
-  failures.set(taskId, count);
+  setBounded(failures, taskId, count);
   const capped = globalThis.__devTasksJobFailuresCapped ??= new Map();
-  if (count > MAX_FAILED_JOB_WAKES && !capped.has(taskId)) capped.set(taskId, new Date().toISOString());
+  if (count > MAX_FAILED_JOB_WAKES && !capped.has(taskId)) setBounded(capped, taskId, new Date().toISOString());
   return count;
 }
 export function resetJobFailures(taskId: string): void { globalThis.__devTasksJobFailures?.delete(taskId); globalThis.__devTasksJobFailuresCapped?.delete(taskId); }

@@ -35,7 +35,11 @@ function createWakeStore(file = defaultFile) {
     let parsed;
     try { parsed = JSON.parse(fs.readFileSync(file(), "utf8")); }
     catch (error) {
-      if (error && error.code !== "ENOENT") console.warn(`[dev-tasks wakes] ignoring unreadable ${file()}: ${error.message}`);
+      if (error && error.code !== "ENOENT") {
+        console.warn(`[dev-tasks wakes] ignoring unreadable ${file()}: ${error.message}`);
+        // The next write replaces it with an empty list (the user's Stop holds included): keep the bytes beside it.
+        try { fs.copyFileSync(file(), `${file()}.corrupt`); fs.chmodSync(`${file()}.corrupt`, 0o600); } catch { /* Nothing to keep. */ }
+      }
       return { entries: [], holds: {} };
     }
     const holds = {};
