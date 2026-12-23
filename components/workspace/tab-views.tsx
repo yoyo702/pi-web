@@ -1,6 +1,8 @@
 "use client";
 
 import dynamic from "next/dynamic";
+// Restored turn tabs must work even if the network drops after the shell loads.
+import { TurnChangesPanel } from "../TurnChangesPanel";
 import { useCallback } from "react";
 import { joinFilePath } from "@/lib/file-paths";
 import type { TerminalSession } from "@/lib/agents/terminal";
@@ -17,7 +19,6 @@ const CodexChatPanel = dynamic(() => import("../agents/codex/CodexChatPanel").th
 const ClaudeChatPanel = dynamic(() => import("../agents/claude/ClaudeChatPanel").then((m) => m.ClaudeChatPanel), { ssr: false });
 const FileViewer = dynamic(() => import("../FileViewer").then((m) => m.FileViewer), { ssr: false });
 const GitReviewPanel = dynamic(() => import("../GitReviewPanel").then((m) => m.GitReviewPanel), { ssr: false });
-const TurnChangesPanel = dynamic(() => import("../TurnChangesPanel").then((m) => m.TurnChangesPanel), { ssr: false });
 const DevTasksPanel = dynamic(() => import("../DevTasksTab").then((m) => m.DevTasksTab), { ssr: false });
 
 /** Project dev-tasks: list, documents and plan confirmation. `onNavigate` retargets the single tab. */

@@ -13,7 +13,7 @@ const headers = { "Cache-Control": "no-store" };
 const reactAsync = require("@/server/react-async-debugging.cjs") as {
   inspect(options?: { release?: boolean }): Promise<unknown>;
 };
-export async function GET(req?: Request) {
+export async function GET(req: Request) {
   if (req && new URL(req.url).searchParams.get("reactAsync") === "1") {
     try { return NextResponse.json({ reactAsync: await reactAsync.inspect() }, { headers }); }
     catch { return NextResponse.json({ error: "React async diagnostics unavailable" }, { status: 503, headers }); }

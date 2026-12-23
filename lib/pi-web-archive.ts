@@ -479,3 +479,16 @@ export function renameFavoriteGroup(from: string, name: unknown): void {
     return changed;
   });
 }
+
+// One read for the six lists refreshed together when returning to the app.
+export function archiveLists() {
+  const archive = read();
+  return {
+    "/api/archive/projects": { projects: (archive?.projects ?? []).sort((a,b) => b.archivedAt - a.archivedAt) },
+    "/api/favorites": { favorites: (archive?.favorites ?? []).sort((a,b) => b.favoritedAt - a.favoritedAt) },
+    "/api/favorites/projects": { projects: (archive?.favoriteProjects ?? []).sort((a,b) => b.favoritedAt - a.favoritedAt) },
+    "/api/favorites/files": { files: (archive?.favoriteFiles ?? []).sort((a,b) => b.favoritedAt - a.favoritedAt) },
+    "/api/session-groups": { groups: archive?.sessionGroups ?? [] },
+    "/api/project-groups": { groups: archive?.projectGroups ?? [] },
+  };
+}

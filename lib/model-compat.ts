@@ -2,6 +2,7 @@ export interface ModelCompatDefinition {
   id: string;
   api?: string;
   reasoning?: boolean;
+  input?: readonly string[];
   contextWindow?: number;
   maxTokens?: number;
   compat?: object;
@@ -11,7 +12,7 @@ export interface ModelCompatDefinition {
 /** Fill only omitted limits for exact, documented model IDs. Explicit relay caps win. */
 export function normalizeModelCompat<T extends ModelCompatDefinition>(model: T, providerApi?: string): T {
   const api = model.api ?? providerApi;
-  const claude = api === "anthropic-messages" && /^claude-(?:opus-(?:4-8|5-5)|sonnet-5-5)(?:-\d{8})?$/.test(model.id);
+  const claude = api === "anthropic-messages" && /^claude-(?:opus-4-8|(?:opus|sonnet)-5-[56])(?:-\d{8})?$/.test(model.id);
   const gpt = (api === "openai-responses" || api === "openai-completions") && /^gpt-5\.5(?:-\d{4}-\d{2}-\d{2})?$/.test(model.id);
   if (!claude && !gpt) return model;
   const limits = {
@@ -43,6 +44,8 @@ export function normalizeResolvedModelCompat<T extends ModelCompatDefinition>(mo
     ...model,
     ...(configured.contextWindow !== undefined ? { contextWindow: configured.contextWindow } : {}),
     ...(configured.maxTokens !== undefined ? { maxTokens: configured.maxTokens } : {}),
+    ...(configured.input !== undefined ? { input: configured.input } : {}),
+    ...(configured.thinkingLevelMap !== undefined ? { thinkingLevelMap: configured.thinkingLevelMap } : {}),
     ...(configured.reasoning !== undefined ? { reasoning: configured.reasoning } : {}),
   });
 }

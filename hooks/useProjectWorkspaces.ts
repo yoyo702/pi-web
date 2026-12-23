@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type SetStateAction } from "r
 import { PROJECT_WORKSPACES_STORAGE_KEY, RECENT_PROJECTS_STORAGE_KEY, parseProjectWorkspaceSnapshot, parseRecentProjects, recoverProjectWorkspaceSnapshot, updateRecentProjects, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { createProjectCatalogClient } from "@/lib/project-catalog-client";
 import { projectCatalogChanges } from "@/lib/project-catalog-sync";
-import type { SessionInfo } from "@/lib/types";
+import { readSessionListWithin } from "@/lib/session-network";
 import { archivedProjectPaths, loadArchivedProjects } from "./useArchivedProjects";
 import { useWorkspaceStatusMessages } from "./useWorkspaceStatus";
 
@@ -58,15 +58,9 @@ export function useProjectWorkspaces() {
       apply,
       onError: setSyncError,
       recover: async () => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 10_000);
-        try {
-          const [response] = await Promise.all([fetch("/api/sessions", { cache: "no-store", signal: controller.signal }), loadArchivedProjects()]);
-          if (!response.ok) throw new Error(`Could not recover projects (HTTP ${response.status})`);
-          const data = await response.json() as { sessions?: SessionInfo[] };
-          const archived = archivedProjectPaths();
-          return recoverProjectWorkspaceSnapshot((data.sessions ?? []).filter((session) => !session.archived && !archived.has(session.projectRoot || session.cwd))).workspaces;
-        } finally { clearTimeout(timer); }
+        const [data] = await Promise.all([readSessionListWithin(10_000), loadArchivedProjects()]);
+        const archived = archivedProjectPaths();
+        return recoverProjectWorkspaceSnapshot(data.sessions.filter((session) => !session.archived && !archived.has(session.projectRoot || session.cwd))).workspaces;
       },
     });
     client.current = sync;

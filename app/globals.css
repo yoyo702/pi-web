@@ -2022,3 +2022,42 @@ html.dark .turn-changes-counts > span:last-child { color: #f87171; }
 .pi-subagent-steps span { color: var(--text-muted); }
 .pi-subagent-steps li[data-state="failed"] span, .pi-subagent-steps li[data-state="timed_out"] span { color: var(--status-failed); }
 @media (pointer: coarse) { .pi-subagents-history-button { min-height: 36px; } }
+
+/* Bottom project bar: tabs wrap onto more rows instead of scrolling. */
+.project-bottom-bar { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 4px 8px; border-top: 1px solid var(--border); background: var(--bg-panel); }
+.project-bottom-tab { position: relative; display: flex; align-items: center; max-width: 220px; border: 1px solid transparent; border-radius: 6px; }
+.project-bottom-tab:hover { background: var(--bg-hover); }
+.project-bottom-tab.is-active { border-color: var(--border); background: var(--bg-selected); box-shadow: inset 0 -2px 0 var(--accent); }
+.project-bottom-tab.is-dragging { opacity: .45; }
+.project-bottom-tab.is-drop-before { box-shadow: -2px 0 0 var(--accent); }
+.project-bottom-tab.is-drop-after { box-shadow: 2px 0 0 var(--accent); }
+.project-bottom-select { min-width: 0; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 0; background: transparent; color: var(--text); font: 12px/1 inherit; cursor: pointer; }
+.project-bottom-tab.is-active .project-bottom-select { font-weight: 600; }
+.project-bottom-dot { width: 8px; height: 8px; flex-shrink: 0; box-sizing: border-box; border: 1.5px solid; border-radius: 50%; }
+.project-bottom-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-bottom-waiting { min-width: 14px; height: 14px; display: grid; place-items: center; padding: 0 4px; box-sizing: border-box; border-radius: 999px; color: white; font-size: 9px; font-weight: 750; }
+.project-bottom-key { min-width: 10px; flex-shrink: 0; color: var(--text-dim); font: 10px/1 var(--font-mono); text-align: center; }
+.project-bottom-remove { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: grid; opacity: 0; width: 18px; height: 18px; place-items: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.project-bottom-tab:hover .project-bottom-remove, .project-bottom-remove:focus-visible { opacity: 1; }
+.project-bottom-remove:hover { background: var(--bg-selected); color: var(--text); }
+.project-bottom-tab:hover .project-bottom-key, .project-bottom-tab:focus-within .project-bottom-key { visibility: hidden; }
+@media (max-width: 767px) { .project-bottom-bar { display: none; } }
+
+.network-check { font-size: 12px; font-variant-numeric: tabular-nums; }
+.network-check p { color: var(--text-muted); line-height: 1.65; margin: 9px 0; }
+.network-check summary { cursor: pointer; padding: 8px 0; }
+.nc-actions { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; margin: 12px 0; }
+.nc-actions button { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--text); }
+.nc-actions .nc-test { background: #245bc1; border-color: transparent; color: white; }
+.nc-actions button[aria-pressed=true] { color: var(--accent); background: var(--bg-selected); }
+.nc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.nc-grid > div { padding: 12px; border-radius: 9px; background: var(--bg-hover); }
+.nc-grid strong { display: block; margin-top: 5px; font-size: clamp(15px, 3vw, 20px); overflow-wrap: anywhere; }
+.network-check small { display: block; font-size: 11px; color: var(--text-muted); }
+.network-check table { width: 100%; border-collapse: collapse; }
+.network-check :is(th,td) { padding: 7px 2px; border-bottom: 1px solid var(--border); text-align: right; }
+.network-check :is(th,td):first-child { text-align: left; }
+.network-check th { color: var(--text-muted); font-weight: 500; }
+.network-check .nc-warning { color: light-dark(#954400, #ffb661); }
+.network-notice { position: fixed; z-index: 310; bottom: calc(18px + env(safe-area-inset-bottom)); right: 12px; max-width: calc(100vw - 24px); display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-panel); box-shadow: 0 4px 18px #0003; padding: 6px 10px; font-size: 12px; color: var(--text); }
+.network-notice button { cursor: pointer; color: var(--accent); white-space: nowrap; padding: 6px; }

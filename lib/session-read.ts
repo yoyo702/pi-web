@@ -21,7 +21,8 @@ export async function readSessionJson<T>(url: string, signal?: AbortSignal, time
       }),
       Promise.resolve().then(async () => {
         if (controller.signal.aborted) throw reason;
-        const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+        const priority = /^\/api\/sessions\/[^/]+(?:\?|\/state$)/.test(url) ? "high" : "auto";
+        const response = await fetch(url, { cache: "no-store", signal: controller.signal, priority } as RequestInit);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return await response.json() as T;
       }),

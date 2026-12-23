@@ -1,5 +1,6 @@
 "use client";
 
+import { readSessionList } from "@/lib/session-network";
 import { memo, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
@@ -423,12 +424,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, []);
 
   const sessionsKeyRef = useRef("");
+  const sessionListRead = useRef(0);
   const loadSessions = useCallback(async (showLoading = false) => {
+    const generation = ++sessionListRead.current;
     try {
       if (showLoading) setLoading(true);
-      const res = await fetch("/api/sessions");
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[] };
+      const data = await readSessionList(!showLoading);
+      if (generation !== sessionListRead.current) return;
       // Periodic refreshes usually return identical data. Keeping the previous
       // array preserves the memoized tree and list items instead of rebuilding
       // every row.
@@ -456,9 +458,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         sessionRefreshTimerRef.current = setTimeout(() => setSessionRefreshDone(false), 2000);
       }
     } catch (e) {
-      setError(String(e));
+      if (generation === sessionListRead.current) setError(String(e));
     } finally {
-      if (showLoading) setLoading(false);
+      if (generation === sessionListRead.current) setLoading(false);
     }
   }, []);
 

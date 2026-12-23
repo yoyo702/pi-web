@@ -1,3 +1,4 @@
+import { boundedJson } from "./model-catalog-response";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -70,24 +71,6 @@ function account(credential: Credential | undefined): { key: string; token: stri
       token: credential.access, accountId,
     };
   } catch { return; }
-}
-
-async function boundedJson(response: Response): Promise<unknown> {
-  if (!response.ok) { await response.body?.cancel(); throw new Error(`Model discovery HTTP ${response.status}`); }
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Empty model catalog");
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_BYTES) throw new Error("Model catalog too large");
-      chunks.push(value);
-    }
-    return JSON.parse(Buffer.concat(chunks).toString());
-  } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 
 export function createAccountModelDiscovery(options: { file: string; fetch?: typeof fetch; now?: () => number; timeoutMs?: number }) {

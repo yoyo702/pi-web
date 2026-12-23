@@ -20,7 +20,7 @@ function status(): ServerMemoryStatus {
 }
 
 /** Always available under pressure; does not create or load an agent session. */
-export async function GET(req?: Request) {
+export async function GET(req: Request) {
   try {
     // Opt-in counters only: no heap snapshot, object contents, paths or GC.
     // Read here so a dev route reload can diagnose an older live CJS monitor.

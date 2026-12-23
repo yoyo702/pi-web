@@ -118,7 +118,7 @@ test("clears the global text-selection lock when a resize loses window focus", a
 });
 
 test("restores the current tip when returning to a running session", async ({ page }, testInfo) => {
-  const expectedPageSize = testInfo.project.name.startsWith("mobile") ? "40" : "80";
+  const expectedPageSize = testInfo.project.name.startsWith("mobile") ? "12" : "80";
   const session = {
     id: "running-session",
     path: "/tmp/pi-web-running/session.jsonl",

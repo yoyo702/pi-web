@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { sessionJson } from "@/lib/session-json";
 import { readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -136,6 +137,7 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const start = performance.now();
   const { id } = await params;
   try {
     const filePath = await resolveSessionPath(id);
@@ -185,7 +187,7 @@ export async function GET(
       parentSessionId,
     } : null;
 
-    return NextResponse.json({
+    const response = await sessionJson(req, {
       sessionId: id,
       filePath,
       modified,
@@ -194,6 +196,8 @@ export async function GET(
       tree,
       context,
     });
+    response.headers.set("Server-Timing", `pi;dur=${(performance.now() - start).toFixed(1)}`);
+    return response;
   } catch (error) {
     return errorResponse(error);
   }

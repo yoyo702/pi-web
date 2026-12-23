@@ -294,6 +294,12 @@ function handleRequest(req, res) {
   // Every signed-in response is tracked until it finishes, so signing this device
   // out also ends the long ones (event streams stay open for hours).
   if (session) res.once("close", auth.trackConnection(req, () => res.destroy()));
+  if (url.pathname === "/api/network-path" && req.method === "GET") {
+    if (!session) return writeJson(res, 200, { path: "unknown", reason: "unsigned" });
+    return require("./network-path.cjs").lookupPath(auth.clientKey(req))
+      .catch(() => ({ path: "unknown", reason: "unavailable" }))
+      .then((result) => writeJson(res, 200, result));
+  }
   const codexSessionsApi = require("./agents/codex-sessions-api.cjs");
   if (codexSessionsApi.isCodexSessionPath(url.pathname)) {
     return codexSessionsApi.handleCodexSessionRequest(req, res, url);

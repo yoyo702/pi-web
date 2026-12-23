@@ -1,11 +1,10 @@
 import { stat } from "fs/promises";
 import { resolve } from "path";
 import { createAgentSessionServices, getAgentDir, ModelRuntime, type SettingsManager } from "@earendil-works/pi-coding-agent";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { invalidateModelsCache, loadModelsWithCache, withModelRuntimeError, type ModelsData } from "@/lib/models-cache";
 import { refreshModelCatalogIfDue } from "@/lib/model-catalog-refresh";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
-import { normalizeConfiguredModelCompat, readModelsJson } from "@/lib/models-config-file";
+import { pickerMetadata, normalizeConfiguredModelCompat, readModelsJson } from "@/lib/models-config-file";
 import { traceOperation } from "@/lib/memory-attribution";
 import { installAccountModelDiscovery, refreshAccountModelDiscovery } from "@/lib/account-model-discovery";
 import type { ModelListEntry } from "@/lib/model-display";
@@ -49,12 +48,8 @@ async function loadModels(cwd: string): Promise<ModelsData> {
 }
 
 async function loadModelsUntracked(cwd: string): Promise<ModelsData> {
-  const nameMap = new Map<string, string>();
   let modelList: ModelListEntry[] = [];
   let defaultModel: { provider: string; modelId: string } | null = null;
-  const thinkingLevels: Record<string, string[]> = {};
-  const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
-
   const agentDir = getAgentDir();
   const services = await createAgentSessionServices({ cwd, agentDir });
   await refreshAccountModelDiscovery(services.modelRuntime);
@@ -63,7 +58,8 @@ async function loadModelsUntracked(cwd: string): Promise<ModelsData> {
   const modelError = services.modelRuntime.getError();
   const settings: SettingsManager = services.settingsManager;
   const enabledModels = settings.getEnabledModels();
-  const visible = filterByExactEnabledModels(available, enabledModels);
+  const enabled = filterByExactEnabledModels(available, enabledModels);
+  const { visible, thinkingLevels, thinkingLevelMaps } = pickerMetadata(enabled, config);
   modelList = visible.map((m) => ({
     id: m.id,
     name: m.name,
@@ -72,12 +68,7 @@ async function loadModelsUntracked(cwd: string): Promise<ModelsData> {
     ...(Number.isFinite(m.contextWindow) && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
     ...(Number.isFinite(m.maxTokens) && m.maxTokens > 0 ? { maxTokens: m.maxTokens } : {}),
   })).sort(compareModelEntries);
-  for (const m of visible) {
-    const key = `${m.provider}:${m.id}`;
-    nameMap.set(key, m.name);
-    thinkingLevels[key] = getSupportedThinkingLevels(m);
-    if (m.thinkingLevelMap) thinkingLevelMaps[key] = m.thinkingLevelMap;
-  }
+  const models = Object.fromEntries(visible.map(m => [`${m.provider}:${m.id}`, m.name]));
 
   const provider = settings.getDefaultProvider();
   const modelId = settings.getDefaultModel();
@@ -86,7 +77,7 @@ async function loadModelsUntracked(cwd: string): Promise<ModelsData> {
   }
 
   return withModelRuntimeError(
-    { models: Object.fromEntries(nameMap), modelList, defaultModel, thinkingLevels, thinkingLevelMaps },
+    { models, modelList, defaultModel, thinkingLevels, thinkingLevelMaps },
     modelError,
   );
 }

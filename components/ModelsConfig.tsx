@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { editParameters, inheritProfile, invalidLimits, parameters, profileFor, shareParameters, type ModelParameters, type Profiles, type ProfileModel } from "@/lib/model-profiles";
 import { useIsMobile } from "@/hooks/useIsMobile";
 // Color icons (have their own fill colors — no background needed)
 import AnthropicIcon from "@lobehub/icons/es/Anthropic/components/Mono";
@@ -110,15 +111,10 @@ type OAuthLoginState =
   | { phase: "success" }
   | { phase: "error"; message: string };
 
-interface ModelEntry {
-  id: string;
+interface ModelEntry extends ProfileModel {
+  piWebHidden?: boolean;
   name?: string;
   api?: string;
-  reasoning?: boolean;
-  thinkingLevelMap?: Record<string, string | null>;
-  input?: string[];
-  contextWindow?: number;
-  maxTokens?: number;
   cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
   compat?: Record<string, unknown>;
 }
@@ -134,6 +130,7 @@ interface ProviderEntry {
 }
 
 interface ModelsJson {
+  piWebShared?: Profiles;
   providers?: Record<string, ProviderEntry>;
 }
 
@@ -144,6 +141,7 @@ type ModelTestState =
   | { phase: "error"; message: string; latencyMs?: number; status?: number };
 
 type Selection =
+  | { type: "shared" }
   | { type: "provider"; name: string }
   | { type: "model"; providerName: string; index: number }
   | { type: "oauth"; providerId: string }
@@ -286,7 +284,86 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 
 // ── Provider detail ───────────────────────────────────────────────────────────
 
-function ProviderDetail({ name, provider, onChange, onRename, onDelete }: {
+function ClaudeCatalog({ name, models, onChange }: {
+  name: string; models: ModelEntry[]; onChange: (models: ModelEntry[]) => void;
+}) {
+  const [catalog, setCatalog] = useState<ModelEntry[] | null>(null);
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    fetch("/api/models-config/catalog", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: name }), signal: controller.signal,
+    }).then(async (res) => {
+      const data = await res.json();
+      if (!res.ok || !Array.isArray(data.models)) throw new Error(data.error || "无法获取模型列表");
+      if (!controller.signal.aborted) setCatalog(data.models);
+    }).catch((e) => {
+      if (!controller.signal.aborted) setError(e.message);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [name, revision]);
+
+  const saved = new Map(models.map(m => [m.id, m]));
+  const remote = new Map(catalog?.map(m => [m.id, m]));
+  const rows = [...new Map([...saved, ...remote]).values()].filter(m => m.id);
+  const shown = rows.filter(m => saved.has(m.id) && !saved.get(m.id)?.piWebHidden).length;
+  const filtered = rows.filter(m => (m.id + " " + (m.name ?? "")).toLowerCase().includes(query.trim().toLowerCase()));
+  const toggle = (item: ModelEntry, checked: boolean) => {
+    if (!saved.has(item.id)) return onChange([...models, item]);
+    onChange(models.map(m => {
+      if (m.id !== item.id) return m;
+      const next = { ...m };
+      if (checked) delete next.piWebHidden;
+      else next.piWebHidden = true;
+      return next;
+    }));
+  };
+  return (
+    <section aria-label="聊天模型" style={{ display: "grid", gap: 8, minWidth: 0, fontSize: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+        <strong>聊天模型 · 已选 {shown} / {rows.length}</strong>
+        <button type="button" disabled={loading} onClick={() => setRevision(v => v + 1)}
+          style={{ background: "var(--bg-panel)", color: "var(--accent)", border: "1px solid var(--border)", borderRadius: 6, padding: "5px 10px", cursor: "pointer" }}>
+          {loading ? "更新中…" : "更新列表"}
+        </button>
+      </div>
+      <span style={{ color: "var(--text-muted)" }}>勾选后点击 Save。取消勾选只隐藏模型，保留配置。</span>
+      {error && <span role="alert" style={{ color: "var(--text-muted)" }}>{error}</span>}
+      {catalog?.length === 0 && <span>供应商返回了空列表。</span>}
+      {rows.length > 0 && <>
+        <TextInput value={query} onChange={setQuery} placeholder="搜索模型名称或 ID" />
+        <div style={{ maxHeight: 300, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 7 }}>
+          {filtered.map(item => {
+            const current = saved.get(item.id);
+            const title = current?.name || item.name || item.id;
+            return (
+              <label key={item.id} style={{ display: "flex", alignItems: "center", gap: 9, padding: "8px 10px", cursor: "pointer", borderBottom: "1px solid var(--border)" }}>
+                <input type="checkbox" checked={!!current && !current.piWebHidden} onChange={e => toggle(item, e.target.checked)} style={{ accentColor: "var(--accent)" }} />
+                <span style={{ flex: 1, overflowWrap: "anywhere" }}>
+                  {title}
+                  {title !== item.id && <small style={{ display: "block", color: "var(--text-muted)" }}>{item.id}</small>}
+                </span>
+                {catalog && !remote.has(item.id) && <small>仅本地</small>}
+              </label>
+            );
+          })}
+          {!filtered.length && <div style={{ padding: 10 }}>没有匹配的模型</div>}
+        </div>
+      </>}
+    </section>
+  );
+}
+
+function ProviderDetail({ name, provider, saved, onChange, onRename, onDelete }: {
+  saved?: ProviderEntry;
   name: string; provider: ProviderEntry;
   onChange: (p: ProviderEntry) => void; onRename: (n: string) => void; onDelete: () => void;
 }) {
@@ -335,6 +412,11 @@ function ProviderDetail({ name, provider, onChange, onRename, onDelete }: {
       <Field label="API">
         <Select value={provider.api ?? "openai-completions"} onChange={(v) => set("api", v)} options={API_OPTIONS} required />
       </Field>
+      {provider.api === "anthropic-messages" && (
+        saved?.api === provider.api && saved.baseUrl && saved.baseUrl === provider.baseUrl && saved.apiKey === provider.apiKey
+          ? <ClaudeCatalog name={name} models={provider.models ?? []} onChange={models => set("models", models)} />
+          : <span style={{ fontSize: 12, color: "var(--text-muted)" }}>请先保存供应商地址和密钥，保存后会自动获取模型列表。</span>
+      )}
     </div>
   );
 }
@@ -502,19 +584,119 @@ function setDeepseekCompat(model: ModelEntry, enabled: boolean): ModelEntry {
   return { ...model, compat: Object.keys(rest).length ? rest : undefined };
 }
 
+const profileButton = {
+  background: "var(--bg-panel)", border: "1px solid var(--border)", borderRadius: 6,
+  padding: "6px 10px", color: "var(--accent)", cursor: "pointer", fontSize: 12,
+};
+const profileBox = {
+  display: "grid", gap: 10, padding: 12, border: "1px solid var(--border)",
+  borderRadius: 8, fontSize: 12, color: "var(--text-muted)", minWidth: 0,
+};
+const fieldNames = { contextWindow: "上下文", maxTokens: "最大输出", input: "图片输入", reasoning: "思考能力", thinkingLevelMap: "思考等级" };
+
+function CopyParameters({ config, onCopy }: { config: ModelsJson; onCopy: (values: ModelParameters) => void }) {
+  const options = [
+    ...Object.entries(config.piWebShared ?? {}).map(([id, params]) => ({ label: "共享 · " + id, params })),
+    ...Object.entries(config.providers ?? {}).flatMap(([name, p]) => (p.models ?? [])
+      .filter(m => m.id).map(m => ({ label: name + " · " + m.id, params: m }))),
+  ];
+  return (
+    <select aria-label="复制参数" value="" style={inputStyle} onChange={e => {
+      if (e.target.value) onCopy(parameters(options[Number(e.target.value)].params));
+    }}>
+      <option value="">从其他模型复制参数…</option>
+      {options.map((o, i) => <option key={i} value={i}>{o.label}</option>)}
+    </select>
+  );
+}
+
+function SharedModels({ config, onChange }: { config: ModelsJson; onChange: (config: ModelsJson) => void }) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [patch, setPatch] = useState<ModelParameters>({});
+  const [replace, setReplace] = useState(false);
+  const [notice, setNotice] = useState("");
+  const groups = new Map<string, string[]>();
+  for (const id of Object.keys(config.piWebShared ?? {})) groups.set(id, []);
+  for (const [name, p] of Object.entries(config.providers ?? {})) {
+    for (const m of p.models ?? []) if (m.id) groups.set(m.id, [...(groups.get(m.id) ?? []), name]);
+  }
+  const values = parameters(patch);
+  const invalid = invalidLimits(values);
+  const ready = selected.length > 0 && Object.keys(values).length > 0 && !invalid;
+  return (
+    <section aria-label="共享模型参数" style={{ display: "grid", gap: 12, fontSize: 12 }}>
+      <strong style={{ fontSize: 14 }}>共享模型参数</strong>
+      <span style={{ color: "var(--text-muted)" }}>按完整 ID 关联自定义供应商。选择一个或多个模型，留空的参数保持不变。</span>
+      <div style={{ maxHeight: 240, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 7 }}>
+        {!groups.size && <div style={{ padding: 12 }}>先在供应商中添加模型。</div>}
+        {[...groups].map(([id, names]) => {
+          const p = profileFor(config, id);
+          return <label key={id} style={{ display: "flex", alignItems: "center", padding: "8px 10px", gap: 8, cursor: "pointer", borderBottom: "1px solid var(--border)" }}>
+            <input type="checkbox" aria-label={id} checked={selected.includes(id)} onChange={e => {
+              setSelected(e.target.checked ? [...selected, id] : selected.filter(v => v !== id));
+              setNotice("");
+            }} />
+            <span style={{ flex: 1, overflowWrap: "anywhere" }}>{id}
+              <small style={{ display: "block", color: "var(--text-muted)" }}>{names.join(" · ") || "暂无供应商"}</small>
+            </span>
+            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{p ? (p.contextWindow?.toLocaleString() ?? "默认") + " / " + (p.maxTokens?.toLocaleString() ?? "默认") : "未共享"}</span>
+          </label>;
+        })}
+      </div>
+      <div style={profileBox} onChange={() => setNotice("")}>
+        <strong>批量修改 · 已选 {selected.length}</strong>
+        <CopyParameters config={config} onCopy={setPatch} />
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          {(["contextWindow", "maxTokens"] as const).map(k => <label key={k}>{fieldNames[k]}（tokens）
+            <input type="number" min={1} placeholder="保持不变" style={inputStyle} value={patch[k] ?? ""}
+              onChange={e => setPatch({ ...patch, [k]: e.target.value ? Number(e.target.value) : undefined })} />
+          </label>)}
+          {(["reasoning", "input"] as const).map(k => <label key={k}>{fieldNames[k]}
+            <select style={inputStyle} value={patch[k] === undefined ? "" : String(k === "input" ? patch.input?.includes("image") : patch.reasoning)}
+              onChange={e => {
+                const v = e.target.value;
+                setPatch({ ...patch, [k]: !v ? undefined : k === "reasoning" ? v === "true" : v === "true" ? ["text", "image"] : ["text"] });
+              }}>
+              <option value="">保持不变</option><option value="true">开启</option><option value="false">关闭</option>
+            </select>
+          </label>)}
+        </div>
+        <details>
+          <summary style={{ cursor: "pointer" }}>思考等级{patch.thinkingLevelMap ? " · 已设置" : ""}</summary>
+          <ThinkingLevelMapEditor value={patch.thinkingLevelMap} onChange={thinkingLevelMap => setPatch({ ...patch, thinkingLevelMap })} />
+        </details>
+        <Check label="同时覆盖供应商的独立设置" checked={replace} onChange={setReplace} />
+        <span>同一 ID 在各供应商的值不同时，保留各自的设置。勾选覆盖可统一所填字段。</span>
+        {invalid && <span role="alert">请输入正整数，最大输出不能超过上下文。</span>}
+        <button type="button" disabled={!ready} style={{ ...profileButton, opacity: ready ? 1 : 0.5 }} onClick={() => {
+          onChange(shareParameters(config, selected, values, replace));
+          setNotice("已应用到 " + selected.length + " 个模型，点击 Save 保存。");
+          setPatch({}); setReplace(false);
+        }}>应用到所选模型</button>
+        {notice && <span role="status">{notice}</span>}
+      </div>
+    </section>
+  );
+}
+
 function ModelDetail({
+  config, onConfig,
   providerName,
   provider,
   model,
   onChange,
   onDelete,
 }: {
+  config: ModelsJson;
+  onConfig: (config: ModelsJson) => void;
   providerName: string;
   provider: ProviderEntry;
   model: ModelEntry;
   onChange: (m: ModelEntry) => void;
   onDelete: () => void;
 }) {
+  const shared = profileFor(config, model.id);
+  const overrides = model.piWebOverrides ?? [];
   const [testState, setTestState] = useState<ModelTestState>({ phase: "idle" });
   const set = <K extends keyof ModelEntry>(k: K, v: ModelEntry[K]) => onChange({ ...model, [k]: v });
   const costVal = (k: keyof NonNullable<ModelEntry["cost"]>) => model.cost?.[k] !== undefined ? String(model.cost[k]) : "";
@@ -642,14 +824,29 @@ function ModelDetail({
         <Field label="Name"><TextInput value={model.name ?? ""} onChange={(v) => set("name", v || undefined)} placeholder="Display name" /></Field>
       </div>
 
+      <div style={profileBox}>
+        <strong>{shared ? "已关联共享参数" : "供应商参数"}</strong>
+        {shared && <span>共享上下文 {shared.contextWindow?.toLocaleString() ?? "默认"} · 最大输出 {shared.maxTokens?.toLocaleString() ?? "默认"}</span>}
+        {shared && <span>{overrides.length ? "独立设置 · " + overrides.map(k => fieldNames[k]).join("、") : "修改下方参数只对当前供应商生效。"}</span>}
+        <CopyParameters config={config} onCopy={values => onChange({ ...model, ...values })} />
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          <button type="button" style={profileButton} disabled={!model.id.trim() || !Object.keys(parameters(model)).length}
+            onClick={() => {
+              onConfig(shareParameters(config, [model.id], model, false, providerName));
+            }}>{shared ? "用当前参数更新共享值" : "提取为共享参数"}</button>
+          {shared && overrides.length > 0 && <button type="button" style={profileButton}
+            onClick={() => onChange(inheritProfile(model, shared))}>恢复共享参数</button>}
+        </div>
+      </div>
+
       <Field label="API override">
         <Select value={model.api ?? ""} onChange={(v) => set("api", v || undefined)} options={API_OPTIONS} />
       </Field>
 
       <div style={{ display: "flex", gap: 20, flexWrap: "wrap" }}>
-        <Check label="Reasoning / thinking" checked={model.reasoning ?? false} onChange={(v) => set("reasoning", v || undefined)} />
+        <Check label="Reasoning / thinking" checked={model.reasoning ?? false} onChange={(v) => set("reasoning", v)} />
         <Check label="Image input" checked={model.input?.includes("image") ?? false}
-          onChange={(v) => set("input", v ? ["text", "image"] : undefined)} />
+          onChange={(v) => set("input", v ? ["text", "image"] : ["text"])} />
       </div>
 
       {model.reasoning && (
@@ -1405,7 +1602,7 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
     setConfig((prev) => {
       const provider = prev.providers?.[providerName] ?? {};
       const models = [...(provider.models ?? [])];
-      models[index] = m;
+      models[index] = editParameters(models[index], m, prev);
       return { ...prev, providers: { ...(prev.providers ?? {}), [providerName]: { ...provider, models } } };
     });
   }, []);
@@ -1451,6 +1648,7 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
   // Resolve current detail
   const detailContent = (() => {
     if (!selection) return null;
+    if (selection.type === "shared") return <SharedModels config={config} onChange={setConfig} />;
     if (selection.type === "oauth") {
       const p = oauthProviders.find((p) => p.id === selection.providerId);
       if (!p) return null;
@@ -1468,8 +1666,17 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
         <ProviderDetail
           key={selection.name}
           name={selection.name}
+          saved={savedConfigRef.current.providers?.[selection.name]}
           provider={provider}
-          onChange={(p) => updateProvider(selection.name, p)}
+          onChange={(p) => {
+            if (p.models && p.models.length > (provider.models?.length ?? 0)) {
+              p.models = p.models.map(m => {
+                const shared = profileFor(config, m.id);
+                return shared && !provider.models?.some(old => old.id === m.id) ? inheritProfile(m, shared) : m;
+              });
+            }
+            updateProvider(selection.name, p);
+          }}
           onRename={(n) => renameProvider(selection.name, n)}
           onDelete={() => deleteProvider(selection.name)}
         />
@@ -1481,6 +1688,8 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
     return (
       <ModelDetail
         key={`${selection.providerName}-${selection.index}`}
+        config={config}
+        onConfig={setConfig}
         providerName={selection.providerName}
         provider={provider}
         model={model}
@@ -1527,6 +1736,10 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
             display: "flex", flexDirection: "column", flexShrink: 0, background: "var(--bg-panel)",
           }}>
             <div style={{ flex: 1, overflowY: "auto", padding: "8px 6px" }}>
+              <button type="button" onClick={() => setSelection({ type: "shared" })} aria-pressed={selection?.type === "shared"}
+                style={{ ...profileButton, width: "100%", marginBottom: 8, background: selection?.type === "shared" ? "var(--bg-selected)" : "none" }}>
+                共享参数与批量修改
+              </button>
               {/* Active OAuth subscriptions */}
               {activeOAuth.map((p) => {
                 const isSelected = selection?.type === "oauth" && selection.providerId === p.id;
@@ -1605,7 +1818,7 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
                           onMouseLeave={(e) => { if (!isModelSelected) e.currentTarget.style.background = "none"; }}
                         >
                           <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: m.id ? "var(--text-muted)" : "var(--text-dim)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {m.id || "new model"}
+                            {m.id || "new model"}{m.piWebHidden ? " · 已隐藏" : ""}
                           </span>
                           {m.reasoning && (
                             <span style={{ fontSize: 9, padding: "1px 4px", background: "rgba(99,102,241,0.12)", color: "rgba(99,102,241,0.8)", borderRadius: 3, flexShrink: 0 }}>T</span>

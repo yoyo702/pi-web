@@ -328,7 +328,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
     lastUserMsgRef,
     handleSend, handleAbort, handleFork, handleForkCurrent, handleNavigate, handleModelChange,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
-    handleRecallQueue, showLatestMessages,
+    handleRecallQueue, showLatestMessages, refreshSession,
     handleBuiltinSlashCommand,
     handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands, loadOlderMessages,
   } = useAgentSession({
@@ -862,11 +862,17 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
     );
   }
 
-  if (error) {
+  const keepHistory = error && messages.length > 0 && !/HTTP (401|403|404)/.test(error);
+  if (error && !keepHistory) {
     return (
       <div className="flex h-full flex-col items-center gap-3 overflow-y-auto p-4 text-red-400">
         <div role="alert" style={{ width: "100%", maxWidth: 820, marginTop: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere", wordBreak: "break-word", userSelect: "text" }}>{error}</div>
-        <div style={{ marginBottom: "auto" }}><CopyTextButton text={error} label="Copy error" /></div>
+        <div className="mb-auto flex flex-wrap items-center justify-center gap-3">
+          <button type="button" onClick={refreshSession} className="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-500">
+            Refresh session
+          </button>
+          <CopyTextButton text={error} label="Copy error" />
+        </div>
       </div>
     );
   }
@@ -879,6 +885,11 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {keepHistory && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-xs">
+        <span role="alert" className="min-w-0 flex-1 break-words">同步失败，正在显示上次加载的消息。{error}</span>
+        <button type="button" className="rounded-md bg-blue-600 px-3 py-2 text-white" onClick={refreshSession}>Refresh session</button>
+        <CopyTextButton text={error} label="Copy error" />
+      </div>}
       {isDragOver && !sessionBusy && (
         <div className="pointer-events-none absolute inset-0 z-50 flex animate-[drop-zone-in_0.15s_ease_both] items-center justify-center bg-[rgba(37,99,235,0.06)] backdrop-blur-[1px]">
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">

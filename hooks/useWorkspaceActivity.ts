@@ -1,5 +1,6 @@
 "use client";
 
+import { readSessionList } from "@/lib/session-network";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { useArchivedProjects } from "@/hooks/useArchivedProjects";
@@ -63,8 +64,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
         if (runningSessionIds.some((id) => !sessionsByIdRef.current.has(id)) && Date.now() - sessionRootsFetchedAtRef.current >= SESSION_LOOKUP_THROTTLE_MS) {
           sessionRootsFetchedAtRef.current = Date.now();
           try {
-            const response = await fetch("/api/sessions", { cache: "no-store" });
-            const sessionData = response.ok ? await response.json() as { sessions?: SessionInfo[] } : null;
+            const sessionData = await readSessionList();
             // Kept whole: activity items open the session through this record.
             if (sessionData?.sessions) sessionsByIdRef.current = new Map(sessionData.sessions.map((session) => [session.id, session]));
           } catch { /* status badges are best effort */ }
@@ -109,8 +109,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
     sessionRootsFetchedAtRef.current = Date.now();
     // Not cancelled when the list closes: opening an item closes it, and the
     // result still applies.
-    void fetch("/api/sessions", { cache: "no-store" })
-      .then((response) => response.ok ? response.json() as Promise<{ sessions?: SessionInfo[] }> : null)
+    void readSessionList()
       .then((sessionData) => {
         if (!sessionData?.sessions) return;
         sessionsByIdRef.current = new Map(sessionData.sessions.map((session) => [session.id, session]));

@@ -2,12 +2,13 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, Folder, FolderOpen, FolderPlus, GitBranch, GripVertical, History, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
+import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, Folder, FolderOpen, FolderPlus, GitBranch, GripVertical, History, PanelLeftClose, PanelLeftOpen, Pencil, PanelBottom, Pin, PinOff, Plus, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { ActivityItemButton, activityDefinition } from "./ActivityCenter";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
-import { GIT_OVERVIEW_MAX_PROJECTS, type GitOverviewEntry } from "@/lib/git-overview-summary";
+import { BOTTOM_BAR_MAX } from "@/lib/bottom-bar";
+import type { ProjectGitStatus } from "@/hooks/useProjectGitStatus";
 import { getProductStatus } from "@/lib/product-status";
 import { activityTarget, type ActivityTarget, type ClosedProjectActivity, type RailActivityItem, type WorkspaceActivity } from "@/lib/rail-activity";
 import { activitySummary, activityTotals, workspaceCloseWarning } from "@/lib/activity-center";
@@ -22,14 +23,14 @@ import { changeProjectGroups, useProjectGroups } from "@/hooks/useProjectGroups"
 import { ProjectGroupEditor, ProjectGroupPicker } from "./ProjectGroups";
 import { RecentProjects } from "./RecentProjects";
 
-interface ProjectStatus {
-  branch: string | null;
-  changedFiles: number;
-}
-
 interface Props {
   workspaces: ProjectWorkspace[];
   gitRefreshKey?: number;
+  /** From useProjectGitStatus (shared with the bottom bar). */
+  statusById: Record<string, ProjectGitStatus>;
+  /** Project ids shown as tabs in the bottom bar. */
+  bottomBarIds: Set<string>;
+  onToggleBottomBar: (workspace: ProjectWorkspace) => void;
   activeId: string | null;
   onSelect: (workspace: ProjectWorkspace) => void;
   onAdd: (path: string) => void | Promise<void>;
@@ -75,16 +76,17 @@ function initials(label: string): string {
   return (parts.length > 1 ? `${parts[0][0]}${parts[1][0]}` : label.slice(0, 2)).toUpperCase();
 }
 
+const bottomBarFullFor = (ids: Set<string>, workspace: ProjectWorkspace) => !ids.has(workspace.id) && ids.size >= BOTTOM_BAR_MAX;
 const contextMenuButtonStyle: CSSProperties = { minHeight: 32, display: "flex", alignItems: "center", gap: 9, padding: "0 9px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer", font: "12px/1.2 inherit", textAlign: "left" };
 
-export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false, mobileStartControl, mobileEndControls }: Props) {
+export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarIds, onToggleBottomBar, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false, mobileStartControl, mobileEndControls }: Props) {
+  const bottomBarFull = (workspace: ProjectWorkspace) => bottomBarFullFor(bottomBarIds, workspace);
   const unreadCount = useWorkspaceStatusSelector((snapshot) => snapshot.unreadNotifications);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerBusy, setPickerBusy] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [statusById, setStatusById] = useState<Record<string, ProjectStatus>>({});
   const [contextMenu, setContextMenu] = useState<{ workspace: ProjectWorkspace; x: number; y: number } | null>(null);
   const [renameTarget, setRenameTarget] = useState<ProjectWorkspace | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -193,54 +195,6 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
   }, [mobileOpen]);
   const activityMenuOpen = activityMenu !== null;
   useEffect(() => { if (activityMenuOpen) onActivityListOpen(); }, [activityMenuOpen, onActivityListOpen]);
-  useEffect(() => {
-    let cancelled = false;
-    let refreshing = false;
-    const refresh = async () => {
-      if (refreshing) return;
-      refreshing = true;
-      try {
-        // Saved projects need their grants restored after a server restart.
-        const authorized = await Promise.all(workspaces.map(async (workspace) => {
-          try {
-            const response = await fetch("/api/cwd/validate", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ cwd: workspace.cwd }),
-            });
-            return response.ok ? workspace : null;
-          } catch { return null; }
-        }));
-        const entries: [string, ProjectStatus][] = [];
-        const granted = authorized.filter((workspace): workspace is ProjectWorkspace => workspace !== null);
-        for (let offset = 0; offset < granted.length; offset += GIT_OVERVIEW_MAX_PROJECTS) {
-          if (cancelled) return;
-          const batch = granted.slice(offset, offset + GIT_OVERVIEW_MAX_PROJECTS);
-          const response = await fetch("/api/git/overview?coalesce=rail", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ cwds: batch.map((workspace) => workspace.cwd) }),
-            cache: "no-store",
-          });
-          if (!response.ok) continue;
-          const data = await response.json() as { repositories?: GitOverviewEntry[] };
-          batch.forEach((workspace, index) => {
-            const status = data.repositories?.[index];
-            if (status?.isGitRepository && !status.error) entries.push([workspace.id, {
-              branch: status.branch,
-              changedFiles: status.changed + status.untracked,
-            }]);
-          });
-        }
-        if (!cancelled) setStatusById(Object.fromEntries(entries));
-      } catch { /* Keep the previous badges until the next refresh. */ }
-      finally { refreshing = false; }
-    };
-    void refresh();
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaces, gitRefreshKey]);
   useEffect(() => {
     if (!contextMenu) return;
     const close = (event?: PointerEvent) => {
@@ -439,12 +393,13 @@ export function ProjectRail({ workspaces, gitRefreshKey, activeId, onSelect, onA
       </div>
       {projectActions()}
     </nav>
-    {contextMenu && <div className="project-rail-context" role="menu" aria-label={`${contextMenu.workspace.label} actions`} style={{ position: "fixed", zIndex: 1200, width: 196, display: "grid", gap: 2, padding: 5, left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 204)), top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 306)), border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 14px 38px rgba(0,0,0,.32)" }}>
+    {contextMenu && <div className="project-rail-context" role="menu" aria-label={`${contextMenu.workspace.label} actions`} style={{ position: "fixed", zIndex: 1200, width: 196, display: "grid", gap: 2, padding: 5, left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 204)), top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 338)), border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 14px 38px rgba(0,0,0,.32)" }}>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onSelect(contextMenu.workspace); setContextMenu(null); }}><FolderOpen size={14} />Open project</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onOpenTerminal(contextMenu.workspace); setContextMenu(null); }}><TerminalSquare size={14} />New terminal</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { setRenameTarget(contextMenu.workspace); setRenameValue(contextMenu.workspace.label); setContextMenu(null); }}><Pencil size={14} />Rename</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { setGroupPicker(contextMenu.workspace); setContextMenu(null); }}><Folder size={14} />Move to group…</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onTogglePinned(contextMenu.workspace); setContextMenu(null); }}>{contextMenu.workspace.pinned ? <PinOff size={14} /> : <Pin size={14} />}{contextMenu.workspace.pinned ? "Unpin project" : "Pin project"}</button>
+      <button type="button" role="menuitem" style={{ ...contextMenuButtonStyle, ...(bottomBarFull(contextMenu.workspace) ? { opacity: .5, cursor: "not-allowed" } : {}) }} aria-disabled={bottomBarFull(contextMenu.workspace) || undefined} title={bottomBarFull(contextMenu.workspace) ? `The bottom bar holds at most ${BOTTOM_BAR_MAX} projects` : undefined} onClick={() => { if (bottomBarFull(contextMenu.workspace)) return; onToggleBottomBar(contextMenu.workspace); setContextMenu(null); }}><PanelBottom size={14} />{bottomBarIds.has(contextMenu.workspace.id) ? "Remove from bottom bar" : "Add to bottom bar"}</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { void toggleFavoriteProject(contextMenu.workspace); setContextMenu(null); }}><Star size={14} fill={favoriteIds.has(contextMenu.workspace.id) ? "currentColor" : "none"} />{favoriteIds.has(contextMenu.workspace.id) ? "Remove from favorites" : "Add to favorites"}</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { void navigator.clipboard.writeText(contextMenu.workspace.cwd).catch(() => undefined); setContextMenu(null); }}><Clipboard size={14} />Copy path</button>
       <div className="project-rail-context-separator" style={{ height: 1, margin: "3px 4px", background: "var(--border)" }} />

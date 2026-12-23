@@ -30,6 +30,8 @@ import type { ModelListEntry } from "@/lib/model-display";
 import type { ContextRecoveryStatus } from "@/lib/context-recovery-status";
 import { subscribePageResume } from "@/lib/page-resume";
 import { mergePiSubagents, type PiSubagent } from "@/lib/pi-subagent-types";
+import { recordRender } from "@/lib/network-metrics";
+import { historyPageSize } from "@/lib/session-network";
 import { readSessionJson } from "@/lib/session-read";
 import { useWorkspaceStatusMessages } from "./useWorkspaceStatus";
 
@@ -215,8 +217,10 @@ const AGENT_STATE_RECONCILE_MS = 15_000;
 // triggers a full reload when the file actually changed.
 const IDLE_SESSION_POLL_MS = 15_000;
 const BASH_STATE_RECONCILE_MS = 1_000;
-const DESKTOP_CONTEXT_PAGE_SIZE = 80;
-const MOBILE_CONTEXT_PAGE_SIZE = 40;
+// History can be hundreds of KB over a remote connection. Keep the shorter
+// default timeout for small state and freshness probes.
+const SESSION_HISTORY_TIMEOUT_MS = 30_000;
+
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Space", "Spacebar"]);
 
 function createNoticeId(): string {
@@ -228,13 +232,6 @@ function createNoticeId(): string {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function getContextPageSize(): number {
-  if (typeof window === "undefined") return DESKTOP_CONTEXT_PAGE_SIZE;
-  return window.matchMedia("(max-width: 768px)").matches
-    ? MOBILE_CONTEXT_PAGE_SIZE
-    : DESKTOP_CONTEXT_PAGE_SIZE;
 }
 
 function extractMessageText(message: Partial<AgentMessage>): string {
@@ -397,6 +394,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // On-disk mtime of the last-loaded session context; lets the focus probe
   // skip a full reload when the file is unchanged.
   const lastLoadedModifiedRef = useRef<string | null>(initialSnapshot?.data.modified ?? null);
+  const renderStart = useRef<{ data: SessionData; at: number } | null>(null);
+  useEffect(() => {
+    const pending = renderStart.current;
+    if (!pending) return;
+    renderStart.current = null;
+    if (pending.data !== data || document.hidden) return;
+    const frame = requestAnimationFrame(() => {
+      if (!document.hidden) recordRender(performance.now() - pending.at);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [data]);
   const sessionLoadRef = useRef<AbortController | null>(null);
   const sessionEventVersionRef = useRef(0);
   const bashRecoveryIdRef = useRef(0);
@@ -414,7 +422,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const newSessionPromotedRef = useRef(false);
   const promptRunIdRef = useRef(0);
   const optimisticUserMessageKeyRef = useRef<string | null>(null);
-  const contextPageSizeRef = useRef(getContextPageSize());
+  const contextPageSizeRef = useRef(historyPageSize());
   const activeLeafIdRef = useRef<string | null>(null);
   const thinkingLevelRef = useRef<ThinkingLevelOption>("auto");
   // Bumped on every handleLeafChange/handleThinkingLevelChange call so a
@@ -573,11 +581,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (!isStoredLeafPinned(sid)) params.set("followLeaf", "1");
         }
       }
-      const d = await readSessionJson<SessionData>(`/api/sessions/${encodeURIComponent(sid)}?${params}`, controller.signal);
+      const d = await readSessionJson<SessionData>(`/api/sessions/${encodeURIComponent(sid)}?${params}`, controller.signal, SESSION_HISTORY_TIMEOUT_MS);
       if (!isCurrent()) return null;
       // Remember the on-disk signature we just loaded so the focus probe can
       // skip redundant full reloads when nothing changed.
       if (d.modified) lastLoadedModifiedRef.current = d.modified;
+      if (!document.hidden) renderStart.current = { data: d, at: performance.now() };
       setData(d);
       setActiveLeafId(d.leafId);
       rememberActiveLeafId(sid, d.leafId, isActivelyAdvancing || options?.preferStoredLeaf === false ? "follow" : undefined);
@@ -1139,7 +1148,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (agentRunning) return;
     let inFlight = false;
     const refreshFromDisk = async () => {
-      if (inFlight || agentRunningRef.current || bashRunningRef.current) return;
+      if (inFlight || sessionLoadRef.current || agentRunningRef.current || bashRunningRef.current) return;
       const sid = sessionIdRef.current;
       if (!sid) return;
       inFlight = true;
@@ -1150,7 +1159,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const meta = await readSessionJson<{ modified?: string }>(`/api/sessions/${encodeURIComponent(sid)}/meta`);
         if (sessionIdRef.current !== sid) return;
         if (agentRunningRef.current || bashRunningRef.current) return;
-        if (meta.modified && meta.modified === lastLoadedModifiedRef.current) return;
+        if (sessionLoadRef.current || (meta.modified && meta.modified === lastLoadedModifiedRef.current)) return;
         await loadSession(sid, false, true, { quiet: true });
       } catch {
         // Offline / transient — the next focus retries.
@@ -1992,6 +2001,26 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     completionScrollAllowedRef.current = false;
   }, []);
 
+  const restoreSession = useCallback(async (sid: string, showLoading: boolean) => {
+    const agentState = await loadSession(sid, showLoading, true);
+    if (sessionIdRef.current !== sid) return;
+    if (agentState?.running) {
+      void loadTools(sid);
+      if (agentState.state?.isStreaming || agentState.state?.isPromptRunning) {
+        connectEvents(sid);
+        if (!agentState.state.isStreaming && agentState.state.isPromptRunning) {
+          void waitForPromptSettlement(sid);
+        }
+      }
+      if (agentState.state?.isBashRunning) void waitForBashSettlement(sid);
+    }
+  }, [connectEvents, loadSession, loadTools, waitForBashSettlement, waitForPromptSettlement]);
+
+  const refreshSession = useCallback(() => {
+    const sid = sessionIdRef.current;
+    if (sid) void restoreSession(sid, !snapshotRef.current);
+  }, [restoreSession]);
+
   // Load session on mount
   useEffect(() => {
     let cancelled = false;
@@ -2011,18 +2040,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           }
         }
 
-        const agentState = await loadSession(session.id, !restoredSnapshot, true);
-        if (cancelled) return;
-        if (agentState?.running) {
-          void loadTools(session.id);
-          if (agentState.state?.isStreaming || agentState.state?.isPromptRunning) {
-            connectEvents(session.id);
-            if (!agentState.state.isStreaming && agentState.state.isPromptRunning) {
-              void waitForPromptSettlement(session.id);
-            }
-          }
-          if (agentState.state?.isBashRunning) void waitForBashSettlement(session.id);
-        }
+        await restoreSession(session.id, !restoredSnapshot);
       })();
     }
     return () => {
@@ -2144,7 +2162,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // Actions
     handleSend, handleAbort, handleFork, handleForkCurrent, handleNavigate, handleModelChange,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
-    handleRecallQueue, showLatestMessages,
+    handleRecallQueue, showLatestMessages, refreshSession,
     handleBuiltinSlashCommand,
     handleToolPresetChange, handleThinkingLevelChange, loadTools, loadSlashCommands, loadOlderMessages, setActiveLeafId, setData, setMessages,
     dispatch, setAgentRunning, setForkingEntryId,

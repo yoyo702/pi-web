@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GitLineAction } from "@/lib/git-types";
 import { hunkLineIds, parsePatch, type ParsedPatch, type PatchLine } from "@/lib/git-partial-patch";
-import { DiffView, FILE_CODE_STYLE, FILE_LINE_NUMBER_STYLE } from "./FileViewer";
+import { DiffView, FILE_CODE_STYLE, FILE_LINE_NUMBER_STYLE } from "./DiffView";
 
 export type LineScope = "staged" | "unstaged" | "untracked";
 

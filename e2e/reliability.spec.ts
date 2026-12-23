@@ -1166,3 +1166,23 @@ test("deleting a Claude session closes its open Chat tab", async ({ page }, test
   await expect(chat).toHaveCount(0);
   await expect(page.getByRole("tab", { name: new RegExp(title) })).toHaveCount(0);
 });
+
+test("refresh session retries a failed history read without resending the prompt", async ({ page }) => {
+  let fail = false;
+  const { agentPosts } = await mockRunningSession(page, undefined, {
+    busy: false,
+    detailRespond: () => fail ? { status: 503, json: {} } : null,
+  });
+  fail = true;
+  await page.reload();
+  const refresh = page.getByRole("button", { name: "Refresh session" });
+  await expect(refresh).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy error" })).toBeVisible();
+  await refresh.click();
+  await expect(page.getByRole("alert").filter({ hasText: "HTTP 503" })).toBeVisible();
+  fail = false;
+  await refresh.click();
+  await expect(page.getByText("Working on it", { exact: true })).toBeVisible();
+  await expect(refresh).toHaveCount(0);
+  expect(agentPosts.filter(post => post.type === "prompt")).toHaveLength(0);
+});

@@ -1,3 +1,4 @@
+import { sessionJson } from "@/lib/session-json";
 import { NextResponse } from "next/server";
 import { openSessionForRead } from "@/lib/session-file-cache";
 import { resolveSessionPath, buildSessionContext, paginateSessionContext } from "@/lib/session-reader";
@@ -7,6 +8,7 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const start = performance.now();
   const { id } = await params;
   const url = new URL(req.url);
   const leafId = url.searchParams.get("leafId") ?? undefined;
@@ -30,7 +32,9 @@ export async function GET(
       ? paginateSessionContext(fullContext, limit, beforeEntryId)
       : fullContext;
 
-    return NextResponse.json({ context });
+    const response = await sessionJson(req, { context });
+    response.headers.set("Server-Timing", `pi;dur=${(performance.now() - start).toFixed(1)}`);
+    return response;
   } catch (error) {
     return errorResponse(error);
   }

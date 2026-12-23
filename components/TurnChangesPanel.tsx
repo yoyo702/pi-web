@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import type { TurnFileChange, TurnFileEdit } from "@/lib/turn-changes";
 import type { TurnChangesTab } from "@/lib/workspace/tabs";
-import { DiffView } from "./FileViewer";
+import { DiffView } from "./DiffView";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { TurnFileRevert } from "./TurnFileRevert";
 

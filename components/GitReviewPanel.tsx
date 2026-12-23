@@ -19,7 +19,7 @@ import type {
 import { getFileName, getRelativeFilePath } from "@/lib/file-paths";
 import { discardConfirmMessage } from "@/lib/git-discard";
 import { SELECT_GIT_REPOSITORY_EVENT, selectedRepositoryStorageKey, type SelectGitRepositoryDetail } from "@/lib/git-repository-selection";
-import { DiffView } from "./FileViewer";
+import { DiffView } from "./DiffView";
 import { GitLineDiffView } from "./GitLineDiffView";
 import { PrecommitChecks } from "./PrecommitChecks";
 import { ArrowLeft } from "lucide-react";

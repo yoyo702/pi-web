@@ -1,0 +1,10 @@
+[Unit]
+Description=Read Tailscale transport for one Pi web device
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/.local/lib/pi-web/network-path.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+RuntimeMaxSec=3

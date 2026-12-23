@@ -1,6 +1,25 @@
 "use client";
 
 import { useEffect, useSyncExternalStore } from "react";
+import { fetchJsonWithTimeout } from "@/lib/fetch-json";
+
+type Lists = Record<string, Record<string, unknown[]>>;
+const resumes = new WeakMap<Event, Promise<Lists>>();
+
+// All listeners see the same visibility event. Never reuse an earlier event's
+// data after a mutation or a subsequent resume.
+function resumeLists(event: Event) {
+  let pending = resumes.get(event);
+  if (!pending) {
+    pending = fetchJsonWithTimeout<Lists>("/api/archive/snapshot", { cache: "no-store", priority: "low" } as RequestInit, 30000)
+      .then(({ response, body }) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return body;
+      });
+    resumes.set(event, pending);
+  }
+  return pending;
+}
 
 /**
  * One shared client copy of a list the server keeps in pi-web's archive file
@@ -24,14 +43,23 @@ export function createServerListStore<T>(url: string, field: string) {
 
   const request = async (init?: RequestInit): Promise<void> => {
     const id = ++latest;
-    const response = await fetch(url, { cache: "no-store", ...init });
+    const response = await fetch(url, { cache: "no-store", priority: init ? "auto" : "low", ...init } as RequestInit);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json() as Record<string, T[] | undefined>;
     if (id === latest) publish(data[field] ?? []);
   };
 
-  const refreshWhenVisible = () => {
-    if (document.visibilityState === "visible") void request().catch(() => undefined);
+  const refreshWhenVisible = (event: Event) => {
+    if (document.visibilityState !== "visible") return;
+    if (!window.matchMedia("(max-width: 768px)").matches) {
+      void request().catch(() => undefined);
+      return;
+    }
+    const id = ++latest;
+    void resumeLists(event).then(lists => {
+      const value = lists[url]?.[field];
+      if (id === latest && Array.isArray(value)) publish(value as T[]);
+    }).catch(() => { /* keep the last successful list while offline */ });
   };
 
   const subscribe = (listener: () => void) => {

@@ -37,6 +37,9 @@ test("a finished reply opens its recorded patch in the side panel and survives r
   await expect(changes).toContainText("1 file · 1 edit");
   await expect(changes).not.toContainText("failed.ts");
   await page.screenshot({ path: testInfo.outputPath("turn-summary.png") });
+  // A weak connection can still serve the patch while new JS chunks fail.
+  const chunks = /\/_next\/static\/chunks\/.*\.js(?:\?.*)?$/;
+  await page.route(chunks, route => route.abort("connectionfailed"));
   await changes.getByRole("button", { name: /View recorded changes/ }).click();
   const panel = page.getByRole("region", { name: "Recorded turn changes" });
   await expect(panel).toBeVisible({ timeout: 15_000 });
@@ -50,6 +53,7 @@ test("a finished reply opens its recorded patch in the side panel and survives r
   expect(gitReads).toBe(0);
   if (!isMobile) await expect(page.getByRole("button", { name: "More controls", exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("turn-diff.png") });
+  await page.unroute(chunks);
   await page.reload();
   await expect(panel).toBeVisible();
   await expect(panel).toContainText("saved value");

@@ -2,7 +2,7 @@ import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir
 import { writeUnflushedSession } from "./session-write";
 import { forkCurrentSession } from "./session-fork";
 import { inheritForkSessionGroup } from "./session-group-session";
-import { normalizeConfiguredModelCompat } from "./models-config-file";
+import { modelsConfigRevision, normalizeConfiguredModelCompat } from "./models-config-file";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
 import { existsSync, statSync, writeFileSync } from "fs";
@@ -159,6 +159,7 @@ function withExtensionTools(session: AgentSessionLike, toolNames: string[]): str
 
 
 export class AgentSessionWrapper {
+  modelConfigRevision = modelsConfigRevision();
   private listeners: EventListener[] = [];
   private pendingUiResponses = new Map<string, PendingUiResponse>();
   private pendingUiRequests = new Map<string, AgentEvent>();
@@ -1572,9 +1573,18 @@ export async function synchronizeModelCompat(session: AgentSessionWrapper, confi
     const current = session.inner.model;
     if (!current || !session.isAlive() || session.isRunning()) return;
     await installAccountModelDiscovery(session.inner.modelRuntime);
-    const normalized = normalizeConfiguredModelCompat(current, config);
-    const metadata = (model: typeof current) => JSON.stringify([model.contextWindow, model.maxTokens, model.reasoning, model.compat, model.thinkingLevelMap]);
+    const revision = modelsConfigRevision();
+    const reload = (session.modelConfigRevision ?? 0) !== revision;
+    // A removed override has no value to merge into the old model. Resolve
+    // SDK defaults again after a save, without fetching a remote catalog.
+    const runtime = session.inner.modelRuntime;
+    if (reload) await runtime.refresh({ allowNetwork: false });
+    if (!session.isAlive() || session.isRunning() || session.inner.model !== current) return;
+    const base = reload ? runtime.getModel(current.provider, current.id) ?? current : current;
+    const normalized = normalizeConfiguredModelCompat(base, config);
+    const metadata = (model: typeof current) => JSON.stringify([model.contextWindow, model.maxTokens, model.reasoning, model.input, model.compat, model.thinkingLevelMap]);
     if (metadata(normalized) !== metadata(current)) await session.inner.setModel(normalized);
+    session.modelConfigRevision = revision;
   })();
   locks.set(session, task);
   try { await task; }

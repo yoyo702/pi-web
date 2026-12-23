@@ -1,12 +1,18 @@
 "use client";
 
+import { readSessionList, readSessionListWithin } from "@/lib/session-network";
 import { useState, useCallback, useReducer, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import { NetworkNotice } from "./NetworkNotice";
+import { observeRequests } from "@/lib/network-metrics";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { hasVisibleModal } from "@/lib/escape-abort";
 import { SessionSidebar } from "./SessionSidebar";
 import { ProjectRail } from "./ProjectRail";
+import { ProjectBottomBar } from "./ProjectBottomBar";
+import { useBottomBar } from "@/hooks/useBottomBar";
+import { useProjectGitStatus } from "@/hooks/useProjectGitStatus";
 import { ChatWindow } from "./ChatWindow";
 import { NewAgentDialog } from "./agents/NewAgentDialog";
 import { dialogOverlayStyle } from "./agents/ConfirmDialog";
@@ -65,7 +71,6 @@ import { projectLabel, upsertProjectWorkspace, type ProjectWorkspace } from "@/l
 import { getProductStatus } from "@/lib/product-status";
 import { windowTitle } from "@/lib/window-title";
 import type { ActivityTarget } from "@/lib/rail-activity";
-import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 
 const rightPanelHeaderButtonStyle: React.CSSProperties = { width: 36, height: 36, display: "grid", placeItems: "center", padding: 0, border: 0, borderLeft: "1px solid var(--border)", background: "transparent", color: "var(--text-muted)", cursor: "pointer" };
 const rightPanelToolMenuStyle: React.CSSProperties = { position: "absolute", zIndex: 500, top: 38, right: 2, width: 190, display: "grid", gap: 2, padding: 5, border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 14px 36px rgba(0,0,0,.26)" };
@@ -83,8 +88,7 @@ function definedOnly<T extends Record<string, unknown>>(values: T): Partial<T> {
 async function fetchFreshSessionInfo(cached: SessionInfo): Promise<SessionInfo> {
   try {
     // Bounded: a slow cold scan must not leave the click doing nothing.
-    const { response, body: data } = await fetchJsonWithTimeout<{ sessions?: SessionInfo[] }>("/api/sessions", { cache: "no-store" }, 2_000);
-    if (!response.ok) return cached;
+    const data = await readSessionListWithin(2_000);
     return data.sessions?.find((session) => session.id === cached.id) ?? cached;
   } catch {
     return cached;
@@ -92,6 +96,7 @@ async function fetchFreshSessionInfo(cached: SessionInfo): Promise<SessionInfo> 
 }
 
 export function AppShell() {
+  useEffect(observeRequests, []);
   const chatStorage = useChatStorage();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -572,9 +577,7 @@ export function AppShell() {
     onActivated?.({ token, cwd: authorizedWorkspace.cwd });
     if (!authorizedWorkspace.sessionId) return;
     try {
-      const response = await fetch("/api/sessions", { cache: "no-store" });
-      if (!response.ok) return;
-      const data = await response.json() as { sessions?: SessionInfo[] };
+      const data = await readSessionList();
       const session = data.sessions?.find((candidate) => candidate.id === authorizedWorkspace.sessionId);
       if (!session || token !== projectSwitchTokenRef.current) return;
       // The project switch itself was already confirmed above; this just fills
@@ -1132,8 +1135,8 @@ export function AppShell() {
     }
     let record: SessionInfo | undefined;
     try {
-      const { response, body } = await fetchJsonWithTimeout<{ sessions?: SessionInfo[] }>("/api/sessions", { cache: "no-store" });
-      if (response.ok) record = body.sessions?.find((item) => item.id === sessionId);
+      const body = await readSessionListWithin(10_000);
+      record = body.sessions.find((item) => item.id === sessionId);
     } catch { /* reported below */ }
     if (!record) return `无法打开任务的主聊天（Pi 会话 ${sessionId}），它可能已被删除；接续提示没有插入其他聊天。`;
     const name = record.name || record.firstMessage || sessionId;
@@ -1296,6 +1299,15 @@ export function AppShell() {
   }, [activeCwd, centerHydratedCwd, restartUnavailableTerminal, terminalList, terminalSplit, terminalsLoaded, workspaceTabs]);
 
   const workspaceActivity = useWorkspaceActivity(projectWorkspaces);
+  const projectGitStatus = useProjectGitStatus(projectWorkspaces, explorerRefreshKey);
+  const bottomBar = useBottomBar();
+  const bottomBarIds = useMemo(() => new Set(bottomBar.entries.map((entry) => entry.id)), [bottomBar.entries]);
+  const { add: addToBottomBar, remove: removeFromBottomBar, sync: syncBottomBar } = bottomBar;
+  useEffect(() => { syncBottomBar(projectWorkspaces); }, [projectWorkspaces, syncBottomBar]);
+  const handleSelectBottomBar = useCallback((workspace: ProjectWorkspace) => activateProjectWorkspace(workspace), [activateProjectWorkspace]);
+  const handleToggleBottomBar = useCallback((workspace: ProjectWorkspace) => {
+    if (bottomBarIds.has(workspace.id)) removeFromBottomBar(workspace.id); else addToBottomBar(workspace);
+  }, [bottomBarIds, addToBottomBar, removeFromBottomBar]);
   const { refreshSessionLabels } = workspaceActivity;
   const openActivityCenter = useCallback(() => {
     refreshSessionLabels();
@@ -1753,6 +1765,9 @@ export function AppShell() {
       <ProjectRail
         workspaces={projectWorkspaces}
         gitRefreshKey={explorerRefreshKey}
+        statusById={projectGitStatus}
+        bottomBarIds={bottomBarIds}
+        onToggleBottomBar={handleToggleBottomBar}
         activeId={activeProjectId}
         onSelect={(workspace) => void activateProjectWorkspace(workspace)}
         onAdd={handleAddProjectWorkspace}
@@ -2117,6 +2132,7 @@ export function AppShell() {
       </div>
     </div>
     </div>
+    {!isMobile && <ProjectBottomBar entries={bottomBar.entries} workspaces={projectWorkspaces} activeId={activeProjectId} statusById={projectGitStatus} activityById={workspaceActivity.activityById} onSelect={handleSelectBottomBar} onRemove={removeFromBottomBar} onMove={bottomBar.move} />}
     {isMobile && !rightPanelFullscreen && <nav className="mobile-main-nav" aria-label="Mobile navigation">
       <button type="button" aria-pressed={!sidebarOpen && !rightPanelOpen} onClick={() => { setSidebarOpen(false); setRightPanelOpen(false); }}><PanelsTopLeft size={18} /><small>Workspace</small></button>
       <button type="button" aria-pressed={sidebarOpen && mobileSidebarModule === "agents"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("agents"); setRightPanelOpen(false); setSidebarOpen(true); }}><Bot size={18} /><small>Agents</small></button>
@@ -2154,6 +2170,7 @@ export function AppShell() {
         advancing to the next queued tab. */}
     {pendingTerminalClose && <RunningCloseDialog label="Close terminal" title={`Close ${pendingTerminalClose.terminal.provider} terminal?`} description={`The process is still running in ${pendingTerminalClose.terminal.cwd}. You can keep it running and reopen it from Agents, or stop it now.`} busy={terminalCloseBusy} error={terminalCloseError} onCancel={cancelPendingClose} onKeepRunning={() => void closeBusyTab("terminal", false)} onStop={() => void closeBusyTab("terminal", true)} />}
     {pendingChatClose && <RunningCloseDialog label="Close chat" {...chatCloseText(pendingChatClose.label, pendingChatClose.chat)} busy={terminalCloseBusy} error={terminalCloseError} onCancel={cancelPendingClose} onKeepRunning={() => void closeBusyTab("chat", false)} onStop={() => void closeBusyTab("chat", true)} />}
+    {!settingsOpen && <NetworkNotice onOpen={() => { setSettingsSection("network"); setSettingsOpen(true); }} />}
     {settingsOpen && <SettingsPanel
       initialSection={settingsSection}
       isDark={isDark}

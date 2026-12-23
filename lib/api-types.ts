@@ -39,7 +39,10 @@ export interface SkillInfo {
   filePath: string;
   baseDir: string;
   disableModelInvocation: boolean;
+  canToggle?: boolean;
+  removal?: { path: string; link: boolean; version: string };
   sourceInfo: {
+    origin?: string;
     source?: string;
     scope?: string;
   };

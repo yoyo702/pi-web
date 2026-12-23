@@ -85,6 +85,7 @@ function SkillDetail({
   skill,
   cwd,
   onToggle,
+  onDelete,
   toggling,
   saveError,
   updateStatus,
@@ -97,6 +98,7 @@ function SkillDetail({
   skill: Skill;
   cwd: string;
   onToggle: (skill: Skill) => void;
+  onDelete: (skill: Skill) => void;
   toggling: boolean;
   saveError: string | null;
   updateStatus?: SkillUpdateResult;
@@ -150,17 +152,21 @@ function SkillDetail({
         >
           {displayPath(skill.filePath)}
         </span>
-        <Toggle
+        {skill.canToggle === false ? <span style={{ fontSize: 11 }}>只读</span> : <Toggle
           enabled={enabled}
-          loading={toggling}
+          loading={toggling || updating}
           onToggle={() => onToggle(skill)}
-        />
-        {saveError && (
-          <span style={{ fontSize: 12, color: "#f87171", flexShrink: 0 }}>
-            {saveError}
-          </span>
-        )}
+        />}
       </div>
+      {saveError && <span role="alert" style={{ fontSize: 12, color: "#f87171", overflowWrap: "anywhere" }}>{saveError}</span>}
+      {skill.removal ? (
+        <button type="button" disabled={toggling || updating} onClick={() => onDelete(skill)}
+          style={{ alignSelf: "flex-start", padding: "6px 10px", border: "1px solid #ef444466", borderRadius: 6, color: "#ef4444", background: "transparent", fontSize: 12, cursor: "pointer" }}>
+          {skill.removal.link ? "移除技能链接" : "删除技能"}
+        </button>
+      ) : skill.sourceInfo?.origin === "package" && (
+        <span style={{ fontSize: 12, color: "var(--text-muted)" }}>此技能由插件提供，请在 Plugins 中管理。</span>
+      )}
 
       {skill.install?.skillsShUrl && (
         <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
@@ -686,6 +692,7 @@ export function SkillsConfig({
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [toggling, setToggling] = useState<Set<string>>(new Set());
+  const [removed, setRemoved] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [addMode, setAddMode] = useState(false);
   const [updateStatuses, setUpdateStatuses] = useState<Record<string, SkillUpdateResult>>({});
@@ -703,7 +710,7 @@ export function SkillsConfig({
       if (!res.ok || d.error) throw new Error(d.error ?? `HTTP ${res.status}`);
       const list = d.skills ?? [];
       setSkills(list);
-      if (list.length > 0 && !selected) setSelected(list[0].filePath);
+      setSelected(current => list.some(skill => skill.filePath === current) ? current : list[0]?.filePath ?? null);
       return list;
     } catch (e) {
       setError(String(e));
@@ -711,13 +718,15 @@ export function SkillsConfig({
     } finally {
       setLoading(false);
     }
-  }, [cwd, selected]);
+  }, [cwd]);
 
   useEffect(() => {
+    setRemoved(null);
+    setSaveError(null);
     setUpdateStatuses({});
     setUpdateError(null);
     void loadSkills();
-  }, [cwd]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loadSkills]);
 
   const checkForUpdates = useCallback(async (skill?: Skill) => {
     const targets = skill
@@ -807,41 +816,45 @@ export function SkillsConfig({
     }
   }, [cwd, loadSkills]);
 
-  const toggle = useCallback(async (skill: Skill) => {
+  const changeSkill = useCallback(async (skill: Skill, remove = false) => {
+    if (remove) {
+      if (!skill.removal) return;
+      const action = skill.removal.link ? "仅移除链接，保留源目录" : "移到同目录下的隐藏备份中";
+      if (!window.confirm(`确认${skill.removal.link ? "移除链接" : "删除技能"}「${skill.name}」？\n${skill.removal.path}\n${action}。使用此路径的其他项目或工具也会受到影响。`)) return;
+    }
     const next = !skill.disableModelInvocation;
-    setToggling((s) => new Set(s).add(skill.filePath));
+    setToggling(s => new Set(s).add(skill.filePath));
     setSaveError(null);
+    setRemoved(null);
     try {
       const res = await fetch("/api/skills", {
-        method: "PATCH",
+        method: remove ? "DELETE" : "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          filePath: skill.filePath,
-          disableModelInvocation: next,
+          cwd, filePath: skill.filePath,
+          ...(remove ? { confirm: true, version: skill.removal?.version } : { disableModelInvocation: next }),
         }),
       });
-      const d = (await res.json()) as { success?: boolean; error?: string };
-      if (!res.ok || d.error) {
-        setSaveError(d.error ?? `HTTP ${res.status}`);
-        return;
+      const d = await res.json() as { success?: boolean; error?: string; backup?: string; removal?: Skill["removal"] };
+      if (!res.ok || !d.success) throw new Error(d.error ?? `HTTP ${res.status}`);
+      if (remove) {
+        setRemoved(`已移除 ${skill.name}，备份位于 ${d.backup}`);
+        setSkills(prev => prev.filter(s => s.filePath !== skill.filePath));
+        await loadSkills();
+      } else {
+        setSkills(prev => prev.map(s => s.filePath === skill.filePath
+          ? { ...s, disableModelInvocation: next, removal: d.removal } : s));
       }
-      setSkills((prev) =>
-        prev.map((s) =>
-          s.filePath === skill.filePath
-            ? { ...s, disableModelInvocation: next }
-            : s,
-        ),
-      );
     } catch (e) {
-      setSaveError(String(e));
+      setSaveError(e instanceof Error ? e.message : String(e));
     } finally {
-      setToggling((s) => {
+      setToggling(s => {
         const n = new Set(s);
         n.delete(skill.filePath);
         return n;
       });
     }
-  }, []);
+  }, [cwd, loadSkills]);
 
   const selectedSkill = skills.find((s) => s.filePath === selected) ?? null;
 
@@ -924,6 +937,7 @@ export function SkillsConfig({
           </button>}
         </div>
 
+        {removed && <div role="status" style={{ padding: "8px 12px", fontSize: 12, overflowWrap: "anywhere", color: "var(--text-muted)" }}>{removed}</div>}
         {/* Body */}
         <div style={{ flex: 1, display: "flex", flexDirection: isMobile ? "column" : "row", overflow: "hidden" }}>
           {/* Left: skill list */}
@@ -1031,6 +1045,7 @@ export function SkillsConfig({
                             <div
                               key={skill.filePath}
                               onClick={() => {
+                                setSaveError(null);
                                 setSelected(skill.filePath);
                                 setAddMode(false);
                               }}
@@ -1187,7 +1202,8 @@ export function SkillsConfig({
                 key={selectedSkill.filePath}
                 skill={selectedSkill}
                 cwd={cwd}
-                onToggle={toggle}
+                onToggle={skill => void changeSkill(skill)}
+                onDelete={skill => void changeSkill(skill, true)}
                 toggling={toggling.has(selectedSkill.filePath)}
                 saveError={saveError}
                 updateStatus={
@@ -1200,7 +1216,7 @@ export function SkillsConfig({
                     ? checkingUpdates.has(updateKey(selectedSkill)!)
                     : false
                 }
-                updating={updatingSkill === updateKey(selectedSkill)}
+                updating={updatingSkill !== null && updatingSkill === updateKey(selectedSkill)}
                 updateError={updateError}
                 onCheckUpdate={() => void checkForUpdates(selectedSkill)}
                 onUpdate={() => void updateInstalledSkill(selectedSkill)}

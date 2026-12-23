@@ -1,5 +1,6 @@
 "use client";
 
+import { historyPageSize } from "./session-network";
 import { normalizeToolCalls } from "./normalize";
 import {
   getPersistedSessionSnapshot,
@@ -24,11 +25,6 @@ const LEGACY_HIGH_FREQUENCY_EVENTS = new Set([
   "turn_start",
   "turn_end",
 ]);
-
-function initialPageSize(): number {
-  if (typeof window === "undefined") return 40;
-  return window.matchMedia("(max-width: 768px)").matches ? 40 : 80;
-}
 
 function messageIdentity(message: AgentMessage): string {
   const candidate = message as AgentMessage & { toolCallId?: string; timestamp?: number };
@@ -138,7 +134,7 @@ async function refreshSessionSnapshot(sessionId: string, running: boolean): Prom
   const params = new URLSearchParams({
     deferThinking: "1",
     deferMedia: "1",
-    limit: String(initialPageSize()),
+    limit: String(historyPageSize()),
   });
   const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}?${params}`);
   if (!response.ok) return null;

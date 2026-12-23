@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
+import { NetworkDiagnostics } from "./NetworkDiagnostics";
+import { Activity, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
 import { useAudio } from "@/hooks/useAudio";
 import { MobileAccessDialog } from "./MobileAccessDialog";
 import { ModelsConfig } from "./ModelsConfig";
@@ -24,7 +25,7 @@ interface Props {
   onPluginsReloaded?: () => void;
 }
 
-const sectionIcons = { general: Settings, access: Wifi, devices: MonitorSmartphone, models: Box, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
+const sectionIcons = { general: Settings, access: Wifi, network: Activity, devices: MonitorSmartphone, models: Box, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
 const sections = SETTINGS_SECTIONS.map((section) => ({ ...section, projectRequired: "projectRequired" in section && section.projectRequired, icon: sectionIcons[section.id] }));
 
 const UNSAVED_MODELS_WARNING = "You have unsaved changes to Models. Discard them?";
@@ -70,6 +71,7 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
             <section className="settings-section"><h3>Notifications</h3><button type="button" className="settings-action-row" onClick={onSoundToggle}>{soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}<span><strong>Completion sound</strong><small>Play a tone when an agent finishes</small></span><span className="settings-value">{soundEnabled ? "On" : "Off"}</span></button></section>
           </>}
           {section === "access" && <MobileAccessDialog embedded onClose={closeChild} />}
+          {section === "network" && <NetworkDiagnostics sessionId={sessionId} />}
           {section === "devices" && <SignedInDevices />}
           {section === "models" && <ModelsConfig embedded onClose={() => { onModelsChanged?.(); closeChild(); }} onDirtyChange={setModelsDirty} />}
           {section === "instructions" && <CustomInstructions cwd={cwd} sessionId={sessionId} onDirtyChange={setInstructionsDirty} onSavingChange={setInstructionsSaving} />}
