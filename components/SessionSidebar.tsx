@@ -39,6 +39,7 @@ interface Props {
   initialSessionId?: string | null;
   skipInitialProjectSelection?: boolean;
   onInitialRestoreDone?: () => void;
+  onSessionsLoaded?: (sessions: SessionInfo[]) => void;
   refreshKey?: number;
   onSessionDeleted?: (sessionId: string) => void;
   selectedCwd?: string | null;
@@ -345,7 +346,7 @@ function TianForgeTitle({ onOpenSettings }: { onOpenSettings?: () => void }) {
   </div>;
 }
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, explorerRevealKey, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, explorerRevealKey, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
   const actions = useWorkspaceActions();
   const openExplorerFile = useCallback((path: string) => actions.openFile(path), [actions]);
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
@@ -438,6 +439,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       if (nextSessionsKey !== sessionsKeyRef.current) {
         sessionsKeyRef.current = nextSessionsKey;
         setAllSessions(data.sessions);
+        onSessionsLoaded?.(data.sessions);
       }
       // Treat the fetched running set as an initial fallback only. Once SSE is
       // live it owns this state, so a slow fetch can't revive a stale snapshot.
@@ -462,7 +464,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     } finally {
       if (generation === sessionListRead.current) setLoading(false);
     }
-  }, []);
+  }, [onSessionsLoaded]);
 
   const initialLoadDone = useRef(false);
   useEffect(() => {

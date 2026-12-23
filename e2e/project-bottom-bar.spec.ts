@@ -72,3 +72,71 @@ test("keeps chosen projects in a bottom bar that switches, reorders and survives
   await bar.locator(".project-bottom-tab", { hasText: "Gamma" }).click({ button: "middle" });
   await expect(bar).toHaveCount(0);
 });
+
+test("a rapid switch restores the last project without another session scan or Git sweep", async ({ page, isMobile }) => {
+  test.skip(isMobile, "The bottom bar is hidden on phones");
+  const sessions = roots.map((cwd, i) => ({
+    id: "bottom-" + i, cwd, projectRoot: cwd, path: cwd + "/session.jsonl", firstMessage: labels[i],
+    created: "2026-08-03T00:00:00.000Z", modified: "2026-08-03T00:01:00.000Z", messageCount: 1,
+  }));
+  await page.addInitScript(({ sessions, labels }) => {
+    const workspaces = sessions.map(({ cwd, id }, i) => ({
+      id: cwd, cwd, projectRoot: cwd, label: labels[i], sessionId: id, lastActive: 1,
+    }));
+    localStorage.setItem("pi-web:project-workspaces:v1", JSON.stringify({ activeId: workspaces[0].id, workspaces }));
+    localStorage.setItem("pi-web:bottom-bar:v1", JSON.stringify(workspaces));
+  }, { sessions, labels });
+  let switching = false;
+  const validations: string[] = [];
+  let scans = 0;
+  let gitRefreshes = 0;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/cwd/validate", async route => {
+    const { cwd } = route.request().postDataJSON();
+    if (switching) {
+      validations.push(cwd);
+      if (cwd === roots[1]) await held;
+    }
+    await route.fulfill({ json: { success: true, cwd } });
+  });
+  await page.route("**/api/git/overview?*", route => {
+    gitRefreshes++;
+    return route.fulfill({ json: { repositories: [] } });
+  });
+  await page.route("**/api/worktrees?*", route => route.fulfill({ json: {
+    projectRoot: new URL(route.request().url()).searchParams.get("cwd"), worktrees: [],
+  } }));
+  await page.route("**/api/sessions", route => {
+    if (switching) { scans++; return route.abort(); }
+    return route.fulfill({ json: { sessions } });
+  });
+  await page.route("**/api/sessions/bottom-*/state", route => route.fulfill({ json: { running: false } }));
+  await page.route("**/api/sessions/bottom-*?*", route => {
+    const session = sessions.find(s => new URL(route.request().url()).pathname.endsWith("/" + s.id))!;
+    return route.fulfill({ json: {
+      sessionId: session.id, info: session, filePath: session.path, tree: [], leafId: "one",
+      context: { entryIds: ["one"], messages: [{ role: "user", content: "History " + session.id, timestamp: 1 }] },
+    } });
+  });
+  await page.goto("/");
+  await expect(page.getByText("History bottom-0", { exact: true })).toBeVisible();
+  await expect.poll(() => gitRefreshes).toBeGreaterThan(0);
+  // Let the initial sweeps finish so only requests caused by the switch are counted (the 20 s refresh tick is far outside this test's window).
+  let settled = -1;
+  await expect.poll(async () => { const stable = gitRefreshes === settled; settled = gitRefreshes; await page.waitForTimeout(400); return stable; }).toBe(true);
+  const baseline = gitRefreshes;
+  switching = true;
+  const tabs = page.locator(".project-bottom-select");
+  try {
+    await tabs.nth(1).click();
+    await expect.poll(() => validations).toContain(roots[1]);
+    await tabs.nth(2).click();
+    await expect(page.getByText("History bottom-2", { exact: true })).toBeVisible();
+  } finally { release(); }
+  await expect(page).toHaveURL(/session=bottom-2$/);
+  await expect(tabs.nth(2)).toHaveAttribute("aria-current", "page");
+  expect(validations).toEqual([roots[1], roots[2]]);
+  expect(scans).toBe(0);
+  expect(gitRefreshes).toBe(baseline);
+});

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import { GIT_OVERVIEW_MAX_PROJECTS, type GitOverviewEntry } from "@/lib/git-overview-summary";
 
@@ -12,7 +12,12 @@ export interface ProjectGitStatus {
 /** Branch and uncommitted-file count per open project, shared by the project rail and the bottom bar. */
 export function useProjectGitStatus(workspaces: ProjectWorkspace[], refreshKey?: number): Record<string, ProjectGitStatus> {
   const [statusById, setStatusById] = useState<Record<string, ProjectGitStatus>>({});
+  // Activating a tab updates lastActive and sessionId. Neither changes the
+  // repositories, so leave the existing batch and its requests alone.
+  const targets = useMemo(() => JSON.stringify(workspaces.map(({ id, cwd }) => ({ id, cwd }))), [workspaces]);
   useEffect(() => {
+    type Target = Pick<ProjectWorkspace, "id" | "cwd">;
+    const projects: Target[] = JSON.parse(targets);
     let cancelled = false;
     let refreshing = false;
     const mobile = window.matchMedia("(max-width: 768px)").matches;
@@ -22,7 +27,7 @@ export function useProjectGitStatus(workspaces: ProjectWorkspace[], refreshKey?:
       refreshing = true;
       try {
         // Saved projects need their grants restored after a server restart.
-        const validate = async (workspace: ProjectWorkspace) => {
+        const validate = async (workspace: Target) => {
           try {
             const response = await fetch("/api/cwd/validate", {
               method: "POST",
@@ -36,11 +41,11 @@ export function useProjectGitStatus(workspaces: ProjectWorkspace[], refreshKey?:
         };
         const authorized = [];
         const width = mobile ? 2 : GIT_OVERVIEW_MAX_PROJECTS;
-        for (let i = 0; i < workspaces.length && !cancelled; i += width) {
-          authorized.push(...await Promise.all(workspaces.slice(i, i + width).map(validate)));
+        for (let i = 0; i < projects.length && !cancelled; i += width) {
+          authorized.push(...await Promise.all(projects.slice(i, i + width).map(validate)));
         }
         const entries: [string, ProjectGitStatus][] = [];
-        const granted = authorized.filter((workspace): workspace is ProjectWorkspace => workspace !== null);
+        const granted = authorized.filter((workspace): workspace is Target => workspace !== null);
         for (let offset = 0; offset < granted.length; offset += GIT_OVERVIEW_MAX_PROJECTS) {
           if (cancelled) return;
           const batch = granted.slice(offset, offset + GIT_OVERVIEW_MAX_PROJECTS);
@@ -74,6 +79,6 @@ export function useProjectGitStatus(workspaces: ProjectWorkspace[], refreshKey?:
       clearTimeout(timer);
       controller.abort();
     };
-  }, [workspaces, refreshKey]);
+  }, [targets, refreshKey]);
   return statusById;
 }

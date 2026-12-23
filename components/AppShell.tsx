@@ -95,6 +95,15 @@ async function fetchFreshSessionInfo(cached: SessionInfo): Promise<SessionInfo> 
   }
 }
 
+// Project selection only changes client state. Avoid a route fetch whose
+// response can otherwise replace the URL of a more recent selection.
+function replaceProjectUrl(session?: SessionInfo) {
+  const url = session ? `/?session=${encodeURIComponent(session.id)}` : "/";
+  if (location.pathname + location.search + location.hash !== url) {
+    window.history.replaceState(null, "", url);
+  }
+}
+
 export function AppShell() {
   useEffect(observeRequests, []);
   const chatStorage = useChatStorage();
@@ -366,6 +375,13 @@ export function AppShell() {
   // Suppresses sessionKey bump in handleCwdChange during the initial URL restore
   const suppressCwdBumpRef = useRef(false);
   const projectSwitchTokenRef = useRef(0);
+  const projectValidation = useRef<AbortController | null>(null);
+  const activatedCwd = useRef<string | null>(null);
+  const sidebarSessions = useRef<SessionInfo[]>([]);
+  const handleSessionsLoaded = useCallback((sessions: SessionInfo[]) => {
+    sidebarSessions.current = sessions;
+  }, []);
+  useEffect(() => () => projectValidation.current?.abort(), []);
 
   // Central choke point for every path that can move activeProjectId to a
   // different project (session pick, cwd/worktree change, new session, etc.).
@@ -428,6 +444,13 @@ export function AppShell() {
       return;
     }
     const newProject = projectRoot ?? cwd;
+    // The sidebar echoes a project activation when it adopts the new cwd.
+    // The workspace, last session and panels were already recorded together.
+    if (suppressCwdBumpRef.current && cwd === panelSnapshotRef.current.activeCwd &&
+        newProject === panelSnapshotRef.current.activeProjectId) {
+      suppressCwdBumpRef.current = false;
+      return;
+    }
     const selectedProject = selectedSession ? selectedSession.projectRoot ?? selectedSession.cwd : null;
     // Ask before any state changes if this would silently swap the side panel
     // out from under a dirty draft; on cancel, don't touch activeCwd either.
@@ -458,14 +481,12 @@ export function AppShell() {
     router.replace("/", { scroll: false });
   }, [recordProjectWorkspace, router, selectedSession]);
 
-  // Some cwd changes originate inside SessionSidebar (session restore,
-  // worktree selection, or state retained by Fast Refresh) and therefore do
-  // not pass through activateProjectWorkspace. Always establish the server
-  // grant for the effective cwd. Do not cache this as a client-side boolean:
-  // the server can restart while React state survives, and a remembered grant
-  // is not evidence that the current server process has loaded it.
+  // A switch already validated its destination before mounting any views.
+  // Consume that grant once. Sidebar/worktree changes still need their own.
   useEffect(() => {
-    if (!activeCwd) return;
+    const validated = activatedCwd.current;
+    activatedCwd.current = null;
+    if (!activeCwd || activeCwd === validated) return;
     const controller = new AbortController();
     void fetch("/api/cwd/validate", {
       method: "POST",
@@ -487,6 +508,7 @@ export function AppShell() {
     // (which would otherwise re-trigger this same guard a second time via the
     // onCwdChange effect) skip itself too, instead of drifting out of sync.
     if (!recordProjectWorkspace(session.cwd, session.projectRoot ?? session.cwd, session.id)) return false;
+    projectValidation.current?.abort();
     activateWorkspaceTab("pi");
     setNewSessionCwd(null);
     setSelectedSession(session);
@@ -511,6 +533,7 @@ export function AppShell() {
 
   const handleNewSession = useCallback((_sessionId: string, cwd: string) => {
     if (!recordProjectWorkspace(cwd, activeProjectId ?? cwd, null)) return false;
+    projectValidation.current?.abort();
     activateWorkspaceTab("pi");
     setSelectedSession(null);
     setNewSessionCwd(cwd);
@@ -530,18 +553,28 @@ export function AppShell() {
     // validate the path, even if the picker or a previous render already did.
     // This keeps restored workspaces and Fast Refresh/server-restart state in
     // sync instead of trusting stale client memory.
+    // Supersede earlier requests at click time, not in response order.
+    const token = ++projectSwitchTokenRef.current;
+    projectValidation.current?.abort();
+    const controller = new AbortController();
+    projectValidation.current = controller;
     let authorizedCwd: string;
+    // A hung server must not leave the switch (and the clicked tab's highlight) pending forever.
+    const deadline = setTimeout(() => controller.abort(), 10_000);
     try {
       const response = await fetch("/api/cwd/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cwd: workspace.cwd }),
+        signal: controller.signal,
       });
       const data = await response.json().catch(() => ({})) as { cwd?: string };
-      if (!response.ok || !data.cwd) return;
+      if (controller.signal.aborted || token !== projectSwitchTokenRef.current || !response.ok || !data.cwd) return;
       authorizedCwd = data.cwd;
     } catch {
       return;
+    } finally {
+      clearTimeout(deadline);
     }
     const authorizedWorkspace = authorizedCwd === workspace.cwd
       ? workspace
@@ -557,7 +590,13 @@ export function AppShell() {
     if (authorizedWorkspace.id !== activeProjectId && !confirmDiscardAllDirtyFileTabs()) return;
     persistCurrentProjectPanels();
     rememberRecentProject(authorizedWorkspace);
-    const token = ++projectSwitchTokenRef.current;
+    // Reuse only the sidebar metadata for this exact workspace. ChatWindow
+    // still reconciles the actual history with the server on every mount.
+    const known = authorizedWorkspace.sessionId ? sidebarSessions.current.find(session =>
+      session.id === authorizedWorkspace.sessionId && session.cwd === authorizedCwd &&
+      (session.projectRoot ?? session.cwd) === authorizedWorkspace.projectRoot
+    ) : undefined;
+    activatedCwd.current = authorizedCwd !== panelSnapshotRef.current.activeCwd ? authorizedCwd : null;
     setActiveProjectId(authorizedWorkspace.id);
     setProjectSelectionDismissed(false);
     setProjectWorkspaces((current) => upsertProjectWorkspace(current, { ...authorizedWorkspace, label: current.find((project) => project.id === authorizedWorkspace.id)?.label ?? authorizedWorkspace.label, lastActive: Date.now() }));
@@ -565,21 +604,21 @@ export function AppShell() {
     void restoreArchivedProject(authorizedWorkspace.id);
     setActiveCwd(authorizedWorkspace.cwd);
     activateWorkspaceTab("pi");
-    setSelectedSession(null);
-    setNewSessionCwd(authorizedWorkspace.cwd);
+    setSelectedSession(known ?? null);
+    setNewSessionCwd(known ? null : authorizedWorkspace.cwd);
     setSessionKey((key) => key + 1);
     setBranchTree([]);
     setBranchActiveLeafId(null);
     setSystemPrompt(null);
     setActiveTopPanel(null);
-    suppressCwdBumpRef.current = true;
-    router.replace("/", { scroll: false });
+    suppressCwdBumpRef.current = activatedCwd.current !== null;
+    replaceProjectUrl(known);
     onActivated?.({ token, cwd: authorizedWorkspace.cwd });
-    if (!authorizedWorkspace.sessionId) return;
+    if (known || !authorizedWorkspace.sessionId) return;
     try {
       const data = await readSessionList();
       const session = data.sessions?.find((candidate) => candidate.id === authorizedWorkspace.sessionId);
-      if (!session || token !== projectSwitchTokenRef.current) return;
+      if (!session || controller.signal.aborted || token !== projectSwitchTokenRef.current) return;
       // The project switch itself was already confirmed above; this just fills
       // in the session that goes with it, so this call should always no-op
       // through to true (activeProjectId already matches by now). Still check
@@ -588,9 +627,9 @@ export function AppShell() {
       setNewSessionCwd(null);
       setSelectedSession(session);
       setSessionKey((key) => key + 1);
-      router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+      replaceProjectUrl(session);
     } catch { /* keep the project open with a fresh Pi tab */ }
-  }, [activeProjectId, confirmDiscardAllDirtyFileTabs, persistCurrentProjectPanels, recordProjectWorkspace, rememberRecentProject, router, setActiveProjectId, setProjectWorkspaces, activateWorkspaceTab]);
+  }, [activeProjectId, confirmDiscardAllDirtyFileTabs, persistCurrentProjectPanels, recordProjectWorkspace, rememberRecentProject, setActiveProjectId, setProjectWorkspaces, activateWorkspaceTab]);
 
   const handleAddProjectWorkspace = useCallback(async (path: string) => {
     const workspace: ProjectWorkspace = { id: path, projectRoot: path, cwd: path, label: projectLabel(path), sessionId: null, lastActive: Date.now() };
@@ -1623,6 +1662,7 @@ export function AppShell() {
         initialSessionId={initialSessionId}
         skipInitialProjectSelection={!projectWorkspacesHydrated || projectSelectionDismissed || initialNavigation.requestedCwd !== null || (!initialSessionId && activeProjectId !== null)}
         onInitialRestoreDone={handleInitialRestoreDone}
+        onSessionsLoaded={handleSessionsLoaded}
         refreshKey={refreshKey}
         onSessionDeleted={handleSessionDeleted}
         selectedCwd={selectedSession?.cwd ?? newSessionCwd ?? null}
