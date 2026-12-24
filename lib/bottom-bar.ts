@@ -1,3 +1,4 @@
+import { hasVisibleModal } from "./escape-abort";
 import type { ProjectWorkspace } from "./project-workspaces";
 
 export const BOTTOM_BAR_STORAGE_KEY = "pi-web:bottom-bar:v1";
@@ -54,6 +55,17 @@ export function bottomBarWorkspace(entry: BottomBarEntry, workspaces: ProjectWor
   const live = workspaces.find((workspace) => workspace.id === entry.id);
   if (live) return { workspace: live, open: true };
   return { workspace: { id: entry.id, projectRoot: entry.projectRoot, cwd: entry.cwd, label: entry.label, sessionId: null, lastActive: 0 }, open: false };
+}
+
+/**
+ * Which tab a key press selects (0–8), or null: Ctrl+Alt+1…9 (Option on a Mac keyboard). ⌘1…9 already selects by rail order,
+ * plain Option+digit types symbols and is sent to terminals as Esc+key. event.code, since Option changes event.key on macOS.
+ */
+export function bottomBarShortcut(event: KeyboardEvent): number | null {
+  if (event.defaultPrevented || event.isComposing || event.getModifierState("AltGraph")) return null;
+  if (!event.altKey || !event.ctrlKey || event.metaKey || event.shiftKey || hasVisibleModal(document)) return null;
+  const match = /^Digit([1-9])$/.exec(event.code);
+  return match ? Number(match[1]) - 1 : null;
 }
 
 /** Brings stored labels and folders of still-open projects up to date (a rename in the rail); the same list when nothing differs. */

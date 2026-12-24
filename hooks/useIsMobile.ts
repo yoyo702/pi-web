@@ -10,12 +10,21 @@ function subscribe(cb: () => void): () => void {
   if (typeof window === "undefined" || !window.matchMedia) return () => {};
   const mql = window.matchMedia(MOBILE_QUERY);
   mql.addEventListener("change", cb);
-  return () => mql.removeEventListener("change", cb);
+  // The first real width need not be a change for the query.
+  if (!window.innerWidth) window.addEventListener("resize", cb, { once: true });
+  return () => {
+    mql.removeEventListener("change", cb);
+    window.removeEventListener("resize", cb);
+  };
 }
+
+let lastMobile = false;
 
 function getSnapshot(): boolean {
   if (typeof window === "undefined" || !window.matchMedia) return false;
-  return window.matchMedia(MOBILE_QUERY).matches;
+  // A frame the hub hides can have no width at all, which does not make it a phone.
+  if (window.innerWidth) lastMobile = window.matchMedia(MOBILE_QUERY).matches;
+  return lastMobile;
 }
 
 function getServerSnapshot(): boolean {

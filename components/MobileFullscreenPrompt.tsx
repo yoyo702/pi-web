@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Download, Share2, X } from "lucide-react";
+import { useHubEmbed } from "@/hooks/useHubEmbed";
 
 interface InstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -49,6 +50,7 @@ function rememberDismissed(): void {
 }
 
 export function MobileFullscreenPrompt() {
+  const { embedded } = useHubEmbed();
   const [kind, setKind] = useState<PromptKind>("hidden");
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
   const [fullscreenAvailable, setFullscreenAvailable] = useState(false);
@@ -118,7 +120,8 @@ export function MobileFullscreenPrompt() {
     }
   };
 
-  if (kind === "hidden") return null;
+  // Only the hub itself can be installed or fill the screen from its frame.
+  if (embedded || kind === "hidden") return null;
 
   const icon = kind === "share" ? <Share2 size={17} /> : <Download size={17} />;
   const instruction = kind === "share"

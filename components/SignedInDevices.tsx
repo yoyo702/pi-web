@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { LogOut, Monitor, Network, Smartphone } from "lucide-react";
 import { deviceLabel, hubLabel, lastActiveLabel } from "@/lib/device-label";
 import { confirmAction } from "@/lib/confirm-action";
+import { useHubEmbed } from "@/hooks/useHubEmbed";
 
 interface Device {
   id: string;
@@ -27,6 +28,7 @@ async function readJson<T>(response: Response): Promise<T> {
 
 /** Settings → Devices: where this TianForge is signed in, with sign-out per device or everywhere else. */
 export function SignedInDevices() {
+  const { embedded } = useHubEmbed();
   const [state, setState] = useState<{ loading: boolean; error: string; passwordRequired: boolean; devices: Device[] }>({ loading: true, error: "", passwordRequired: true, devices: [] });
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -85,7 +87,8 @@ export function SignedInDevices() {
         <strong>{label}{device.current && <em className="settings-device-current">This device</em>}</strong>
         <small title={userAgent || undefined}>{[lastActiveLabel(device.lastSeenAt), device.address, VIA_LABEL[device.via] ?? VIA_LABEL.unknown].filter(Boolean).join(" · ")}</small>
       </span>
-      <button type="button" className="settings-device-signout" disabled={busy !== null} onClick={() => void signOut(device)} aria-label={hub ? `Disconnect ${device.name?.trim() || "hub"}` : `Sign out ${device.current ? "this device" : label}`}>{hub ? "Disconnect" : "Sign out"}</button>
+      {/* The hub showing this page is removed in the hub. */}
+      {!(embedded && device.current) && <button type="button" className="settings-device-signout" disabled={busy !== null} onClick={() => void signOut(device)} aria-label={hub ? `Disconnect ${device.name?.trim() || "hub"}` : `Sign out ${device.current ? "this device" : label}`}>{hub ? "Disconnect" : "Sign out"}</button>}
     </div>;
   };
   return <>

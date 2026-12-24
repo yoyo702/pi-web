@@ -30,7 +30,8 @@ export function usePanelResize({ onRestoreChat }: { onRestoreChat: () => void })
     const s = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
     if (Number.isFinite(s) && s >= 180 && s <= 640) setSidebarWidth(s);
     const r = Number(localStorage.getItem(RIGHT_PANEL_WIDTH_KEY));
-    if (Number.isFinite(r) && r >= 320) setRightPanelWidth(Math.min(r, window.innerWidth - 200));
+    // No width yet: loaded in a frame the hub does not show.
+    if (Number.isFinite(r) && r >= 320) setRightPanelWidth(window.innerWidth ? Math.min(r, window.innerWidth - 200) : r);
   }, []);
 
   // While dragging, write the width CSS variable straight to the layout root

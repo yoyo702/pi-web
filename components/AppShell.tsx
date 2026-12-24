@@ -13,6 +13,9 @@ import { SessionSidebar } from "./SessionSidebar";
 import { ProjectRail } from "./ProjectRail";
 import { ProjectBottomBar } from "./ProjectBottomBar";
 import { useBottomBar } from "@/hooks/useBottomBar";
+import { useHubEmbed, useHubShortcuts } from "@/hooks/useHubEmbed";
+import { onOpenProject, sendToHub, type OpenProjectMessage } from "@/lib/hub-embed";
+import { BOTTOM_BAR_MAX, bottomBarWorkspace } from "@/lib/bottom-bar";
 import { useProjectGitStatus } from "@/hooks/useProjectGitStatus";
 import { ProjectChats } from "./ProjectChats";
 import { NewAgentDialog } from "./agents/NewAgentDialog";
@@ -105,6 +108,9 @@ function replaceProjectUrl(session?: SessionInfo) {
     window.history.replaceState(null, "", url);
   }
 }
+
+/** `superseded`: another selection came after it. `cancelled`: the user kept unsaved files. `message` is what the server said, if it answered. */
+type ActivationResult = { ok: true } | { ok: false; reason: "superseded" | "cancelled" | "unavailable"; message?: string };
 
 /** Runs `next` once a project record succeeded; stays synchronous unless a dialog made it a Promise. */
 function afterRecorded(recorded: boolean | Promise<boolean>, next: () => boolean): boolean | Promise<boolean> {
@@ -376,7 +382,11 @@ export function AppShell() {
     chatInputRef.current?.insertText(buildFileLineMentionText(relativePath, startLine, endLine));
   }, []);
 
-  const initialSessionId = initialNavigation.sessionId;
+  const { embedded: inHub, barProjects: hubBarProjects, barFull: hubBarFull } = useHubEmbed();
+  // A project the hub asks for replaces what this page would restore by itself.
+  const [chosenByHub, setChosenByHub] = useState(false);
+  const [hubRequestId, setHubRequestId] = useState<number | null>(null);
+  const initialSessionId = chosenByHub ? null : initialNavigation.sessionId;
   // True once the initial ?session= URL param has been resolved (or confirmed absent)
   const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId);
   // Suppresses sessionKey bump in handleCwdChange during the initial URL restore
@@ -464,8 +474,10 @@ export function AppShell() {
     const newProject = projectRoot ?? cwd;
     // The sidebar echoes a project activation when it adopts the new cwd.
     // The workspace, last session and panels were already recorded together.
+    // A worktree without sessions is its own project to a sidebar that has not
+    // listed the worktrees yet; the activation knew better.
     if (suppressCwdBumpRef.current && cwd === panelSnapshotRef.current.activeCwd &&
-        newProject === panelSnapshotRef.current.activeProjectId) {
+        (newProject === panelSnapshotRef.current.activeProjectId || newProject === cwd)) {
       suppressCwdBumpRef.current = false;
       return;
     }
@@ -576,7 +588,7 @@ export function AppShell() {
     });
   }, [activeProjectId, recordProjectWorkspace, router, isMobile, activateWorkspaceTab, consumeMobileOverlayForNavigation]);
 
-  const activateProjectWorkspace = useCallback(async (workspace: ProjectWorkspace, onActivated?: (activation: { token: number; cwd: string }) => void) => {
+  const activateProjectWorkspace = useCallback(async (workspace: ProjectWorkspace, onActivated?: (activation: { token: number; cwd: string }) => void): Promise<ActivationResult> => {
     // Activation is the trust boundary. Always ask the current server to
     // validate the path, even if the picker or a previous render already did.
     // This keeps restored workspaces and Fast Refresh/server-restart state in
@@ -587,8 +599,10 @@ export function AppShell() {
     const controller = new AbortController();
     projectValidation.current = controller;
     let authorizedCwd: string;
+    let timedOut = false;
+    const superseded = () => token !== projectSwitchTokenRef.current || (controller.signal.aborted && !timedOut);
     // A hung server must not leave the switch (and the clicked tab's highlight) pending forever.
-    const deadline = setTimeout(() => controller.abort(), 10_000);
+    const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, 10_000);
     try {
       const response = await fetch("/api/cwd/validate", {
         method: "POST",
@@ -596,11 +610,12 @@ export function AppShell() {
         body: JSON.stringify({ cwd: workspace.cwd }),
         signal: controller.signal,
       });
-      const data = await response.json().catch(() => ({})) as { cwd?: string };
-      if (controller.signal.aborted || token !== projectSwitchTokenRef.current || !response.ok || !data.cwd) return;
+      const data = await response.json().catch(() => ({})) as { cwd?: string; error?: string };
+      if (superseded()) return { ok: false, reason: "superseded" };
+      if (controller.signal.aborted || !response.ok || !data.cwd) return { ok: false, reason: "unavailable", message: data.error };
       authorizedCwd = data.cwd;
     } catch {
-      return;
+      return { ok: false, reason: superseded() ? "superseded" : "unavailable" };
     } finally {
       clearTimeout(deadline);
     }
@@ -615,9 +630,9 @@ export function AppShell() {
     // Only ask if this activation actually swaps the side-panel scope away
     // from the current project (re-activating the same project, e.g. the
     // initial-restore-on-mount effect, never touches its own tabs).
-    if (authorizedWorkspace.id !== activeProjectId && dirtyFileTabsRef.current.size > 0 && !await confirmDiscardAllDirtyFileTabs()) return;
+    if (authorizedWorkspace.id !== activeProjectId && dirtyFileTabsRef.current.size > 0 && !await confirmDiscardAllDirtyFileTabs()) return { ok: false, reason: superseded() ? "superseded" : "cancelled" };
     // The dialog can outlive a newer selection; only the latest switch may continue.
-    if (controller.signal.aborted || token !== projectSwitchTokenRef.current) return;
+    if (superseded()) return { ok: false, reason: "superseded" };
     persistCurrentProjectPanels();
     rememberRecentProject(authorizedWorkspace);
     // Reuse only the sidebar metadata for this exact workspace. ChatWindow
@@ -644,22 +659,23 @@ export function AppShell() {
     suppressCwdBumpRef.current = activatedCwd.current !== null;
     replaceProjectUrl(known);
     onActivated?.({ token, cwd: authorizedWorkspace.cwd });
-    if (known || !authorizedWorkspace.sessionId) return;
+    if (known || !authorizedWorkspace.sessionId) return { ok: true };
     try {
       const data = await readSessionList();
       const session = data.sessions?.find((candidate) => candidate.id === authorizedWorkspace.sessionId);
-      if (!session || controller.signal.aborted || token !== projectSwitchTokenRef.current) return;
+      if (!session || controller.signal.aborted || token !== projectSwitchTokenRef.current) return { ok: true };
       // The project switch itself was already confirmed above; this just fills
       // in the session that goes with it, so this call should always no-op
       // through to true (activeProjectId already matches by now). Still check
       // the return value for correctness/future-proofing.
-      if (!await recordProjectWorkspace(session.cwd, session.projectRoot ?? authorizedWorkspace.projectRoot, session.id)) return;
-      if (controller.signal.aborted || token !== projectSwitchTokenRef.current) return;
+      if (!await recordProjectWorkspace(session.cwd, session.projectRoot ?? authorizedWorkspace.projectRoot, session.id)) return { ok: true };
+      if (controller.signal.aborted || token !== projectSwitchTokenRef.current) return { ok: true };
       setNewSessionCwd(null);
       setSelectedSession(session);
       setSessionKey((key) => key + 1);
       replaceProjectUrl(session);
     } catch { /* keep the project open with a fresh Pi tab */ }
+    return { ok: true };
   }, [activeProjectId, confirmDiscardAllDirtyFileTabs, persistCurrentProjectPanels, recordProjectWorkspace, rememberRecentProject, setActiveProjectId, setProjectWorkspaces, activateWorkspaceTab]);
 
   const handleAddProjectWorkspace = useCallback(async (path: string) => {
@@ -716,10 +732,44 @@ export function AppShell() {
 
 
   useEffect(() => {
-    if (!projectWorkspacesHydrated || activeCwd || !activeProjectId || initialSessionId) return;
+    if (!projectWorkspacesHydrated || activeCwd || !activeProjectId || initialSessionId || hubRequestId !== null) return;
     const workspace = projectWorkspaces.find((candidate) => candidate.id === activeProjectId);
     if (workspace) void activateProjectWorkspace(workspace);
-  }, [activeCwd, activeProjectId, activateProjectWorkspace, initialSessionId, projectWorkspaces, projectWorkspacesHydrated]);
+  }, [activeCwd, activeProjectId, activateProjectWorkspace, hubRequestId, initialSessionId, projectWorkspaces, projectWorkspacesHydrated]);
+
+  const openProjectForHub = useCallback(async ({ requestId, projectRoot, cwd, label }: OpenProjectMessage) => {
+    setChosenByHub(true);
+    setHubRequestId(requestId);
+    setInitialSessionRestored(true);
+    const opened = () => sendToHub({ type: "open-result", requestId, ok: true });
+    const { workspace } = bottomBarWorkspace({ id: projectRoot, projectRoot, cwd, label }, projectWorkspaces);
+    let result = await activateProjectWorkspace(workspace, opened);
+    // A worktree that was removed: its conversations are listed under the project.
+    if (!result.ok && result.message && workspace.cwd !== projectRoot) {
+      result = await activateProjectWorkspace({ ...workspace, cwd: projectRoot, sessionId: null }, opened);
+    }
+    if (!result.ok) {
+      const reason = result.reason === "unavailable" ? result.message ?? "The project could not be opened. Check the connection to the machine and try again." : result.reason;
+      sendToHub({ type: "open-result", requestId, ok: false, reason });
+    }
+    setHubRequestId((current) => current === requestId ? null : current);
+  }, [activateProjectWorkspace, projectWorkspaces]);
+  useEffect(() => projectWorkspacesHydrated ? onOpenProject(openProjectForHub) : undefined, [openProjectForHub, projectWorkspacesHydrated]);
+  useHubShortcuts(inHub);
+
+  // The rail's entry changes project and folder together. Nothing is open before there is a folder.
+  const shownWorkspace = activeCwd ? projectWorkspaces.find((workspace) => workspace.id === activeProjectId) : undefined;
+  const { projectRoot: shownRoot = null, cwd: shownCwd = null, label: shownLabel = null } = shownWorkspace ?? {};
+  useEffect(() => {
+    if (inHub) sendToHub({ type: "active", projectRoot: shownRoot, cwd: shownCwd, label: shownLabel, dark: isDark });
+  }, [inHub, isDark, shownCwd, shownLabel, shownRoot]);
+  useEffect(() => {
+    if (!inHub) return;
+    // The hub drops pages that report nothing unsaved, and only a file shown right now reports for itself.
+    const onBeforeUnload = (event: Event) => { if (dirtyFileTabsRef.current.size > 0) event.preventDefault(); };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [inHub]);
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
   useGlobalKeyboardShortcuts({
@@ -1377,13 +1427,14 @@ export function AppShell() {
   const workspaceActivity = useWorkspaceActivity(projectWorkspaces);
   const projectGitStatus = useProjectGitStatus(projectWorkspaces, explorerRefreshKey);
   const bottomBar = useBottomBar();
-  const bottomBarIds = useMemo(() => new Set(bottomBar.entries.map((entry) => entry.id)), [bottomBar.entries]);
+  const bottomBarIds = useMemo(() => new Set(inHub ? hubBarProjects : bottomBar.entries.map((entry) => entry.id)), [bottomBar.entries, hubBarProjects, inHub]);
   const { add: addToBottomBar, remove: removeFromBottomBar, sync: syncBottomBar } = bottomBar;
   useEffect(() => { syncBottomBar(projectWorkspaces); }, [projectWorkspaces, syncBottomBar]);
-  const handleSelectBottomBar = useCallback((workspace: ProjectWorkspace) => activateProjectWorkspace(workspace), [activateProjectWorkspace]);
+  const handleSelectBottomBar = useCallback(async (workspace: ProjectWorkspace) => { await activateProjectWorkspace(workspace); }, [activateProjectWorkspace]);
   const handleToggleBottomBar = useCallback((workspace: ProjectWorkspace) => {
-    if (bottomBarIds.has(workspace.id)) removeFromBottomBar(workspace.id); else addToBottomBar(workspace);
-  }, [bottomBarIds, addToBottomBar, removeFromBottomBar]);
+    if (inHub) sendToHub({ type: "toggle-bar", projectRoot: workspace.projectRoot, cwd: workspace.cwd, label: workspace.label });
+    else if (bottomBarIds.has(workspace.id)) removeFromBottomBar(workspace.id); else addToBottomBar(workspace);
+  }, [bottomBarIds, addToBottomBar, inHub, removeFromBottomBar]);
   const { refreshSessionLabels } = workspaceActivity;
   const openActivityCenter = useCallback(() => {
     refreshSessionLabels();
@@ -1697,7 +1748,7 @@ export function AppShell() {
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         initialSessionId={initialSessionId}
-        skipInitialProjectSelection={!projectWorkspacesHydrated || projectSelectionDismissed || initialNavigation.requestedCwd !== null || (!initialSessionId && activeProjectId !== null)}
+        skipInitialProjectSelection={!projectWorkspacesHydrated || projectSelectionDismissed || hubRequestId !== null || initialNavigation.requestedCwd !== null || (!initialSessionId && activeProjectId !== null)}
         onInitialRestoreDone={handleInitialRestoreDone}
         onSessionsLoaded={handleSessionsLoaded}
         refreshKey={refreshKey}
@@ -1844,6 +1895,7 @@ export function AppShell() {
         gitRefreshKey={explorerRefreshKey}
         statusById={projectGitStatus}
         bottomBarIds={bottomBarIds}
+        bottomBarFull={inHub ? hubBarFull : bottomBarIds.size >= BOTTOM_BAR_MAX}
         onToggleBottomBar={handleToggleBottomBar}
         activeId={activeProjectId}
         onSelect={(workspace) => void activateProjectWorkspace(workspace)}
@@ -2211,7 +2263,7 @@ export function AppShell() {
       </div>
     </div>
     </div>
-    {!isMobile && <ProjectBottomBar entries={bottomBar.entries} workspaces={projectWorkspaces} activeId={activeProjectId} statusById={projectGitStatus} activityById={workspaceActivity.activityById} onSelect={handleSelectBottomBar} onRemove={removeFromBottomBar} onMove={bottomBar.move} />}
+    {!isMobile && !inHub && <ProjectBottomBar entries={bottomBar.entries} workspaces={projectWorkspaces} activeId={activeProjectId} statusById={projectGitStatus} activityById={workspaceActivity.activityById} onSelect={handleSelectBottomBar} onRemove={removeFromBottomBar} onMove={bottomBar.move} />}
     {isMobile && !rightPanelFullscreen && <nav className="mobile-main-nav" aria-label="Mobile navigation">
       <button type="button" aria-pressed={!sidebarOpen && !rightPanelOpen} onClick={() => { setSidebarOpen(false); setRightPanelOpen(false); }}><PanelsTopLeft size={18} /><small>Workspace</small></button>
       <button type="button" aria-pressed={sidebarOpen && mobileSidebarModule === "agents"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("agents"); setRightPanelOpen(false); setSidebarOpen(true); }}><Bot size={18} /><small>Agents</small></button>

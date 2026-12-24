@@ -5,6 +5,7 @@ import { QRCodeSVG } from "@rc-component/qrcode";
 import { Check, Copy, ExternalLink, RefreshCw, ShieldCheck, Wifi, X } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import type { AccessAddress, AccessInfo } from "@/lib/access-links";
+import { useHubEmbed } from "@/hooks/useHubEmbed";
 
 interface PairingInfo {
   token: string;
@@ -14,6 +15,7 @@ interface PairingInfo {
 const formatTime = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 export function MobileAccessDialog({ open = true, onClose, embedded = false }: { open?: boolean; onClose: () => void; embedded?: boolean }) {
+  const { embedded: inHub } = useHubEmbed();
   const [info, setInfo] = useState<AccessInfo | null>(null);
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
   const [pairingError, setPairingError] = useState<string | null>(null);
@@ -273,7 +275,8 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
                 </>
               )}
 
-              {hubOrigin && (
+              {/* A hub cannot create links here. */}
+              {hubOrigin && !inHub && (
                 <div style={{ marginTop: 18, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
                   <h3 style={{ ...sectionHeadingStyle, margin: 0 }}>Connect to a hub</h3>
                   <p style={{ margin: "4px 0 8px", color: "var(--text-dim)", fontSize: 10.5, lineHeight: 1.5 }}>

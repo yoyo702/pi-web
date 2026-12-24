@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BellRing } from "lucide-react";
 import { currentPushEnvironment, base64UrlToBytes, PUSH_SUPPORT_HINT, pushSupport, sameApplicationServerKey, type PushSupport } from "@/lib/push-support";
+import { useHubEmbed } from "@/hooks/useHubEmbed";
 
 type PushEvent = "approval" | "failed" | "completed";
 type PushState = { support: PushSupport | null; subscribed: boolean; permission: NotificationPermission | null; events: PushEvent[] };
@@ -32,9 +33,11 @@ async function registration(): Promise<ServiceWorkerRegistration> {
  * "Notify this device": subscribes this browser to the server's Web Push
  * notifications (server/web-push.cjs). Turning it off unsubscribes only this
  * device; the server also drops devices the push service reports gone.
- * While on, the device picks which events it hears (at least one).
+ * While on, the device picks which events it hears (at least one). Not shown in
+ * the hub, whose frames cannot ask for the permission.
  */
 export function PushNotificationsToggle() {
+  const { embedded } = useHubEmbed();
   const [state, setState] = useState<PushState>({ support: null, subscribed: false, permission: null, events: ALL_EVENTS });
   const [busy, setBusy] = useState(false);
   // Controls stay enabled while a change is saved (disabling a focused checkbox drops keyboard focus); this ignores clicks meanwhile.
@@ -58,7 +61,7 @@ export function PushNotificationsToggle() {
     setState({ support, subscribed, permission, events });
   }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { if (!embedded) void refresh(); }, [embedded, refresh]);
 
   const turnOn = async () => {
     const permission = await Notification.requestPermission();
@@ -111,7 +114,7 @@ export function PushNotificationsToggle() {
     await postJson("/api/push/events", { endpoint, events: ALL_EVENTS.filter((item) => events.includes(item)) });
   });
 
-  if (state.support === null) return null;
+  if (embedded || state.support === null) return null;
   const hint = state.support !== "supported"
     ? PUSH_SUPPORT_HINT[state.support]
     : state.permission === "denied"

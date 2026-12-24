@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, Folder, FolderOpen, FolderPlus, GitBranch, GripVertical, History, PanelLeftClose, PanelLeftOpen, Pencil, PanelBottom, Pin, PinOff, Plus, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
@@ -23,6 +23,8 @@ import { changeProjectGroups, useProjectGroups } from "@/hooks/useProjectGroups"
 import { ProjectGroupEditor, ProjectGroupPicker } from "./ProjectGroups";
 import { RecentProjects } from "./RecentProjects";
 import { confirmAction } from "@/lib/confirm-action";
+import { onProjectMenu, sendToHub } from "@/lib/hub-embed";
+import { useHubEmbed } from "@/hooks/useHubEmbed";
 
 interface Props {
   workspaces: ProjectWorkspace[];
@@ -31,6 +33,8 @@ interface Props {
   statusById: Record<string, ProjectGitStatus>;
   /** Project ids shown as tabs in the bottom bar. */
   bottomBarIds: Set<string>;
+  /** It has no room for another one. */
+  bottomBarFull: boolean;
   onToggleBottomBar: (workspace: ProjectWorkspace) => void;
   activeId: string | null;
   onSelect: (workspace: ProjectWorkspace) => void;
@@ -77,11 +81,11 @@ function initials(label: string): string {
   return (parts.length > 1 ? `${parts[0][0]}${parts[1][0]}` : label.slice(0, 2)).toUpperCase();
 }
 
-const bottomBarFullFor = (ids: Set<string>, workspace: ProjectWorkspace) => !ids.has(workspace.id) && ids.size >= BOTTOM_BAR_MAX;
 const contextMenuButtonStyle: CSSProperties = { minHeight: 32, display: "flex", alignItems: "center", gap: 9, padding: "0 9px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer", font: "12px/1.2 inherit", textAlign: "left" };
 
-export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarIds, onToggleBottomBar, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false, mobileStartControl, mobileEndControls }: Props) {
-  const bottomBarFull = (workspace: ProjectWorkspace) => bottomBarFullFor(bottomBarIds, workspace);
+export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarIds, bottomBarFull, onToggleBottomBar, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false, mobileStartControl, mobileEndControls }: Props) {
+  const { embedded } = useHubEmbed();
+  const cannotAddToBottomBar = (workspace: ProjectWorkspace) => bottomBarFull && !bottomBarIds.has(workspace.id);
   const unreadCount = useWorkspaceStatusSelector((snapshot) => snapshot.unreadNotifications);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerBusy, setPickerBusy] = useState(false);
@@ -185,6 +189,9 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
   useEffect(() => {
     if (hideMobileSwitcher) setMobileOpen(false);
   }, [hideMobileSwitcher]);
+  const openMobileMenu = useCallback(() => { setMobileTab("all"); setMobileOpen(true); }, []);
+  // In the hub the project button opens the hub's switcher, which leads back to this menu.
+  useEffect(() => onProjectMenu(openMobileMenu), [openMobileMenu]);
   useEffect(() => {
     if (!mobileOpen) return;
     // A favorite's group menu floats outside the switcher.
@@ -401,7 +408,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { setRenameTarget(contextMenu.workspace); setRenameValue(contextMenu.workspace.label); setContextMenu(null); }}><Pencil size={14} />Rename</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { setGroupPicker(contextMenu.workspace); setContextMenu(null); }}><Folder size={14} />Move to group…</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onTogglePinned(contextMenu.workspace); setContextMenu(null); }}>{contextMenu.workspace.pinned ? <PinOff size={14} /> : <Pin size={14} />}{contextMenu.workspace.pinned ? "Unpin project" : "Pin project"}</button>
-      <button type="button" role="menuitem" style={{ ...contextMenuButtonStyle, ...(bottomBarFull(contextMenu.workspace) ? { opacity: .5, cursor: "not-allowed" } : {}) }} aria-disabled={bottomBarFull(contextMenu.workspace) || undefined} title={bottomBarFull(contextMenu.workspace) ? `The bottom bar holds at most ${BOTTOM_BAR_MAX} projects` : undefined} onClick={() => { if (bottomBarFull(contextMenu.workspace)) return; onToggleBottomBar(contextMenu.workspace); setContextMenu(null); }}><PanelBottom size={14} />{bottomBarIds.has(contextMenu.workspace.id) ? "Remove from bottom bar" : "Add to bottom bar"}</button>
+      <button type="button" role="menuitem" style={{ ...contextMenuButtonStyle, ...(cannotAddToBottomBar(contextMenu.workspace) ? { opacity: .5, cursor: "not-allowed" } : {}) }} aria-disabled={cannotAddToBottomBar(contextMenu.workspace) || undefined} title={cannotAddToBottomBar(contextMenu.workspace) ? `The bottom bar holds at most ${BOTTOM_BAR_MAX} projects` : undefined} onClick={() => { if (cannotAddToBottomBar(contextMenu.workspace)) return; onToggleBottomBar(contextMenu.workspace); setContextMenu(null); }}><PanelBottom size={14} />{bottomBarIds.has(contextMenu.workspace.id) ? "Remove from bottom bar" : "Add to bottom bar"}</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { void toggleFavoriteProject(contextMenu.workspace); setContextMenu(null); }}><Star size={14} fill={favoriteIds.has(contextMenu.workspace.id) ? "currentColor" : "none"} />{favoriteIds.has(contextMenu.workspace.id) ? "Remove from favorites" : "Add to favorites"}</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { void navigator.clipboard.writeText(contextMenu.workspace.cwd).catch(() => undefined); setContextMenu(null); }}><Clipboard size={14} />Copy path</button>
       <div className="project-rail-context-separator" style={{ height: 1, margin: "3px 4px", background: "var(--border)" }} />
@@ -462,7 +469,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
     <header className="project-mobile-switcher" aria-label="Mobile workspace header" ref={mobileRef}>
       {!hideMobileSwitcher && <>
       {mobileStartControl}
-      <button type="button" className="project-mobile-trigger" aria-label="Switch project" aria-expanded={mobileOpen} onClick={() => { setMobileTab("all"); setMobileOpen((open) => !open); }}><span>{activeWorkspace?.label ?? "Projects"}</span><ChevronDown size={13} /></button>
+      <button type="button" className="project-mobile-trigger" aria-label="Switch project" aria-expanded={mobileOpen} onClick={() => { if (embedded) sendToHub({ type: "open-switcher" }); else if (mobileOpen) setMobileOpen(false); else openMobileMenu(); }}><span>{activeWorkspace?.label ?? "Projects"}</span><ChevronDown size={13} /></button>
       {mobileEndControls}
       {mobileOpen && <div className="project-mobile-menu" role="menu" aria-label="Project workspaces">
         <ProjectTabs tab={mobileTab} counts={tabCounts} onChange={setMobileTab} className="project-mobile-tabs" />

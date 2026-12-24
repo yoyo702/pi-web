@@ -1,11 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { hasVisibleModal } from "@/lib/escape-abort";
 import { PanelBottom, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
 import { activityDefinition } from "./ActivityCenter";
-import { bottomBarWorkspace, type BottomBarEntry } from "@/lib/bottom-bar";
+import { bottomBarShortcut, bottomBarWorkspace, type BottomBarEntry } from "@/lib/bottom-bar";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { WorkspaceActivity } from "@/lib/rail-activity";
 import type { ProjectGitStatus } from "@/hooks/useProjectGitStatus";
@@ -40,14 +39,10 @@ export function ProjectBottomBar({ entries, workspaces, activeId, statusById, ac
   }, [onSelect]);
   useEffect(() => { setPending(null); }, [activeId]);
 
-  // Ctrl+Alt+1…9 (Option on a Mac keyboard). ⌘1…9 already selects by rail order, plain Option+digit types symbols and is sent to terminals as Esc+key. event.code, since Option changes event.key on macOS.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.getModifierState("AltGraph")) return;
-      if (!event.altKey || !event.ctrlKey || event.metaKey || event.shiftKey || hasVisibleModal(document)) return;
-      const match = /^Digit([1-9])$/.exec(event.code);
-      if (!match) return;
-      const entry = entries[Number(match[1]) - 1];
+      const index = bottomBarShortcut(event);
+      const entry = index === null ? undefined : entries[index];
       if (!entry) return;
       event.preventDefault();
       void select(bottomBarWorkspace(entry, workspaces).workspace);
