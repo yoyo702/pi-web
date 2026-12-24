@@ -7,7 +7,9 @@ const os = require("node:os");
 const path = require("node:path");
 const hubGrants = require("./hub-grants.cjs");
 
-const COOKIE_NAME = "pi_web_session";
+// A hub sets its own: browsers send a host's cookies to every port, so the hub
+// and a pi-web on the same machine must not share one.
+const COOKIE_NAME = process.env.PI_WEB_SESSION_COOKIE || "pi_web_session";
 const HUB_DEVICE_PREFIX = "hub:";
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24;
 const PAIRING_TTL_MS = 1000 * 60 * 5;
