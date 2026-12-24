@@ -2,10 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { dialogOverlayStyle, dialogStyle } from "@/components/agents/ConfirmDialog";
-import { useDialogEscape } from "@/components/agents/use-dialog-escape";
 import { HubRequestError, hubRequest } from "@/lib/hub-client";
 import type { HubMachine } from "@/lib/hub-shell";
+import { HubOverlay } from "./HubOverlay";
 
 export type MachineDialogView = { view: "add" | "manage" } | { view: "link" | "certificate"; machineId: string };
 
@@ -205,18 +204,15 @@ function ManageMachines({ machines, onView, onRetry, onRemove, onClose }: Manage
 /** Adding and managing machines. */
 export function MachineDialog({ view, onConnected, ...props }: ManageProps & { view: MachineDialogView; onConnected: (machine: HubMachine) => void }) {
   const { machines, onClose } = props;
-  useDialogEscape(onClose, false);
   const machine = "machineId" in view ? machines.find(({ id }) => id === view.machineId) : undefined;
   // Removed meanwhile, perhaps in another browser.
   const isGone = "machineId" in view && !machine;
   useEffect(() => { if (isGone) onClose(); }, [isGone, onClose]);
   if (isGone) return null;
   const label = view.view === "manage" ? "Machines" : view.view === "add" ? "Add a machine" : view.view === "link" ? `Connect ${machine!.name} again` : `Certificate of ${machine!.name}`;
-  return <div role="dialog" aria-modal="true" aria-label={label} style={dialogOverlayStyle} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <section style={dialogStyle}>
-      {view.view === "manage" ? <ManageMachines {...props} />
-        : view.view === "certificate" ? <CertificateCheck machine={machine!} onDone={onClose} onCancel={onClose} />
-          : <MachineLinkForm machine={machine} onDone={onConnected} onCancel={onClose} />}
-    </section>
-  </div>;
+  return <HubOverlay label={label} onClose={onClose}>
+    {view.view === "manage" ? <ManageMachines {...props} />
+      : view.view === "certificate" ? <CertificateCheck machine={machine!} onDone={onClose} onCancel={onClose} />
+        : <MachineLinkForm machine={machine} onDone={onConnected} onCancel={onClose} />}
+  </HubOverlay>;
 }

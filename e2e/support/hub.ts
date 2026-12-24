@@ -23,6 +23,8 @@ export interface FakeMachine {
   setSummary(fields: { projects?: HubProjectStatus[]; other?: { working: number; approval: number } }): void;
   route(path: string, handler: (req: IncomingMessage, res: ServerResponse) => void): void;
   revoke(grantId: string): void;
+  /** Path to the fields of its Git overview entry. */
+  folders: Map<string, { changed: number; untracked: number }>;
   close(): Promise<void>;
 }
 
@@ -31,6 +33,9 @@ export interface FakePage {
   received: ({ type: string } & Record<string, unknown>)[];
   project: { projectRoot: string; cwd: string; label: string } | null;
   dirty: boolean;
+  /** Clicks and back navigations that arrived in this page. */
+  clicks: number;
+  pops: number;
   /** Does not answer `can-unload`. */
   silent: boolean;
   /** Keeps `open-project` in `held` until `release()`. */
@@ -44,13 +49,16 @@ export interface FakePage {
 }
 
 /** pi-web reduced to its side of the hub's messages. Like pi-web it opens its last project by itself and first says that none is open.
+ * Like pi-web on phones it gives its sidebar a history entry (hooks/useMobileOverlayHistory.ts); "Choose session" closes the sidebar without taking that back.
  * `startDelay` in its localStorage: how many milliseconds that takes. */
 const machinePage = (hub: string, dark: boolean, first: FakePage["project"]) => `<!doctype html><html><head><meta charset="utf-8"><title>machine</title>
 <style>html{height:100%;background:${dark ? "#1a1a1a" : "#fff"};color:${dark ? "#ddd" : "#222"};font:14px system-ui}body{margin:0;padding:24px}</style></head><body>
-<h1 id="project">No project</h1><input aria-label="Draft"><script>
+<button id="switch">Switch project</button> <button id="show">Show sidebar</button>
+<h1 id="project">No project</h1><input aria-label="Draft">
+<div id="sidebar" role="region" aria-label="Sidebar" hidden><button id="choose">Choose session</button></div><script>
 const hub = ${JSON.stringify(hub)};
 const fake = window.fake = {
-  received: [], project: null, dirty: false, silent: false, hold: false, held: [], refuse: {},
+  received: [], project: null, dirty: false, clicks: 0, pops: 0, silent: false, hold: false, held: [], refuse: {},
   post(message) { parent.postMessage({ source: "pi-web-hub", protocol: 1, ...message }, hub); },
   open(project) {
     fake.project = project;
@@ -73,6 +81,12 @@ addEventListener("message", (event) => {
   if (message.type === "open-project") { if (fake.hold) fake.held.push(message); else fake.answer(message); }
   if (message.type === "can-unload" && !fake.silent) fake.post({ type: "unload-state", requestId: message.requestId, dirty: fake.dirty });
 });
+document.addEventListener("click", () => { fake.clicks += 1; }, true);
+const sidebar = document.getElementById("sidebar");
+document.getElementById("switch").onclick = () => fake.post({ type: "open-switcher" });
+document.getElementById("show").onclick = () => { history.pushState({ overlay: true }, ""); sidebar.hidden = false; };
+document.getElementById("choose").onclick = () => { history.replaceState({ session: true }, ""); sidebar.hidden = true; };
+addEventListener("popstate", () => { fake.pops += 1; sidebar.hidden = true; });
 document.addEventListener("keydown", (event) => {
   const digit = /^Digit([1-9])$/.exec(event.code);
   if (event.ctrlKey && event.altKey && digit) fake.post({ type: "shortcut", index: Number(digit[1]) - 1 });

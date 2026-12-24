@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { BottomBarTabs } from "@/components/BottomBarTabs";
+import { useHubBack } from "@/hooks/useHubBack";
 import { useHubState } from "@/hooks/useHubState";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { BOTTOM_BAR_MAX, bottomBarShortcut } from "@/lib/bottom-bar";
 import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import { hubRequest } from "@/lib/hub-client";
@@ -12,12 +14,13 @@ import {
   EMPTY_SHELL, HUB_PLACE_STORAGE_KEY, activeKey, applyActive, applyOpenResult, applyReady, applySent, forgetPage, framesToEvict, hubBarTabs, parsePlace, projectKey,
   restorePlace, selectMachine, selectTab, syncMachines, unsentRequest, type HubBarEntry, type HubMachine, type HubState, type ShellState,
 } from "@/lib/hub-shell";
+import { HubSwitcher } from "./HubSwitcher";
 import { MachineDialog, MachineLinkForm, type MachineDialogView } from "./MachineDialog";
 import { MachineFrame, machineOrigin, machineProblem, type PageStatus } from "./MachineFrame";
 import { MachineMenu } from "./MachineMenu";
 
 /** Machines whose pages are kept, the one on screen included. */
-const PAGE_LIMIT = 3;
+const PAGE_LIMIT = { desktop: 3, phone: 1 };
 const UNLOAD_TIMEOUT_MS = 1_000;
 
 const barOf = ({ bar }: HubState, machineId: string) => ({
@@ -38,16 +41,19 @@ function projectToOpen({ bar, machines }: HubState, machineId: string, projectRo
 
 /**
  * The hub's page: the machines' own pi-web pages in frames, one of them shown,
- * and one bottom bar for all. What is on screen is decided in lib/hub-shell.ts;
+ * and one bottom bar for all. On phones a panel takes the bar's place, opened by
+ * the project button in a machine's page. What is on screen is decided in lib/hub-shell.ts;
  * the messages are described in lib/hub-protocol.ts.
  */
 export function HubShell() {
   const { hub, live } = useHubState();
+  const isPhone = useIsMobile();
   const [shell, setShell] = useState<ShellState>(EMPTY_SHELL);
   /** Of machines that have a frame. */
   const [pages, setPages] = useState<Record<string, PageStatus>>({});
   const [darkPages, setDarkPages] = useState<Record<string, boolean>>({});
   const [dialog, setDialog] = useState<MachineDialogView | null>(null);
+  const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   /** A machine just added here, to be shown once the hub's state has it. */
   const [addedId, setAddedId] = useState<string | null>(null);
@@ -129,10 +135,10 @@ export function HubShell() {
   /** After a click in the shell its page gets the focus, or it would count as not being looked at. */
   const giveFocus = useCallback(() => {
     const frame = frames.current.get(shellRef.current.current?.machineId ?? "");
-    if (!wantsFocus.current || !frame || isCovered || dialog) return;
+    if (!wantsFocus.current || !frame || isCovered || dialog || isSwitcherOpen) return;
     wantsFocus.current = false;
     frame.focus();
-  }, [dialog, isCovered]);
+  }, [dialog, isCovered, isSwitcherOpen]);
 
   const backToPage = () => { wantsFocus.current = true; giveFocus(); };
   const go = (next: ShellState) => {
@@ -143,6 +149,13 @@ export function HubShell() {
   };
   const openEntry = (entry: HubBarEntry | undefined) => { if (entry) go(selectTab(shellRef.current, entry)); };
   const openMachine = (machineId: string) => go(selectMachine(shellRef.current, machineId));
+
+  const openSwitcher = useCallback(() => setIsSwitcherOpen(true), []);
+  const closeSwitcher = useCallback(() => { wantsFocus.current = true; setIsSwitcherOpen(false); }, []);
+  // There is the bottom bar instead.
+  useEffect(() => { if (!isPhone) closeSwitcher(); }, [closeSwitcher, isPhone]);
+  /** For a choice in the panel, which closes it. */
+  const fromSwitcher = <T extends unknown[]>(action: (...args: T) => void) => (...args: T) => { closeSwitcher(); action(...args); };
 
   // Tells the pages what has changed, once the right one is on screen.
   useLayoutEffect(() => {
@@ -195,10 +208,11 @@ export function HubShell() {
   const onTimeout = useCallback((machineId: string) => setPage(machineId, "failed"), [setPage]);
 
   // By use, so that a page shown again since is asked about again.
+  const pageLimit = isPhone ? PAGE_LIMIT.phone : PAGE_LIMIT.desktop;
   const kept = JSON.stringify(shell.frames.filter((id) => pages[id]));
   useEffect(() => {
     const ids = JSON.parse(kept) as string[];
-    if (ids.length <= PAGE_LIMIT) return;
+    if (ids.length <= pageLimit) return;
     let isOutdated = false;
     void (async () => {
       const dirty = new Set<string>();
@@ -206,12 +220,15 @@ export function HubShell() {
       await Promise.all(hidden.map(async (id) => { if (await isUnsaved(id)) dirty.add(id); }));
       if (isOutdated) return;
       const latest = shellRef.current;
-      const drop = (state: ShellState, protectedIds: ReadonlySet<string>) => framesToEvict({ ...state, frames: state.frames.filter((id) => ids.includes(id)) }, PAGE_LIMIT, protectedIds).reduce(forgetPage, state);
+      const drop = (state: ShellState, protectedIds: ReadonlySet<string>) => framesToEvict({ ...state, frames: state.frames.filter((id) => ids.includes(id)) }, pageLimit, protectedIds).reduce(forgetPage, state);
       // Before any page that works, those in which pi-web never started.
       update(drop(drop(latest, new Set(told.current.keys())), dirty));
     })();
     return () => { isOutdated = true; };
-  }, [isUnsaved, kept, update]);
+  }, [isUnsaved, kept, pageLimit, update]);
+
+  const closeDialog = useCallback(() => { wantsFocus.current = true; setDialog(null); }, []);
+  const { onPageStart } = useHubBack({ isPhone, machineId: currentId, isOpen: isSwitcherOpen || dialog !== null, onBack: dialog ? closeDialog : closeSwitcher });
 
   // What the pages say
 
@@ -228,6 +245,7 @@ export function HubShell() {
         post(id, { type: "init", machineId: id, visible: isShown, ...bar });
         setPage(id, "ready");
         update(applyReady(shellRef.current, id));
+        onPageStart();
         break;
       }
       case "active": {
@@ -257,7 +275,7 @@ export function HubShell() {
         break;
       }
       case "shortcut":
-        if (isShown && !dialog) openEntry(state.bar[message.index]);
+        if (isShown && !dialog && !isSwitcherOpen) openEntry(state.bar[message.index]);
         break;
       // Only for the page the user sees, and with its name: the dialog does not show where it comes from.
       case "confirm":
@@ -273,6 +291,7 @@ export function HubShell() {
         break;
       // From phones, where there is no bottom bar.
       case "open-switcher":
+        if (isShown && !dialog) openSwitcher();
         break;
     }
   };
@@ -307,7 +326,6 @@ export function HubShell() {
 
   // Machines
 
-  const closeDialog = useCallback(() => { wantsFocus.current = true; setDialog(null); }, []);
   const retry = useCallback(async (machineId: string) => {
     wantsFocus.current = true;
     try { await hubRequest("POST", `machines/${machineId}/retry`); } catch (error) { setNotice((error as Error).message); }
@@ -347,16 +365,19 @@ export function HubShell() {
   const { machines, bar } = hub;
   return <main className="hub-shell">
     <div className="hub-pages">
-      {machines.length === 0 && <div className="hub-page-cover"><section className="hub-card"><MachineLinkForm onDone={onConnected} /></section></div>}
+      {machines.length === 0 && <div className="hub-page-cover"><section className="hub-card">
+        <MachineLinkForm onDone={onConnected} />
+        <div className="hub-card-footer"><button type="button" onClick={() => void signOut()}>Sign out of the hub</button></div>
+      </section></div>}
       {/* Always in the same order: a frame that moves in the document loads again. */}
       {[...shell.frames].sort().map((id) => {
         const machine = machines.find((candidate) => candidate.id === id);
-        return machine && <MachineFrame key={id} machine={machine} visible={id === currentId} page={pages[id]} onFrame={onFrame} onLoad={onLoad} onTimeout={onTimeout} onRetry={retry} onOpenDialog={setDialog} />;
+        return machine && <MachineFrame key={id} machine={machine} visible={id === currentId} page={pages[id]} onFrame={onFrame} onLoad={onLoad} onTimeout={onTimeout} onRetry={retry} onOpenDialog={setDialog} onSwitch={isPhone ? openSwitcher : null} />;
       })}
     </div>
     {!live && <p className="hub-notice" role="status">Not connected to the hub. Trying again…</p>}
     {notice && <p className="hub-notice" role="alert"><span>{notice}</span><button type="button" aria-label="Dismiss" title="Dismiss" onClick={() => { setNotice(null); backToPage(); }}><X size={13} /></button></p>}
-    {machines.length > 0 && <div className="hub-bar">
+    {machines.length > 0 && !isPhone && <div className="hub-bar">
       <MachineMenu machines={machines} currentId={currentId} live={live} onSelect={openMachine} onAdd={() => setDialog({ view: "add" })} onManage={() => setDialog({ view: "manage" })} onSignOut={() => void signOut()} />
       {bar.length ? <BottomBarTabs tabs={hubBarTabs(hub, live)} activeKey={activeKey(shell)}
         onSelect={(key) => openEntry(bar.find((entry) => entry.key === key))}
@@ -364,6 +385,10 @@ export function HubShell() {
         onMove={(key, targetKey, position) => { orNotice(changeBar({ action: "move", key, targetKey, position })); backToPage(); }} />
         : <p className="hub-bar-empty">Right-click a project in the rail and choose “Add to bottom bar” to keep it here.</p>}
     </div>}
+    {isSwitcherOpen && machines.length > 0 && <HubSwitcher tabs={hubBarTabs(hub, live)} activeKey={activeKey(shell)} machines={machines} currentId={currentId} live={live}
+      onSelect={fromSwitcher((key: string) => openEntry(bar.find((entry) => entry.key === key)))} onSelectMachine={fromSwitcher(openMachine)}
+      onAllProjects={currentId && !isCovered && pages[currentId] === "ready" ? fromSwitcher(() => post(currentId, { type: "open-project-menu" })) : null}
+      onAdd={fromSwitcher(() => setDialog({ view: "add" }))} onManage={fromSwitcher(() => setDialog({ view: "manage" }))} onSignOut={fromSwitcher(() => void signOut())} onClose={closeSwitcher} />}
     {dialog && <MachineDialog view={dialog} machines={machines} onView={setDialog} onRetry={retry} onRemove={removeMachine} onClose={closeDialog} onConnected={onConnected} />}
   </main>;
 }

@@ -7,7 +7,7 @@ import { getProductStatus } from "@/lib/product-status";
 import { machineActivity, type HubMachine } from "@/lib/hub-shell";
 
 /** The machine's dot and what it says. */
-function machineStatus(machine: HubMachine, live: boolean): { color: string; filled: boolean; text: string } {
+export function machineStatus(machine: HubMachine, live: boolean): { color: string; filled: boolean; text: string } {
   if (machine.connection === "offline") return { color: getProductStatus("offline").color, filled: true, text: `Offline: ${machine.reason}` };
   if (!live || machine.connection === "connecting") return { color: "var(--text-dim)", filled: false, text: "Connecting…" };
   const { state, text } = machineActivity(machine);

@@ -796,3 +796,10 @@ test("a hub without machines or tabs says what to do", async ({ page }) => {
   await expect(page.getByText(/Right-click a project in the rail/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Add a machine" })).toHaveCount(0);
 });
+
+test("signing out is possible without any machine", async ({ page }) => {
+  await page.route("**/api/hub/events", (route) => route.fulfill({ contentType: "text/event-stream", body: `retry: 60000\ndata: ${JSON.stringify({ type: "state", state: { machines: [], bar: [] } })}\n\n` }));
+  await page.goto(`${hub.url}/hub`);
+  await page.getByRole("button", { name: "Sign out of the hub" }).click();
+  await expect(page).toHaveURL(`${hub.url}/login`);
+});

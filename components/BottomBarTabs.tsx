@@ -25,6 +25,14 @@ export interface BottomBarTab {
   status?: string;
 }
 
+/** What a tab shows with its dot, count and colours, in words. */
+export const bottomBarTabDetails = ({ state, waiting, changed, open, status }: BottomBarTab): string[] => [
+  status ?? activityDefinition(state).label,
+  waiting ? `${waiting} waiting for you` : "",
+  changed ? `${changed} files with uncommitted Git changes` : "",
+  open || status ? "" : "Closed — click to reopen",
+].filter(Boolean);
+
 interface Props {
   tabs: BottomBarTab[];
   activeKey: string | null;
@@ -51,11 +59,13 @@ export function BottomBarTabs({ tabs, activeKey, onSelect, onRemove, onMove }: P
 
   return <>
     <nav className="project-bottom-bar" aria-label="Pinned projects">
-      {tabs.map(({ key, label, prefix, title, state, waiting, changed, open, dimmed, status }, index) => {
+      {tabs.map((tab, index) => {
+        const { key, label, prefix, title, state, waiting, changed, open, dimmed } = tab;
         const active = key === activeKey;
         const name = prefix ? `${prefix} · ${label}` : label;
-        const { color, label: stateLabel } = activityDefinition(state);
-        const details = [status ?? stateLabel, index < 9 ? `Ctrl+Alt+${index + 1}` : "", waiting ? `${waiting} waiting for you` : "", changed ? `${changed} files with uncommitted Git changes` : "", open || status ? "" : "Closed — click to reopen"].filter(Boolean).join(" · ");
+        const { color } = activityDefinition(state);
+        const [stateText, ...others] = bottomBarTabDetails(tab);
+        const details = [stateText, ...(index < 9 ? [`Ctrl+Alt+${index + 1}`] : []), ...others].join(" · ");
         return <div
           key={key}
           className={`project-bottom-tab${active ? " is-active" : ""}${draggedKey === key ? " is-dragging" : ""}${drop?.key === key ? ` is-drop-${drop.position}` : ""}`}

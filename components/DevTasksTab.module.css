@@ -131,8 +131,8 @@
   .root button { min-height: 34px; }
   .fields { grid-template-columns: minmax(0, 1fr); }
   .fields dd { margin-bottom: 4px; }
-  .footer { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
-  .confirmBar { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .footer { padding-bottom: max(6px, var(--safe-area-bottom)); }
+  .confirmBar { padding-bottom: max(10px, var(--safe-area-bottom)); }
 }
 
 /* Phase 4: spec kinds, the final review section and the main agent's rulings */

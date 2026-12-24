@@ -155,6 +155,8 @@ export function startHubEmbed(hubOrigin: string, version: string): () => void {
     hub.postMessage(hubMessage({ ...message, ...reason } as ToHub), hubOrigin);
   };
   const visibility = overrideVisibility();
+  // The hub's page leaves the safe areas free, see app/globals.css.
+  document.documentElement.classList.add("in-hub");
   const dialogs = createDialogs(send, visibility.isVisible);
 
   const receive = (message: ToMachine) => {
@@ -209,6 +211,7 @@ export function startHubEmbed(hubOrigin: string, version: string): () => void {
     waitingProject = null;
     dialogs.restore();
     visibility.restore();
+    document.documentElement.classList.remove("in-hub");
     setState(NOT_EMBEDDED);
   };
 }

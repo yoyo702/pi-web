@@ -87,7 +87,7 @@
   .editor { min-height: 360px; }
   .editor textarea { padding: 14px; font-size: 16px; }
   .badge { display: none; }
-  .footer { gap: 10px; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); }
+  .footer { gap: 10px; padding: 12px 16px max(12px, var(--safe-area-bottom)); }
   .saveStatus { flex-basis: 100%; }
   .actions { width: 100%; }
   .actions button { flex: 1; min-height: 40px; }
