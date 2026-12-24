@@ -59,7 +59,9 @@ async function startFakeMachine({ certificate = null, port = 0 } = {}) {
     sessionDelayMs: 0,
     /** Every session gets 401. */
     refuseSessions: false,
-    /** What a new status stream starts with; nothing when null. */
+    /** The first bytes of a status stream. Without them the headers, as with Next, only leave with the next chunk. */
+    openingComment: ":\n\n",
+    /** Follows on a new status stream, unless null. */
     summary: { type: "summary", protocol: 1, name: "fake", version: "1.0.0", projects: [], other: { working: 0, approval: 0 } },
     /** Changes the summary, also for open status streams. */
     setSummary(fields) {
@@ -120,7 +122,8 @@ async function startFakeMachine({ certificate = null, port = 0 } = {}) {
       statusStreams.add(res);
       res.once("close", () => statusStreams.delete(res));
       res.writeHead(200, { "Content-Type": "text/event-stream" });
-      res.write(machine.summary ? `data: ${JSON.stringify(machine.summary)}\n\n` : ":\n\n");
+      if (machine.openingComment) res.write(machine.openingComment);
+      if (machine.summary) res.write(`data: ${JSON.stringify(machine.summary)}\n\n`);
       return;
     }
     const body = await readBody(req);

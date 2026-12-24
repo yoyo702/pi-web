@@ -83,6 +83,8 @@ export async function GET(req: Request) {
       };
       cleanupStream = cleanup;
       writer = createBoundedSseWriter(controller, cleanup, { type: "summary_refresh" });
+      // Next sends the headers with the first chunk, and the first summary can take long.
+      writer.heartbeat();
       req.signal?.addEventListener("abort", cleanup);
       if (req.signal?.aborted) cleanup();
     },

@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { startFakeMachine, readBody } =require("./fixtures/fake-machine.cjs");
+const { startFakeMachine, readBody } = require("./fixtures/fake-machine.cjs");
 const { createHubStatus } = require("./status.cjs");
 const { openStore } = require("./store.cjs");
 const { createUpstream } = require("./upstream.cjs");
@@ -138,6 +138,52 @@ test("a connected machine without a summary is connecting, not idle", async (t) 
   await hub.online(machine);
 });
 
+test("a machine whose first byte is its first heartbeat is not given up", async (t) => {
+  const hub = await setup(t);
+  const [machine] = hub.machines;
+  machine.openingComment = null;
+  machine.summary = null;
+  hub.start();
+  await until(() => machine.statusStreams === 1);
+  hub.clock.advance(30_000);
+  await settle();
+  assert.deepEqual([hub.of(machine).connection, hub.of(machine).code], ["connecting", null]);
+  machine.sendStatus(":\n\n");
+  machine.setSummary(summary());
+  await hub.online(machine);
+  assert.equal(machine.accepted("GET", STATUS), 1);
+});
+
+test("retry reconnects a machine that is connected without a summary", async (t) => {
+  const hub = await setup(t);
+  const [machine] = hub.machines;
+  machine.summary = null;
+  const status = hub.start();
+  await until(() => machine.statusStreams === 1);
+  await settle();
+  machine.summary = summary();
+  status.retry(machine.id);
+  await hub.online(machine);
+});
+
+/** The machine keeps failing, by `lose()` if given: 1, 2, 4 and 8 seconds pass before the next attempt. */
+async function expectBackoff(hub, machine, reason, lose = () => {}) {
+  for (const seconds of [1, 2, 4, 8]) {
+    await lose();
+    await until(() => hub.clock.pending()[0] === seconds * 1000, `retry after ${seconds} s`);
+    assert.equal(hub.of(machine).connection, "offline");
+    assert.match(hub.of(machine).reason, reason);
+    hub.clock.advance(seconds * 1000);
+  }
+}
+
+test("a machine that sends a summary and then closes is tried less and less often", async (t) => {
+  const hub = await setup(t);
+  const [machine] = hub.machines;
+  hub.start();
+  await expectBackoff(hub, machine, /was lost/, async () => { await hub.online(machine); machine.endStatusStreams(); });
+});
+
 test("a lost machine is tried again after 1, 2, 4 … 30 seconds, and keeps its projects", async (t) => {
   const hub = await setup(t);
   const [machine] = hub.machines;
@@ -166,7 +212,8 @@ test("a lost machine is tried again after 1, 2, 4 … 30 seconds, and keeps its 
   hub.clock.advance(30_000);
   await hub.online(back);
   assert.deepEqual([hub.of(back).reason, hub.of(back).code, hub.of(back).projects], [null, null, []]);
-  // The waiting time starts over.
+  // The waiting time starts over once the connection has lasted.
+  hub.clock.advance(30_000);
   back.dropConnections();
   await hub.offline(back);
   assert.deepEqual(hub.clock.pending(), [1000]);
@@ -209,7 +256,7 @@ test("an offline or hanging machine does not hold up another", async (t) => {
   // It accepts the request and never answers.
   await until(() => hanging.accepted("GET", STATUS) === 1);
   assert.equal(hub.of(hanging).connection, "connecting");
-  hub.clock.advance(30_000);
+  hub.clock.advance(60_000);
   await hub.offline(hanging);
   assert.equal(hub.of(fine).connection, "online");
 });
@@ -353,9 +400,7 @@ test("what does not fit in a summary is ignored", async (t) => {
   assert.equal(hub.of(machine).working, 1);
 
   const before = hub.of(machine);
-  machine.sendStatus('data: {not json\n\ndata: 7\n\ndata: null\n\nevent: x\n\ndata: {"type":"other"}\n\n');
-  machine.sendStatus(`data: ${JSON.stringify(summary({ projects: "none" }))}\n\n`);
-  machine.sendStatus(`data: ${JSON.stringify(summary({ other: null }))}\n\n`);
+  machine.sendStatus('data: 7\n\ndata: null\n\nevent: x\n\ndata: {"type":"other"}\n\n');
   await settle();
   assert.deepEqual(hub.of(machine), before);
   // Split anywhere, also inside a character.
@@ -386,6 +431,39 @@ test("a summary the machine could not send is fetched with a new connection", as
   await until(() => machine.accepted("GET", STATUS) === 2);
   await hub.online(machine);
   await until(() => machine.statusStreams === 1);
+});
+
+test("a summary the machine can never send is a missing status, tried less and less often", async (t) => {
+  const hub = await setup(t);
+  const [machine] = hub.machines;
+  hub.start();
+  await hub.online(machine);
+  // Also right after a summary.
+  machine.setSummary({ type: "summary_refresh" });
+  await expectBackoff(hub, machine, /cannot report its status/);
+});
+
+test("an unusable summary is a failure with a reason, not old counts shown as current", async (t) => {
+  const hub = await setup(t);
+  const [machine] = hub.machines;
+  const projects = [project("/a", { state: "working", working: 1 })];
+  machine.setSummary({ projects });
+  hub.start();
+  for (const frame of [JSON.stringify(summary({ projects: "none" })), JSON.stringify(summary({ other: null })), JSON.stringify(summary({ other: { working: -1, approval: 0 } })), '{"type":"summ']) {
+    await hub.online(machine);
+    hub.clock.advance(30_000);
+    machine.sendStatus(`data: ${frame}\n\n`);
+    await hub.offline(machine, "unsupported_version");
+    assert.match(hub.of(machine).reason, /Update/);
+    assert.deepEqual(hub.of(machine).projects, projects);
+    assert.deepEqual(hub.clock.pending(), [1000]);
+    hub.clock.advance(1000);
+  }
+  // As the first one, and always.
+  await hub.online(machine);
+  hub.clock.advance(30_000);
+  machine.setSummary({ other: null });
+  await expectBackoff(hub, machine, /Update/);
 });
 
 test("machines are followed as they are added, changed and removed", async (t) => {
@@ -637,6 +715,32 @@ test("a Git answer from before an outage is dropped, the last count stays", asyn
   assert.equal(hub.changed(a), 1);
   machine.folders.set("/a", { changed: 8 });
   held[0]();
+  await until(() => hub.changed(a) === 8);
+});
+
+test("at a new address the old counts are gone and Git is asked at once", async (t) => {
+  const hub = await setup(t);
+  const [machine] = hub.machines;
+  machine.folders.set("/a", { changed: 5 });
+  const a = hub.store.addBar(barEntry(machine.id, "/a")).key;
+  hub.start().viewerJoined();
+  await until(() => hub.changed(a) === 5);
+  const moved = await startFakeMachine();
+  t.after(() => moved.close());
+  moved.folders.set("/a", { changed: 7 });
+  const held = holdOverview(moved);
+  hub.store.updateMachine(machine.id, { address: moved.address });
+  assert.equal(hub.changed(a), 0);
+  await until(() => held.length === 1);
+  held.shift()();
+  await until(() => hub.changed(a) === 7);
+  // The same machine with a new grant keeps its count until the new answer.
+  moved.grant.secret = "secret-2";
+  moved.folders.set("/a", { changed: 8 });
+  hub.store.updateMachine(machine.id, { secret: "secret-2" });
+  assert.equal(hub.changed(a), 7);
+  await until(() => held.length === 1);
+  held.shift()();
   await until(() => hub.changed(a) === 8);
 });
 

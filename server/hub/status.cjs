@@ -23,9 +23,10 @@ const STATUS_PATH = "/api/hub-link/status";
 const PROTOCOL = 1;
 const COALESCE_MS = 100;
 const MAX_RETRY_MS = 30_000;
-const ANSWER_TIMEOUT_MS = 20_000;
 /** The machine's heartbeat, with which it also checks the hub's session. */
 const HEARTBEAT_MS = 30_000;
+// Well above the heartbeat: with Next the headers only come with the first bytes of the stream.
+const ANSWER_TIMEOUT_MS = 50_000;
 const SILENT_MS = 75_000;
 const GIT_INTERVAL_MS = 60_000;
 // Same as GIT_OVERVIEW_MAX_PROJECTS in lib/git-overview-summary.ts, which a CJS file cannot import.
@@ -135,7 +136,11 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
     link.req?.destroy();
   }
 
+  /** Whether the open connection was a good one: only its loss starts the waiting time over. */
+  const lasted = (link) => Boolean(link?.live) && now() - link.openedAt >= HEARTBEAT_MS;
+
   function fail(m, error) {
+    if (lasted(m.link)) m.failures = 0;
     closeLink(m);
     const { code, message } = upstreamError(error);
     Object.assign(m, { connection: "offline", code, reason: message });
@@ -156,7 +161,7 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
   }
 
   async function connect(m) {
-    const link = m.link = { req: null, res: null, timer: null, openedAt: 0, heardAt: 0, buffer: "", live: false };
+    const link = m.link = { req: null, timer: null, openedAt: 0, heardAt: 0, buffer: "", live: false };
     m.retryTimer = null;
     try {
       const upstream = upstreamFor({ ...m.record });
@@ -193,7 +198,6 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
   }
 
   function follow(m, link, res) {
-    link.res = res;
     link.openedAt = link.heardAt = now();
     Object.assign(m, { connection: "connecting", code: null, reason: null });
     changed();
@@ -219,24 +223,27 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
     });
     // The machine ends the stream in order when the session has expired. That is
     // no outage, but only a stream that lasted may be reopened without a pause.
-    link.ended = () => {
-      if (m.link !== link) return;
-      if (link.live && now() - link.openedAt >= HEARTBEAT_MS) restart(m); else fail(m, lost());
-    };
-    res.on("end", link.ended);
+    res.on("end", () => { if (m.link === link) reopen(m, lost()); });
     res.on("close", () => { if (m.link === link) fail(m, lost()); });
   }
 
+  /** A new stream at once after one that lasted, otherwise a failure. */
+  function reopen(m, error) {
+    if (lasted(m.link)) restart(m); else fail(m, error);
+  }
+
   function receive(m, link, frame) {
-    let value = null;
-    try { value = JSON.parse(frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5)).join("\n")); } catch { /* a heartbeat, or not ours */ }
+    const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5)).join("\n");
+    if (!data) return;
+    let value;
+    try { value = JSON.parse(data); } catch { value = { type: "summary" }; /* one that cannot be used */ }
     // The machine had a summary it could not send; a new stream starts with one.
-    if (value?.type === "summary_refresh") return link.ended();
+    if (value?.type === "summary_refresh") return reopen(m, new HubUpstreamError("unreachable", REASONS.noStatus));
     if (value?.type !== "summary") return;
-    if (value.protocol !== PROTOCOL) return fail(m, new HubUpstreamError("unsupported_version", REASONS.version));
-    const summary = readSummary(value);
-    if (!summary) return;
-    Object.assign(m, { summary, connection: "online", code: null, reason: null, failures: 0 });
+    const summary = value.protocol === PROTOCOL ? readSummary(value) : null;
+    // Going on would show the previous one as current.
+    if (!summary) return fail(m, new HubUpstreamError("unsupported_version", REASONS.version));
+    Object.assign(m, { summary, connection: "online", code: null, reason: null });
     const first = !link.live;
     link.live = true;
     if (first && now() - m.gitAt >= GIT_INTERVAL_MS) void checkGit(m);
@@ -322,10 +329,16 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
     for (const record of snapshot.machines) {
       const m = machines.get(record.id);
       if (!m || CONNECTION_FIELDS.some((field) => m.record[field] !== record[field])) reconnect.push(record.id);
+      // Another address can be another computer, with other files.
+      if (m && m.record.address !== record.address) for (const entry of bar) if (entry.machineId === record.id) changedFiles.delete(entry.key);
       if (m) m.record = record;
       else machines.set(record.id, { record, summary: { projects: [], working: 0, approval: 0 }, link: null, retryTimer: null, git: null, gitAt: -Infinity, unsaved: false });
     }
-    for (const id of reconnect) restart(machines.get(id));
+    for (const id of reconnect) {
+      const m = machines.get(id);
+      m.gitAt = -Infinity;
+      restart(m);
+    }
 
     for (const key of changedFiles.keys()) if (!bar.some((entry) => entry.key === key)) changedFiles.delete(key);
     const added = bar.filter((entry) => !before.some((other) => other.key === entry.key && other.cwd === entry.cwd));
@@ -356,10 +369,10 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
       return () => { listeners.delete(entry); };
     },
 
-    /** Connects at once unless the machine is connected. */
+    /** Connects at once unless the machine is online. */
     retry(machineId) {
       const m = machines.get(machineId);
-      if (stopped || !m || m.link?.res) return;
+      if (stopped || !m || m.link?.live) return;
       restart(m);
     },
 
