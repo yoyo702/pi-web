@@ -54,19 +54,41 @@ test("BOTTOM_BAR_MAX agrees with lib/bottom-bar.ts", () => {
   assert.equal(Number(/BOTTOM_BAR_MAX\s*=\s*(\d+)/.exec(source)[1]), BOTTOM_BAR_MAX);
 });
 
-test("syncBar updates only that machine's label and cwd; removing a machine removes its tabs", () => {
+test("syncBar updates only that machine's labels, never a folder; removing a machine removes its tabs", () => {
   const store = openStore(tmp());
   const a = store.addMachine(machine(1));
   const b = store.addMachine(machine(2));
-  store.addBar({ machineId: a.id, projectRoot: "/x", cwd: "/x", label: "old" });
+  store.addBar({ machineId: a.id, projectRoot: "/x", cwd: "/x-worktrees/one", label: "old" });
   store.addBar({ machineId: b.id, projectRoot: "/x", cwd: "/x", label: "old" });
-  store.syncBar(a.id, [{ projectRoot: "/x", cwd: "/x/sub", label: "new" }, { projectRoot: "/unknown", cwd: "/u", label: "u" }]);
+  store.syncBar(a.id, [{ projectRoot: "/x", cwd: "/x", label: "new" }, { projectRoot: "/unknown", cwd: "/u", label: "u" }]);
   const [ea, eb] = store.snapshot().bar;
-  assert.deepEqual([ea.cwd, ea.label, ea.projectRoot], ["/x/sub", "new", "/x"]);
+  assert.deepEqual([ea.cwd, ea.label, ea.projectRoot], ["/x-worktrees/one", "new", "/x"]);
   assert.deepEqual([eb.cwd, eb.label], ["/x", "old"]);
   assert.equal(store.snapshot().bar.length, 2);
   store.removeMachine(a.id);
   assert.deepEqual(store.snapshot().bar.map((e) => e.machineId), [b.id]);
+});
+
+test("updateBar changes the folder of one entry and nothing else", () => {
+  const dir = tmp();
+  const store = openStore(dir);
+  const [a, b] = [1, 2].map((n) => store.addMachine(machine(n)));
+  const entries = [[a, "/x"], [a, "/y"], [b, "/x"]].map(([m, root]) => store.addBar({ machineId: m.id, projectRoot: root, cwd: root, label: "name" }));
+  let notified = 0;
+  store.onChange(() => notified++);
+  const changed = { ...entries[0], cwd: "/x-worktrees/one" };
+  assert.deepEqual(store.updateBar(entries[0].key, { cwd: "/x-worktrees/one" }), changed);
+  assert.deepEqual(store.snapshot().bar, [changed, entries[1], entries[2]]);
+  assert.deepEqual(openStore(dir).snapshot().bar, [changed, entries[1], entries[2]]);
+  assert.equal(notified, 1);
+
+  const content = fs.readFileSync(file(dir), "utf8");
+  store.updateBar(entries[0].key, { cwd: "/x-worktrees/one" });
+  for (const patch of [undefined, null, {}, { cwd: "" }, { cwd: 5 }, { cwd: "x".repeat(5000) }, { cwd: "/z", label: "other" }, { cwd: "/z", projectRoot: "/z" }]) {
+    assert.throws(() => store.updateBar(entries[0].key, patch), { code: "invalid_bar_entry" });
+  }
+  for (const key of ["unknown", null]) assert.throws(() => store.updateBar(key, { cwd: "/z" }), { code: "machine_not_found" });
+  assert.deepEqual([notified, fs.readFileSync(file(dir), "utf8")], [1, content]);
 });
 
 test("the same origin spelled differently is one machine", () => {
@@ -140,12 +162,14 @@ test("file and directory are private", () => {
 test("a failed write throws and leaves memory as it was", () => {
   const dir = tmp();
   const store = openStore(dir);
-  store.addMachine(machine(1));
+  const { key } = store.addBar({ machineId: store.addMachine(machine(1)).id, projectRoot: "/x", cwd: "/x", label: "x" });
   const rename = fs.renameSync;
   fs.renameSync = () => { throw Object.assign(new Error("disk"), { code: "ENOSPC" }); };
   try {
     assert.throws(() => store.addMachine(machine(2)), { code: "hub_data_unavailable" });
+    assert.throws(() => store.updateBar(key, { cwd: "/y" }), { code: "hub_data_unavailable" });
   } finally { fs.renameSync = rename; }
+  assert.equal(store.snapshot().bar[0].cwd, "/x");
   assert.equal(store.snapshot().machines.length, 1);
   assert.equal(openStore(dir).snapshot().machines.length, 1);
   assert.equal(store.addMachine(machine(2)).port, 30152);

@@ -449,6 +449,17 @@ test("bar entries follow the machine's names, once per change", async (t) => {
   assert.equal(writes, 1);
 });
 
+test("a summary renames a bar entry and leaves its worktree folder", async (t) => {
+  const hub = await setup(t);
+  const [machine] = hub.machines;
+  hub.store.addBar({ ...barEntry(machine.id, "/repo"), cwd: "/repo-worktrees/one" });
+  machine.setSummary({ projects: [project("/repo", { label: "New name" })] });
+  hub.start();
+  await hub.online(machine);
+  const [entry] = hub.status.state().bar;
+  assert.deepEqual([entry.label, entry.cwd], ["New name", "/repo-worktrees/one"]);
+});
+
 test("a bar name that could not be saved is tried again", async (t) => {
   const hub = await setup(t);
   const [machine] = hub.machines;
@@ -580,6 +591,27 @@ test("an entry added during a Git check gets its own, a removed one no late answ
   assert.equal(hub.changed(a), 0);
   held.shift()();
   await until(() => hub.changed(b) === 2);
+});
+
+test("another folder of an entry is asked at once, a late answer for the old one is dropped", async (t) => {
+  const hub = await setup(t);
+  const [machine] = hub.machines;
+  machine.folders.set("/repo", { changed: 5 }).set("/repo-worktrees/one", { changed: 2 });
+  const { key } = hub.store.addBar(barEntry(machine.id, "/repo"));
+  const held = holdOverview(machine);
+  hub.start().viewerJoined();
+  await until(() => held.length === 1);
+  hub.store.updateBar(key, { cwd: "/repo-worktrees/one" });
+  held.shift()();
+  // The next question goes out once the old answer has been dealt with.
+  await until(() => held.length === 1);
+  assert.equal(hub.changed(key), 0);
+  held.shift()();
+  await until(() => hub.changed(key) === 2);
+  hub.store.updateBar(key, { cwd: "/repo" });
+  await until(() => held.length === 1);
+  held.shift()();
+  await until(() => hub.changed(key) === 5);
 });
 
 test("a Git answer from before an outage is dropped, the last count stays", async (t) => {

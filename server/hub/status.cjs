@@ -245,7 +245,7 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
     syncBar(m);
   }
 
-  /** Bar entries take the names the machine uses. A failed save is repeated with the next heartbeat. */
+  /** Bar entries take the names the machine uses, and keep their folders. A failed save is repeated with the next heartbeat. */
   function syncBar(m) {
     m.unsaved = false;
     try { store.syncBar(m.record.id, m.summary.projects); } catch { m.unsaved = true; }

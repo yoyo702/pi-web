@@ -153,7 +153,7 @@ function openStore(dir) {
   }
 
   const find = (draft, id) => draft.machines.find((m) => m.id === id);
-  const missing = () => new HubStoreError("machine_not_found", "That machine is not in the hub.");
+  const missing = (message = "That machine is not in the hub.") => new HubStoreError("machine_not_found", message);
 
   /** Validated machine fields; a patch only checks the ones it carries. */
   function checkFields(fields, partial) {
@@ -261,15 +261,28 @@ function openStore(dir) {
       mutate((draft) => { draft.bar = moved(draft.bar, key, targetKey, position, (e) => e.key); });
     },
 
-    /** Refreshes the label and folder of this machine's entries from its current projects `[{projectRoot, cwd, label}]`; other machines' entries are never touched. */
+    /** Changes the folder an entry opens, such as another worktree of its project: `{cwd}`. */
+    updateBar(key, patch) {
+      return mutate((draft) => {
+        const entry = draft.bar.find((e) => e.key === key);
+        if (!entry) throw missing("That project is not in the bottom bar.");
+        if (!patch || typeof patch !== "object" || Object.keys(patch).some((name) => name !== "cwd") || !isText(patch.cwd, MAX_PATH_LENGTH)) {
+          throw new HubStoreError("invalid_bar_entry", "Only the folder of a bottom bar entry can change, to a valid path.");
+        }
+        entry.cwd = patch.cwd;
+        return copyEntry(entry);
+      });
+    },
+
+    /** Refreshes the labels of this machine's entries from its current projects `[{projectRoot, label}]`; other machines' entries are never touched.
+     * Folders stay: a machine reports the project root, while an entry may open one of its worktrees. */
     syncBar(machineId, projects) {
       if (!Array.isArray(projects)) return;
       mutate((draft) => {
         for (const project of projects) {
-          if (!project || typeof project !== "object" || !isText(project.projectRoot, MAX_PATH_LENGTH) || !isText(project.cwd, MAX_PATH_LENGTH)) continue;
+          if (!project || typeof project !== "object" || !isText(project.projectRoot, MAX_PATH_LENGTH)) continue;
           const entry = draft.bar.find((e) => e.key === barKey(machineId, project.projectRoot));
           if (!entry) continue;
-          entry.cwd = project.cwd;
           entry.label = cleanLine(project.label, MAX_LABEL_LENGTH) || entry.projectRoot;
         }
       });
