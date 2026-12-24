@@ -1,4 +1,4 @@
-import { createHubStatusTracker } from "@/lib/hub-status";
+import { createHubStatusLoop, createHubStatusTracker } from "@/lib/hub-status";
 import { createBoundedSseWriter, SSE_QUEUE_BYTES } from "@/lib/bounded-sse";
 import { getProjectCatalog } from "@/lib/project-catalog";
 import { archivedProjects } from "@/lib/pi-web-archive";
@@ -14,23 +14,36 @@ type WorkspaceStatusBus = {
 };
 type HubTracker = ReturnType<typeof createHubStatusTracker>;
 
-const COALESCE_MS = 200;
 const HEARTBEAT_MS = 30_000;
 // The kinds that change a summary; server_code, server_memory and schedules do not.
 const STATUS_KINDS = new Set(["terminals", "codex_runtimes", "claude_runtimes", "notifications", "projects"]);
+
+/** Only the error's name and code: a damaged file's parse error can quote its contents. */
+const bounded = (error: unknown) => {
+  if (!(error instanceof Error)) return "error";
+  const code = (error as NodeJS.ErrnoException).code;
+  return code ? `${error.name} ${code}` : error.name;
+};
 
 // One tracker for every connection: "recently completed" depends on what was
 // seen running, which a reconnecting hub must not lose. It lives on `global`
 // because route bundles can load separate copies of this module.
 function sharedTracker(workspaceStatus: WorkspaceStatusBus, machine: () => { machineName: string; version: string }): HubTracker {
   const holder = globalThis as { __piWebHubStatusTracker?: HubTracker };
+  // A failing provider counts as empty for its kind; it must not stop the others.
+  const read = (kind: string, field: string) => {
+    try { return (workspaceStatus.snapshot(kind)[field] ?? []) as never; } catch (error) {
+      console.error(`[hub-link] ${kind} snapshot failed: ${bounded(error)}`);
+      return [] as never;
+    }
+  };
   return holder.__piWebHubStatusTracker ??= createHubStatusTracker({
     status: () => ({
-      terminals: (workspaceStatus.snapshot("terminals").terminals ?? []) as never,
+      terminals: read("terminals", "terminals"),
       runningSessionIds: getRunningRpcSessionIds(),
-      codexRuntimes: (workspaceStatus.snapshot("codex_runtimes").runtimes ?? []) as never,
-      claudeRuntimes: (workspaceStatus.snapshot("claude_runtimes").runtimes ?? []) as never,
-      notifications: (workspaceStatus.snapshot("notifications").notifications ?? []) as never,
+      codexRuntimes: read("codex_runtimes", "runtimes"),
+      claudeRuntimes: read("claude_runtimes", "runtimes"),
+      notifications: read("notifications", "notifications"),
     }),
     listSessions: listAllSessions,
     catalogProjects: () => getProjectCatalog().projects,
@@ -61,42 +74,20 @@ export async function GET(req: Request) {
   const stream = new ReadableStream({
     start(controller) {
       let closed = false;
-      let coalesce: ReturnType<typeof setTimeout> | null = null;
-      let expiryTimer: ReturnType<typeof setTimeout> | null = null;
-      let computing = false;
-      let again = false;
-      let lastSent = "";
-
-      const recompute = async () => {
-        if (closed) return;
-        if (computing) { again = true; return; }
-        computing = true;
-        try {
-          do {
-            again = false;
-            const summary = await tracker.update();
-            if (closed) return;
-            const serialized = JSON.stringify(summary);
-            if (serialized !== lastSent) { lastSent = serialized; writer?.send(summary, "summary"); }
-            if (expiryTimer) clearTimeout(expiryTimer);
-            expiryTimer = null;
-            const expiry = tracker.nextExpiry();
-            if (Number.isFinite(expiry)) expiryTimer = setTimeout(schedule, Math.max(0, expiry - Date.now()));
-          } while (again && !closed);
-        } catch (error) {
-          console.error("[hub-link] status summary failed:", error);
-        } finally { computing = false; }
-      };
-      function schedule() {
-        if (closed || coalesce) return;
-        coalesce = setTimeout(() => { coalesce = null; void recompute(); }, COALESCE_MS);
-      }
+      const loop = createHubStatusLoop({
+        update: () => tracker.update(),
+        nextExpiry: () => tracker.nextExpiry(),
+        send: (summary) => writer?.send(summary, "summary"),
+        onError: (error) => console.error(`[hub-link] status summary failed: ${bounded(error)}`),
+      });
+      const disconnect = tracker.connect();
+      const schedule = () => loop.schedule();
 
       const cleanup = () => {
         if (closed) return;
         closed = true;
-        if (coalesce) clearTimeout(coalesce);
-        if (expiryTimer) clearTimeout(expiryTimer);
+        loop.close();
+        disconnect();
         clearInterval(heartbeat);
         unsubscribeRunning();
         unsubscribeStatus();
@@ -108,7 +99,7 @@ export async function GET(req: Request) {
       writer = createBoundedSseWriter(controller, cleanup, { type: "summary_refresh" });
 
       // Subscribe BEFORE the first summary so no change slips through the gap.
-      const unsubscribeRunning = subscribeRunningSessions(() => schedule());
+      const unsubscribeRunning = subscribeRunningSessions(schedule);
       const unsubscribeStatus = workspaceStatus.subscribe((message) => { if (STATUS_KINDS.has(message.type)) schedule(); });
       const heartbeat = setInterval(() => {
         // A revoked grant normally ends the response itself; this also covers a close that was missed.
@@ -118,7 +109,7 @@ export async function GET(req: Request) {
 
       req.signal?.addEventListener("abort", cleanup);
       if (req.signal?.aborted) { cleanup(); return; }
-      void recompute();
+      schedule();
     },
     pull() { writer?.flush(); },
     cancel() { cleanupStream?.(); },
