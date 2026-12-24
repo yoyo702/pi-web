@@ -69,4 +69,4 @@ async function handleHubServer(req, res, url) {
   return send(res, 401, { error: "This machine no longer accepts the hub. Connect it again with a new link.", code: "grant_revoked" });
 }
 
-module.exports = { isPath, isPublicPath, handle };
+module.exports = { isPath, isPublicPath, handle, machine };
