@@ -1,15 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { PanelBottom, X } from "lucide-react";
-import { ProductStatusDot } from "./ProductStatus";
-import { activityDefinition } from "./ActivityCenter";
+import { BottomBarTabs, type BottomBarTab } from "./BottomBarTabs";
 import { bottomBarShortcut, bottomBarWorkspace, type BottomBarEntry } from "@/lib/bottom-bar";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { WorkspaceActivity } from "@/lib/rail-activity";
 import type { ProjectGitStatus } from "@/hooks/useProjectGitStatus";
-
-const DRAG_TYPE = "application/x-pi-web-bottom-tab";
 
 interface Props {
   entries: BottomBarEntry[];
@@ -23,11 +19,8 @@ interface Props {
   onMove: (sourceId: string, targetId: string, position: "before" | "after") => void;
 }
 
-/** Projects the user keeps in reach, above every rail group and pin: one tab each, wrapping onto more rows when needed. */
+/** Projects the user keeps in reach, above every rail group and pin. */
 export function ProjectBottomBar({ entries, workspaces, activeId, statusById, activityById, onSelect, onRemove, onMove }: Props) {
-  const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [drop, setDrop] = useState<{ id: string; position: "before" | "after" } | null>(null);
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   // Highlight immediately during validation. Only the latest click or
   // keyboard shortcut can clear its own pending highlight.
   const [pending, setPending] = useState<{ id: string } | null>(null);
@@ -51,64 +44,16 @@ export function ProjectBottomBar({ entries, workspaces, activeId, statusById, ac
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [entries, workspaces, select]);
 
-  useEffect(() => {
-    if (!menu) return;
-    const close = (event?: Event) => { if (event?.target instanceof Element && event.target.closest(".project-bottom-bar-menu")) return; setMenu(null); };
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setMenu(null); };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", closeOnEscape);
-    window.addEventListener("blur", close);
-    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", closeOnEscape); window.removeEventListener("blur", close); };
-  }, [menu]);
-
   if (!entries.length) return null;
-  return <>
-    <nav className="project-bottom-bar" aria-label="Pinned projects">
-      {entries.map((entry, index) => {
-        const { workspace, open } = bottomBarWorkspace(entry, workspaces);
-        const active = pending ? entry.id === pending.id : open && entry.id === activeId;
-        const activity = open ? activityById[entry.id] : undefined;
-        const changed = open ? statusById[entry.id]?.changedFiles ?? 0 : 0;
-        const waiting = activity?.approval ?? 0;
-        const state = activity?.state ?? "idle";
-        const { color, label: stateLabel } = activityDefinition(state);
-        const details = [stateLabel, index < 9 ? `Ctrl+Alt+${index + 1}` : "", waiting ? `${waiting} waiting for you` : "", changed ? `${changed} files with uncommitted Git changes` : "", open ? "" : "Closed — click to reopen"].filter(Boolean).join(" · ");
-        return <div
-          key={entry.id}
-          className={`project-bottom-tab${active ? " is-active" : ""}${draggedId === entry.id ? " is-dragging" : ""}${drop?.id === entry.id ? ` is-drop-${drop.position}` : ""}`}
-          draggable
-          onContextMenu={(event) => { event.preventDefault(); setMenu({ id: entry.id, x: event.clientX, y: event.clientY }); }}
-          onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); onRemove(entry.id); } }}
-          onDragStart={(event) => { event.dataTransfer.setData(DRAG_TYPE, entry.id); event.dataTransfer.effectAllowed = "move"; setDraggedId(entry.id); }}
-          onDragEnd={() => { setDraggedId(null); setDrop(null); }}
-          onDragOver={(event) => {
-            if (!draggedId || !event.dataTransfer.types.includes(DRAG_TYPE)) return;
-            event.preventDefault();
-            const rect = event.currentTarget.getBoundingClientRect();
-            const position = event.clientX < rect.left + rect.width / 2 ? "before" : "after";
-            setDrop((current) => current?.id === entry.id && current.position === position ? current : { id: entry.id, position });
-          }}
-          onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop((current) => current?.id === entry.id ? null : current); }}
-          onDrop={(event) => {
-            event.preventDefault();
-            const sourceId = event.dataTransfer.getData(DRAG_TYPE);
-            if (sourceId && drop) onMove(sourceId, entry.id, drop.position);
-            setDraggedId(null); setDrop(null);
-          }}
-        >
-          <button type="button" className="project-bottom-select" aria-current={active ? "page" : undefined} aria-label={`${workspace.label}. ${details}`} title={`${workspace.projectRoot}\n${details}`} onClick={() => void select(workspace)}>
-            <span className="project-bottom-dot" aria-hidden="true" style={{ background: open ? color : "transparent", borderColor: open ? color : "var(--text-dim)" }} />
-            <span className="project-bottom-label" style={open ? undefined : { opacity: .6 }}>{workspace.label}</span>
-            {waiting > 0 && <span className="project-bottom-waiting" aria-hidden="true" style={{ background: activityDefinition("approval").color }}>{Math.min(99, waiting)}</span>}
-            {changed > 0 && <ProductStatusDot status="git-changes" size={6} title={`${changed} files with uncommitted Git changes`} />}
-            <kbd className="project-bottom-key" aria-hidden="true" title={index < 9 ? `Ctrl+Alt+${index + 1}` : undefined}>{index < 9 ? index + 1 : ""}</kbd>
-          </button>
-          <button type="button" className="project-bottom-remove" aria-label={`Remove ${workspace.label} from bottom bar`} title="Remove from bottom bar" onClick={() => onRemove(entry.id)}><X size={11} /></button>
-        </div>;
-      })}
-    </nav>
-    {menu && <div className="project-bottom-bar-menu project-rail-context" role="menu" aria-label="Bottom bar tab actions" style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 204)), top: Math.max(8, Math.min(menu.y - 44, window.innerHeight - 52)) }}>
-      <button type="button" role="menuitem" onClick={() => { onRemove(menu.id); setMenu(null); }}><PanelBottom size={14} />Remove from bottom bar</button>
-    </div>}
-  </>;
+  const items = entries.map((entry) => bottomBarWorkspace(entry, workspaces));
+  const tabs = items.map(({ workspace: { id, label, projectRoot }, open }): BottomBarTab => {
+    const activity = open ? activityById[id] : undefined;
+    return {
+      key: id, label, title: projectRoot, state: activity?.state ?? "idle", waiting: activity?.approval ?? 0,
+      changed: open ? statusById[id]?.changedFiles ?? 0 : 0, open, dimmed: !open,
+    };
+  });
+  const activeKey = pending ? pending.id : items.find(({ workspace, open }) => open && workspace.id === activeId)?.workspace.id ?? null;
+  return <BottomBarTabs tabs={tabs} activeKey={activeKey} onRemove={onRemove} onMove={onMove}
+    onSelect={(key) => { const item = items.find(({ workspace }) => workspace.id === key); if (item) void select(item.workspace); }} />;
 }
