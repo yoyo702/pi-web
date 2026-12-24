@@ -81,7 +81,7 @@ export function BottomBarTabs({ tabs, activeKey, onSelect, onRemove, onMove }: P
         >
           <button type="button" className="project-bottom-select" aria-current={active ? "page" : undefined} aria-label={`${name}. ${details}`} title={`${title}\n${details}`} onClick={() => onSelect(key)}>
             <span className="project-bottom-dot" aria-hidden="true" style={{ background: open ? color : "transparent", borderColor: open ? color : "var(--text-dim)" }} />
-            {prefix && <span className="project-bottom-prefix">{prefix}</span>}
+            {prefix && <span className="project-bottom-prefix"><span>{prefix}</span> · </span>}
             <span className="project-bottom-label" style={dimmed ? { opacity: .6 } : undefined}>{label}</span>
             {waiting > 0 && <span className="project-bottom-waiting" aria-hidden="true" style={{ background: activityDefinition("approval").color }}>{Math.min(99, waiting)}</span>}
             {changed > 0 && <ProductStatusDot status="git-changes" size={6} title={`${changed} files with uncommitted Git changes`} />}

@@ -1,0 +1,322 @@
+"use client";
+
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { BottomBarTabs } from "@/components/BottomBarTabs";
+import { useHubState } from "@/hooks/useHubState";
+import { BOTTOM_BAR_MAX, bottomBarShortcut } from "@/lib/bottom-bar";
+import { hubRequest } from "@/lib/hub-client";
+import { HUB_PROTOCOL, HUB_SOURCE, hubMessage, parseToHub, type ToHub, type ToMachine } from "@/lib/hub-protocol";
+import {
+  EMPTY_SHELL, HUB_PLACE_STORAGE_KEY, activeKey, applyActive, applyOpenResult, applyReady, forgetPage, framesToEvict, hubBarTabs, parsePlace, projectKey,
+  restorePlace, selectMachine, selectTab, syncMachines, type HubBarEntry, type HubMachine, type HubState, type ShellState,
+} from "@/lib/hub-shell";
+import { MachineDialog, MachineLinkForm, type MachineDialogView } from "./MachineDialog";
+import { MachineFrame, machineOrigin, machineProblem, type PageStatus } from "./MachineFrame";
+import { MachineMenu } from "./MachineMenu";
+
+/** Machines whose pages are kept, the one on screen included. */
+const PAGE_LIMIT = 3;
+const UNLOAD_TIMEOUT_MS = 1_000;
+
+const barOf = ({ bar }: HubState, machineId: string) => ({
+  barProjects: bar.filter((entry) => entry.machineId === machineId).map(({ projectRoot }) => projectRoot),
+  barFull: bar.length >= BOTTOM_BAR_MAX,
+});
+
+/** What a page needs to open a project that may have left the bottom bar meanwhile. */
+function projectToOpen({ bar, machines }: HubState, machineId: string, projectRoot: string) {
+  const { cwd, label } = bar.find(({ key }) => key === projectKey(machineId, projectRoot))
+    ?? machines.find(({ id }) => id === machineId)?.projects.find((project) => project.projectRoot === projectRoot)
+    ?? { cwd: projectRoot, label: projectRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? projectRoot };
+  return { projectRoot, cwd, label };
+}
+
+/**
+ * The hub's page: the machines' own pi-web pages in frames, one of them shown,
+ * and one bottom bar for all. What is on screen is decided in lib/hub-shell.ts;
+ * the messages are described in lib/hub-protocol.ts.
+ */
+export function HubShell() {
+  const { hub, live } = useHubState();
+  const [shell, setShell] = useState<ShellState>(EMPTY_SHELL);
+  /** Of machines that have a frame. */
+  const [pages, setPages] = useState<Record<string, PageStatus>>({});
+  const [darkPages, setDarkPages] = useState<Record<string, boolean>>({});
+  const [dialog, setDialog] = useState<MachineDialogView | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  /** A machine just added here, to be shown once the hub's state has it. */
+  const [addedId, setAddedId] = useState<string | null>(null);
+
+  // Messages and answers arrive between renders and must build on the latest state.
+  const shellRef = useRef(shell);
+  const update = useCallback((next: ShellState) => { shellRef.current = next; setShell(next); }, []);
+  const hubRef = useRef(hub);
+  hubRef.current = hub;
+  const frames = useRef(new Map<string, HTMLIFrameElement>());
+  /** What each page that has started was told last. */
+  const told = useRef(new Map<string, { visible: boolean; bar: string }>());
+  const sentRequestId = useRef(0);
+  const questions = useRef(new Map<string, (dirty: boolean) => void>());
+  const lastQuestion = useRef(0);
+  const wantsFocus = useRef(true);
+
+  const post = useCallback((machineId: string, message: ToMachine) => {
+    const machine = hubRef.current?.machines.find(({ id }) => id === machineId);
+    if (machine) frames.current.get(machineId)?.contentWindow?.postMessage(hubMessage(message), machineOrigin(machine));
+  }, []);
+
+  const setPage = useCallback((machineId: string, status: PageStatus | null) => setPages((current) => {
+    if ((current[machineId] ?? null) === status) return current;
+    const next = { ...current };
+    if (status) next[machineId] = status; else delete next[machineId];
+    return next;
+  }), []);
+
+  /** Whether dropping a machine's page would lose something. So does a page that does not answer. */
+  const isUnsaved = useCallback((machineId: string) => new Promise<boolean>((resolve) => {
+    const requestId = ++lastQuestion.current;
+    const question = `${machineId} ${requestId}`;
+    const answer = (dirty: boolean) => { clearTimeout(timer); questions.current.delete(question); resolve(dirty); };
+    const timer = setTimeout(() => answer(true), UNLOAD_TIMEOUT_MS);
+    questions.current.set(question, answer);
+    post(machineId, { type: "can-unload", requestId });
+  }), [post]);
+
+  // Which machine and project
+
+  useLayoutEffect(() => {
+    if (!hub) return;
+    const ids = hub.machines.map(({ id }) => id);
+    let next = shellRef.current;
+    if (next === EMPTY_SHELL) {
+      let place = null;
+      try { place = parsePlace(localStorage.getItem(HUB_PLACE_STORAGE_KEY)); } catch { /* storage can be unavailable */ }
+      if (place && ids.includes(place.machineId)) next = restorePlace(next, place);
+    }
+    next = syncMachines(next, ids);
+    if (next !== shellRef.current) update(next);
+  }, [hub, update]);
+
+  const { current } = shell;
+  const currentId = current?.machineId ?? null;
+  const currentMachine = hub?.machines.find(({ id }) => id === currentId);
+  const isCovered = !currentMachine || machineProblem(currentMachine, pages[currentMachine.id]) !== null;
+
+  useEffect(() => {
+    if (!current) return;
+    try { localStorage.setItem(HUB_PLACE_STORAGE_KEY, JSON.stringify(current)); } catch { /* storage can be unavailable */ }
+  }, [current]);
+
+  /** After a click in the shell its page gets the focus, or it would count as not being looked at. */
+  const giveFocus = useCallback(() => {
+    const frame = frames.current.get(shellRef.current.current?.machineId ?? "");
+    if (!wantsFocus.current || !frame || isCovered || dialog) return;
+    wantsFocus.current = false;
+    frame.focus();
+  }, [dialog, isCovered]);
+
+  const backToPage = () => { wantsFocus.current = true; giveFocus(); };
+  const go = (next: ShellState) => {
+    setNotice(null);
+    if (next === shellRef.current) { backToPage(); return; }
+    wantsFocus.current = true;
+    update(next);
+  };
+  const openEntry = (entry: HubBarEntry | undefined) => { if (entry) go(selectTab(shellRef.current, entry)); };
+  const openMachine = (machineId: string) => go(selectMachine(shellRef.current, machineId));
+
+  // Tells the pages what has changed, once the right one is on screen.
+  useLayoutEffect(() => {
+    if (!hub) return;
+    for (const [id, before] of told.current) {
+      const visible = id === currentId;
+      const bar = barOf(hub, id);
+      const now = { visible, bar: JSON.stringify(bar) };
+      told.current.set(id, now);
+      if (visible !== before.visible) post(id, { type: "visibility", visible });
+      if (now.bar !== before.bar) post(id, { type: "bar", ...bar });
+    }
+    const { pending } = shell;
+    if (current?.projectRoot && pending && !pending.restoring && pages[current.machineId] === "ready" && sentRequestId.current !== pending.requestId) {
+      sentRequestId.current = pending.requestId;
+      post(current.machineId, { type: "open-project", requestId: pending.requestId, ...projectToOpen(hub, current.machineId, current.projectRoot) });
+    }
+    giveFocus();
+  }, [current, currentId, giveFocus, hub, pages, post, shell]);
+
+  const dark = currentId ? darkPages[currentId] : undefined;
+  useLayoutEffect(() => {
+    if (dark === undefined) return;
+    document.documentElement.classList.toggle("dark", dark);
+    // For the first paint of the next load, see app/layout.tsx.
+    try { localStorage.setItem("pi-theme", dark ? "dark" : "light"); } catch { /* storage can be unavailable */ }
+  }, [dark]);
+
+  // Which pages are kept
+
+  const onFrame = useCallback((machineId: string, frame: HTMLIFrameElement | null) => {
+    if (frame) frames.current.set(machineId, frame);
+    else { frames.current.delete(machineId); told.current.delete(machineId); }
+    setPage(machineId, frame ? "loading" : null);
+  }, [setPage]);
+
+  // Another document may be in the frame now, such as an error page after the page reloaded itself. pi-web answers.
+  const onLoad = useCallback((machineId: string) => {
+    if (!told.current.has(machineId)) return;
+    setPage(machineId, "loading");
+    void isUnsaved(machineId);
+  }, [isUnsaved, setPage]);
+  const onTimeout = useCallback((machineId: string) => setPage(machineId, "failed"), [setPage]);
+
+  // By use, so that a page shown again since is asked about again.
+  const kept = JSON.stringify(shell.frames.filter((id) => pages[id]));
+  useEffect(() => {
+    const ids = JSON.parse(kept) as string[];
+    if (ids.length <= PAGE_LIMIT) return;
+    let isOutdated = false;
+    void (async () => {
+      const dirty = new Set<string>();
+      const hidden = ids.filter((id) => id !== shellRef.current.current?.machineId);
+      await Promise.all(hidden.map(async (id) => { if (await isUnsaved(id)) dirty.add(id); }));
+      if (isOutdated) return;
+      const latest = shellRef.current;
+      update(framesToEvict({ ...latest, frames: latest.frames.filter((id) => ids.includes(id)) }, PAGE_LIMIT, dirty).reduce(forgetPage, latest));
+    })();
+    return () => { isOutdated = true; };
+  }, [isUnsaved, kept, update]);
+
+  // What the pages say
+
+  const changeBar = (body: Record<string, unknown>) => hubRequest("POST", "bar", body);
+  const orNotice = (request: Promise<unknown>) => { request.catch((error: Error) => setNotice(error.message)); };
+
+  const receive = (machine: HubMachine, message: ToHub, state: HubState) => {
+    const { id, name } = machine;
+    const isShown = shellRef.current.current?.machineId === id;
+    switch (message.type) {
+      case "ready": {
+        const bar = barOf(state, id);
+        told.current.set(id, { visible: isShown, bar: JSON.stringify(bar) });
+        post(id, { type: "init", machineId: id, visible: isShown, ...bar });
+        setPage(id, "ready");
+        update(applyReady(shellRef.current, id));
+        break;
+      }
+      case "active": {
+        const { projectRoot, cwd, dark } = message;
+        update(applyActive(shellRef.current, id, message));
+        setDarkPages((current) => current[id] === dark ? current : { ...current, [id]: dark });
+        const entry = projectRoot === null ? undefined : state.bar.find(({ key }) => key === projectKey(id, projectRoot));
+        // The tab opens the worktree the user left. If saving fails, the next change of folder tries again.
+        if (isShown && entry && cwd && entry.cwd !== cwd) changeBar({ action: "update", key: entry.key, cwd }).catch(() => {});
+        break;
+      }
+      case "open-result": {
+        const { state: next, error } = applyOpenResult(shellRef.current, id, message);
+        update(next);
+        if (error) setNotice(`${name}: ${error}`);
+        break;
+      }
+      case "toggle-bar": {
+        if (!isShown) break;
+        const { projectRoot, cwd, label } = message;
+        const key = projectKey(id, projectRoot);
+        orNotice(changeBar(state.bar.some((entry) => entry.key === key) ? { action: "remove", key } : { action: "add", machineId: id, projectRoot, cwd, label }));
+        break;
+      }
+      case "shortcut":
+        if (isShown && !dialog) openEntry(state.bar[message.index]);
+        break;
+      // Only for the page the user sees, and with its name: the dialog does not show where it comes from.
+      case "confirm":
+        post(id, { type: "confirm-result", requestId: message.requestId, ok: isShown && window.confirm(`${name} — ${message.message}`) });
+        break;
+      case "prompt":
+        post(id, { type: "prompt-result", requestId: message.requestId, value: isShown ? window.prompt(`${name} — ${message.message}`, message.value) : null });
+        break;
+      case "unload-state":
+        // Also the answer to onLoad's question.
+        setPage(id, "ready");
+        questions.current.get(`${id} ${message.requestId}`)?.(message.dirty);
+        break;
+      // From phones, where there is no bottom bar.
+      case "open-switcher":
+        break;
+    }
+  };
+  const onMessage = (event: MessageEvent) => {
+    const machine = hub?.machines.find(({ id }) => event.source !== null && frames.current.get(id)?.contentWindow === event.source);
+    if (!hub || !machine || event.origin !== machineOrigin(machine)) return;
+    if (event.data?.source === HUB_SOURCE && event.data.protocol !== HUB_PROTOCOL) {
+      told.current.delete(machine.id);
+      setPage(machine.id, "incompatible");
+      return;
+    }
+    const message = parseToHub(event.data);
+    if (message) receive(machine, message, hub);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    const index = bottomBarShortcut(event);
+    const entry = index === null ? undefined : hub?.bar[index];
+    if (!entry) return;
+    event.preventDefault();
+    openEntry(entry);
+  };
+  const listeners = useRef({ onMessage, onKeyDown });
+  listeners.current = { onMessage, onKeyDown };
+  useEffect(() => {
+    const hearMessage = (event: MessageEvent) => listeners.current.onMessage(event);
+    const hearKey = (event: KeyboardEvent) => listeners.current.onKeyDown(event);
+    window.addEventListener("message", hearMessage);
+    document.addEventListener("keydown", hearKey);
+    return () => { window.removeEventListener("message", hearMessage); document.removeEventListener("keydown", hearKey); };
+  }, []);
+
+  // Machines
+
+  const closeDialog = useCallback(() => { wantsFocus.current = true; setDialog(null); }, []);
+  const retry = useCallback(async (machineId: string) => {
+    wantsFocus.current = true;
+    try { await hubRequest("POST", `machines/${machineId}/retry`); } catch (error) { setNotice((error as Error).message); }
+  }, []);
+  const onConnected = useCallback(({ id }: HubMachine) => { closeDialog(); setAddedId(id); }, [closeDialog]);
+  useEffect(() => {
+    if (!addedId || !hub?.machines.some(({ id }) => id === addedId)) return;
+    setAddedId(null);
+    wantsFocus.current = true;
+    update(selectMachine(shellRef.current, addedId));
+  }, [addedId, hub, update]);
+  const removeMachine = async ({ id, name }: HubMachine) => {
+    const tabs = hub?.bar.filter(({ machineId }) => machineId === id).length ?? 0;
+    const mayLose = pages[id] === "ready" && await isUnsaved(id);
+    const question = [`Remove ${name} from the hub?`, tabs ? `Its tabs in the bottom bar (${tabs}) are removed too.` : "", mayLose ? "Its page may have unsaved changes, which would be lost." : ""];
+    if (!window.confirm(question.filter(Boolean).join(" "))) return;
+    const { revoked } = await hubRequest<{ revoked: boolean }>("DELETE", `machines/${id}`);
+    if (!revoked) setNotice(`${name} was removed here, but could not be told. To end the hub's access, remove the hub there under Settings → Devices.`);
+  };
+
+  if (!hub) return <main className="hub-shell"><p className="hub-page-loading" role="status">{live ? "Opening the hub…" : "Not connected to the hub. Trying again…"}</p></main>;
+  const { machines, bar } = hub;
+  return <main className="hub-shell">
+    <div className="hub-pages">
+      {machines.length === 0 && <div className="hub-page-cover"><section className="hub-card"><MachineLinkForm onDone={onConnected} /></section></div>}
+      {/* Always in the same order: a frame that moves in the document loads again. */}
+      {[...shell.frames].sort().map((id) => {
+        const machine = machines.find((candidate) => candidate.id === id);
+        return machine && <MachineFrame key={id} machine={machine} visible={id === currentId} page={pages[id]} onFrame={onFrame} onLoad={onLoad} onTimeout={onTimeout} onRetry={retry} onOpenDialog={setDialog} />;
+      })}
+    </div>
+    {!live && <p className="hub-notice" role="status">Not connected to the hub. Trying again…</p>}
+    {notice && <p className="hub-notice" role="alert"><span>{notice}</span><button type="button" aria-label="Dismiss" title="Dismiss" onClick={() => { setNotice(null); backToPage(); }}><X size={13} /></button></p>}
+    {machines.length > 0 && <div className="hub-bar">
+      <MachineMenu machines={machines} currentId={currentId} live={live} onSelect={openMachine} onAdd={() => setDialog({ view: "add" })} onManage={() => setDialog({ view: "manage" })} />
+      {bar.length ? <BottomBarTabs tabs={hubBarTabs(hub, live)} activeKey={activeKey(shell)}
+        onSelect={(key) => openEntry(bar.find((entry) => entry.key === key))}
+        onRemove={(key) => { orNotice(changeBar({ action: "remove", key })); backToPage(); }}
+        onMove={(key, targetKey, position) => { orNotice(changeBar({ action: "move", key, targetKey, position })); backToPage(); }} />
+        : <p className="hub-bar-empty">Right-click a project in the rail and choose “Add to bottom bar” to keep it here.</p>}
+    </div>}
+    {dialog && <MachineDialog view={dialog} machines={machines} onView={setDialog} onRetry={retry} onRemove={removeMachine} onClose={closeDialog} onConnected={onConnected} />}
+  </main>;
+}

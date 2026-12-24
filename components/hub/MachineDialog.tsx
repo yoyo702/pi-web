@@ -1,0 +1,193 @@
+"use client";
+
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { ArrowDown, ArrowUp } from "lucide-react";
+import { dialogOverlayStyle, dialogStyle } from "@/components/agents/ConfirmDialog";
+import { useDialogEscape } from "@/components/agents/use-dialog-escape";
+import { HubRequestError, hubRequest } from "@/lib/hub-client";
+import type { HubMachine } from "@/lib/hub-shell";
+
+export type MachineDialogView = { view: "add" | "manage" } | { view: "link" | "certificate"; machineId: string };
+
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+/** What to say about a certificate that is not the one the hub knows. */
+const interceptionWarning = (name: string) => `If nobody renewed the certificate of ${name}, somebody may be intercepting the connection.`;
+
+interface Question { text: string; fingerprint: string | null; confirm: string }
+
+/** Connects a machine with a one-time link: a new one, or `machine` again. The hub may first ask for something; the link stays valid for the second attempt. */
+export function MachineLinkForm({ machine, onDone, onCancel }: { machine?: HubMachine; onDone: (machine: HubMachine) => void; onCancel?: () => void }) {
+  const [link, setLink] = useState("");
+  const [name, setName] = useState("");
+  const [confirmed, setConfirmed] = useState<{ acceptPlainHttp?: true; fingerprint?: string }>({});
+  const [question, setQuestion] = useState<Question | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    // What the user has agreed to by pressing the button now.
+    const agreed = question ? { ...confirmed, ...(question.fingerprint ? { fingerprint: question.fingerprint } : { acceptPlainHttp: true as const }) } : confirmed;
+    setConfirmed(agreed);
+    setQuestion(null);
+    setError(null);
+    setBusy(true);
+    try {
+      const fields = { link: link.trim(), ...(name.trim() && { name: name.trim() }), ...agreed };
+      const answer = await hubRequest<{ machine: HubMachine }>(machine ? "PATCH" : "POST", machine ? `machines/${machine.id}` : "machines", fields);
+      onDone(answer.machine);
+    } catch (cause) {
+      const { code = null, fingerprint = null } = cause instanceof HubRequestError ? cause : {};
+      if (code === "plain_http") setQuestion({ text: errorText(cause), fingerprint: null, confirm: "Connect without encryption" });
+      else if (code === "certificate_changed" && fingerprint) setQuestion({ text: `The machine shows another certificate than before. ${interceptionWarning(machine?.name ?? "the machine")}`, fingerprint, confirm: "Trust and connect" });
+      else if (code === "certificate_unverified" && fingerprint) setQuestion({ text: "The machine's certificate is not from a known authority. Compare its fingerprint with the one on the machine: if they differ, somebody may be intercepting the connection.", fingerprint, confirm: "Trust and connect" });
+      else setError(errorText(cause));
+    } finally { setBusy(false); }
+  };
+  const changeLink = (value: string) => {
+    setLink(value);
+    // They were about the other link's address.
+    setConfirmed({});
+    setQuestion(null);
+    setError(null);
+  };
+
+  return <form className="hub-form" onSubmit={(event) => void submit(event)}>
+    <h2>{machine ? `Connect ${machine.name} again` : "Add a machine"}</h2>
+    <p>On the machine, open pi-web and go to Settings → Remote access → Connect to a hub. Paste the link it creates here within five minutes.</p>
+    <label>Hub link<input autoFocus required value={link} disabled={busy} onChange={(event) => changeLink(event.target.value)} placeholder="https://machine:30141/hub-link#token=…" autoComplete="off" spellCheck={false} /></label>
+    {!machine && <label>Name<input value={name} disabled={busy} maxLength={60} onChange={(event) => setName(event.target.value)} placeholder="Optional: the machine's own name otherwise" autoComplete="off" /></label>}
+    {question && <div className="hub-question" role="alert"><p>{question.text}</p>{question.fingerprint && <code>{question.fingerprint}</code>}</div>}
+    {error && <p className="hub-error" role="alert">{error}</p>}
+    <div className="hub-card-actions">
+      {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}
+      <button type="submit" className="is-primary" disabled={busy || !link.trim()}>{busy ? "Connecting…" : question?.confirm ?? "Connect"}</button>
+    </div>
+  </form>;
+}
+
+/** Both certificates of a machine that shows another one than the hub knows, and whether to accept the new one. */
+function CertificateCheck({ machine: { id, name }, onDone, onCancel }: { machine: HubMachine; onDone: () => void; onCancel: () => void }) {
+  const [certificate, setCertificate] = useState<{ saved: string | null; presented: string | null } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(true);
+
+  const load = useCallback(async () => {
+    setBusy(true);
+    try { setCertificate(await hubRequest("GET", `machines/${id}/certificate`)); setError(null); } catch (cause) { setError(errorText(cause)); } finally { setBusy(false); }
+  }, [id]);
+  useEffect(() => { void load(); }, [load]);
+
+  const accept = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await hubRequest("PATCH", `machines/${id}`, { fingerprint: certificate?.presented });
+      onDone();
+    } catch (cause) {
+      const { fingerprint = null } = cause instanceof HubRequestError ? cause : {};
+      // It has changed once more since it was shown here.
+      if (fingerprint) setCertificate((current) => ({ saved: current?.saved ?? null, presented: fingerprint }));
+      setError(fingerprint ? "The machine shows yet another certificate now. Check it again." : errorText(cause));
+      setBusy(false);
+    }
+  };
+  return <div className="hub-form">
+    <h2>Certificate of {name}</h2>
+    <p>{interceptionWarning(name)} Accept the new certificate only if you expected it.</p>
+    {certificate && <dl className="hub-fingerprints">
+      <dt>Known to the hub</dt><dd><code>{certificate.saved ?? "None: it was from a known authority."}</code></dd>
+      <dt>Shown by the machine now</dt><dd><code>{certificate.presented ?? "None: the machine uses plain HTTP."}</code></dd>
+    </dl>}
+    {error && <p className="hub-error" role="alert">{error}</p>}
+    <div className="hub-card-actions">
+      <button type="button" autoFocus onClick={onCancel}>Cancel</button>
+      {certificate ? <button type="button" className="is-primary" disabled={busy || !certificate.presented} onClick={() => void accept()}>Accept new certificate</button>
+        : <button type="button" disabled={busy} onClick={() => void load()}>{busy ? "Loading…" : "Try again"}</button>}
+    </div>
+  </div>;
+}
+
+const CONNECTION_LABEL = { online: "Online", connecting: "Connecting…", offline: "Offline" };
+
+interface ManageProps {
+  machines: HubMachine[];
+  onView: (view: MachineDialogView) => void;
+  onRetry: (machineId: string) => Promise<void>;
+  onRemove: (machine: HubMachine) => Promise<void>;
+  onClose: () => void;
+}
+
+function ManageMachines({ machines, onView, onRetry, onRemove, onClose }: ManageProps) {
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  /** `id`: the machine whose buttons wait for it. */
+  const run = async (id: string | null, action: () => Promise<unknown>) => {
+    setError(null);
+    setBusyId(id);
+    try { await action(); } catch (cause) { setError(errorText(cause)); } finally { setBusyId(null); }
+  };
+  const rename = (machine: HubMachine, input: HTMLInputElement) => {
+    const name = input.value.trim();
+    if (!name || name === machine.name) { input.value = machine.name; return; }
+    // The buttons stay usable: the click that ended the editing may be on one of them.
+    void run(null, () => hubRequest("PATCH", `machines/${machine.id}`, { name }).catch((cause) => { input.value = machine.name; throw cause; }));
+  };
+  const move = (machine: HubMachine, target: HubMachine | undefined, position: "before" | "after") => {
+    if (target) void run(machine.id, () => hubRequest("POST", "machines/order", { id: machine.id, targetId: target.id, position }));
+  };
+  return <div className="hub-form">
+    <h2>Machines</h2>
+    <ul className="hub-machines">
+      {machines.map((machine, index) => {
+        const { id, name, address, connection, code, reason } = machine;
+        const busy = busyId === id;
+        return <li key={id} aria-label={name}>
+          <div className="hub-machine-row">
+            {/* Its own text while editing; a rename from elsewhere starts it over. */}
+            <input key={name} defaultValue={name} maxLength={60} aria-label={`Name of ${name}`} onBlur={(event) => rename(machine, event.currentTarget)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter") event.currentTarget.blur();
+              }} />
+            <button type="button" aria-label={`Move ${name} up`} title="Move up" disabled={index === 0 || busy} onClick={() => move(machine, machines[index - 1], "before")}><ArrowUp size={13} /></button>
+            <button type="button" aria-label={`Move ${name} down`} title="Move down" disabled={index === machines.length - 1 || busy} onClick={() => move(machine, machines[index + 1], "after")}><ArrowDown size={13} /></button>
+          </div>
+          <small title={address}>{CONNECTION_LABEL[connection]} · {address}</small>
+          {reason && <small>{reason}</small>}
+          <div className="hub-machine-row">
+            <button type="button" disabled={busy} onClick={() => void run(id, () => onRetry(id))}>Try again</button>
+            <button type="button" disabled={busy} onClick={() => onView({ view: "link", machineId: id })}>Connect again…</button>
+            {(code === "certificate_changed" || code === "certificate_unverified") && <button type="button" disabled={busy} onClick={() => onView({ view: "certificate", machineId: id })}>Check certificate…</button>}
+            <button type="button" className="is-danger" disabled={busy} onClick={() => void run(id, () => onRemove(machine))}>Remove…</button>
+          </div>
+        </li>;
+      })}
+    </ul>
+    {error && <p className="hub-error" role="alert">{error}</p>}
+    <div className="hub-card-actions">
+      <button type="button" onClick={() => onView({ view: "add" })}>Add machine…</button>
+      <button type="button" className="is-primary" onClick={onClose}>Done</button>
+    </div>
+  </div>;
+}
+
+/** Adding and managing machines. */
+export function MachineDialog({ view, onConnected, ...props }: ManageProps & { view: MachineDialogView; onConnected: (machine: HubMachine) => void }) {
+  const { machines, onClose } = props;
+  useDialogEscape(onClose, false);
+  const machine = "machineId" in view ? machines.find(({ id }) => id === view.machineId) : undefined;
+  // Removed meanwhile, perhaps in another browser.
+  const isGone = "machineId" in view && !machine;
+  useEffect(() => { if (isGone) onClose(); }, [isGone, onClose]);
+  if (isGone) return null;
+  const label = view.view === "manage" ? "Machines" : view.view === "add" ? "Add a machine" : view.view === "link" ? `Connect ${machine!.name} again` : `Certificate of ${machine!.name}`;
+  return <div role="dialog" aria-modal="true" aria-label={label} style={dialogOverlayStyle} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <section style={dialogStyle}>
+      {view.view === "manage" ? <ManageMachines {...props} />
+        : view.view === "certificate" ? <CertificateCheck machine={machine!} onDone={onClose} onCancel={onClose} />
+          : <MachineLinkForm machine={machine} onDone={onConnected} onCancel={onClose} />}
+    </section>
+  </div>;
+}

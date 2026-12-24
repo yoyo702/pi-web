@@ -101,7 +101,7 @@ test("uses the hub's bottom bar instead of its own, and keeps its own when opene
   await expect(await menu("beta")).toHaveText("Remove from bottom bar");
   await page.keyboard.press("Escape");
   await (await menu("alpha")).click();
-  expect(await received("toggle-bar")).toMatchObject([{ projectRoot: at("alpha"), cwd: at("alpha"), label: "alpha" }]);
+  await expect.poll(() => received("toggle-bar")).toMatchObject([{ projectRoot: at("alpha"), cwd: at("alpha"), label: "alpha" }]);
   // Nothing changes until the hub says so; a full bar counts all machines.
   await send({ type: "bar", barProjects: [at("beta")], barFull: true });
   const full = await menu("alpha");
