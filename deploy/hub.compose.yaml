@@ -28,7 +28,7 @@ services:
       dockerfile: deploy/hub.Dockerfile
     restart: unless-stopped
     init: true
-    # The hub's 127.0.0.1 is that of the container above. No process of the host can listen or connect there.
+    # The hub's 127.0.0.1 is that of the container above. Only root of the host can listen or connect there.
     network_mode: service:tailscale
     depends_on:
       tailscale:
