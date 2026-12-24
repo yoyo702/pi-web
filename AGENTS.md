@@ -4,6 +4,7 @@
 
 ```bash
 npm run dev   # port 30141
+PI_WEB_HUB_PASSWORD=… npm run dev:hub   # the hub, port 30140, own build folder .next-hub
 ```
 
 Typecheck: `node_modules/.bin/tsc --noEmit`  
@@ -69,6 +70,7 @@ app/api/
   default-cwd/route.ts            POST create ~/pi-cwd-YYYYMMDD
   files/[...path]/route.ts        GET file contents for viewer
   access/route.ts                 GET LAN/Tailscale access origins and reachability
+  hub-link/status/route.ts        GET SSE for a connected hub only (hub session, else 401): counts per catalog project from lib/hub-status.ts; no titles, ids or messages
   git/repositories/route.ts       GET Git repositories found under a workspace
   message-search/route.ts         GET ?q= → {results, truncated}: sessions whose messages contain q, archived ones left out
   git/overview/route.ts           POST {cwds} (≤30) → {repositories: GitOverviewEntry[]} branch/changes/ahead-behind per project, read-only (no fetch); a folder that is not a repository gets `nested` entries for the repositories inside it (≤20)
@@ -110,6 +112,15 @@ server/
   task-scheduler.cjs   process-wide scheduler with a cross-process leader lock, durable claims, two active jobs, overlap/missed-run skips and bounded timeouts; starts after listen, stops before terminal shutdown
   task-schedules-api.cjs GET/POST /api/task-schedules?cwd= · PUT/DELETE /:id · POST /:id/run and /:runId/stop; same-origin writes and authorized workspaces only
   web-push-api.cjs     POST /api/push {endpoint?} → {publicKey, subscribed, events}; /api/push/subscribe {subscription, events?}; /api/push/events {endpoint, events}; /api/push/unsubscribe {endpoint}; JSON only, cross-origin rejected even without a password
+  auth-http.cjs        sign-in pages, /api/auth/session|login|logout|pair and /api/client-error, shared by pi-web and the hub; allowed-host.cjs is the shared Host check
+  hub-grants.cjs       a machine's side of a hub: one-time links (5 min), long-lived grants (~/.pi-web/hub-grants.json, 0600, PI_WEB_HUB_GRANTS_FILE, HMACs only) and 24 h `h1.` sessions kept in memory; a damaged file is never written over
+  hub-link-api.cjs     /api/hub-link/create (page, never a hub), /redeem and /session (hub server, before the login check), /grant DELETE
+  hub/hub-server.cjs   `pi-web hub`: a process of its own; the main port passes only the shell page, /_next/static, sign-in and /api/hub, everything else is a 404 before Next
+  hub/api.cjs          /api/hub/state|events|machines|bar (list at the top of the file); 409 codes ask for a certificate or plain-HTTP confirmation before the link is used
+  hub/machine-ports.cjs one listener, upstream and proxy per machine, following the store
+  hub/proxy.cjs        a machine's port: Host → hub session → origin → forward; hub/upstream.cjs: certificate pinning, grant → session exchange
+  hub/status.cjs       one status stream per machine, whoever watches, plus Git counts of bar projects while a browser is open (60 s)
+  hub/store.cjs        hub.json: machines with grants, next port (never reused), shared bottom bar; damaged → refuses to start
 
 lib/
   access-links.ts      classifies and formats LAN/Tailscale addresses
@@ -178,6 +189,12 @@ lib/
   pi-web-archive.ts   archived Pi session ids and projects, starred conversations, projects and files (~/.pi-web/archive.json, 0600, PI_WEB_ARCHIVE_FILE; tests and e2e always set it); Pi's session files are never touched
   push-support.ts     whether this browser can use Web Push and why not (insecure origin, iOS Home Screen); VAPID key helpers
   worktree.ts         project/worktree resolution and git worktree operations
+  confirm-action.ts   confirmAction()/promptAction(): the only way to ask the user (native dialog, or the hub's); discard-question.ts shares one question between quick project switches
+  hub-protocol.ts     messages between the hub's page and a machine's page, with strict parsers for both directions
+  hub-embed.ts        pi-web inside the hub: visibility override, relayed dialogs, can-unload, open-project; does nothing outside a hub frame
+  hub-status.ts       per-project status for a hub, computed on the machine with lib/rail-activity.ts
+  hub-shell.ts        pure state of the hub's page: current place, pending request, kept frames, bar tabs; hub-client.ts requests to /api/hub
+  keyboard-space.ts   what the on-screen keyboard covers; the hub's page ends above it (hooks/useKeyboardSpace.ts)
   workspace/
     tabs.ts           type definitions for tab kinds
     tab-kinds.ts      registry of tab kinds with slot and parse
@@ -192,7 +209,7 @@ components/
   dock/DockMenu.tsx   DockMenuItem (icon, label, hint, aria-disabled + reason) and DockMenuHeader for module menus
   dock/task-dock-items.tsx the task module's dock item: 任务 icon (badge = 等你处理 count), menu with 新任务 (PATCH setup, then insertPiDraft of the planning prompt; never sends or opens the panel) and 历史任务与文档 (opens the 任务 tab)
   DevTasksTab.tsx     right-panel 任务 tab: drafts/tasks history, documents, confirmation view (doors, test approvals, rulings, send back, abandon; revision drafts confirm/abandon a revision), 任务控制 section (budget editor, cancel/revert results), final review rounds/issues with two-step 按现状接受/重新接受, rulings list and summary state, continuation into the task's main Pi chat
-  ProjectBottomBar.tsx bottom bar of projects the user keeps in reach (rail context menu "Add to bottom bar"): wrapping tabs with run/approval dot, waiting count, Git-changes dot, Ctrl+Alt+1–9 (Alt = Option on a Mac; ⌘1–9 is the rail's; plain Option+digit types symbols and reaches terminals as Esc+key), drag reorder, middle-click/× remove; browser-local list in `pi-web:bottom-bar:v1` (lib/bottom-bar.ts, hooks/useBottomBar.ts) that remembers cwd/label so a closed project reopens; hidden on phones. Git status comes from hooks/useProjectGitStatus.ts, called once in AppShell for the rail and the bar
+  ProjectBottomBar.tsx (tabs in BottomBarTabs.tsx, shared with the hub) bottom bar of projects the user keeps in reach (rail context menu "Add to bottom bar"): wrapping tabs with run/approval dot, waiting count, Git-changes dot, Ctrl+Alt+1–9 (Alt = Option on a Mac; ⌘1–9 is the rail's; plain Option+digit types symbols and reaches terminals as Esc+key), drag reorder, middle-click/× remove; browser-local list in `pi-web:bottom-bar:v1` (lib/bottom-bar.ts, hooks/useBottomBar.ts) that remembers cwd/label so a closed project reopens; hidden on phones. Git status comes from hooks/useProjectGitStatus.ts, called once in AppShell for the rail and the bar
   ProjectGroups.tsx   project group editor and move picker; empty groups, bulk members, rename/remove; ProjectRail renders collapsible groups and drag targets
   RecentProjects.tsx  project rail history icon dialog: searchable browser-local recent projects, validates paths before reopening
   SubAgentList.tsx    a chat's sub-agents under its activity-center row (status, latest action, duration, "No activity for Nm")
@@ -230,6 +247,8 @@ components/
   FileIcons.tsx       file icon helpers
   FileViewer.tsx      file content in a tab
   TabBar.tsx          shared tab strip for center and right-panel tabs (close/lock/context menu)
+  HubEmbedProvider.tsx starts lib/hub-embed.ts when the server says that a hub asked for the page
+  hub/                the hub's page: HubShell.tsx (messages, frames), MachineFrame.tsx (one machine's iframe and its offline card), MachineMenu.tsx, HubSwitcher.tsx (phone panel), MachineDialog.tsx (add, manage, certificate), HubOverlay.tsx
   agents/
     TaskTemplateDialog.tsx New/Edit task template dialog; shared Claude/Codex terminal permission choices (`permissionOptions`) used by NewAgentDialog and AgentsPanel
     TaskTemplateBatchDialog.tsx "Run in projects…": starts an all-workspaces template in chosen rail projects; task-template-run.ts `runTaskTemplate(template, cwds)` fills variables per folder (branch via POST /api/git/overview, file from recent files) and POSTs /api/terminals one by one
@@ -251,6 +270,8 @@ hooks/
   useAudio.ts         completion sound + browser AudioContext unlock
   useDragDrop.ts      shared drag/drop state
   useIsMobile.ts      responsive breakpoint hook
+  useHubEmbed.ts      whether this page is in the hub, and its bottom bar; useHubShortcuts passes Ctrl+Alt+1–9 on, also from xterm
+  useHubState.ts      the hub page's /api/hub/events; useHubBack.ts its Back button on phones
   useMobileOverlayHistory.ts mobile back-button history for overlays; consume the temporary entry before session navigation to avoid a back/replace race
   usePanelResize.ts   drag-resizable panel widths + persistence
   useProjectWorkspaces.ts project rail workspace list + active project (localStorage)
@@ -507,13 +528,28 @@ Web recovery uses `recover_context` with `background:true`; acknowledgement is n
 - Session export HTML (`/api/sessions/[id]/export`) is served with `Content-Security-Policy: sandbox allow-scripts …` (no `allow-same-origin`). It renders model output, so its scripts must run in an opaque origin that cannot use the app's cookies or APIs. Workspace files from `/api/files` get the same treatment via `untrustedFileHeaders` (PDFs excepted, because sandboxing disables the built-in viewer).
 - `npm run dev:https` regenerates its mkcert certificate when a newly assigned IPv4 address is missing from the SAN list. `next.config.ts` also allows the machine's current interface addresses for development HMR.
 - For Android/PWA access over Tailscale, prefer persistent Tailscale Serve: `tailscale serve --bg https+insecure://127.0.0.1:30141`. Direct `100.x` access still presents the local mkcert certificate. Next development origins must use `**.ts.net`; `*.ts.net` does not match `<device>.<tailnet>.ts.net`.
-- Next's lazy upgrade listener owns `/_next/webpack-hmr`; TianForge's server listener must return immediately for non-terminal upgrade paths and only own `/api/terminals/:id/stream`. Manually forwarding HMR through `app.getUpgradeHandler()` duplicates the handshake after Next installs its own listener, while suppressing Next's listener prevents hydration entirely.
+- Next's lazy upgrade listener owns `/_next/webpack-hmr`; TianForge's server listener must return immediately for non-terminal upgrade paths (it answers 503 only while Next has no listener yet) and only own `/api/terminals/:id/stream`. Manually forwarding HMR through `app.getUpgradeHandler()` duplicates the handshake after Next installs its own listener, while suppressing Next's listener prevents hydration entirely.
 - Client bundles target Safari/iOS 14 and newer through `package.json#browserslist`. `server/patch-mobile-compat.cjs` replaces the current GFM email-autolink lookbehind during `postinstall`; keep this check because unsupported regex literals prevent older Safari from parsing the entire chunk before React starts.
 - Browser requests must not assume `AbortSignal.any`, `AbortSignal.timeout`, `throwIfAborted` or `reason` exists. `lib/fetch-json.ts` bounds headers and JSON with `AbortController`, a cleared timer and removable parent listener; it retains its own cancellation reason for old Safari. Use it for memory status/cleanup/diagnostics and other bounded JSON reads, and abort on close/unmount/superseding requests. `lib/session-read.ts` keeps the same fallback for sync reads. Node-only code may use Node's supported AbortSignal helpers.
 - `MobileFullscreenPrompt` always exposes the PWA installation path on mobile: Android uses the captured `beforeinstallprompt` event when available, while iOS shows Share → Add to Home Screen instructions. `requestFullscreen()` is a separate optional action when supported, never a replacement for the install prompt.
 - `AgentationDevTools` waits for client hydration and stays unmounted for narrow screens, installed PWA display mode, and coarse-pointer touch devices, so its development toolbar and portal overlays cannot cover phone controls. Desktop development keeps Agentation enabled.
 - `MobileDevToolsGuard` injects a narrowly scoped style into Next.js's open `nextjs-portal` shadow root under the same phone/PWA/touch conditions. It hides only the floating N/devtools indicator, not Next error dialogs, and removes the style again when returning to a desktop environment.
 - The manifest, service worker, and PWA icons are public authentication-layer assets only. Project pages, APIs, sessions, and terminals remain protected.
+
+### Hub
+`pi-web hub` shows the pi-web of several machines in frames, one port per machine on the hub. Behaviour, risks and limits: docs/product/hub.md; deployment: deploy/hub.md. pi-web opened directly must behave as if none of this existed.
+
+- **Ask with `confirmAction()` / `promptAction()`**, never `confirm`/`alert`/`prompt` (ESLint error outside `components/hub/`): Safari silently answers false for native dialogs in a cross-origin frame, and hidden pages must not ask at all. The answer comes asynchronously and does not block the page: afterwards recheck busy refs, request ids and the selection before acting.
+- **`document.visibilityState`, `hidden` and `hasFocus()` are overridden in the hub** (`overrideVisibility`), because browsers call a hidden frame visible. Code that polls, reconnects or marks something read must ask `document`, and listen to `visibilitychange`; do not cache a value or read the prototype's getter.
+- **Unsaved input must be visible to `can-unload`**, or the hub drops the page without asking: a cancelled `beforeunload`, a `data-unsaved` attribute on an element that stays mounted, or `hasUnwrittenChat()`. Clear it when the input is saved or discarded. Anything already kept in browser storage needs none.
+- **Messages** (`lib/hub-protocol.ts`): hub and machines are updated separately. Receivers ignore unknown types and fields, so add fields with `optional(…)`, never wait for the answer to a new message without a timeout, and leave the meaning of existing ones alone. A changed `HUB_PROTOCOL` (also `protocol` of the status summary and link answers) shows an update notice instead of the page. Check window and origin at both ends; the machine learns the hub's origin from its own server (`X-Pi-Web-Hub-Origin` with a hub session), never from a message.
+- **Proxy**: a machine's 401 is about the hub's session and never reaches the browser, whose AuthExpiryGuard would sign the user out. GET/HEAD without a body get a new session and one repeat; anything else is answered 503/502 and never sent twice. Failed event streams get a 200 that ends at once (`STREAM_RETRY`), since an error closes an EventSource for good; so a client must treat a 5xx as "try again", not as "gone" (`useTerminalSocket`). Requests with a foreign `Origin` or `Sec-Fetch-Site` are refused, as browsers send a host's cookies to all its ports.
+- **Frames are never recreated**: no other key, order or parent for a machine's iframe while its page may hold something, only `display: none`. A page goes only after it answered `can-unload` in the current round; no answer counts as unsaved.
+- **Project states come from `lib/rail-activity.ts`** through `lib/hub-status.ts` on the machine; do not compute them in the hub. A connected machine without a summary is "connecting", never idle.
+- **Bar entries** are `JSON.stringify([machineId, projectRoot])`: equal paths on two machines are different projects. Summaries only update labels; the folder changes with `updateBar` (worktrees).
+- Secrets (grants, hub sessions, link tokens) stay out of logs, errors, SSE and `/api/hub/state`. The hub sets `auth.cjs`' environment before loading it, so one hub per process, and one per `PI_WEB_HUB_DIR` (no lock).
+- **Tests**: `server/test-env.cjs` sets `PI_WEB_HUB_DIR` and `PI_WEB_HUB_GRANTS_FILE`; unit tests use `server/hub/fixtures/fake-machine.cjs`. In e2e, ports follow from `PI_WEB_E2E_PORT`: hub-embed +100/101, hub-shell +200 (machines +210), hub-mobile +230 (+240), hub-real +400 (+410, servers +420). Build folders: `.next-hub` (dev), `.next-hub-e2e` (`PI_WEB_E2E_HUB_DIST`), `.next-hub-real/*` (deleted afterwards). Start servers with `e2e/support/server.ts`, which passes on none of the caller's environment: Next's dev cache stores it. `npm run test:e2e:hub-real` uses two real servers (not part of `test:e2e`); `npm run test:e2e:webkit` runs the hub's specs in WebKit once that is installed.
+- In development, a restarted machine's page is reloaded by HMR. `pi-web-server.js` answers upgrades 503 until Next listens for them: an unanswered handshake makes Chrome hold back all other WebSockets to that address.
 
 ### Project groups
 

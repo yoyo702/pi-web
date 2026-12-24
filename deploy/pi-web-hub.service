@@ -1,0 +1,27 @@
+# /etc/systemd/system/pi-web-hub.service, see deploy/hub.md
+[Unit]
+Description=pi-web hub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# A user of its own: whoever can read its files controls every machine.
+User=pi-hub
+Group=pi-hub
+UMask=0077
+WorkingDirectory=/opt/pi-web-hub
+# PI_WEB_HUB_PASSWORD=…; root:root, 0600
+EnvironmentFile=/etc/pi-web-hub.env
+Environment=NODE_ENV=production
+# Behind Tailscale Serve: count failed sign-ins per device, not for all together.
+Environment=PI_WEB_TRUST_PROXY=1
+ExecStart=/usr/bin/node /opt/pi-web-hub/bin/pi-web.js hub --no-open
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

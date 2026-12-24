@@ -56,6 +56,20 @@ PI_WEB_ALLOWED_HOSTS='pi.example.com,*.ts.net' pi-web --hostname 0.0.0.0
 
 許可されていないホストへのリクエストは `421 unrecognized Host header; set PI_WEB_ALLOWED_HOSTS to allow it` で拒否されます。新しいアドレスでページが開かない場合は、まずこれを確認してください。
 
+### 複数のマシンを 1 つの hub で使う
+
+複数のマシンで TianForge pi を動かしている場合、hub を使うと 1 つのブラウザタブにまとめられます。アドレスとログインは 1 つで、下部バーに全マシンのプロジェクトが並び、実行中か対応待ちかも表示されます。
+
+```bash
+PI_WEB_HUB_PASSWORD='強力なパスワード' pi-web hub
+```
+
+[http://127.0.0.1:30140](http://127.0.0.1:30140) を開き、各マシンの Settings → Remote access → Connect to a hub で一度だけ使えるリンクを作成して hub に貼り付けます。各マシンには hub 対応バージョンが必要です。更新時には TianForge pi の再起動が必要で、実行中の作業は終了します。
+
+hub は独立したプロセスで、マシンごとに 30151 から順にポートを 1 つ使います。既定では `127.0.0.1` のみをリッスンし、それ以外のアドレスでは HTTPS（`PI_WEB_HTTPS_CERT` と `PI_WEB_HTTPS_KEY`）が必須です。
+
+hub を操作できる人は全マシンを操作できます。また、同じシステムユーザーのプログラム（エージェントを含む）は hub の認可情報を読み取れます。エージェントを動かしていないマシンか、専用のシステムユーザーで実行してください。Safari は未検証です。詳細は [hub のデプロイ](./deploy/hub.md)（英語）と [hub の説明](./docs/product/hub.md)（中国語）を参照してください。
+
 ## HTTP プロキシ
 
 TianForge pi は、サーバー側のモデルリクエストと API リクエストに標準の `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 環境変数を使用します。

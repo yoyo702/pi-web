@@ -58,6 +58,20 @@ PI_WEB_ALLOWED_HOSTS='pi.example.com,*.ts.net' pi-web --hostname 0.0.0.0
 
 未被允许的地址会返回 `421 unrecognized Host header; set PI_WEB_ALLOWED_HOSTS to allow it`。换了新地址后页面打不开时，请先检查这一项。
 
+### 用一个 hub 管理多台机器
+
+在多台机器上都运行 TianForge pi 时，可以用 hub 把它们放进同一个标签页：一个地址、一次登录，底部栏里同时放着各台机器的项目，并显示哪些在运行、哪些在等你处理。
+
+```bash
+PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
+```
+
+打开 [http://127.0.0.1:30140](http://127.0.0.1:30140)，然后在每台机器的 Settings → Remote access → Connect to a hub 里创建一次性链接，粘贴到 hub。每台机器都要先升级到支持 hub 的版本；升级需要重启那台机器的 TianForge pi，正在运行的任务会中断。
+
+hub 是单独的进程，每台机器另占一个端口，从 30151 起分配。默认只监听 `127.0.0.1`；监听其他地址时必须使用 HTTPS（`PI_WEB_HTTPS_CERT` 和 `PI_WEB_HTTPS_KEY`）。
+
+控制 hub 就等于控制所有机器；与 hub 使用同一系统用户的程序（包括 Agent）都能读到它的授权。请放在不运行 Agent 的机器上，或给它单独的系统用户。Safari 尚未测试。详见 [Hub 说明](./docs/product/hub.md) 和 [部署方法](./deploy/hub.md)（systemd、Tailscale Serve，英文）。
+
 ## HTTP 代理
 
 TianForge pi 的服务端模型请求和 API 请求会读取标准的 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY` 环境变量。

@@ -72,6 +72,20 @@ PI_WEB_TRUST_PROXY=1 pi-web
 
 Don't set this if the "proxy" is actually a plain TCP/SSH port forward (e.g. `ssh -L`) or a TCP-mode `tailscale serve`/`funnel`: those forward bytes without adding `X-Forwarded-For`, so a client could set it themselves and rate limiting would key on an address they fully control.
 
+### One hub for several machines
+
+If TianForge pi runs on several machines, a hub shows them all in one browser tab: one address, one sign-in, and one bottom bar with the projects of every machine, including which are running or waiting for you.
+
+```bash
+PI_WEB_HUB_PASSWORD='use-a-strong-password' pi-web hub
+```
+
+Open [http://127.0.0.1:30140](http://127.0.0.1:30140). Then, on each machine, create a one-time link under Settings → Remote access → Connect to a hub, and paste it into the hub. Every machine needs a version that supports the hub; updating one means restarting its TianForge pi, which ends its running work.
+
+The hub is a separate process and also uses one port per machine, starting at 30151. It listens on `127.0.0.1` by default; on any other address it requires HTTPS (`PI_WEB_HTTPS_CERT` and `PI_WEB_HTTPS_KEY`).
+
+Whoever controls the hub controls all machines, and any program of the same system user can read its access to them, agents included. Run it on a machine without agents, or as a user of its own. Safari has not been tested yet. See [deploying the hub](./deploy/hub.md) with systemd and Tailscale Serve, and [the hub in detail](./docs/product/hub.md) (Chinese).
+
 ## HTTP Proxy
 
 TianForge pi reads the standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables for server-side model and API requests.
