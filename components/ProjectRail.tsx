@@ -35,9 +35,9 @@ interface Props {
   activeId: string | null;
   onSelect: (workspace: ProjectWorkspace) => void;
   onAdd: (path: string) => void | Promise<void>;
-  onClose: (workspace: ProjectWorkspace) => void | Promise<unknown>;
+  onClose: (workspace: ProjectWorkspace) => unknown;
   /** Closes the project and archives it; false when the user kept it open. */
-  onArchive: (workspace: ProjectWorkspace) => Promise<boolean>;
+  onArchive: (workspace: ProjectWorkspace) => boolean | Promise<boolean>;
   /** Reopens a closed or archived project (archived ones are restored). */
   onRestore: (workspace: ProjectWorkspace) => void;
   onReorder: (sourceId: string, targetId: string) => void;
@@ -239,7 +239,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
     // Counted like the rail badges: the project root and its worktrees, every kind of run.
     const warning = workspaceCloseWarning(workspace.label, activityById[workspace.id]);
     if (warning && !await confirmAction(warning)) return;
-    await onClose(workspace);
+    void onClose(workspace);
     setRecentlyClosed(workspace);
     setRecentlyClosedArchived(false);
   };
@@ -247,7 +247,8 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
   const archiveWorkspace = async (workspace: ProjectWorkspace) => {
     const warning = workspaceCloseWarning(workspace.label, activityById[workspace.id]);
     if (warning && !await confirmAction(warning)) return;
-    if (!await onArchive(workspace)) return;
+    const archived = onArchive(workspace);
+    if (typeof archived === "boolean" ? !archived : !await archived) return;
     setRecentlyClosed(workspace);
     setRecentlyClosedArchived(true);
   };

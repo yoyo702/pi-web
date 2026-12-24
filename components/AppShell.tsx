@@ -615,7 +615,7 @@ export function AppShell() {
     // Only ask if this activation actually swaps the side-panel scope away
     // from the current project (re-activating the same project, e.g. the
     // initial-restore-on-mount effect, never touches its own tabs).
-    if (authorizedWorkspace.id !== activeProjectId && !await confirmDiscardAllDirtyFileTabs()) return;
+    if (authorizedWorkspace.id !== activeProjectId && dirtyFileTabsRef.current.size > 0 && !await confirmDiscardAllDirtyFileTabs()) return;
     // The dialog can outlive a newer selection; only the latest switch may continue.
     if (controller.signal.aborted || token !== projectSwitchTokenRef.current) return;
     persistCurrentProjectPanels();
@@ -668,11 +668,7 @@ export function AppShell() {
   }, [activateProjectWorkspace]);
 
   /** False when the user kept the project open (unsaved files). */
-  const handleCloseProjectWorkspace = useCallback(async (workspace: ProjectWorkspace): Promise<boolean> => {
-    // Closing the active project clears or hands off its entire side-panel
-    // tab set (see activateProjectWorkspace's own guard, and the no-`next`
-    // branch below) — ask before dropping any of it.
-    if (workspace.id === activeProjectId && dirtyFileTabsRef.current.size > 0 && !await confirmDiscardAllDirtyFileTabs()) return false;
+  const closeProject = useCallback((workspace: ProjectWorkspace): boolean => {
     if (workspace.id === activeProjectId) persistCurrentProjectPanels();
     const remaining = projectWorkspaces.filter((candidate) => candidate.id !== workspace.id);
     setProjectWorkspaces((current) => current.filter((candidate) => candidate.id !== workspace.id));
@@ -691,13 +687,22 @@ export function AppShell() {
       router.replace("/", { scroll: false });
     }
     return true;
-  }, [activeProjectId, activateProjectWorkspace, confirmDiscardAllDirtyFileTabs, persistCurrentProjectPanels, projectWorkspaces, router, setActiveProjectId, setProjectWorkspaces]);
+  }, [activeProjectId, activateProjectWorkspace, persistCurrentProjectPanels, projectWorkspaces, router, setActiveProjectId, setProjectWorkspaces]);
+  const handleCloseProjectWorkspace = useCallback((workspace: ProjectWorkspace): boolean | Promise<boolean> => {
+    // Closing the active project clears or hands off its entire side-panel
+    // tab set (see activateProjectWorkspace's own guard, and the no-`next`
+    // branch above) — ask before dropping any of it. A Promise only while that dialog is open.
+    if (workspace.id === activeProjectId && dirtyFileTabsRef.current.size > 0) {
+      return confirmDiscardAllDirtyFileTabs().then((ok) => ok && closeProject(workspace));
+    }
+    return closeProject(workspace);
+  }, [activeProjectId, confirmDiscardAllDirtyFileTabs, closeProject]);
 
-  const handleArchiveProjectWorkspace = useCallback(async (workspace: ProjectWorkspace): Promise<boolean> => {
-    if (!await handleCloseProjectWorkspace(workspace)) return false;
-    void archiveProjectWorkspace(workspace);
-    return true;
-  }, [handleCloseProjectWorkspace]);
+  const handleArchiveProjectWorkspace = useCallback((workspace: ProjectWorkspace): boolean | Promise<boolean> =>
+    afterRecorded(handleCloseProjectWorkspace(workspace), () => {
+      void archiveProjectWorkspace(workspace);
+      return true;
+    }), [handleCloseProjectWorkspace]);
 
   // The archive is shared by every device; drop projects archived elsewhere
   // from this browser's rail (the open one stays until the user leaves it).
@@ -832,7 +837,7 @@ export function AppShell() {
   }, [selectedSession, router]);
 
   const handleOpenFile = useCallback(async (filePath: string, fileName: string, sourceSessionId?: string | null) => {
-    if (activeFileTabId && activeFileTabId !== fileTabId(filePath) && !await confirmDiscardFileTab(activeFileTabId)) return;
+    if (activeFileTabId && activeFileTabId !== fileTabId(filePath) && dirtyFileTabsRef.current.has(activeFileTabId) && !await confirmDiscardFileTab(activeFileTabId)) return;
     dispatchSide({ type: "openFile", filePath, label: fileName, sourceSessionId });
     // Files outside the project (e.g. opened from a chat) aren't its recent files.
     if (activeProjectId && [activeProjectId, activeCwd].some((root) => root && filePath.startsWith(`${root}/`))) recordRecentFile(filePath, activeProjectId);
@@ -912,11 +917,11 @@ export function AppShell() {
   const handleCloseFileTabs = useCallback(async (tabIds: string[]) => {
     // One dialog at a time, in tab order.
     const ids: string[] = [];
-    for (const id of tabIds) if (await confirmDiscardFileTab(id)) ids.push(id);
+    for (const id of tabIds) if (!dirtyFileTabsRef.current.has(id) || await confirmDiscardFileTab(id)) ids.push(id);
     if (ids.length > 0) dispatchSide({ type: "close", ids });
   }, [confirmDiscardFileTab]);
   const handleCloseFileTab = useCallback(async (tabId: string) => {
-    if (!await confirmDiscardFileTab(tabId)) return;
+    if (dirtyFileTabsRef.current.has(tabId) && !await confirmDiscardFileTab(tabId)) return;
     dispatchSide({ type: "close", ids: [tabId] });
   }, [confirmDiscardFileTab]);
   const handleToggleFileTabLocked = useCallback((tabId: string) => dispatchSide({ type: "toggleLock", id: tabId }), []);
@@ -1167,7 +1172,7 @@ export function AppShell() {
 
   const openGitReview = useCallback(async () => {
     if (!activeCwd) return;
-    if (activeFileTabId && activeFileTabId !== GIT_REVIEW_TAB_ID && !await confirmDiscardFileTab(activeFileTabId)) return;
+    if (activeFileTabId && activeFileTabId !== GIT_REVIEW_TAB_ID && dirtyFileTabsRef.current.has(activeFileTabId) && !await confirmDiscardFileTab(activeFileTabId)) return;
     dispatchSide({ type: "openGitReview" });
     if (isMobile) setSidebarOpen(false);
   }, [activeCwd, activeFileTabId, confirmDiscardFileTab, isMobile]);
@@ -1181,7 +1186,7 @@ export function AppShell() {
     // Pointing at another spec of the shown task keeps the same task view (and its unsaved edits).
     const same = devTasksTab?.kind === "dev-tasks" && devTasksTab.taskId === taskId && devTasksTab.draftId === draftId;
     // Retargeting the dev-tasks tab replaces what it shows, so its unsaved edits need the same check as switching tabs.
-    if (activeFileTabId && !(activeFileTabId === DEV_TASKS_TAB_ID && same) && !await confirmDiscardFileTab(activeFileTabId)) return;
+    if (activeFileTabId && !(activeFileTabId === DEV_TASKS_TAB_ID && same) && dirtyFileTabsRef.current.has(activeFileTabId) && !await confirmDiscardFileTab(activeFileTabId)) return;
     dispatchSide({ type: "openDevTasks", ...(taskId ? { taskId, ...(specId ? { specId } : {}), ...(section ? { section } : {}) } : draftId ? { draftId } : {}) });
     if (isMobile) setSidebarOpen(false);
   }, [activeFileTabId, confirmDiscardFileTab, devTasksTab, isMobile]);
@@ -1607,7 +1612,7 @@ export function AppShell() {
     isFileDirty: (path) => dirtyFileTabsRef.current.has(fileTabId(path)),
     openTurnChanges: async (target) => {
       const id = turnChangesTabId(target.sessionId, target.replyEntryId, target.filePath, target.provider);
-      if (activeFileTabId && activeFileTabId !== id && !await confirmDiscardFileTab(activeFileTabId)) return;
+      if (activeFileTabId && activeFileTabId !== id && dirtyFileTabsRef.current.has(activeFileTabId) && !await confirmDiscardFileTab(activeFileTabId)) return;
       dispatchSide({ type: "openTurnChanges", ...target });
       if (isMobile) setSidebarOpen(false);
     },
@@ -2128,7 +2133,7 @@ export function AppShell() {
               tabs={fileTabs}
               activeTabId={activeFileTabId ?? ""}
               onSelectTab={async (id) => {
-                if (activeFileTabId && id !== activeFileTabId && !await confirmDiscardFileTab(activeFileTabId)) return;
+                if (activeFileTabId && id !== activeFileTabId && dirtyFileTabsRef.current.has(activeFileTabId) && !await confirmDiscardFileTab(activeFileTabId)) return;
                 dispatchSide({ type: "activate", id });
               }}
               onCloseTab={handleCloseFileTab}

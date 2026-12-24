@@ -40,6 +40,33 @@ test.describe("mobile accessibility and touch reachability", () => {
     await expect(page.getByRole("menuitem", { name: "Delete" })).toBeVisible();
   });
 
+  test("Git opens and stays open when tapped from the drawer while a clean file tab is active", async ({ page }, testInfo) => {
+    test.skip(!testInfo.project.name.startsWith("mobile"), "phone drawer behaviour");
+    const workspace = makeWorkspace("drawer-git");
+    await page.route("**/api/git/status?*", (route) => route.fulfill({ json: { isGitRepository: false, files: [] } }));
+    await page.route("**/api/worktrees?*", (route) => route.fulfill({ json: { projectRoot: workspace, isGit: false, isTopLevel: true, worktrees: [] } }));
+    await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [], runningSessionIds: [] } }));
+    await page.addInitScript((snapshot) => {
+      localStorage.setItem("pi-web:project-workspaces:v1", JSON.stringify(snapshot));
+    }, {
+      activeId: workspace,
+      workspaces: [{ id: workspace, projectRoot: workspace, cwd: workspace, label: "drawer-git", sessionId: null, lastActive: 1 }],
+    });
+    await page.goto("/");
+    const navigation = page.getByRole("navigation", { name: "Mobile navigation" });
+    await navigation.getByRole("button", { name: "Files" }).click();
+    await page.locator("[data-explorer-row][data-file-path$=\"README.md\"]").click();
+    // Back to the workspace, then reopen the drawer: the file tab stays the active side tab.
+    await navigation.getByRole("button", { name: "Workspace" }).click();
+    await navigation.getByRole("button", { name: "Files" }).click();
+    await navigation.getByRole("button", { name: "Git" }).click();
+    const git = navigation.getByRole("button", { name: "Git" });
+    await expect(git).toHaveAttribute("aria-pressed", "true");
+    // The overlay history pop used to arrive after the panel opened and close it again.
+    await page.waitForTimeout(500);
+    await expect(git).toHaveAttribute("aria-pressed", "true");
+  });
+
   test("File actions button is absent on non-touch pointers", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name.startsWith("mobile"), "desktop-only assertion");
     const workspace = makeWorkspace("explorer-desktop");
