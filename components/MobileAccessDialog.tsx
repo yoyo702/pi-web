@@ -11,10 +11,16 @@ interface PairingInfo {
   expiresAt: number;
 }
 
+const formatTime = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
 export function MobileAccessDialog({ open = true, onClose, embedded = false }: { open?: boolean; onClose: () => void; embedded?: boolean }) {
   const [info, setInfo] = useState<AccessInfo | null>(null);
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
   const [pairingError, setPairingError] = useState<string | null>(null);
+  const [hubLink, setHubLink] = useState<PairingInfo | null>(null);
+  const [hubLinkBusy, setHubLinkBusy] = useState(false);
+  const [hubLinkError, setHubLinkError] = useState<string | null>(null);
+  const [hubCopied, setHubCopied] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,6 +32,8 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
     setError(null);
     setPairing(null);
     setPairingError(null);
+    setHubLink(null);
+    setHubLinkError(null);
     try {
       const response = await fetch("/api/access", { cache: "no-store" });
       const data = await response.json() as AccessInfo & { error?: string };
@@ -86,6 +94,19 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
   }, [pairing]);
 
   useEffect(() => {
+    if (!hubCopied) return;
+    const timer = window.setTimeout(() => setHubCopied(false), 1400);
+    return () => window.clearTimeout(timer);
+  }, [hubCopied]);
+
+  useEffect(() => {
+    if (!hubLink) return;
+    const delay = Math.max(0, hubLink.expiresAt - Date.now()) + 250;
+    const timer = window.setTimeout(() => setNow(Date.now()), delay);
+    return () => window.clearTimeout(timer);
+  }, [hubLink]);
+
+  useEffect(() => {
     // Background tabs (and a sleeping laptop) throttle or delay the setTimeout
     // above, so a dialog that gets foregrounded after the real expiry can still
     // show a dead QR code until the delayed timer eventually fires. Re-check
@@ -108,6 +129,14 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
     return url.toString();
   }, [pairing, selected]);
   const pairingExpired = pairing ? now >= pairing.expiresAt : false;
+  // The token travels in the fragment, which a browser never sends to a server.
+  const hubLinkUrl = useMemo(() => {
+    if (!selected || !hubLink) return null;
+    const url = new URL("/hub-link", selected.origin);
+    url.hash = `token=${hubLink.token}`;
+    return url.toString();
+  }, [hubLink, selected]);
+  const hubLinkExpired = hubLink ? now >= hubLink.expiresAt : false;
   const effectivePairingUrl = pairingUrl && !pairingExpired ? pairingUrl : null;
 
   if (!embedded && !open) return null;
@@ -116,6 +145,31 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
     if (!selected) return;
     await copyText(effectivePairingUrl ?? selected.origin);
     setCopied(true);
+  };
+
+  const createHubLink = async () => {
+    setHubLinkBusy(true);
+    setHubLinkError(null);
+    setHubLink(null);
+    try {
+      const response = await fetch("/api/hub-link/create", { method: "POST", credentials: "include", cache: "no-store" });
+      const data = await response.json().catch(() => ({})) as Partial<PairingInfo> & { error?: string };
+      if (!response.ok || typeof data.token !== "string" || typeof data.expiresAt !== "number") {
+        throw new Error(data.error || "Unable to create a hub link");
+      }
+      setHubLink({ token: data.token, expiresAt: data.expiresAt });
+      setNow(Date.now());
+    } catch (cause) {
+      setHubLinkError(cause instanceof Error ? cause.message : "Unable to create a hub link");
+    } finally {
+      setHubLinkBusy(false);
+    }
+  };
+
+  const copyHubLink = async () => {
+    if (!hubLinkUrl) return;
+    await copyText(hubLinkUrl);
+    setHubCopied(true);
   };
 
   const content = (
@@ -156,7 +210,9 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
               )}
 
               {selected && (
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", alignItems: "center", gap: 18, marginTop: 16 }}>
+                <>
+                <h3 style={sectionHeadingStyle}>Sign in on a phone</h3>
+                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", alignItems: "center", gap: 18, marginTop: 8 }}>
                   <div style={{ padding: 10, borderRadius: 10, background: "#fff", lineHeight: 0, opacity: selected.reachable ? 1 : 0.62 }}>
                     <QRCodeSVG value={effectivePairingUrl ?? selected.origin} size={196} level="M" marginSize={2} title={effectivePairingUrl ? "Sign in to TianForge pi" : `Open ${selected.origin}`} />
                   </div>
@@ -171,6 +227,7 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
                     </p>
                   </div>
                 </div>
+                </>
               )}
 
               {selected && !selected.reachable && (
@@ -201,6 +258,32 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
                   <p style={{ margin: "10px 2px 0", color: "var(--text-muted)", fontSize: 10.5, lineHeight: 1.5 }}>For a full-screen app without browser bars, use Share/Menu → Add to Home Screen on the phone, then open TianForge from its icon.</p>
                   <p style={{ margin: "7px 2px 0", color: "var(--text-dim)", fontSize: 10.5, lineHeight: 1.5 }}>If the phone reports a certificate error, install and trust the local mkcert CA on that phone.</p>
                 </>
+              )}
+
+              {selected && (
+                <div style={{ marginTop: 18, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+                  <h3 style={{ ...sectionHeadingStyle, margin: 0 }}>Connect to a hub</h3>
+                  <p style={{ margin: "4px 0 8px", color: "var(--text-dim)", fontSize: 10.5, lineHeight: 1.5 }}>
+                    Paste a one-time link into a hub to add this machine to it. The hub gets full access to this machine until you remove it under Devices.
+                  </p>
+                  {hubLinkError && <div role="alert" style={errorStyle}>{hubLinkError}</div>}
+                  {hubLinkUrl && !hubLinkExpired ? (
+                    <div style={{ display: "grid", gap: 8 }}>
+                      <div style={{ padding: "8px 10px", border: "1px solid var(--border)", borderRadius: 7, background: "var(--bg)", color: "var(--text)", font: "10.5px/1.45 var(--font-mono)", overflowWrap: "anywhere", userSelect: "text" }}>{hubLinkUrl}</div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <button type="button" onClick={() => void copyHubLink()} style={secondaryButtonStyle}>{hubCopied ? <Check size={13} /> : <Copy size={13} />}{hubCopied ? "Copied" : "Copy hub link"}</button>
+                        <span style={{ color: "var(--text-dim)", fontSize: 10.5 }}>Works once and expires at {formatTime(hubLink!.expiresAt)}.</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <button type="button" onClick={() => void createHubLink()} disabled={hubLinkBusy} style={secondaryButtonStyle}>
+                        {hubLinkExpired ? "Create a new hub link" : "Connect to a hub"}
+                      </button>
+                      {hubLinkExpired && <span style={{ color: "var(--text-dim)", fontSize: 10.5 }}>The last link expired at {formatTime(hubLink!.expiresAt)}.</span>}
+                    </div>
+                  )}
+                </div>
               )}
             </>
           )}
@@ -250,6 +333,7 @@ function StatusPill({ text, positive }: { text: string; positive: boolean }) {
   return <span style={{ padding: "3px 7px", borderRadius: 999, background: positive ? "color-mix(in srgb, var(--accent) 13%, transparent)" : "var(--bg-hover)", color: positive ? "var(--accent)" : "var(--text-muted)", fontSize: 9.5 }}>{text}</span>;
 }
 
+const sectionHeadingStyle: React.CSSProperties = { margin: "16px 0 0", color: "var(--text-muted)", fontSize: 11, fontWeight: 650 };
 const overlayStyle: React.CSSProperties = { position: "fixed", inset: 0, zIndex: 1400, display: "grid", placeItems: "center", padding: 14, background: "rgba(0,0,0,.52)" };
 const dialogStyle: React.CSSProperties = { width: "min(100%, 520px)", maxHeight: "min(760px, calc(100dvh - 28px))", display: "flex", flexDirection: "column", overflow: "hidden", border: "1px solid var(--border)", borderRadius: 11, background: "var(--bg-panel)", boxShadow: "0 22px 68px rgba(0,0,0,.48)" };
 const embeddedOverlayStyle: React.CSSProperties = { width: "100%", height: "100%", minHeight: 0, overflow: "hidden", background: "var(--bg-panel)" };

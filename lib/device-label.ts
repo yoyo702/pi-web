@@ -28,6 +28,11 @@ export function deviceLabel(userAgent: string): string {
   return browser ?? system ?? "Unknown device";
 }
 
+/** "Hub: Studio"; a hub has a name but no user agent. */
+export function hubLabel(name?: string): string {
+  return `Hub: ${name?.trim() || "unnamed"}`;
+}
+
 /** "Active now", "Active 5 min ago", "Active 3 h ago", "Active 2 days ago". */
 export function lastActiveLabel(lastSeenAt: number, now = Date.now()): string {
   const minutes = Math.floor((now - lastSeenAt) / 60_000);

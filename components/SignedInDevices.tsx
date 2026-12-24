@@ -1,21 +1,23 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { LogOut, Monitor, Smartphone } from "lucide-react";
-import { deviceLabel, lastActiveLabel } from "@/lib/device-label";
+import { LogOut, Monitor, Network, Smartphone } from "lucide-react";
+import { deviceLabel, hubLabel, lastActiveLabel } from "@/lib/device-label";
 import { confirmAction } from "@/lib/confirm-action";
 
 interface Device {
   id: string;
   createdAt: number;
   lastSeenAt: number;
-  userAgent: string;
+  /** Absent for a hub. */
+  userAgent?: string;
+  name?: string;
   address: string;
-  via: "password" | "pair" | "unknown";
+  via: "password" | "pair" | "hub" | "unknown";
   current: boolean;
 }
 
-const VIA_LABEL: Record<Device["via"], string> = { password: "Signed in with password", pair: "Signed in with QR code", unknown: "Signed in" };
+const VIA_LABEL: Record<Device["via"], string> = { password: "Signed in with password", pair: "Signed in with QR code", hub: "Connected hub", unknown: "Signed in" };
 
 async function readJson<T>(response: Response): Promise<T> {
   const data = await response.json().catch(() => ({})) as T & { error?: string };
@@ -70,26 +72,34 @@ export function SignedInDevices() {
   };
 
   const others = state.devices.filter((device) => !device.current).length;
+  const hubs = state.devices.filter((device) => device.via === "hub");
+  const row = (device: Device) => {
+    const hub = device.via === "hub";
+    const userAgent = device.userAgent ?? "";
+    const label = hub ? hubLabel(device.name) : deviceLabel(userAgent);
+    const Icon = hub ? Network : /iPhone|iPad|Android|Mobile/.test(userAgent) ? Smartphone : Monitor;
+    return <div key={device.id} className="settings-action-row settings-device-row" data-device-id={device.id}>
+      <Icon size={16} aria-hidden="true" />
+      <span>
+        <strong>{label}{device.current && <em className="settings-device-current">This device</em>}</strong>
+        <small title={userAgent || undefined}>{[lastActiveLabel(device.lastSeenAt), device.address, VIA_LABEL[device.via] ?? VIA_LABEL.unknown].filter(Boolean).join(" · ")}</small>
+      </span>
+      <button type="button" className="settings-device-signout" disabled={busy !== null} onClick={() => void signOut(device)} aria-label={hub ? `Disconnect ${device.name?.trim() || "hub"}` : `Sign out ${device.current ? "this device" : label}`}>{hub ? "Disconnect" : "Sign out"}</button>
+    </div>;
+  };
   return <>
-    <div className="settings-title"><h2>Signed-in devices</h2><p>Browsers that can open this TianForge. Sessions last 24 hours.</p></div>
+    <div className="settings-title"><h2>Signed-in devices</h2><p>Browsers and hubs that can open this TianForge. Sessions last 24 hours.</p></div>
     {state.loading && <p className="settings-hint" role="status">Loading devices…</p>}
     {state.error && <p className="settings-hint settings-error" role="alert">{state.error}</p>}
     {!state.loading && !state.passwordRequired && <p className="settings-hint">No password is set, so anyone who can reach this server can use it and there are no sign-ins to manage. Start the server with PI_WEB_PASSWORD to require one.</p>}
+    {!state.loading && !state.passwordRequired && hubs.length > 0 && <section className="settings-section" aria-label="Signed-in devices">
+      <h3>Hubs</h3>
+      {hubs.map(row)}
+    </section>}
     {!state.loading && state.passwordRequired && <>
       <section className="settings-section" aria-label="Signed-in devices">
         <h3>Devices</h3>
-        {state.devices.map((device) => {
-          const label = deviceLabel(device.userAgent);
-          const Icon = /iPhone|iPad|Android|Mobile/.test(device.userAgent) ? Smartphone : Monitor;
-          return <div key={device.id} className="settings-action-row settings-device-row" data-device-id={device.id}>
-            <Icon size={16} aria-hidden="true" />
-            <span>
-              <strong>{label}{device.current && <em className="settings-device-current">This device</em>}</strong>
-              <small title={device.userAgent}>{[lastActiveLabel(device.lastSeenAt), device.address, VIA_LABEL[device.via] ?? VIA_LABEL.unknown].filter(Boolean).join(" · ")}</small>
-            </span>
-            <button type="button" className="settings-device-signout" disabled={busy !== null} onClick={() => void signOut(device)} aria-label={`Sign out ${device.current ? "this device" : label}`}>Sign out</button>
-          </div>;
-        })}
+        {state.devices.map(row)}
         {state.devices.length === 0 && <p className="settings-hint">No devices are signed in.</p>}
       </section>
       <section className="settings-section">
