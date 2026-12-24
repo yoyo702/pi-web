@@ -14,6 +14,18 @@ import test from "node:test";
 // this is asserted directly against the stylesheet source.
 const globalsCssPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "app", "globals.css");
 
+test("the hub's styles do without color-mix, which Safari 14 does not know", () => {
+  const css = readFileSync(globalsCssPath, "utf8");
+  const [, supported] = /@supports \(color: color-mix\([^{]*\{\n((?: {2}\.hub.*\n)+)\}/.exec(css) ?? [];
+  assert.ok(supported, "color-mix is behind @supports: with var() in it, a plain declaration before it would be lost too");
+  const plain = css.split("\n").filter((line) => line.startsWith(".hub"));
+  assert.deepEqual(plain.filter((line) => line.includes("color-mix")), []);
+  for (const [, selector, property] of supported.matchAll(/^ {2}(\.hub[\w-]+) \{ ([\w-]+):/gm)) {
+    assert.ok(plain.some((line) => line.startsWith(`${selector} {`) && line.includes(property.split("-")[0])), `${selector} has a plain ${property}`);
+  }
+  assert.match(plain.find((line) => line.startsWith(".hub-page-cover {")), /background: rgb\(/);
+});
+
 test("globals.css hides the native search input cancel/decoration controls", () => {
   const css = readFileSync(globalsCssPath, "utf8");
   assert.match(css, /input\[type="search"\]::-webkit-search-cancel-button\s*,?\s*\n?\s*input\[type="search"\]::-webkit-search-decoration\s*\{[^}]*appearance:\s*none/);

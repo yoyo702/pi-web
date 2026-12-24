@@ -9,8 +9,8 @@ import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import { hubRequest } from "@/lib/hub-client";
 import { HUB_PROTOCOL, HUB_SOURCE, hubMessage, parseToHub, type ToHub, type ToMachine } from "@/lib/hub-protocol";
 import {
-  EMPTY_SHELL, HUB_PLACE_STORAGE_KEY, activeKey, applyActive, applyOpenResult, applyReady, forgetPage, framesToEvict, hubBarTabs, parsePlace, projectKey,
-  restorePlace, selectMachine, selectTab, syncMachines, type HubBarEntry, type HubMachine, type HubState, type ShellState,
+  EMPTY_SHELL, HUB_PLACE_STORAGE_KEY, activeKey, applyActive, applyOpenResult, applyReady, applySent, forgetPage, framesToEvict, hubBarTabs, parsePlace, projectKey,
+  restorePlace, selectMachine, selectTab, syncMachines, unsentRequest, type HubBarEntry, type HubMachine, type HubState, type ShellState,
 } from "@/lib/hub-shell";
 import { MachineDialog, MachineLinkForm, type MachineDialogView } from "./MachineDialog";
 import { MachineFrame, machineOrigin, machineProblem, type PageStatus } from "./MachineFrame";
@@ -61,7 +61,6 @@ export function HubShell() {
   const frames = useRef(new Map<string, HTMLIFrameElement>());
   /** What each page that has started was told last. */
   const told = useRef(new Map<string, { visible: boolean; bar: string }>());
-  const sentRequestId = useRef(0);
   const questions = useRef(new Map<string, (dirty: boolean) => void>());
   const lastQuestion = useRef(0);
   const wantsFocus = useRef(true);
@@ -160,14 +159,16 @@ export function HubShell() {
       const entry = hub.bar.find((candidate) => candidate.key === key);
       if (!entry || entry.cwd === cwd) savingFolders.current.delete(key);
     }
-    const { pending } = shell;
-    if (current?.projectRoot && pending && !pending.restoring && pages[current.machineId] === "ready" && sentRequestId.current !== pending.requestId) {
-      sentRequestId.current = pending.requestId;
-      const project = projectToOpen(hub, current.machineId, current.projectRoot);
-      post(current.machineId, { type: "open-project", requestId: pending.requestId, ...project, cwd: savingFolders.current.get(pending.key) ?? project.cwd });
+    const request = unsentRequest(shell);
+    // An offline machine's page could only fail to open it. Not when the state has moved on already: this runs again for that.
+    if (request && !isCovered && pages[request.machineId] === "ready" && shellRef.current === shell) {
+      const { machineId, projectRoot, requestId } = request;
+      const project = projectToOpen(hub, machineId, projectRoot);
+      update(applySent(shell));
+      post(machineId, { type: "open-project", requestId, ...project, cwd: savingFolders.current.get(projectKey(machineId, projectRoot)) ?? project.cwd });
     }
     giveFocus();
-  }, [current, currentId, giveFocus, hub, pages, post, shell]);
+  }, [currentId, giveFocus, hub, isCovered, pages, post, shell, update]);
 
   const dark = currentId ? darkPages[currentId] : undefined;
   useLayoutEffect(() => {

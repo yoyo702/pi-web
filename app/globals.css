@@ -2051,7 +2051,7 @@ html.dark .turn-changes-counts > span:last-child { color: #f87171; }
 .hub-page, .hub-page iframe, .hub-page-cover { position: absolute; inset: 0; }
 .hub-page iframe { width: 100%; height: 100%; border: 0; }
 .hub-page-loading { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--text-dim); font-size: 13px; }
-.hub-page-cover { display: grid; place-items: center; padding: 20px; overflow: auto; background: color-mix(in srgb, var(--bg) 78%, transparent); }
+.hub-page-cover { display: grid; place-items: center; padding: 20px; overflow: auto; background: rgb(0 0 0 / 45%); }
 .hub-card { width: min(100%, 420px); padding: 18px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-panel); box-shadow: 0 14px 40px rgb(0 0 0 / 25%); }
 .hub-card h1, .hub-form h2 { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .hub-card p, .hub-form p { margin: 8px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -2061,7 +2061,7 @@ html.dark .turn-changes-counts > span:last-child { color: #f87171; }
 .hub-form input { min-width: 0; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; }
 .hub-form code { color: var(--text); font: 11px/1.5 var(--font-mono); overflow-wrap: anywhere; }
 .hub-form .hub-error { color: var(--status-failed); }
-.hub-question { display: grid; gap: 7px; padding: 10px; border: 1px solid color-mix(in srgb, var(--status-approval) 45%, var(--border)); border-radius: 7px; background: color-mix(in srgb, var(--status-approval) 9%, transparent); }
+.hub-question { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--status-approval); border-radius: 7px; background: var(--bg); }
 .hub-question p { color: var(--text); }
 .hub-fingerprints { display: grid; gap: 4px; margin: 0; font-size: 12px; }
 .hub-fingerprints dt { color: var(--text-muted); }
@@ -2098,6 +2098,11 @@ html.dark .turn-changes-counts > span:last-child { color: #f87171; }
 .hub-machine-text strong { font-weight: 600; }
 .hub-machine-text small { color: var(--text-muted); font-size: 11px; }
 @media (max-width: 767px) { .hub-bar { display: none; } }
+/* Not Safari 14. A plain declaration before one with var() is no fallback: browsers only find out that they cannot use it after dropping the first. */
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  .hub-page-cover { background: color-mix(in srgb, var(--bg) 78%, transparent); }
+  .hub-question { border-color: color-mix(in srgb, var(--status-approval) 45%, var(--border)); background: color-mix(in srgb, var(--status-approval) 9%, transparent); }
+}
 
 .network-check { font-size: 12px; font-variant-numeric: tabular-nums; }
 .network-check p { color: var(--text-muted); line-height: 1.65; margin: 9px 0; }

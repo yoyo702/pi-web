@@ -66,10 +66,22 @@ function show(state: ShellState, machineId: string, projectRoot: string | null):
   return { ...state, current: { machineId, projectRoot }, pending: null, frames };
 }
 
-/** Asks the machine on screen for the highlighted project, with an id of its own. */
+/** The machine on screen is to be asked for the highlighted project, with an id of its own. That may have to wait until it can answer. */
 function ask(state: ShellState, { machineId, projectRoot }: { machineId: string; projectRoot: string }): ShellState {
   const requestId = state.lastRequestId + 1;
-  return { ...state, pending: { requestId, key: projectKey(machineId, projectRoot) }, asked: { ...state.asked, [machineId]: { requestId, projectRoot } }, lastRequestId: requestId };
+  return { ...state, pending: { requestId, key: projectKey(machineId, projectRoot) }, lastRequestId: requestId };
+}
+
+/** The question to send, or null when there is none or it was sent already. */
+export function unsentRequest({ current, pending, asked }: ShellState): { machineId: string; projectRoot: string; requestId: number } | null {
+  if (!pending || pending.restoring || !current || current.projectRoot === null || asked[current.machineId]?.requestId === pending.requestId) return null;
+  return { machineId: current.machineId, projectRoot: current.projectRoot, requestId: pending.requestId };
+}
+
+/** That question was sent. */
+export function applySent(state: ShellState): ShellState {
+  const request = unsentRequest(state);
+  return request ? { ...state, asked: { ...state.asked, [request.machineId]: { requestId: request.requestId, projectRoot: request.projectRoot } } } : state;
 }
 
 export function selectTab(state: ShellState, { machineId, projectRoot }: { machineId: string; projectRoot: string }): ShellState {

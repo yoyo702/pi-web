@@ -198,6 +198,45 @@ test("an offline machine says why, keeps its page, and the others work on", asyn
   await expect(tabs(page).nth(3)).toHaveAttribute("aria-label", /^dev2 · app\. Idle/);
 });
 
+test("a project chosen while its machine is offline opens once the machine is back", async ({ page }) => {
+  await open(page);
+  await tabs(page).nth(3).click();
+  await shows(page, "dev2", "app");
+  await page.frameLocator('iframe[title="dev2"]').getByLabel("Draft").fill("not sent yet");
+  const { port } = machines.dev2;
+  const restart = async () => {
+    machines.dev2 = await startMachine({ port, dark: true, first: PROJECTS.dev2[0] });
+    machines.dev2.setSummary({ projects: PROJECTS.dev2.map(({ projectRoot, label }) => project(projectRoot, label)) });
+  };
+  await machines.dev2.close();
+  await expect(card(page)).toBeVisible();
+  // As pi-web would: it cannot reach its machine.
+  await inPage(page, "dev2", (fake) => { fake.refuse = { "/srv/docs": "The project could not be opened." }; });
+  await tabs(page).nth(4).click();
+  await page.waitForTimeout(300);
+  await expect(active(page)).toHaveAttribute("aria-label", /^dev2 · docs/);
+  await expect(page.locator(".hub-notice")).toHaveCount(0);
+  // Only from when the page was new.
+  const asked = async () => (await received(page, "dev2", "open-project")).map(({ projectRoot }) => projectRoot);
+  expect(await asked()).toEqual(["/srv/app"]);
+  await inPage(page, "dev2", (fake) => { fake.refuse = {}; });
+  await restart();
+  await shows(page, "dev2", "docs");
+  await expect(page.frameLocator('iframe[title="dev2"]').getByLabel("Draft")).toHaveValue("not sent yet");
+  expect(await asked()).toEqual(["/srv/app", "/srv/docs"]);
+
+  // Another tab replaces it. This one is open already, so there is nothing to ask.
+  await machines.dev2.close();
+  await expect(card(page)).toBeVisible();
+  await tabs(page).nth(3).click();
+  await tabs(page).nth(4).click();
+  await restart();
+  await expect(card(page)).toHaveCount(0);
+  await page.waitForTimeout(300);
+  await shows(page, "dev2", "docs");
+  expect(await asked()).toHaveLength(2);
+});
+
 test("a machine that was offline from the start opens the project by itself once it is back", async ({ page }) => {
   const { port } = machines.dev2;
   await machines.dev2.close();
