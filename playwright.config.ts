@@ -13,6 +13,8 @@ const e2eOrigin = `http://127.0.0.1:${e2ePort}`;
 
 export default defineConfig({
   testDir: "./e2e",
+  // Starts two servers and a hub of its own, see playwright.hub-real.config.ts.
+  testIgnore: "hub-real.spec.ts",
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,

@@ -1,12 +1,12 @@
-import { spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type { APIRequestContext, Frame, Page } from "@playwright/test";
 import type { HubProjectStatus } from "../../lib/hub-status";
 import type { HubState } from "../../lib/hub-shell";
+import { createServer } from "./server";
 
 const { startFakeMachine } = createRequire(__filename)("../../server/hub/fixtures/fake-machine.cjs") as {
   startFakeMachine(options?: { certificate?: object | null; port?: number }): Promise<FakeMachine>;
@@ -109,10 +109,10 @@ export async function startMachine({ dark = false, first = null, ...options }: {
   return machine;
 }
 
-const PASSWORD = "hub-password";
+export const HUB_PASSWORD = "hub-password";
 
 /** A real hub in development mode with its own build folder and data, and these machines connected. */
-export async function startHub(port: number, firstMachinePort: number, machines: { name: string; address: string }[]) {
+export async function startHub(port: number, firstMachinePort: number, machines: { name: string; address: string }[], dist = process.env.PI_WEB_E2E_HUB_DIST ?? ".next-hub-e2e") {
   const dir = mkdtempSync(join(tmpdir(), "pi-web-e2e-hub-"));
   chmodSync(dir, 0o700);
   writeFileSync(join(dir, "hub.json"), JSON.stringify({
@@ -120,21 +120,13 @@ export async function startHub(port: number, firstMachinePort: number, machines:
     machines: machines.map(({ name, address }, index) => ({ id: name, name, address, port: firstMachinePort + index, grantId: "grant-1", secret: "secret-1", fingerprint: null, plainHttpAccepted: false })),
     bar: [],
   }), { mode: 0o600 });
-  const { PI_WEB_E2E_HUB_DIST: dist = ".next-hub-e2e" } = process.env;
-  const child = spawn(process.execPath, [resolve("server/hub/hub-server.cjs"), "dev", "-H", "127.0.0.1", "-p", String(port)], {
-    env: { ...process.env, HOME: dir, PI_WEB_HUB_DIR: dir, PI_WEB_HUB_PASSWORD: PASSWORD, PI_WEB_NEXT_DIST_DIR: dist, PI_WEB_E2E: "1", NEXT_PUBLIC_DISABLE_AGENTATION: "1" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let output = "";
-  await new Promise<void>((done, failed) => {
-    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { output += chunk; if (output.includes("Ready on")) done(); });
-    child.once("exit", (code) => failed(new Error(`the hub ended with ${code}\n${output}`)));
-  });
-  const url = `http://127.0.0.1:${port}`;
+  const server = createServer({ script: "server/hub/hub-server.cjs", port, home: dir, env: { PI_WEB_HUB_DIR: dir, PI_WEB_HUB_PASSWORD: HUB_PASSWORD, PI_WEB_NEXT_DIST_DIR: dist } });
+  await server.start();
+  const { url } = server;
   return {
     url,
     signIn: async (request: APIRequestContext) => {
-      const answer = await request.post(`${url}/api/auth/login`, { data: { password: PASSWORD }, headers: { Origin: url } });
+      const answer = await request.post(`${url}/api/auth/login`, { data: { password: HUB_PASSWORD }, headers: { Origin: url } });
       if (!answer.ok()) throw new Error(`sign-in: ${answer.status()}`);
     },
     /** A request to /api/hub with the browser's sign-in. */
@@ -143,10 +135,9 @@ export async function startHub(port: number, firstMachinePort: number, machines:
       if (!answer.ok()) throw new Error(`${method} ${path}: ${answer.status()} ${await answer.text()}`);
       return answer.json();
     },
+    dayLater: server.dayLater,
     stop: async () => {
-      const ended = new Promise((done) => child.once("exit", done));
-      child.kill("SIGTERM");
-      await ended;
+      await server.stop();
       rmSync(dir, { recursive: true, force: true });
     },
   };

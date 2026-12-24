@@ -57,6 +57,8 @@
     "test": "node --require ./server/test-env.cjs --test server/agents/*.test.cjs lib/*.test.mjs lib/workspace/*.test.mjs server/hub/*.test.cjs components/*.test.mjs",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
+    "test:e2e:hub-real": "playwright test --config playwright.hub-real.config.ts",
+    "test:e2e:webkit": "playwright test --config playwright.webkit.config.ts",
     "release": "npm version patch --no-git-tag-version && npm run build && npm publish --access public"
   },
   "dependencies": {

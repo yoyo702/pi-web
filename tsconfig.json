@@ -41,7 +41,13 @@
     ".next-hub/types/**/*.ts",
     ".next-hub/dev/types/**/*.ts",
     ".next-hub-e2e/types/**/*.ts",
-    ".next-hub-e2e/dev/types/**/*.ts"
+    ".next-hub-e2e/dev/types/**/*.ts",
+    ".next-hub-real/hub/types/**/*.ts",
+    ".next-hub-real/hub/dev/types/**/*.ts",
+    ".next-hub-real/dev1/types/**/*.ts",
+    ".next-hub-real/dev1/dev/types/**/*.ts",
+    ".next-hub-real/dev2/types/**/*.ts",
+    ".next-hub-real/dev2/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

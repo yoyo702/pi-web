@@ -4,7 +4,7 @@ import typescript from "eslint-config-next/typescript";
 const NATIVE_DIALOG_MESSAGE = "Use confirmAction(): native dialogs are blocked inside the hub's frames.";
 
 const eslintConfig = [
-  { ignores: [".next-e2e/**", ".next-hub/**", ".next-hub-e2e/**", "playwright-report/**", "test-results/**", "blob-report/**", "dev-notes/**", "dev-tasks/**"] },
+  { ignores: [".next-e2e/**", ".next-hub/**", ".next-hub-e2e/**", ".next-hub-real/**", "playwright-report/**", "test-results/**", "blob-report/**", "dev-notes/**", "dev-tasks/**"] },
   ...coreWebVitals,
   ...typescript,
   {
