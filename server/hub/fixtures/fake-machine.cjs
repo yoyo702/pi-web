@@ -2,8 +2,8 @@
 "use strict";
 
 // A pi-web machine as the hub sees it: a real server with the hub link
-// endpoints, hub sessions, an event stream, a WebSocket echo and routes a test
-// adds. It records what arrives.
+// endpoints, hub sessions, the status stream, Git counts, an event stream, a
+// WebSocket echo and routes a test adds. It records what arrives.
 const { execFileSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -41,6 +41,7 @@ async function startFakeMachine({ certificate = null, port = 0 } = {}) {
   const sessions = new Set();
   const routes = new Map();
   const sockets = new Set();
+  const statusStreams = new Set();
   const webSockets = new WebSocketServer({ noServer: true });
   const machine = {
     grant,
@@ -58,6 +59,21 @@ async function startFakeMachine({ certificate = null, port = 0 } = {}) {
     sessionDelayMs: 0,
     /** Every session gets 401. */
     refuseSessions: false,
+    /** What a new status stream starts with; nothing when null. */
+    summary: { type: "summary", protocol: 1, name: "fake", version: "1.0.0", projects: [], other: { working: 0, approval: 0 } },
+    /** Changes the summary, also for open status streams. */
+    setSummary(fields) {
+      machine.summary = { ...machine.summary, ...fields };
+      machine.sendStatus(`data: ${JSON.stringify(machine.summary)}\n\n`);
+    },
+    sendStatus(chunk) { for (const res of statusStreams) res.write(chunk); },
+    /** As when the hub's session has expired, or the server stops in order. */
+    endStatusStreams() { for (const res of statusStreams) res.end(); },
+    get statusStreams() { return statusStreams.size; },
+    /** Folders the machine has: path to the fields of its Git overview entry. */
+    folders: new Map(),
+    /** Requests for Git counts: { path, cwds }. */
+    gitCalls: [],
     accepted: (method, url) => machine.requests.filter((request) => request.accepted && request.method === method && request.url === url).length,
     route: (pathname, handler) => routes.set(pathname, handler),
     /** As after a restart: open sessions are forgotten. */
@@ -100,7 +116,21 @@ async function startFakeMachine({ certificate = null, port = 0 } = {}) {
       res.write("data: first\n\n");
       return;
     }
+    if (pathname === "/api/hub-link/status") {
+      statusStreams.add(res);
+      res.once("close", () => statusStreams.delete(res));
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(machine.summary ? `data: ${JSON.stringify(machine.summary)}\n\n` : ":\n\n");
+      return;
+    }
     const body = await readBody(req);
+    if (pathname === "/api/cwd/validate" || pathname === "/api/git/overview") {
+      const { cwds } = JSON.parse(body);
+      machine.gitCalls.push({ path: pathname, cwds });
+      if (!cwds.length || cwds.length > 30) return send(res, 400, { error: "Invalid workspace batch" });
+      if (pathname === "/api/cwd/validate") return send(res, 200, { granted: cwds.filter((cwd) => machine.folders.has(cwd)) });
+      return send(res, 200, { repositories: cwds.map((cwd) => ({ cwd, isGitRepository: true, changed: 0, untracked: 0, ...machine.folders.get(cwd) })) });
+    }
     return send(res, 200, { method: req.method, url: req.url, body });
   }
 

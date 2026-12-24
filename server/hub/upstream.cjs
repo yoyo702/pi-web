@@ -37,8 +37,8 @@ const MAX_SESSION_AGE_MS = 23 * 60 * MINUTE_MS;
 const REVOKED_RETRY_MS = 5 * MINUTE_MS;
 
 const MESSAGES = {
-  unreachable: "The machine cannot be reached.",
-  certificate_changed: "The machine's certificate has changed. Nothing was sent to it.",
+  unreachable: "The machine cannot be reached. Check that it is on and pi-web is running there.",
+  certificate_changed: "The machine's certificate has changed, so nothing was sent to it. Confirm the new one if you expected this.",
   certificate_unverified: "The machine's certificate is not from a known authority. Confirm its fingerprint first.",
   grant_revoked: "The machine no longer accepts this hub. Connect it again with a new link.",
   unsupported_version: "The pi-web on the machine is too old for this hub. Update it, then try again.",

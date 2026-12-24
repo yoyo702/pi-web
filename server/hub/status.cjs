@@ -1,0 +1,402 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+"use strict";
+
+/**
+ * The combined status of all machines, for every browser of the hub: one status
+ * stream per machine (lib/hub-status.ts on the machine), whoever watches, and
+ * the Git counts of the bottom bar's projects while a browser is open.
+ *
+ * `connection`:
+ * - online: a summary has arrived on the open connection. Only then are the run
+ *   states and counts current.
+ * - connecting: the outcome is not known yet, or the machine is connected and has
+ *   not sent a summary. It must not be shown as idle.
+ * - offline: `code` and `reason` say why. It stays so through the automatic
+ *   retries. The last projects are kept, with the states they had.
+ *
+ * A machine's `link` is one attempt or connection. Everything asynchronous checks
+ * that its link (or Git check) is still the machine's, so nothing late is applied.
+ */
+const { HubUpstreamError, upstreamError } = require("./upstream.cjs");
+
+const STATUS_PATH = "/api/hub-link/status";
+const PROTOCOL = 1;
+const COALESCE_MS = 100;
+const MAX_RETRY_MS = 30_000;
+const ANSWER_TIMEOUT_MS = 20_000;
+/** The machine's heartbeat, with which it also checks the hub's session. */
+const HEARTBEAT_MS = 30_000;
+const SILENT_MS = 75_000;
+const GIT_INTERVAL_MS = 60_000;
+// Same as GIT_OVERVIEW_MAX_PROJECTS in lib/git-overview-summary.ts, which a CJS file cannot import.
+const GIT_BATCH = 30;
+// The machine sends no larger frame (lib/bounded-sse.ts).
+const MAX_FRAME_LENGTH = 1024 * 1024;
+const MAX_PROJECTS = 1000;
+const MAX_PATH_LENGTH = 4096;
+const MAX_LABEL_LENGTH = 200;
+const MAX_COUNT = 1_000_000;
+const PROJECT_STATES = ["approval", "failed", "working", "completed", "idle"];
+/** A change of these needs a new connection. */
+const CONNECTION_FIELDS = ["address", "grantId", "secret", "fingerprint"];
+
+const REASONS = {
+  lost: "The connection to the machine was lost. Check that it is on and pi-web is running there.",
+  noStatus: "The machine cannot report its status right now. Check the pi-web log there.",
+  version: "The versions of pi-web on the machine and on this hub do not work together. Update both, then try again.",
+};
+const portReason = (port) => `Port ${port} on the hub is used by another program. Stop that program, then try again.`;
+
+const isCount = (value) => Number.isInteger(value) && value >= 0 && value <= MAX_COUNT;
+const isPath = (value) => typeof value === "string" && value.length > 0 && value.length <= MAX_PATH_LENGTH;
+
+/** What the hub keeps of a machine's summary, or null when it is not one. Projects that do not fit are left out. */
+function readSummary(value) {
+  if (!Array.isArray(value.projects) || !isCount(value.other?.working) || !isCount(value.other?.approval)) return null;
+  const projects = new Map();
+  for (const project of value.projects) {
+    if (projects.size >= MAX_PROJECTS) break;
+    if (!project || typeof project !== "object" || !isPath(project.projectRoot) || !isPath(project.cwd) || typeof project.label !== "string") continue;
+    const { projectRoot, cwd, label, state, working, approval, failed } = project;
+    if (!PROJECT_STATES.includes(state) || ![working, approval, failed].every(isCount) || projects.has(projectRoot)) continue;
+    projects.set(projectRoot, { projectRoot, cwd, label: label.slice(0, MAX_LABEL_LENGTH), state, working, approval, failed });
+  }
+  const list = [...projects.values()];
+  const total = (field) => list.reduce((sum, project) => sum + project[field], value.other[field]);
+  return { projects: list, working: total("working"), approval: total("approval") };
+}
+
+/** A POST that changes nothing on the machine, so unlike others it is repeated after an expired session. */
+async function ask(upstream, path, body) {
+  const answer = await upstream.json("POST", path, body);
+  return answer.status === 401 ? upstream.json("POST", path, body) : answer;
+}
+
+/**
+ * `upstreamFor(machine)` returns the upstream (upstream.cjs) for this store
+ * record, creating it when needed. It is called for every attempt, also from
+ * within a store change. Its owner destroys it, never this module.
+ */
+function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) } }) {
+  /** By id: `record` from the store, `connection`, `code`, `reason`, the last summary, `failures` in a row, `link`, `retryTimer`, `git` check and `gitAt`. */
+  const machines = new Map();
+  const portsInUse = new Set();
+  /** Uncommitted files by bar entry key. */
+  const changedFiles = new Map();
+  const listeners = new Set();
+  let order = [];
+  let bar = [];
+  let viewers = 0;
+  let gitTimer = null;
+  let deliverTimer = null;
+  let stopped = false;
+
+  function state() {
+    return {
+      machines: order.map((id) => {
+        const { record, connection, code, reason, summary } = machines.get(id);
+        const shown = portsInUse.has(id) ? { connection: "offline", reason: portReason(record.port), code: "port_in_use" } : { connection, reason, code };
+        return {
+          id, name: record.name, address: record.address, port: record.port, ...shown,
+          working: summary.working, approval: summary.approval, projects: summary.projects.map((project) => ({ ...project })),
+        };
+      }),
+      bar: bar.map((entry) => ({ ...entry, changedFiles: changedFiles.get(entry.key) ?? 0 })),
+    };
+  }
+
+  function changed() {
+    if (stopped || deliverTimer || !listeners.size) return;
+    deliverTimer = timers.set(deliver, COALESCE_MS);
+  }
+
+  function deliver() {
+    deliverTimer = null;
+    const current = state();
+    const serialized = JSON.stringify(current);
+    for (const entry of [...listeners]) {
+      // Compared per listener: one that joined during a short change has to hear of its end.
+      if (!listeners.has(entry) || entry.known === serialized) continue;
+      entry.known = serialized;
+      try { entry.listener(current); } catch { /* a listener must not break the others */ }
+    }
+  }
+
+  // Connections
+
+  function closeLink(m) {
+    const { link } = m;
+    m.link = null;
+    m.git = null;
+    timers.clear(m.retryTimer);
+    m.retryTimer = null;
+    if (!link) return;
+    timers.clear(link.timer);
+    link.req?.destroy();
+  }
+
+  function fail(m, error) {
+    closeLink(m);
+    const { code, message } = upstreamError(error);
+    Object.assign(m, { connection: "offline", code, reason: message });
+    // Each attempt with a refused grant counts as a failed sign-in on the machine.
+    if (code !== "grant_revoked") {
+      m.retryTimer = timers.set(() => { void connect(m); }, Math.min(1000 * 2 ** m.failures, MAX_RETRY_MS));
+      m.failures += 1;
+    }
+    changed();
+  }
+
+  /** Connects now, as if for the first time. */
+  function restart(m) {
+    closeLink(m);
+    Object.assign(m, { connection: "connecting", code: null, reason: null, failures: 0 });
+    void connect(m);
+    changed();
+  }
+
+  async function connect(m) {
+    const link = m.link = { req: null, res: null, timer: null, openedAt: 0, heardAt: 0, buffer: "", live: false };
+    m.retryTimer = null;
+    try {
+      const upstream = upstreamFor({ ...m.record });
+      for (let attempt = 0; ; attempt += 1) {
+        const token = await upstream.sessionToken();
+        if (m.link !== link) return;
+        const res = await request(m, link, upstream, token);
+        if (m.link !== link) return;
+        if (res.statusCode === 200) return follow(m, link, res);
+        res.destroy();
+        if (res.statusCode === 404) throw new HubUpstreamError("unsupported_version");
+        if (res.statusCode !== 401 || attempt > 0) throw new HubUpstreamError("unreachable", REASONS.noStatus);
+        // The session has expired, or the machine restarted.
+        upstream.invalidateSession(token);
+      }
+    } catch (error) {
+      if (m.link === link) fail(m, error);
+    }
+  }
+
+  function request(m, link, upstream, token) {
+    return new Promise((resolve, reject) => {
+      const req = link.req = upstream.request({ path: STATUS_PATH, headers: { accept: "text/event-stream" }, token });
+      link.timer = timers.set(() => fail(m, new HubUpstreamError("unreachable")), ANSWER_TIMEOUT_MS);
+      // Both stay for the whole connection: an error nobody listens to would end the hub.
+      req.on("error", reject);
+      req.on("response", (res) => {
+        res.on("error", () => {});
+        timers.clear(link.timer);
+        resolve(res);
+      });
+      req.end();
+    });
+  }
+
+  function follow(m, link, res) {
+    link.res = res;
+    link.openedAt = link.heardAt = now();
+    Object.assign(m, { connection: "connecting", code: null, reason: null });
+    changed();
+    const lost = () => new HubUpstreamError("unreachable", REASONS.lost);
+    // Without this, a machine that vanished would stay online.
+    const watch = () => {
+      const left = link.heardAt + SILENT_MS - now();
+      if (left <= 0) fail(m, lost()); else link.timer = timers.set(watch, left);
+    };
+    watch();
+    res.setEncoding("utf8");
+    res.on("data", (chunk) => {
+      if (m.link !== link) return;
+      link.heardAt = now();
+      if (m.unsaved) syncBar(m);
+      link.buffer += chunk;
+      for (let end; m.link === link && (end = link.buffer.indexOf("\n\n")) >= 0;) {
+        const frame = link.buffer.slice(0, end);
+        link.buffer = link.buffer.slice(end + 2);
+        receive(m, link, frame);
+      }
+      if (m.link === link && link.buffer.length > MAX_FRAME_LENGTH) fail(m, lost());
+    });
+    // The machine ends the stream in order when the session has expired. That is
+    // no outage, but only a stream that lasted may be reopened without a pause.
+    link.ended = () => {
+      if (m.link !== link) return;
+      if (link.live && now() - link.openedAt >= HEARTBEAT_MS) restart(m); else fail(m, lost());
+    };
+    res.on("end", link.ended);
+    res.on("close", () => { if (m.link === link) fail(m, lost()); });
+  }
+
+  function receive(m, link, frame) {
+    let value = null;
+    try { value = JSON.parse(frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5)).join("\n")); } catch { /* a heartbeat, or not ours */ }
+    // The machine had a summary it could not send; a new stream starts with one.
+    if (value?.type === "summary_refresh") return link.ended();
+    if (value?.type !== "summary") return;
+    if (value.protocol !== PROTOCOL) return fail(m, new HubUpstreamError("unsupported_version", REASONS.version));
+    const summary = readSummary(value);
+    if (!summary) return;
+    Object.assign(m, { summary, connection: "online", code: null, reason: null, failures: 0 });
+    const first = !link.live;
+    link.live = true;
+    if (first && now() - m.gitAt >= GIT_INTERVAL_MS) void checkGit(m);
+    changed();
+    // Last, since it runs the store's listeners.
+    syncBar(m);
+  }
+
+  /** Bar entries take the names the machine uses. A failed save is repeated with the next heartbeat. */
+  function syncBar(m) {
+    m.unsaved = false;
+    try { store.syncBar(m.record.id, m.summary.projects); } catch { m.unsaved = true; }
+  }
+
+  // Git counts
+
+  const canCheckGit = (m) => viewers > 0 && Boolean(m.link?.live);
+
+  /** Counts the machine's bar projects. During a check, another one follows it. */
+  async function checkGit(m) {
+    if (!canCheckGit(m)) return;
+    if (m.git) { m.git.again = true; return; }
+    const check = m.git = { again: true };
+    const current = () => m.git === check && canCheckGit(m);
+    while (check.again && current()) {
+      check.again = false;
+      try {
+        await readGit(m, current);
+        if (current() && !check.again) m.gitAt = now();
+      } catch { /* the counts stay until the next check */ }
+    }
+    if (m.git === check) m.git = null;
+  }
+
+  async function readGit(m, current) {
+    const upstream = upstreamFor({ ...m.record });
+    const entries = bar.filter((entry) => entry.machineId === m.record.id);
+    for (let offset = 0; offset < entries.length; offset += GIT_BATCH) {
+      const batch = entries.slice(offset, offset + GIT_BATCH);
+      const validation = await ask(upstream, "/api/cwd/validate", { cwds: batch.map((entry) => entry.cwd) });
+      if (!current()) return;
+      const granted = validation.body?.granted;
+      if (validation.status !== 200 || !Array.isArray(granted)) throw new Error("no answer");
+      const asked = batch.filter((entry) => granted.includes(entry.cwd));
+      if (!asked.length) continue;
+      // As the project rail: overlapping reads are shared, a subfolder counts its own files.
+      const overview = await ask(upstream, "/api/git/overview?coalesce=rail", { cwds: asked.map((entry) => entry.cwd) });
+      if (!current()) return;
+      const repositories = overview.body?.repositories;
+      if (overview.status !== 200 || !Array.isArray(repositories)) throw new Error("no answer");
+      asked.forEach(({ key, cwd }, index) => {
+        const { isGitRepository, changed: tracked, untracked, error } = repositories[index] ?? {};
+        if (typeof isGitRepository !== "boolean" || error || !isCount(tracked) || !isCount(untracked)) return;
+        // It may have been removed, or point to another folder, by now.
+        if (bar.some((entry) => entry.key === key && entry.cwd === cwd)) changedFiles.set(key, isGitRepository ? tracked + untracked : 0);
+      });
+      changed();
+    }
+  }
+
+  function armGit() {
+    gitTimer = timers.set(() => {
+      armGit();
+      for (const m of machines.values()) if (!m.git) void checkGit(m);
+    }, GIT_INTERVAL_MS);
+  }
+
+  // The store
+
+  /** Follows the store. Never writes to it, so it cannot run in circles. */
+  function sync() {
+    const snapshot = store.snapshot();
+    const before = bar;
+    order = snapshot.machines.map((record) => record.id);
+    bar = snapshot.bar;
+    for (const [id, m] of machines) {
+      if (order.includes(id)) continue;
+      machines.delete(id);
+      closeLink(m);
+    }
+    for (const id of portsInUse) if (!order.includes(id)) portsInUse.delete(id);
+    const reconnect = [];
+    for (const record of snapshot.machines) {
+      const m = machines.get(record.id);
+      if (!m || CONNECTION_FIELDS.some((field) => m.record[field] !== record[field])) reconnect.push(record.id);
+      if (m) m.record = record;
+      else machines.set(record.id, { record, summary: { projects: [], working: 0, approval: 0 }, link: null, retryTimer: null, git: null, gitAt: -Infinity, unsaved: false });
+    }
+    for (const id of reconnect) restart(machines.get(id));
+
+    for (const key of changedFiles.keys()) if (!bar.some((entry) => entry.key === key)) changedFiles.delete(key);
+    const added = bar.filter((entry) => !before.some((other) => other.key === entry.key && other.cwd === entry.cwd));
+    for (const id of new Set(added.map((entry) => entry.machineId))) {
+      const m = machines.get(id);
+      m.gitAt = -Infinity;
+      void checkGit(m);
+    }
+    changed();
+  }
+
+  const unsubscribeStore = store.onChange(sync);
+  sync();
+
+  return {
+    /**
+     * The `HubState`, without grants or sessions:
+     * { machines: { id, name, address, port, connection, reason, code, working, approval, projects: HubProjectStatus[] }[],
+     *   bar: (bar entry of the store & { changedFiles })[] }
+     * `code` is one of upstream.cjs or port_in_use, and null with `reason` unless offline.
+     */
+    state,
+
+    /** Calls `listener(state)` after changes, at most once per 100 ms. The state is shared: do not modify it. Returns the unsubscribe function. */
+    subscribe(listener) {
+      const entry = { listener, known: JSON.stringify(state()) };
+      if (!stopped) listeners.add(entry);
+      return () => { listeners.delete(entry); };
+    },
+
+    /** Connects at once unless the machine is connected. */
+    retry(machineId) {
+      const m = machines.get(machineId);
+      if (stopped || !m || m.link?.res) return;
+      restart(m);
+    },
+
+    /** For the owner of the machine ports: while `inUse`, the machine is offline with `port_in_use`, whatever its own connection does. */
+    setPortInUse(machineId, inUse) {
+      if (inUse) portsInUse.add(machineId); else portsInUse.delete(machineId);
+      changed();
+    },
+
+    /** A browser opened the hub: Git is checked now and every 60 s. Returns the function to call when it leaves. */
+    viewerJoined() {
+      let joined = !stopped;
+      if (joined && (viewers += 1) === 1) {
+        armGit();
+        for (const m of machines.values()) void checkGit(m);
+      }
+      return () => {
+        if (!joined) return;
+        joined = false;
+        viewers -= 1;
+        if (viewers) return;
+        timers.clear(gitTimer);
+        gitTimer = null;
+      };
+    },
+
+    /** Closes every connection. Nothing is called or armed afterwards. */
+    stop() {
+      stopped = true;
+      unsubscribeStore();
+      listeners.clear();
+      for (const m of machines.values()) closeLink(m);
+      timers.clear(gitTimer);
+      timers.clear(deliverTimer);
+      gitTimer = deliverTimer = null;
+    },
+  };
+}
+
+module.exports = { createHubStatus };
