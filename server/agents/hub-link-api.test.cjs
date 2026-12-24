@@ -64,6 +64,62 @@ test("only a signed-in page of this machine creates a hub link", async (t) => {
   assert.equal(created.headers.get("cache-control"), "no-store");
 });
 
+for (const password of ["test-password", null]) {
+  test(`a hub cannot create a link for itself ${password ? "with" : "without"} a password`, async (t) => {
+    const { call, addHub } = await useMachine(t, { password });
+    const hub = await addHub();
+    const { status, body } = await call("POST", "/api/hub-link/create", { token: hub.token });
+    assert.equal(status, 403);
+    assert.equal("token" in body, false);
+  });
+}
+
+test("a damaged grants file answers 503, not a revoked grant, and counts no failure", async (t) => {
+  const { auth, call, browser, addHub } = await useMachine(t);
+  const hub = await addHub();
+  const { body: { token } } = await call("POST", "/api/hub-link/create", { token: browser });
+  const damaged = `${fs.readFileSync(FILES.PI_WEB_HUB_GRANTS_FILE, "utf8")}}`;
+  fs.writeFileSync(FILES.PI_WEB_HUB_GRANTS_FILE, damaged);
+  t.mock.method(console, "warn", () => {});
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    for (const [pathname, body] of [["/api/hub-link/session", { grantId: hub.grantId, secret: hub.secret }], ["/api/hub-link/redeem", { token }]]) {
+      const answer = await call("POST", pathname, { body });
+      assert.deepEqual([answer.status, answer.body.code], [503, "grants_unavailable"]);
+      assert.match(answer.body.error, /hub-grants\.json/);
+    }
+  }
+  assert.equal(auth.isRateLimited("127.0.0.1"), false);
+  const { status, body } = await call("GET", "/api/auth/devices", { token: browser });
+  assert.deepEqual([status, body.devices.map((device) => device.via)], [200, ["password"]]);
+
+  const removed = await call("DELETE", "/api/hub-link/grant", { token: hub.token });
+  assert.deepEqual([removed.status, removed.body.code], [503, "revocation_not_saved"]);
+  assert.equal((await call("DELETE", "/api/hub-link/grant", { token: hub.token })).status, 401);
+  assert.equal(fs.readFileSync(FILES.PI_WEB_HUB_GRANTS_FILE, "utf8"), damaged);
+});
+
+test("Devices reports a revocation that could not be saved, after carrying it out", async (t) => {
+  const { auth, call, browser, addHub } = await useMachine(t);
+  const phone = auth.createSession().token;
+  const hub = await addHub();
+  const other = await addHub();
+  const temp = `${FILES.PI_WEB_HUB_GRANTS_FILE}.${process.pid}.tmp`;
+  fs.mkdirSync(temp);
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  t.mock.method(console, "warn", () => {});
+  const one = await call("POST", "/api/auth/devices/revoke", { token: browser, body: { id: `hub:${hub.grantId}` } });
+  assert.deepEqual([one.status, one.body.code], [503, "revocation_not_saved"]);
+  assert.match(one.body.error, /restart/);
+  assert.equal((await call("DELETE", "/api/hub-link/grant", { token: hub.token })).status, 401);
+
+  const all = await call("POST", "/api/auth/devices/revoke-others", { token: browser });
+  assert.deepEqual([all.status, all.body.code], [503, "revocation_not_saved"]);
+  // The browser gets its new session although the answer is an error.
+  const fresh = decodeURIComponent(/^pi_web_session=([^;]+)/.exec(all.headers.get("set-cookie"))[1]);
+  const signedIn = async (token) => (await call("POST", "/api/hub-link/create", { token })).status;
+  assert.deepEqual([await signedIn(fresh), await signedIn(browser), await signedIn(phone), await signedIn(other.token)], [200, 401, 401, 401]);
+});
+
 test("without a password any page of this machine creates a hub link, other sites do not", async (t) => {
   const { call, origin } = await useMachine(t, { password: null });
   assert.equal((await call("POST", "/api/hub-link/create", { headers: { Origin: origin } })).status, 200);

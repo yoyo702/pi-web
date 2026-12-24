@@ -2,12 +2,13 @@
 "use strict";
 
 // Connecting this machine to a hub (hub-grants.cjs):
-//   POST   /api/hub-link/create   — signed-in page: { token, expiresAt } of a one-time link
+//   POST   /api/hub-link/create   — signed-in page, not a hub: { token, expiresAt } of a one-time link
 //   POST   /api/hub-link/redeem   — hub, { token, hubName }: { grantId, secret, ...machine }
 //   POST   /api/hub-link/session  — hub, { grantId, secret }: { token, expiresAt, ...machine }
 //   DELETE /api/hub-link/grant    — hub session: remove its own grant
 // The hub's server calls redeem and session without a login; the link and the
-// grant authorize them, and wrong ones count as failed sign-ins.
+// grant authorize them, and wrong ones count as failed sign-ins. A grants file
+// that cannot be used answers 503, never "grant_revoked".
 const os = require("node:os");
 const auth = require("./auth.cjs");
 const hubGrants = require("./hub-grants.cjs");
@@ -25,13 +26,24 @@ function machine() {
 }
 
 async function handle(req, res, url) {
+  try { return await dispatch(req, res, url); } catch (error) {
+    if (!(error instanceof hubGrants.HubGrantsError)) throw error;
+    return send(res, 503, { error: error.message, code: error.code });
+  }
+}
+
+async function dispatch(req, res, url) {
   if (req.method !== (url.pathname === "/api/hub-link/grant" ? "DELETE" : "POST")) return send(res, 405, { error: "method not allowed" });
   if (isPublicPath(url.pathname)) return handleHubServer(req, res, url);
   if (auth.signInRequired(req)) return send(res, 401, { error: "authentication required" });
   // Also without a password.
   if (!auth.isSameOrigin(req)) return send(res, 403, { error: "cross-origin mutation rejected" });
-  if (url.pathname === "/api/hub-link/create") return send(res, 200, hubGrants.createLinkToken());
   const hub = auth.getHubFromRequest(req);
+  if (url.pathname === "/api/hub-link/create") {
+    // Or a hub could prepare its own return before it is revoked.
+    if (hub) return send(res, 403, { error: "Create hub links on the machine itself, not through a hub" });
+    return send(res, 200, hubGrants.createLinkToken());
+  }
   if (!hub) return send(res, 401, { error: "A hub session is required", code: "hub_session_required" });
   return send(res, 200, { revoked: hubGrants.revokeGrant(hub.grantId, req) });
 }

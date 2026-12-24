@@ -354,25 +354,27 @@ function revokeDevice(req, id) {
 }
 
 /** Sign out every device and hub but the caller's. A browser gets a fresh
- * session; a hub keeps the one it has and gets null. */
+ * session; a hub keeps the one it has and gets null. When the hubs' removal
+ * could not be saved, everyone is still signed out, then it throws that error
+ * with the result as `session`. */
 function revokeOtherDevices(req) {
   const token = sessionToken(req);
   const current = token ? state.devices.get(tokenHash(token)) : undefined;
   const hub = getHubFromRequest(req);
-  // First, because it can fail: the caller must not lose its session without an answer.
-  hubGrants.revokeAllExcept(hub?.grantId ?? null);
+  let failure = null;
+  try { hubGrants.revokeAllExcept(hub?.grantId ?? null); } catch (error) { failure = error; }
   state.notBefore = Date.now();
   state.devices.clear();
   state.sessions.clear();
-  if (hub) {
-    persistDevices();
-    closeRevokedConnections(req);
-    return null;
+  let fresh = null;
+  if (hub) persistDevices();
+  else {
+    fresh = createSession(current ? { userAgent: current.userAgent, address: current.address, via: current.via } : requestMeta(req, "password"));
+    // This browser keeps its open streams and terminals under its new session.
+    for (const connection of state.connections) if (connection.token === token) connection.token = fresh.token;
   }
-  const fresh = createSession(current ? { userAgent: current.userAgent, address: current.address, via: current.via } : requestMeta(req, "password"));
-  // This browser keeps its open streams and terminals under its new session.
-  for (const connection of state.connections) if (connection.token === token) connection.token = fresh.token;
   closeRevokedConnections(req);
+  if (failure) throw Object.assign(failure, { session: fresh });
   return fresh;
 }
 

@@ -249,22 +249,163 @@ test("use is recorded at most once a minute and never brings back a grant revoke
   assert.deepEqual(hubs.listGrants(), []);
 });
 
-test("an unreadable grants file is an error, a damaged one holds no grants", () => {
+/** Collects warnings, so a test can check them and its output stays clean. */
+function captureWarnings(t) {
+  const warnings = [];
+  t.mock.method(console, "warn", (...args) => warnings.push(args.join(" ")));
+  return warnings;
+}
+
+/** Makes saving the grants file fail, and nothing else. Returns the undo. */
+function blockSaving(t) {
+  const temp = `${grantsFile}.${process.pid}.tmp`;
+  fs.mkdirSync(temp);
+  const undo = () => fs.rmSync(temp, { recursive: true, force: true });
+  t.after(undo);
+  return undo;
+}
+
+const UNAVAILABLE = { code: "grants_unavailable" };
+const NOT_SAVED = { code: "revocation_not_saved" };
+
+for (const password of ["test-password", null]) {
+  test(`${password ? "with" : "without"} a password: a damaged grants file is an error and is never written over`, (t) => {
+    const { auth, hubs } = start({ password });
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { grantId, secret, token } = connect(hubs);
+    const content = fs.readFileSync(grantsFile, "utf8");
+    const stored = JSON.parse(content);
+    const damages = [`${content}}`, "", "{", "null", "[]", "{}", JSON.stringify({ ...stored, key: 1 }), JSON.stringify({ ...stored, grants: [...stored.grants, { id: "1" }] })];
+    for (const damaged of damages) {
+      fs.writeFileSync(grantsFile, damaged);
+      const warnings = captureWarnings(t);
+      // Not null: that would tell the hub its grant was revoked.
+      assert.throws(() => hubs.openSession(grantId, secret, {}), UNAVAILABLE);
+      const unused = hubs.createLinkToken().token;
+      assert.throws(() => hubs.redeemLinkToken(unused, {}), UNAVAILABLE);
+      t.mock.timers.tick(60_000);
+      assert.ok(auth.getSessionFromRequest(requestWith(token)));
+      assert.deepEqual(auth.listDevices(requestWith(token)), []);
+      assert.equal(fs.readFileSync(grantsFile, "utf8"), damaged);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /hub-grants\.json/);
+      for (const part of [grantId, stored.grants[0].hash, "Unexpected"]) assert.equal(warnings[0].includes(part), false);
+
+      // The link was not used up, and the repaired file works at once.
+      fs.writeFileSync(grantsFile, content);
+      assert.ok(hubs.openSession(grantId, secret, {}));
+      const added = hubs.redeemLinkToken(unused, { hubName: "dev2" });
+      assert.equal(hubs.redeemLinkToken(unused, {}), null);
+      hubs.revokeGrant(added.grantId);
+      console.warn.mock.restore();
+    }
+  });
+}
+
+test("a grants file that cannot be read is an error", (t) => {
   const { hubs } = start();
+  const warnings = captureWarnings(t);
   const { grantId, secret } = link(hubs);
-  const content = fs.readFileSync(grantsFile, "utf8");
   fs.rmSync(grantsFile);
   fs.mkdirSync(grantsFile);
-  // Not null: that would tell the hub its grant was revoked.
-  assert.throws(() => hubs.openSession(grantId, secret, {}));
-  fs.rmdirSync(grantsFile);
-  for (const damaged of ["{", "null", "[]", '{"grants":[null,{"id":1}]}']) {
-    fs.writeFileSync(grantsFile, damaged);
-    assert.equal(hubs.openSession(grantId, secret, {}), null);
+  try {
+    assert.throws(() => hubs.openSession(grantId, secret, {}), UNAVAILABLE);
     assert.deepEqual(hubs.listGrants(), []);
+  } finally { fs.rmdirSync(grantsFile); }
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /EISDIR/);
+});
+
+test("ordinary sign-in works while the grants file is damaged", (t) => {
+  const { auth } = start();
+  captureWarnings(t);
+  fs.writeFileSync(grantsFile, "{");
+  const laptop = auth.createSession().token;
+  const phone = auth.createSession().token;
+  assert.ok(auth.getSessionFromRequest(requestWith(laptop)));
+  const devices = auth.listDevices(requestWith(laptop));
+  assert.equal(devices.length, 2);
+  assert.deepEqual(auth.revokeDevice(requestWith(laptop), devices.find((device) => !device.current).id), { current: false });
+  assert.equal(auth.getSessionFromRequest(requestWith(phone)), null);
+});
+
+for (const [problem, breakFile] of [
+  ["cannot be saved", (t) => blockSaving(t)],
+  ["is damaged", () => {
+    const content = fs.readFileSync(grantsFile, "utf8");
+    fs.writeFileSync(grantsFile, "{");
+    return () => fs.writeFileSync(grantsFile, content);
+  }],
+]) {
+  test(`revoking a hub while the grants file ${problem} disconnects it and reports the error`, (t) => {
+    const { auth, hubs } = start();
+    captureWarnings(t);
+    const browser = auth.createSession().token;
+    const revoked = connect(hubs, "dev1");
+    const kept = connect(hubs, "dev2");
+    const closed = [];
+    for (const [name, token] of [["revoked", revoked.token], ["kept", kept.token], ["browser", browser]]) auth.trackConnection(requestWith(token), () => closed.push(name));
+    const repair = breakFile(t);
+    assert.throws(() => auth.revokeDevice(requestWith(browser), `hub:${revoked.grantId}`), NOT_SAVED);
+    assert.deepEqual(closed, ["revoked"]);
+    assert.equal(auth.getSessionFromRequest(requestWith(revoked.token)), null);
+    assert.ok(auth.getSessionFromRequest(requestWith(kept.token)));
+
+    // Still refused once the file works again, and dropped from it by the next save.
+    repair();
+    assert.equal(hubs.openSession(revoked.grantId, revoked.secret, {}), null);
+    assert.ok(hubs.openSession(kept.grantId, kept.secret, {}));
+    assert.deepEqual(hubs.listGrants().map((grant) => grant.hubName), ["dev2"]);
+  });
+
+  for (const caller of ["browser", "hub"]) {
+    test(`signing out others from a ${caller} while the grants file ${problem} takes effect and reports the error`, (t) => {
+      const { auth, hubs } = start();
+      captureWarnings(t);
+      const browser = auth.createSession().token;
+      const phone = auth.createSession().token;
+      const self = connect(hubs, "dev1");
+      const other = connect(hubs, "dev2");
+      const unused = hubs.createLinkToken().token;
+      const closed = [];
+      const tokens = { browser, phone, hub: self.token, other: other.token };
+      for (const [name, token] of Object.entries(tokens)) auth.trackConnection(requestWith(token), () => closed.push(name));
+      const repair = breakFile(t);
+      let failure;
+      assert.throws(() => auth.revokeOtherDevices(requestWith(tokens[caller])), (error) => { failure = error; return error.code === NOT_SAVED.code; });
+      assert.deepEqual(closed.sort(), ["browser", "hub", "other", "phone"].filter((name) => name !== caller));
+      assert.equal(auth.getSessionFromRequest(requestWith(phone)), null);
+      assert.equal(auth.getSessionFromRequest(requestWith(other.token)), null);
+      assert.equal(hubs.redeemLinkToken(unused, {}), null);
+      // A browser caller stays signed in under its new session, a hub under its own.
+      assert.ok(auth.getSessionFromRequest(requestWith(caller === "hub" ? self.token : failure.session.token)));
+      if (caller === "hub") assert.equal(failure.session, null);
+
+      repair();
+      assert.equal(hubs.openSession(other.grantId, other.secret, {}), null);
+      assert.equal(Boolean(hubs.openSession(self.grantId, self.secret, {})), caller === "hub");
+      // Hubs connected from now on are not affected, even within the same millisecond.
+      const fresh = connect(hubs, "dev3");
+      assert.ok(auth.getSessionFromRequest(requestWith(fresh.token)));
+      // Saving anything drops what was revoked, so a restart cannot bring it back.
+      const restarted = start({ keepFiles: true }).hubs;
+      assert.equal(restarted.openSession(other.grantId, other.secret, {}), null);
+    });
   }
-  fs.writeFileSync(grantsFile, content);
-  assert.ok(hubs.openSession(grantId, secret, {}));
+}
+
+test("a revoked hub that could not be removed from the file stays listed until it is", (t) => {
+  const { auth, hubs } = start();
+  const warnings = captureWarnings(t);
+  const browser = auth.createSession().token;
+  const { grantId } = connect(hubs, "dev1");
+  const repair = blockSaving(t);
+  for (let attempt = 0; attempt < 2; attempt += 1) assert.throws(() => auth.revokeDevice(requestWith(browser), `hub:${grantId}`), NOT_SAVED);
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(hubs.listGrants().map((grant) => grant.grantId), [grantId]);
+  repair();
+  assert.deepEqual(auth.revokeDevice(requestWith(browser), `hub:${grantId}`), { current: false });
+  assert.deepEqual(hubs.listGrants(), []);
 });
 
 test("hub names are short plain text", () => {

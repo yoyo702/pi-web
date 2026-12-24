@@ -61,6 +61,8 @@ export function SignedInDevices() {
       const data = await readJson<{ devices: Device[] }>(await fetch("/api/auth/devices/revoke-others", { method: "POST" }));
       setState((current) => ({ ...current, error: "", devices: data.devices }));
     } catch (cause) {
+      // Devices may be signed out although a hub's removal could not be saved.
+      await load();
       setState((current) => ({ ...current, error: cause instanceof Error ? cause.message : String(cause) }));
     } finally {
       setBusy(null);
