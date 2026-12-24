@@ -5,8 +5,10 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const hubGrants = require("./hub-grants.cjs");
 
 const COOKIE_NAME = "pi_web_session";
+const HUB_DEVICE_PREFIX = "hub:";
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24;
 const PAIRING_TTL_MS = 1000 * 60 * 5;
 const MAX_PAIRING_TOKENS = 32;
@@ -107,6 +109,11 @@ function configured() {
   return Boolean(state.password);
 }
 
+/** The key hub grant secrets are hashed with, kept apart from session signatures; null without a password. */
+function hubGrantKey() {
+  return state.signingKey ? crypto.createHmac("sha256", state.signingKey).update("pi-web-hub-grants-v1").digest() : null;
+}
+
 function safeEqual(actual, expected) {
   if (typeof actual !== "string" || typeof expected !== "string" || !expected) return false;
   const actualBuffer = Buffer.from(actual);
@@ -131,6 +138,7 @@ function parseCookies(header) {
 
 function getSession(token) {
   if (!token) return null;
+  if (hubGrants.isSessionToken(token)) return hubGrants.getSession(token);
   // Revocation is checked before the cache: a device signed out from another
   // browser must stop working at once, not when the cache entry expires.
   const hash = state.revoked.size > 0 ? tokenHash(token) : null;
@@ -170,8 +178,31 @@ function requestMeta(req, via) {
 function getSessionFromRequest(req) {
   const token = sessionToken(req);
   const session = getSession(token);
+  if (session?.grantId) {
+    // This may find the grant revoked, which ends the session.
+    hubGrants.touch(session.grantId);
+    return getSession(token);
+  }
   if (session) touchDevice(token, session, req);
   return session;
+}
+
+/** The hub acting in this request, also without a password; null for browsers. */
+function getHubFromRequest(req) {
+  const session = getSession(sessionToken(req));
+  return session?.grantId ? { grantId: session.grantId, hubName: session.hubName } : null;
+}
+
+/** Whether the request names a hub session, valid or not. */
+function isHubRequest(req) {
+  return hubGrants.isSessionToken(sessionToken(req));
+}
+
+/** Whether to refuse a request for want of a valid session. Without a password
+ * that is only a hub whose session ended: serving it like any local request
+ * would leave a revoked hub working. */
+function signInRequired(req) {
+  return (configured() || isHubRequest(req)) && !getSessionFromRequest(req);
 }
 
 /** Record when a device was last seen, at most once a minute. Sessions from
@@ -288,19 +319,28 @@ function createSession(meta = {}) {
   return { token, expiresAt };
 }
 
-/** Signed-in devices, most recently active first; `current` marks the caller's. */
+/** Signed-in devices and hubs, most recently active first; `current` marks the
+ * caller's. Without a password there are only hubs. */
 function listDevices(req) {
   const token = sessionToken(req);
   const currentHash = token ? tokenHash(token) : null;
+  const currentGrantId = getHubFromRequest(req)?.grantId;
   const now = Date.now();
-  return [...state.devices.values()]
+  const devices = [...(configured() ? state.devices.values() : [])]
     .filter((device) => device.expiresAt > now)
-    .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
     .map(({ hash, ...device }) => ({ ...device, current: hash === currentHash }));
+  const hubs = hubGrants.listGrants()
+    .map(({ grantId, hubName, ...grant }) => ({ id: HUB_DEVICE_PREFIX + grantId, via: "hub", name: hubName, ...grant, current: grantId === currentGrantId }));
+  return [...devices, ...hubs].sort((a, b) => b.lastSeenAt - a.lastSeenAt);
 }
 
-/** Sign one device out. Returns null for an unknown id. */
+/** Sign one device or hub out. Returns null for an unknown id. */
 function revokeDevice(req, id) {
+  if (id.startsWith(HUB_DEVICE_PREFIX)) {
+    const grantId = id.slice(HUB_DEVICE_PREFIX.length);
+    const current = getHubFromRequest(req)?.grantId === grantId;
+    return hubGrants.revokeGrant(grantId, req) ? { current } : null;
+  }
   const entry = [...state.devices].find(([, device]) => device.id === id);
   if (!entry) return null;
   const [hash, device] = entry;
@@ -313,13 +353,22 @@ function revokeDevice(req, id) {
   return { current: Boolean(token) && tokenHash(token) === hash };
 }
 
-/** Sign out every device but the caller's, which gets a fresh session. */
+/** Sign out every device and hub but the caller's. A browser gets a fresh
+ * session; a hub keeps the one it has and gets null. */
 function revokeOtherDevices(req) {
   const token = sessionToken(req);
   const current = token ? state.devices.get(tokenHash(token)) : undefined;
+  const hub = getHubFromRequest(req);
+  // First, because it can fail: the caller must not lose its session without an answer.
+  hubGrants.revokeAllExcept(hub?.grantId ?? null);
   state.notBefore = Date.now();
   state.devices.clear();
   state.sessions.clear();
+  if (hub) {
+    persistDevices();
+    closeRevokedConnections(req);
+    return null;
+  }
   const fresh = createSession(current ? { userAgent: current.userAgent, address: current.address, via: current.via } : requestMeta(req, "password"));
   // This browser keeps its open streams and terminals under its new session.
   for (const connection of state.connections) if (connection.token === token) connection.token = fresh.token;
@@ -327,11 +376,12 @@ function revokeOtherDevices(req) {
   return fresh;
 }
 
-/** Remember a long-lived connection so signing its device out can close it.
- * Returns the function to call once the connection ends. */
+/** Remember a long-lived connection so signing its device out can close it; a
+ * hub's also without a password. Returns the function to call once the
+ * connection ends. */
 function trackConnection(req, close) {
   const token = sessionToken(req);
-  if (!configured() || !token) return () => {};
+  if (!token || (!configured() && !hubGrants.isSessionToken(token))) return () => {};
   const connection = { req, token, close };
   state.connections.add(connection);
   return () => { state.connections.delete(connection); };
@@ -381,6 +431,11 @@ function redeemPairingToken(token, meta = {}) {
 function revokeSessionFromRequest(req) {
   const token = sessionToken(req);
   if (!token) return;
+  if (hubGrants.isSessionToken(token)) {
+    hubGrants.closeSession(token);
+    closeRevokedConnections(req);
+    return;
+  }
   const session = getSession(token);
   state.sessions.delete(token);
   if (session?.expiresAt > Date.now()) {
@@ -427,6 +482,7 @@ function clearCookie(secure) {
 module.exports = {
   COOKIE_NAME,
   configured,
+  hubGrantKey,
   safeEqual,
   clientKey,
   isRateLimited,
@@ -437,12 +493,16 @@ module.exports = {
   createPairingToken,
   redeemPairingToken,
   getSessionFromRequest,
+  getHubFromRequest,
+  isHubRequest,
+  signInRequired,
   revokeSessionFromRequest,
   requestMeta,
   listDevices,
   revokeDevice,
   revokeOtherDevices,
   trackConnection,
+  closeRevokedConnections,
   isSameOrigin,
   cookieValue,
   clearCookie,

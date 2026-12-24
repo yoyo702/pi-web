@@ -243,12 +243,15 @@ function handleRequest(req, res) {
   if (isPiWebAuthRoute) {
     return handleAuthRequest(req, res, url);
   }
+  // A hub has no session yet while it redeems its link or opens one.
+  const hubLinkApi = require("./hub-link-api.cjs");
+  if (hubLinkApi.isPublicPath(url.pathname)) return hubLinkApi.handle(req, res, url);
   const terminalHookApi = require("./terminal-hook-api.cjs");
   if (terminalHookApi.isPath(url.pathname)) return terminalHookApi.handle(req, res, { isLocalAddress: (name) => getLocalHostNames().has(name) });
   const terminalApi = require("./agents/terminal-api.cjs");
   if (terminalApi.isTerminalPath(url.pathname)) {
     const internal = auth.safeEqual(req.headers["x-pi-web-internal"], global.__piWebInternalTerminalToken);
-    if (!internal && auth.configured() && !auth.getSessionFromRequest(req)) return writeJson(res, 401, { error: "authentication required" });
+    if (!internal && auth.signInRequired(req)) return writeJson(res, 401, { error: "authentication required" });
     if (!internal && !auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin mutation rejected" });
     if (!internal) res.once("close", auth.trackConnection(req, () => res.destroy()));
     return terminalApi.handleTerminalRequest(req, res, url);
@@ -273,8 +276,9 @@ function handleRequest(req, res) {
     || /^\/instance-icon\/(180|192|512)\.png$/.test(url.pathname);
   const session = auth.getSessionFromRequest(req);
 
-  if (auth.configured() && !publicPath && !session) {
-    if (url.pathname.startsWith("/api/")) {
+  if (!publicPath && auth.signInRequired(req)) {
+    // A hub opens a new session on 401; the sign-in page is of no use to it.
+    if (url.pathname.startsWith("/api/") || auth.isHubRequest(req)) {
       res.writeHead(401, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       res.end(JSON.stringify({ error: "authentication required" }));
       return;
@@ -312,6 +316,7 @@ function handleRequest(req, res) {
   if (claudeChatApi.isPath(url.pathname)) {
     return claudeChatApi.handle(req, res, url);
   }
+  if (hubLinkApi.isPath(url.pathname)) return hubLinkApi.handle(req, res, url);
   const authDevicesApi = require("./auth-devices-api.cjs");
   if (authDevicesApi.isPath(url.pathname)) {
     return authDevicesApi.handle(req, res, url);
@@ -357,7 +362,7 @@ server.on("upgrade", (req, socket, head) => {
   try { url = new URL(req.url || "/", `http://${req.headers.host || hostname}`); } catch { socket.destroy(); return; }
   if (!isTerminalStream(url)) return;
 
-  if (auth.configured() && !auth.getSessionFromRequest(req)) {
+  if (auth.signInRequired(req)) {
     socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
     socket.destroy();
     return;

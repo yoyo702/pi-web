@@ -2,7 +2,7 @@
 "use strict";
 // Preloaded by `npm test`: code under test that records notifications must
 // never write the user's ~/.pi-web/notifications.json, push.json, task-templates.json, task-schedules.json,
-// claude-session-meta.json, archive.json, auth-devices.json or revoked-sessions.json, and the Claude session catalog must never read
+// claude-session-meta.json, archive.json, auth-devices.json, revoked-sessions.json or hub-grants.json, and the Claude session catalog must never read
 // or delete the user's ~/.claude sessions.
 const fs = require("node:fs");
 const os = require("node:os");
@@ -89,6 +89,13 @@ if (inherited) delete process.env.PI_WEB_TASK_SCHEDULES_FILE;
 if (!process.env.PI_WEB_TASK_SCHEDULES_FILE) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-schedules-"));
   process.env.PI_WEB_TASK_SCHEDULES_FILE = path.join(dir, "task-schedules.json");
+  diagnosticTempDirs.push(dir);
+}
+
+if (inherited) delete process.env.PI_WEB_HUB_GRANTS_FILE;
+if (!process.env.PI_WEB_HUB_GRANTS_FILE) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-hub-grants-"));
+  process.env.PI_WEB_HUB_GRANTS_FILE = path.join(dir, "hub-grants.json");
   diagnosticTempDirs.push(dir);
 }
 
