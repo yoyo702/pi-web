@@ -1020,7 +1020,7 @@ function AcceptFinalReview({ task, mode, formId, busy, control }: { task: TaskV2
     {!open ? <div className={styles.actions}><button type="button" disabled={busy} onClick={() => setOpen(true)}>{action}…</button></div>
       : <div className={styles.rejectForm}>
         <label className={styles.field}>接受原因（必填，最多 {DEV_TASK_ACCEPT_REASON_LIMIT} 字）
-          <textarea rows={3} maxLength={DEV_TASK_ACCEPT_REASON_LIMIT} value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} />
+          <textarea rows={3} maxLength={DEV_TASK_ACCEPT_REASON_LIMIT} value={reason} data-unsaved={reason !== "" || undefined} disabled={busy} onChange={(event) => setReason(event.target.value)} />
         </label>
         <label className={styles.check}>
           <input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />
@@ -1117,7 +1117,7 @@ function SpecCard({ cwd, task, spec, index, focused, busy, write, onContinue }: 
         {unusableBlock && <button type="button" className={styles.primary} disabled={busy} title="测试和代码保持不变，只让审查再来一次（审查子 Agent 现在通过工具提交结论）" onClick={() => write({ action: "spec-retry-review", id: task.id, version: task.version, specId: spec.id })}>重新审查</button>}
         <button type="button" className={styles.danger} disabled={busy} onClick={() => setRejecting(true)}>驳回</button>
       </div> : <div className={styles.rejectForm}>
-        <label className={styles.field}>驳回原因（必填，最多 {REJECT_LIMIT} 字）<textarea rows={3} maxLength={REJECT_LIMIT} value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
+        <label className={styles.field}>驳回原因（必填，最多 {REJECT_LIMIT} 字）<textarea rows={3} maxLength={REJECT_LIMIT} value={reason} data-unsaved={reason !== "" || undefined} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
         <div className={styles.actions}>
           <button type="button" className={styles.danger} disabled={busy || !reason.trim()} onClick={reject}>确认驳回</button>
           <button type="button" disabled={busy} onClick={() => { setRejecting(false); setReason(""); }}>取消</button>

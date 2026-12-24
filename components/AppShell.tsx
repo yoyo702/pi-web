@@ -75,6 +75,7 @@ import { projectLabel, upsertProjectWorkspace, type ProjectWorkspace } from "@/l
 import { getProductStatus } from "@/lib/product-status";
 import { windowTitle } from "@/lib/window-title";
 import { confirmAction } from "@/lib/confirm-action";
+import { createDiscardQuestion } from "@/lib/discard-question";
 import { agentsAreWorking, type ActivityTarget } from "@/lib/rail-activity";
 
 const rightPanelHeaderButtonStyle: React.CSSProperties = { width: 36, height: 36, display: "grid", placeItems: "center", padding: 0, border: 0, borderLeft: "1px solid var(--border)", background: "transparent", color: "var(--text-muted)", cursor: "pointer" };
@@ -109,8 +110,9 @@ function replaceProjectUrl(session?: SessionInfo) {
   }
 }
 
-/** `superseded`: another selection came after it. `cancelled`: the user kept unsaved files. `message` is what the server said, if it answered. */
-type ActivationResult = { ok: true } | { ok: false; reason: "superseded" | "cancelled" | "unavailable"; message?: string };
+/** `superseded`: another selection came after it. `cancelled`: the user kept unsaved files. `message` is what the server said,
+ * if it answered, and `folderMissing` that the folder is gone, not merely out of reach for now. */
+type ActivationResult = { ok: true } | { ok: false; reason: "superseded" | "cancelled" | "unavailable"; message?: string; folderMissing?: boolean };
 
 /** Runs `next` once a project record succeeded; stays synchronous unless a dialog made it a Promise. */
 function afterRecorded(recorded: boolean | Promise<boolean>, next: () => boolean): boolean | Promise<boolean> {
@@ -254,7 +256,8 @@ export function AppShell() {
   // tabs are (see workspace/SidePanel.tsx) — switching away from, or closing,
   // a dirty file tab would otherwise discard its draft silently. FileTabView
   // reports dirty state up via onDirtyChange; confirmDiscardFileTab gates
-  // every action that would drop the active tab's editor.
+  // every action that would drop the active tab's editor. Permission alone
+  // clears nothing: the editor reports that when it really goes.
   const dirtyFileTabsRef = useRef<Set<string>>(new Set());
   const handleFileTabDirtyChange = useCallback((tabId: string, dirty: boolean) => {
     if (dirty) dirtyFileTabsRef.current.add(tabId);
@@ -263,27 +266,17 @@ export function AppShell() {
   const confirmDiscardFileTab = useCallback(async (tabId: string): Promise<boolean> => {
     if (!dirtyFileTabsRef.current.has(tabId)) return true;
     const tab = side.tabs.find((t) => t.id === tabId);
-    const ok = await confirmAction(`Discard unsaved changes to ${tab?.label ?? "this file"}?`);
-    if (ok) dirtyFileTabsRef.current.delete(tabId);
-    return ok;
+    return confirmAction(`Discard unsaved changes to ${tab?.label ?? "this file"}?`);
   }, [side.tabs]);
   // Switching or closing the active project hydrates/clears the *entire*
   // side-panel tab set for the new project scope (see the activeProjectId
   // layout effect above), which would silently drop every dirty file tab at
   // once rather than just the active one — confirmDiscardFileTab alone only
   // guards a single tab. Gate every user-initiated project switch/close with
-  // this instead.
-  const confirmDiscardAllDirtyFileTabs = useCallback(async (): Promise<boolean> => {
-    const count = dirtyFileTabsRef.current.size;
-    if (count === 0) return true;
-    const ok = await confirmAction(
-      count === 1
-        ? "Discard unsaved changes to 1 open file?"
-        : `Discard unsaved changes to ${count} open files?`
-    );
-    if (ok) dirtyFileTabsRef.current.clear();
-    return ok;
-  }, []);
+  // this instead, passing the switch's token. What then leaves the project
+  // clears the set, together with the project change.
+  const projectSwitchTokenRef = useRef(0);
+  const [confirmLeavingProject] = useState(() => createDiscardQuestion({ unsaved: () => dirtyFileTabsRef.current.size, latest: () => projectSwitchTokenRef.current }));
   const setRightPanelOpen = useCallback((open: boolean) => dispatchSide({ type: "setOpen", open }), []);
   const setTerminalSplit = useCallback((split: TerminalSplit | null | ((current: TerminalSplit | null) => TerminalSplit | null)) => dispatchCenter({ type: "setSplit", split }), []);
   const activateWorkspaceTab = useCallback((id: string) => dispatchCenter({ type: "activate", id }), []);
@@ -391,7 +384,6 @@ export function AppShell() {
   const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId);
   // Suppresses sessionKey bump in handleCwdChange during the initial URL restore
   const suppressCwdBumpRef = useRef(false);
-  const projectSwitchTokenRef = useRef(0);
   const projectValidation = useRef<AbortController | null>(null);
   const activatedCwd = useRef<string | null>(null);
   const sidebarSessions = useRef<SessionInfo[]>([]);
@@ -413,26 +405,31 @@ export function AppShell() {
   // The result is a plain boolean unless the user has to be asked: with no dirty
   // file tab nothing awaits, so the caller's own state updates stay in the same
   // tick as before (restore paths rely on that ordering). With a dialog it is a
-  // Promise, and a project switch that began meanwhile (token change) cancels.
+  // Promise. It is a switch of its own then: an older one gives way to it, and
+  // a newer one cancels it.
   const recordProjectWorkspace = useCallback((cwd: string, projectRoot = cwd, sessionId?: string | null): boolean | Promise<boolean> => {
+    const leaving = projectRoot !== panelSnapshotRef.current.activeProjectId;
     const commit = () => {
+      if (leaving) dirtyFileTabsRef.current.clear();
       setProjectSelectionDismissed(false);
       setActiveProjectId(projectRoot);
       setProjectWorkspaces((current) => upsertProjectWorkspace(current, { projectRoot, cwd, sessionId }));
       void restoreArchivedProject(projectRoot);
       return true;
     };
-    if (projectRoot !== activeProjectId && dirtyFileTabsRef.current.size > 0) {
-      const switchToken = projectSwitchTokenRef.current;
-      return confirmDiscardAllDirtyFileTabs().then((ok) => ok && switchToken === projectSwitchTokenRef.current && commit());
+    if (leaving && dirtyFileTabsRef.current.size > 0) {
+      const switchToken = ++projectSwitchTokenRef.current;
+      return confirmLeavingProject(switchToken).then((ok) => ok && switchToken === projectSwitchTokenRef.current && commit());
     }
     return commit();
-  }, [activeProjectId, confirmDiscardAllDirtyFileTabs, setActiveProjectId, setProjectWorkspaces]);
+  }, [confirmLeavingProject, setActiveProjectId, setProjectWorkspaces]);
 
 
   useEffect(() => {
     const requestedCwd = initialNavigation.requestedCwd;
     if (!requestedCwd) return;
+    // Also ends a validation that is still under way.
+    if (chosenByHub) { setInitialCwdStatus("idle"); return; }
 
     const controller = new AbortController();
     setInitialCwdStatus("validating");
@@ -446,6 +443,7 @@ export function AppShell() {
     })
       .then(async (response) => {
         const data = await response.json().catch(() => ({})) as { cwd?: string; error?: string };
+        if (controller.signal.aborted) return;
         if (!response.ok || !data.cwd) {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
@@ -463,7 +461,7 @@ export function AppShell() {
       });
 
     return () => controller.abort();
-  }, [initialNavigation]);
+  }, [chosenByHub, initialNavigation]);
 
   const handleCwdChange = useCallback((cwd: string | null, projectRoot?: string | null) => {
     // Skip if cwd is null (initial mount) or during the initial URL restore.
@@ -588,7 +586,7 @@ export function AppShell() {
     });
   }, [activeProjectId, recordProjectWorkspace, router, isMobile, activateWorkspaceTab, consumeMobileOverlayForNavigation]);
 
-  const activateProjectWorkspace = useCallback(async (workspace: ProjectWorkspace, onActivated?: (activation: { token: number; cwd: string }) => void): Promise<ActivationResult> => {
+  const activateProjectWorkspace = useCallback(async (workspace: ProjectWorkspace, onActivated?: (activation: { token: number; cwd: string }) => void, mayDiscard = false): Promise<ActivationResult> => {
     // Activation is the trust boundary. Always ask the current server to
     // validate the path, even if the picker or a previous render already did.
     // This keeps restored workspaces and Fast Refresh/server-restart state in
@@ -604,15 +602,19 @@ export function AppShell() {
     // A hung server must not leave the switch (and the clicked tab's highlight) pending forever.
     const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, 10_000);
     try {
-      const response = await fetch("/api/cwd/validate", {
+      const validate = () => fetch("/api/cwd/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cwd: workspace.cwd }),
         signal: controller.signal,
       });
+      let response = await validate();
+      // The hub answers the first request after this machine restarted like
+      // this, and does not repeat it by itself. Asking again changes nothing.
+      if (response.status === 503) response = await validate();
       const data = await response.json().catch(() => ({})) as { cwd?: string; error?: string };
       if (superseded()) return { ok: false, reason: "superseded" };
-      if (controller.signal.aborted || !response.ok || !data.cwd) return { ok: false, reason: "unavailable", message: data.error };
+      if (controller.signal.aborted || !response.ok || !data.cwd) return { ok: false, reason: "unavailable", message: data.error, folderMissing: response.status === 400 };
       authorizedCwd = data.cwd;
     } catch {
       return { ok: false, reason: superseded() ? "superseded" : "unavailable" };
@@ -630,9 +632,11 @@ export function AppShell() {
     // Only ask if this activation actually swaps the side-panel scope away
     // from the current project (re-activating the same project, e.g. the
     // initial-restore-on-mount effect, never touches its own tabs).
-    if (authorizedWorkspace.id !== activeProjectId && dirtyFileTabsRef.current.size > 0 && !await confirmDiscardAllDirtyFileTabs()) return { ok: false, reason: superseded() ? "superseded" : "cancelled" };
+    const leaving = authorizedWorkspace.id !== panelSnapshotRef.current.activeProjectId;
+    if (leaving && !mayDiscard && dirtyFileTabsRef.current.size > 0 && !await confirmLeavingProject(token)) return { ok: false, reason: superseded() ? "superseded" : "cancelled" };
     // The dialog can outlive a newer selection; only the latest switch may continue.
     if (superseded()) return { ok: false, reason: "superseded" };
+    if (leaving) dirtyFileTabsRef.current.clear();
     persistCurrentProjectPanels();
     rememberRecentProject(authorizedWorkspace);
     // Reuse only the sidebar metadata for this exact workspace. ChatWindow
@@ -676,23 +680,24 @@ export function AppShell() {
       replaceProjectUrl(session);
     } catch { /* keep the project open with a fresh Pi tab */ }
     return { ok: true };
-  }, [activeProjectId, confirmDiscardAllDirtyFileTabs, persistCurrentProjectPanels, recordProjectWorkspace, rememberRecentProject, setActiveProjectId, setProjectWorkspaces, activateWorkspaceTab]);
+  }, [confirmLeavingProject, persistCurrentProjectPanels, recordProjectWorkspace, rememberRecentProject, setActiveProjectId, setProjectWorkspaces, activateWorkspaceTab]);
 
   const handleAddProjectWorkspace = useCallback(async (path: string) => {
     const workspace: ProjectWorkspace = { id: path, projectRoot: path, cwd: path, label: projectLabel(path), sessionId: null, lastActive: Date.now() };
     await activateProjectWorkspace(workspace);
   }, [activateProjectWorkspace]);
 
-  /** False when the user kept the project open (unsaved files). */
-  const closeProject = useCallback((workspace: ProjectWorkspace): boolean => {
+  /** `mayDiscard`: the user agreed to lose its unsaved files. */
+  const closeProject = useCallback((workspace: ProjectWorkspace, mayDiscard = false): boolean => {
     if (workspace.id === activeProjectId) persistCurrentProjectPanels();
     const remaining = projectWorkspaces.filter((candidate) => candidate.id !== workspace.id);
     setProjectWorkspaces((current) => current.filter((candidate) => candidate.id !== workspace.id));
     if (workspace.id !== activeProjectId) return true;
     const next = remaining[0];
-    if (next) void activateProjectWorkspace(next);
+    if (next) void activateProjectWorkspace(next, undefined, mayDiscard);
     else {
       projectSwitchTokenRef.current += 1;
+      dirtyFileTabsRef.current.clear();
       setActiveProjectId(null);
       setProjectSelectionDismissed(true);
       setSidebarCwdResetKey((key) => key + 1);
@@ -704,15 +709,17 @@ export function AppShell() {
     }
     return true;
   }, [activeProjectId, activateProjectWorkspace, persistCurrentProjectPanels, projectWorkspaces, router, setActiveProjectId, setProjectWorkspaces]);
+  /** False when the project stays open: the user kept unsaved files, or chose another project meanwhile. */
   const handleCloseProjectWorkspace = useCallback((workspace: ProjectWorkspace): boolean | Promise<boolean> => {
     // Closing the active project clears or hands off its entire side-panel
     // tab set (see activateProjectWorkspace's own guard, and the no-`next`
     // branch above) — ask before dropping any of it. A Promise only while that dialog is open.
     if (workspace.id === activeProjectId && dirtyFileTabsRef.current.size > 0) {
-      return confirmDiscardAllDirtyFileTabs().then((ok) => ok && closeProject(workspace));
+      const switchToken = ++projectSwitchTokenRef.current;
+      return confirmLeavingProject(switchToken).then((ok) => ok && switchToken === projectSwitchTokenRef.current && closeProject(workspace, true));
     }
     return closeProject(workspace);
-  }, [activeProjectId, confirmDiscardAllDirtyFileTabs, closeProject]);
+  }, [activeProjectId, confirmLeavingProject, closeProject]);
 
   const handleArchiveProjectWorkspace = useCallback((workspace: ProjectWorkspace): boolean | Promise<boolean> =>
     afterRecorded(handleCloseProjectWorkspace(workspace), () => {
@@ -745,7 +752,7 @@ export function AppShell() {
     const { workspace } = bottomBarWorkspace({ id: projectRoot, projectRoot, cwd, label }, projectWorkspaces);
     let result = await activateProjectWorkspace(workspace, opened);
     // A worktree that was removed: its conversations are listed under the project.
-    if (!result.ok && result.message && workspace.cwd !== projectRoot) {
+    if (!result.ok && result.folderMissing && workspace.cwd !== projectRoot) {
       result = await activateProjectWorkspace({ ...workspace, cwd: projectRoot, sessionId: null }, opened);
     }
     if (!result.ok) {
@@ -965,15 +972,13 @@ export function AppShell() {
   }, [side.tabs]);
 
   const handleCloseFileTabs = useCallback(async (tabIds: string[]) => {
-    // One dialog at a time, in tab order.
+    // One dialog at a time, in tab order. Locked tabs stay, so there is nothing to ask about.
+    const locked = new Set(side.tabs.filter((tab) => tab.locked).map((tab) => tab.id));
     const ids: string[] = [];
-    for (const id of tabIds) if (!dirtyFileTabsRef.current.has(id) || await confirmDiscardFileTab(id)) ids.push(id);
+    for (const id of tabIds) if (!locked.has(id) && (!dirtyFileTabsRef.current.has(id) || await confirmDiscardFileTab(id))) ids.push(id);
     if (ids.length > 0) dispatchSide({ type: "close", ids });
-  }, [confirmDiscardFileTab]);
-  const handleCloseFileTab = useCallback(async (tabId: string) => {
-    if (dirtyFileTabsRef.current.has(tabId) && !await confirmDiscardFileTab(tabId)) return;
-    dispatchSide({ type: "close", ids: [tabId] });
-  }, [confirmDiscardFileTab]);
+  }, [confirmDiscardFileTab, side.tabs]);
+  const handleCloseFileTab = useCallback((tabId: string) => handleCloseFileTabs([tabId]), [handleCloseFileTabs]);
   const handleToggleFileTabLocked = useCallback((tabId: string) => dispatchSide({ type: "toggleLock", id: tabId }), []);
 
   // Cmd/Ctrl+Shift+T undo support. A "closed batch" is every tab removed by
@@ -1861,7 +1866,7 @@ export function AppShell() {
     <ServerRestartNotice />
     <ServerMemoryNotice />
     <PendingRepliesNotice currentSessionId={viewedTab?.kind === "pi" ? viewedPiSessionId : null} workspaces={projectWorkspaces} onOpen={handleOpenActivityItem} onViewAll={openActivityCenter} />
-    {chatStorage.error && <div role="alert" style={{ flexShrink: 0, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text)" }}>{chatStorage.error}</div>}
+    {chatStorage.error && <div role="alert" data-unsaved style={{ flexShrink: 0, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text)" }}>{chatStorage.error}</div>}
     {projectSyncError && <div role="alert" style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 12, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}><span style={{ flex: 1 }}>{projectSyncError}</span><button type="button" onClick={() => void refreshProjects()} style={{ flexShrink: 0, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer" }}>Retry project sync</button></div>}
     <div
       ref={layoutRootRef}

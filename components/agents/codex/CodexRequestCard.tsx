@@ -88,7 +88,7 @@ function UserInputBody({ request, onAnswer }: { request: CodexServerRequest; onA
       {question.options?.map((option) => <label key={option.label} title={option.description || undefined}><input type="radio" name={`${request.id}-${question.id}`} checked={selected[question.id] === option.label} onChange={() => setSelected((current) => ({ ...current, [question.id]: option.label }))} /> {option.label}{option.description ? <small> — {option.description}</small> : null}</label>)}
       {(question.isOther || !question.options?.length) && <input type={question.isSecret ? "password" : "text"} aria-label={question.header || question.id} placeholder={question.options?.length ? "Other answer" : "Your answer"} value={typed[question.id] ?? ""} onChange={(event) => setTyped((current) => ({ ...current, [question.id]: event.target.value }))} />}
     </fieldset>)}
-    <div>
+    <div data-unsaved={questions.some((question) => answerFor(question)) || undefined}>
       <button type="button" className="is-primary" disabled={!complete} onClick={() => onAnswer({ answers: Object.fromEntries(questions.map((question) => [question.id, [answerFor(question)]])) })}>Submit</button>
     </div>
   </>;
@@ -99,8 +99,9 @@ function ElicitationBody({ request, onAnswer }: { request: CodexServerRequest; o
   const schema = (params.requestedSchema ?? {}) as { properties?: Record<string, FieldSchema>; required?: string[] };
   const fields = Object.entries(schema.properties ?? {});
   const required = new Set(schema.required ?? []);
+  const [changed, setChanged] = useState(false);
   const [values, setValues] = useState<Record<string, unknown>>(() => Object.fromEntries(fields.flatMap(([name, field]) => field.default !== undefined ? [[name, field.default]] : field.type === "boolean" ? [[name, false]] : [])));
-  const set = (name: string, value: unknown) => setValues((current) => ({ ...current, [name]: value }));
+  const set = (name: string, value: unknown) => { setChanged(true); setValues((current) => ({ ...current, [name]: value })); };
   const filled = (value: unknown) => value !== undefined && value !== "" && !(Array.isArray(value) && !value.length);
   const complete = [...required].every((name) => filled(values[name]));
   // Only web links are opened; anything else is shown as text.
@@ -121,7 +122,7 @@ function ElicitationBody({ request, onAnswer }: { request: CodexServerRequest; o
           : <input aria-label={field.title || name} type={field.type === "number" || field.type === "integer" ? "number" : "text"} value={values[name] === undefined ? "" : String(values[name])} onChange={(event) => set(name, event.target.value === "" ? undefined : field.type === "number" || field.type === "integer" ? Number(event.target.value) : event.target.value)} />}
       </fieldset>;
     })}
-    <div>
+    <div data-unsaved={changed || undefined}>
       <button type="button" className="is-primary" disabled={!url && !complete} onClick={() => onAnswer(url ? { action: "accept" } : { action: "accept", content: Object.fromEntries(Object.entries(values).filter(([, value]) => filled(value))) })}>{url ? "Done" : "Submit"}</button>
       <button type="button" className="is-danger" onClick={() => onAnswer({ action: "decline" })}>Decline</button>
       <button type="button" onClick={() => onAnswer({ action: "cancel" })}>Cancel</button>

@@ -113,7 +113,7 @@ export function TaskTemplateDialog({ cwd, template, initial, onClose, onSaved }:
           <input value={model} maxLength={120} disabled={busy} onChange={(event) => setModel(event.target.value)} placeholder="Use the CLI default" style={inputStyle} />
         </label>
         <label style={labelStyle}>Initial prompt (optional)
-          <textarea value={initialPrompt} maxLength={8000} rows={4} disabled={busy} onChange={(event) => setInitialPrompt(event.target.value)} placeholder="Sent as the first message" style={{ ...inputStyle, resize: "vertical" }} />
+          <textarea value={initialPrompt} data-unsaved={initialPrompt !== (start.initialPrompt ?? "") || undefined} maxLength={8000} rows={4} disabled={busy} onChange={(event) => setInitialPrompt(event.target.value)} placeholder="Sent as the first message" style={{ ...inputStyle, resize: "vertical" }} />
         </label>
         <p style={{ ...mutedStyle, margin: "6px 0 0" }}>
           The name and prompt can use {Object.entries(TASK_TEMPLATE_VARIABLES).map(([name, description], index) => <span key={name}>{index > 0 && ", "}<code title={description}>{`{{${name}}}`}</code></span>)}, filled in when it runs.

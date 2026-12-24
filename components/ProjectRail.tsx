@@ -469,7 +469,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
     <header className="project-mobile-switcher" aria-label="Mobile workspace header" ref={mobileRef}>
       {!hideMobileSwitcher && <>
       {mobileStartControl}
-      <button type="button" className="project-mobile-trigger" aria-label="Switch project" aria-expanded={mobileOpen} onClick={() => { if (embedded) sendToHub({ type: "open-switcher" }); else if (mobileOpen) setMobileOpen(false); else openMobileMenu(); }}><span>{activeWorkspace?.label ?? "Projects"}</span><ChevronDown size={13} /></button>
+      <button type="button" className="project-mobile-trigger" aria-label="Switch project" aria-expanded={mobileOpen} onClick={() => { if (embedded) { setMobileOpen(false); sendToHub({ type: "open-switcher" }); } else if (mobileOpen) setMobileOpen(false); else openMobileMenu(); }}><span>{activeWorkspace?.label ?? "Projects"}</span><ChevronDown size={13} /></button>
       {mobileEndControls}
       {mobileOpen && <div className="project-mobile-menu" role="menu" aria-label="Project workspaces">
         <ProjectTabs tab={mobileTab} counts={tabCounts} onChange={setMobileTab} className="project-mobile-tabs" />

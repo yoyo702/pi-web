@@ -1026,7 +1026,7 @@ function SessionLaunchDialog({ target, modelOptions, modelsLoading, model, reaso
       </select></label>
       {target.surface === "terminal" && <>
         <label style={checkStyle}><input type="checkbox" checked={webSearch} disabled={busy} onChange={(event) => onWebSearchChange(event.target.checked)} /> Enable live web search</label>
-        <label style={fieldStyle}>Initial prompt (optional)<textarea value={prompt} disabled={busy} onChange={(event) => onPromptChange(event.target.value)} maxLength={8000} rows={3} placeholder="Tell Codex what to do after restoring" style={{ ...inputStyle, resize: "vertical" }} /></label>
+        <label style={fieldStyle}>Initial prompt (optional)<textarea value={prompt} data-unsaved={prompt !== "" || undefined} disabled={busy} onChange={(event) => onPromptChange(event.target.value)} maxLength={8000} rows={3} placeholder="Tell Codex what to do after restoring" style={{ ...inputStyle, resize: "vertical" }} /></label>
       </>}
       {permission === "bypass" && <div style={dangerStyle}>This disables command approval and sandbox protection for this Terminal.</div>}
       {error && <div role="alert" style={errorStyle}>{error}</div>}

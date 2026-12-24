@@ -30,7 +30,7 @@ function QuestionsBody({ input, onAnswer }: { input: Record<string, unknown>; on
       {question.options?.map((option) => <label key={option.label} title={option.description || undefined}><input type={question.multiSelect ? "checkbox" : "radio"} name={`${index}-${question.question}`} checked={(selected[text(question.question)] ?? []).includes(option.label)} onChange={() => toggle(question, option.label)} /> {option.label}{option.description ? <small> — {option.description}</small> : null}</label>)}
       <input type="text" aria-label={question.header || `Question ${index + 1}`} placeholder="Other answer" value={typed[text(question.question)] ?? ""} onChange={(event) => setTyped((current) => ({ ...current, [text(question.question)]: event.target.value }))} />
     </fieldset>)}
-    <div>
+    <div data-unsaved={questions.some((question) => answerFor(question)) || undefined}>
       <button type="button" className="is-primary" disabled={!complete} onClick={() => onAnswer({ decision: "allow", updatedInput: { ...input, answers: Object.fromEntries(questions.map((question) => [text(question.question), answerFor(question)])) } })}>Submit</button>
       <button type="button" className="is-danger" onClick={() => onAnswer({ decision: "deny", message: "The user declined to answer." })}>Skip</button>
     </div>

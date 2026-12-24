@@ -185,6 +185,7 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
   const [generatingCommitMessage, setGeneratingCommitMessage] = useState(false);
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
   const [commitMessage, setCommitMessage] = useState("");
+  const [commitDraftSaved, setCommitDraftSaved] = useState(true);
   const [amend, setAmend] = useState(false);
   const [amendTarget, setAmendTarget] = useState<{ shortHash: string; subject: string; pushed: boolean } | null>(null);
   const [draftRepository, setDraftRepository] = useState<string | null>(null);
@@ -260,7 +261,8 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
     try {
       if (commitMessage) localStorage.setItem(key, commitMessage);
       else localStorage.removeItem(key);
-    } catch { /* storage can be unavailable */ }
+      setCommitDraftSaved(true);
+    } catch { setCommitDraftSaved(false); }
   }, [commitMessage, draftRepository, repositoryCwd]);
 
   useEffect(() => {
@@ -639,6 +641,7 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
             />
             <textarea
               value={commitMessage}
+              data-unsaved={(!commitDraftSaved && commitMessage !== "") || undefined}
               onChange={(event) => setCommitMessage(event.target.value)}
               onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") void commit(); }}
               placeholder="Commit message (⌘/Ctrl+Enter)"

@@ -18,7 +18,7 @@ let root: string;
 
 test.beforeAll(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "pi-web-e2e-hub-embed-")));
-  for (const name of ["alpha", "beta", "gamma", "delta", "beta-worktree"]) mkdirSync(join(root, name));
+  for (const name of ["alpha", "beta", "gamma", "delta", "beta-worktree", "gamma-worktree"]) mkdirSync(join(root, name));
   hub = fork(resolve("e2e/support/hub-parent.cjs"), [`http://127.0.0.1:${machinePort}`, String(hubPort), String(framePort)], {
     execArgv: ["--require", resolve("server/test-env.cjs")],
     env: { ...process.env, PI_WEB_SESSION_COOKIE: "pi_web_hub_session", PI_WEB_PASSWORD: "hub-password" },
@@ -145,9 +145,9 @@ test("opens a project for the hub and says how that went", async ({ page, isMobi
   await expectLast("active", { projectRoot: at("delta"), cwd: at("delta"), label: "delta" });
 
   // A closed one opens where the hub says, or in its root when that folder is gone.
-  await send(open(11, "gamma", "beta-worktree"));
+  await send(open(11, "gamma", "gamma-worktree"));
   await result(11).toEqual([expect.objectContaining({ ok: true })]);
-  await expectLast("active", { projectRoot: at("gamma"), cwd: at("beta-worktree"), label: "gamma" });
+  await expectLast("active", { projectRoot: at("gamma"), cwd: at("gamma-worktree"), label: "gamma" });
   await frame.getByRole("button", { name: "Close gamma", exact: true }).click({ force: true });
   await expect(frame.locator(".project-rail-tab", { hasText: "gamma" })).toHaveCount(0);
   await send(open(2, "gamma", "removed-worktree"));
@@ -324,6 +324,207 @@ test("asks the hub before losing unsaved files, and reports them", async ({ page
   expect(dialogs).toBe(0);
 });
 
+test("a restarting machine keeps the project's folder", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Uses the project rail");
+  await prepare(page);
+  const { send, result, expectLast, inFrame } = await openHub(page);
+  await expectLast("active", { projectRoot: at("alpha") });
+  const validated: string[] = [];
+  let failures: { status: number; json: { error: string } }[] = [];
+  await page.route("**/api/cwd/validate", (route) => {
+    const { cwd } = route.request().postDataJSON() as { cwd?: string };
+    if (!cwd) return route.continue();
+    validated.push(cwd);
+    const failure = failures.shift();
+    return failure ? route.fulfill(failure) : route.continue();
+  });
+  const restarted = { status: 503, json: { error: "The machine restarted. Try again." } };
+  const saved = () => inFrame<string>(`JSON.parse(localStorage.getItem("pi-web:project-workspaces:v1")).workspaces.find((item) => item.label === "beta").cwd`);
+
+  // Whatever is not about the folder itself is reported, and changes nothing.
+  for (const [requestId, list] of [[1, [restarted, restarted]], [2, [{ status: 502, json: { error: "dev1: The machine cannot be reached." } }]], [3, [{ status: 500, json: { error: "EIO" } }]]] as const) {
+    failures = [...list];
+    await send(open(requestId, "beta"));
+    await result(requestId).toEqual([expect.objectContaining({ ok: false, reason: list[0].json.error })]);
+    expect(await saved()).toBe(at("beta-worktree"));
+  }
+  // One failure of that kind is not worth a message.
+  failures = [restarted];
+  await send(open(4, "beta"));
+  await result(4).toEqual([expect.objectContaining({ ok: true })]);
+  await expectLast("active", { projectRoot: at("beta"), cwd: at("beta-worktree") });
+  expect(await saved()).toBe(at("beta-worktree"));
+  expect(new Set(validated)).toEqual(new Set([at("beta-worktree")]));
+});
+
+test("a question about unsaved files counts for the project chosen last", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Uses the file panel");
+  writeFileSync(join(at("alpha"), "one.txt"), "saved\n");
+  writeFileSync(join(at("alpha"), "two.txt"), "saved\n");
+  await prepare(page);
+  const { frame, send, received, result, last, expectLast } = await openHub(page);
+  await expectLast("active", { projectRoot: at("alpha") });
+  await frame.getByRole("button", { name: "Show file panel" }).click();
+  await frame.locator(`[data-file-path="${join(at("alpha"), "two.txt")}"]`).click();
+  await frame.locator(`[data-file-path="${join(at("alpha"), "one.txt")}"]`).click();
+  await frame.getByRole("button", { name: "Edit file" }).click();
+  const editor = frame.getByRole("textbox", { name: "Edit one.txt" });
+  await editor.fill("edited\n");
+  const questions = async () => (await received("confirm")).map(({ message }) => message);
+  const all = "Discard unsaved changes to 1 open file?";
+  const answer = async (ok: boolean) => send({ type: "confirm-result", requestId: (await last("confirm"))!.requestId, ok });
+  const validated = (name: string) => page.waitForResponse((response) => response.url().endsWith("/api/cwd/validate") && response.request().postDataJSON().cwd === at(name));
+
+  // Declined for both.
+  await send(open(1, "beta"));
+  await expect.poll(questions).toEqual([all]);
+  let checked = validated("gamma");
+  await send(open(2, "gamma"));
+  await (await checked).finished();
+  await answer(false);
+  await result(1).toEqual([expect.objectContaining({ ok: false, reason: "superseded" })]);
+  await result(2).toEqual([expect.objectContaining({ ok: false, reason: "cancelled" })]);
+  expect(await questions()).toEqual([all]);
+
+  // Permission for a switch that no longer happens discards nothing: the open project was chosen again.
+  await send(open(3, "beta"));
+  await expect.poll(questions).toEqual([all, all]);
+  await send(open(4, "alpha"));
+  await result(4).toEqual([expect.objectContaining({ ok: true })]);
+  await answer(true);
+  await result(3).toEqual([expect.objectContaining({ ok: false, reason: "superseded" })]);
+  await expect(editor).toHaveValue("edited\n");
+  await send({ type: "can-unload", requestId: 1 });
+  await expectLast("unload-state", { requestId: 1, dirty: true });
+
+  // A question about one file is answered first, and is not an answer for the project.
+  await frame.getByRole("tab", { name: "two.txt" }).click();
+  await expect.poll(questions).toEqual([all, all, "Discard unsaved changes to one.txt?"]);
+  checked = validated("beta-worktree");
+  await send(open(5, "beta"));
+  await (await checked).finished();
+  await page.waitForTimeout(200);
+  expect(await received("open-result")).toHaveLength(4);
+  await answer(false);
+  await expect.poll(questions).toEqual([all, all, "Discard unsaved changes to one.txt?", all]);
+  await expect(editor).toHaveValue("edited\n");
+  checked = validated("gamma");
+  await send(open(6, "gamma"));
+  await (await checked).finished();
+  await answer(true);
+  await result(5).toEqual([expect.objectContaining({ ok: false, reason: "superseded" })]);
+  await result(6).toEqual([expect.objectContaining({ ok: true })]);
+  await expectLast("active", { projectRoot: at("gamma") });
+  expect(await questions()).toHaveLength(4);
+  await send({ type: "can-unload", requestId: 2 });
+  await expectLast("unload-state", { requestId: 2, dirty: false });
+});
+
+test("a folder in the page's address does not take over from the hub's project", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Uses the project rail");
+  await prepare(page);
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  let pending = 0;
+  await page.route("**/api/cwd/validate", async (route) => {
+    if (route.request().postDataJSON().cwd === at("delta")) { pending += 1; await held; }
+    await route.continue().catch(() => {});
+  });
+  const { frame, send, result, expectLast } = await openHub(page, {}, `&path=${encodeURIComponent(`/?cwd=${at("delta")}`)}`);
+  await expect.poll(() => pending).toBeGreaterThan(0);
+  await send(open(1, "gamma"));
+  await result(1).toEqual([expect.objectContaining({ ok: true })]);
+  release();
+  // Nothing shows that the page has finished ignoring it.
+  await page.waitForTimeout(2000);
+  await expectLast("active", { projectRoot: at("gamma") });
+  await expect(frame.locator(".project-rail-tab.is-active")).toContainText("gamma");
+});
+
+test("typed text that only this page has keeps it from being dropped", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Uses the project rail and Git Review");
+  const session = { id: "s1", cwd: at("alpha"), projectRoot: at("alpha"), path: "/tmp/s1.jsonl", firstMessage: "Alpha chat", created: "2026-08-03T00:00:00.000Z", modified: "2026-08-03T00:00:00.000Z", messageCount: 1 };
+  await prepare(page, [project("alpha", "alpha", "s1"), project("beta")]);
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [session], runningSessionIds: ["s1"] } }));
+  const state = { isStreaming: true, isPromptRunning: true, isBashRunning: false, isCompacting: false, contextRecovery: null, pendingExtensionUiRequests: [{ type: "extension_ui_request", id: "q1", method: "input", title: "Your plan?", placeholder: "Describe the plan" }] };
+  await page.route(/\/api\/sessions\/s1(\?|\/)/, (route) => route.fulfill({ json: {
+    running: true, state, agentState: { running: true, state }, sessionId: "s1", info: session, filePath: session.path, tree: [], leafId: "e1", modified: session.modified,
+    context: { entryIds: ["e1"], messages: [{ role: "user", content: "Go", timestamp: 1 }] },
+  } }));
+  await page.route(/\/api\/agent\/s1(\/events)?$/, (route) => route.request().url().endsWith("/events")
+    ? route.fulfill({ contentType: "text/event-stream", body: 'data: {"type":"connected","sessionId":"s1"}\n\n' })
+    : route.fulfill({ json: { success: true, running: true, state, data: [] } }));
+  await page.route("**/api/models-config", (route) => route.fulfill({ json: { providers: { openai: { api: "openai-completions" } } } }));
+  const hubPage = await openHub(page);
+  const { frame, send, result, last, expectLast, inFrame } = hubPage;
+  let asked = 0;
+  const unsaved = async () => {
+    const requestId = ++asked;
+    await send({ type: "can-unload", requestId });
+    await expectLast("unload-state", { requestId });
+    return (await last("unload-state"))!.dirty;
+  };
+  // Closing a tab has never asked about these, and still does not.
+  const closingAsks = () => inFrame<boolean>(`!window.dispatchEvent(new Event("beforeunload", { cancelable: true }))`);
+  const answer = frame.getByPlaceholder("Describe the plan");
+  await expect(answer).toBeVisible();
+  expect(await unsaved()).toBe(false);
+  await answer.fill("First check");
+  expect([await unsaved(), await closingAsks()]).toEqual([true, false]);
+  await answer.press("Escape");
+  await expect(frame.getByRole("button", { name: "Continue answering" })).toBeVisible();
+  expect(await unsaved()).toBe(true);
+  // Also while its chat is in the background.
+  await send(open(1, "beta"));
+  await result(1).toEqual([expect.objectContaining({ ok: true })]);
+  await expect(frame.getByRole("button", { name: "Continue answering" })).toBeHidden();
+  expect(await unsaved()).toBe(true);
+  await send(open(2, "alpha"));
+  await result(2).toEqual([expect.objectContaining({ ok: true })]);
+  await frame.getByRole("button", { name: "Continue answering" }).click();
+  await expect(answer).toHaveValue("First check");
+  await answer.fill("");
+  expect(await unsaved()).toBe(false);
+  await answer.press("Escape");
+
+  await frame.getByRole("button", { name: "Settings", exact: true }).first().click();
+  const settings = frame.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Models" }).click();
+  await settings.getByPlaceholder("provider-name").fill("openai-renamed");
+  await settings.getByRole("button", { name: "Rename" }).click();
+  await expect.poll(unsaved).toBe(true);
+  expect(await closingAsks()).toBe(false);
+  await settings.getByRole("button", { name: "Appearance" }).click();
+  await expectLast("confirm", { message: expect.stringContaining("unsaved changes to Models") });
+  await send({ type: "confirm-result", requestId: (await last("confirm"))!.requestId, ok: true });
+  await expect.poll(unsaved).toBe(false);
+});
+
+test("a commit message survives the page, or keeps it when the browser cannot store it", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Uses Git Review");
+  const repo = mkdtempSync(join(root, "repo-"));
+  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  writeFileSync(join(repo, "new.txt"), "new\n");
+  await prepare(page, [{ ...project("alpha"), id: repo, projectRoot: repo, cwd: repo, label: "repo" }]);
+  const { frame, send, last, expectLast, inFrame } = await openHub(page);
+  const message = frame.getByPlaceholder("Commit message (⌘/Ctrl+Enter)");
+  const unsaved = async (requestId: number) => {
+    await send({ type: "can-unload", requestId });
+    await expectLast("unload-state", { requestId });
+    return (await last("unload-state"))!.dirty;
+  };
+  await expectLast("active", { projectRoot: repo });
+  await frame.getByRole("button", { name: "Show file panel" }).click();
+  await frame.getByRole("button", { name: "Open Git Review" }).click();
+  await message.fill("feat: half a message");
+  expect(await unsaved(1)).toBe(false);
+  await page.reload();
+  await expect(message).toHaveValue("feat: half a message");
+  await inFrame(`Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); }`);
+  await message.fill("feat: a longer message");
+  expect(await unsaved(2)).toBe(true);
+});
+
 test("confirms a Git discard and asks for a stash message through the hub", async ({ page, isMobile }) => {
   test.skip(isMobile, "Uses Git Review");
   const repo = mkdtempSync(join(root, "repo-"));
@@ -468,6 +669,10 @@ test("on a phone the project button opens the hub's switcher, which can open the
   await expect(frame.getByRole("complementary", { name: "Install TianForge on this phone" })).toHaveCount(0);
   await send({ type: "open-project-menu" });
   await expect(menu).toBeVisible();
+  await frame.getByRole("button", { name: "Switch project" }).click();
+  await expect.poll(() => received("open-switcher")).toHaveLength(2);
+  await expect(menu).toHaveCount(0);
+  await send({ type: "open-project-menu" });
   await menu.getByRole("menuitem").filter({ hasText: "beta" }).click();
   await expectLast("active", { projectRoot: at("beta") });
   await expect(menu).toHaveCount(0);

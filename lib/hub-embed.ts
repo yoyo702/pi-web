@@ -103,7 +103,8 @@ function overrideVisibility() {
 
 /** The dialogs the hub shows for this page. confirm-action.ts asks for one at a time. */
 function createDialogs(send: (message: ToHub) => void, isVisible: () => boolean) {
-  let lastId = 0;
+  // Not from 1: an answer meant for this frame's previous page must not match.
+  let lastId = Math.floor(Math.random() * 2 ** 40);
   let open: { requestId: number; type: "confirm-result" | "prompt-result"; resolve: (answer: boolean | string | null) => void } | null = null;
   const settle = (answer: boolean | string | null) => {
     open?.resolve(answer);
@@ -132,11 +133,16 @@ function createDialogs(send: (message: ToHub) => void, isVisible: () => boolean)
   };
 }
 
-/** Whether closing this page would lose something, asked the way a browser does. */
+/**
+ * Whether dropping this page would lose something. First asked the way a browser
+ * does. `data-unsaved` marks input that a closing tab never asked about, but
+ * which must not disappear without the user doing anything. An attribute, as it
+ * also counts in the chats of other projects, whose effects do not run.
+ */
 function hasUnsavedContent(): boolean {
   const event = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(event);
-  return event.defaultPrevented;
+  return event.defaultPrevented || document.querySelector("[data-unsaved]") !== null;
 }
 
 /** Starts working with the hub at `hubOrigin`, unless this page is not in a frame. Returns what undoes it. */

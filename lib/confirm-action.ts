@@ -3,7 +3,7 @@ type PromptHandler = (message: string, defaultValue: string) => Promise<string |
 
 let confirmHandler: ConfirmHandler | null = null;
 let promptHandler: PromptHandler | null = null;
-let openDialog: { handler: ConfirmHandler | PromptHandler; cancel: () => void } | null = null;
+let openDialog: { handler: ConfirmHandler | PromptHandler; cancel: () => void; closed: Promise<void> } | null = null;
 
 /** Replaces the native dialog (blocked inside cross-origin frames); null restores it.
  * A dialog the previous handler still has open is cancelled. */
@@ -28,7 +28,8 @@ async function ask(handler: ConfirmHandler | PromptHandler, answer: () => Promis
   if (openDialog) return null;
   let cancel = () => {};
   const cancelled = new Promise<null>((resolve) => { cancel = () => { openDialog = null; resolve(null); }; });
-  const dialog = { handler, cancel };
+  let close = () => {};
+  const dialog = { handler, cancel, closed: new Promise<void>((resolve) => { close = resolve; }) };
   openDialog = dialog;
   try {
     return await Promise.race([answer(), cancelled]);
@@ -36,7 +37,13 @@ async function ask(handler: ConfirmHandler | PromptHandler, answer: () => Promis
     return null;
   } finally {
     if (openDialog === dialog) openDialog = null;
+    setTimeout(close);
   }
+}
+
+/** Resolves after the open handler dialog is closed and its answer was acted on; null when none is open. Native dialogs never are. */
+export function openDialogClosed(): Promise<void> | null {
+  return openDialog?.closed ?? null;
 }
 
 /** The one way to ask the user to confirm. A failing handler means cancel. */

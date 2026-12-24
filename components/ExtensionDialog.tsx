@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { ExtensionUiRequest } from "@/lib/types";
 import { isComposingKeyEvent } from "@/lib/keyboard";
 import { formatQuestionSelection, parseMultiSelectQuestion } from "@/lib/extension-question";
@@ -9,6 +9,8 @@ const COMPOSITION_END_ENTER_GRACE_MS = 150;
 
 export type ExtensionDialogRequest = Extract<ExtensionUiRequest, { method: "select" | "confirm" | "input" | "editor" }>;
 
+/** Mount it with the request's id as its key: the answer being typed belongs to that request. An effect that
+ * resets it instead would also run when a chat in the background is shown again. */
 export function ExtensionDialog({
   request,
   reference,
@@ -33,14 +35,7 @@ export function ExtensionDialog({
   const requestIdRef = useRef(request.id);
   requestIdRef.current = request.id;
 
-  useEffect(() => {
-    setValue(prefill);
-    setSelected(new Set());
-    setRetrying(false);
-    setRetryError(null);
-    setCollapsed(false);
-  }, [request.id, request.method, prefill]);
-
+  const unsaved = value !== prefill || selected.size > 0 || undefined;
   const submitValue = () => {
     if (request.method === "confirm") {
       onRespond(request, { confirmed: true });
@@ -51,7 +46,7 @@ export function ExtensionDialog({
 
   if (collapsed) {
     return (
-      <div role="region" aria-label="Pending question" style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0, padding: "10px 14px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)" }}>
+      <div role="region" aria-label="Pending question" data-unsaved={unsaved} style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0, padding: "10px 14px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)" }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Waiting for your answer</div>
           <div title={multi?.title ?? request.title} style={{ color: "var(--text)", fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{(multi?.title ?? request.title).split("\n")[0]}</div>
@@ -63,6 +58,7 @@ export function ExtensionDialog({
 
   return (
     <div
+      data-unsaved={unsaved}
       onKeyDownCapture={(event) => {
         if (event.key !== "Escape" || composingRef.current || isComposingKeyEvent(event)) return;
         event.preventDefault();

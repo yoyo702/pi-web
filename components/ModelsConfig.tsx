@@ -625,7 +625,7 @@ function SharedModels({ config, onChange }: { config: ModelsJson; onChange: (con
   const invalid = invalidLimits(values);
   const ready = selected.length > 0 && Object.keys(values).length > 0 && !invalid;
   return (
-    <section aria-label="共享模型参数" style={{ display: "grid", gap: 12, fontSize: 12 }}>
+    <section aria-label="共享模型参数" data-unsaved={Object.keys(values).length > 0 || undefined} style={{ display: "grid", gap: 12, fontSize: 12 }}>
       <strong style={{ fontSize: 14 }}>共享模型参数</strong>
       <span style={{ color: "var(--text-muted)" }}>按完整 ID 关联自定义供应商。选择一个或多个模型，留空的参数保持不变。</span>
       <div style={{ maxHeight: 240, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 7 }}>
@@ -1238,7 +1238,7 @@ function ApiKeyDetail({ provider, onRefresh }: { provider: ApiKeyProvider; onRef
       </p>
 
       <Field label="API Key">
-        <div style={{ display: "flex", gap: 6 }}>
+        <div data-unsaved={apiKey !== "" || undefined} style={{ display: "flex", gap: 6 }}>
           <SecretTextInput
             value={apiKey}
             onChange={setApiKey}
