@@ -57,7 +57,8 @@ export function SignedInDevices() {
   };
 
   const signOutOthers = async () => {
-    if (!await confirmAction("Sign out every other device? They will need the password or a new QR code to sign in again.")) return;
+    const hubNote = state.devices.some((device) => device.via === "hub") ? " Connected hubs are disconnected too and need a new link." : "";
+    if (!await confirmAction(`Sign out every other device? They will need the password or a new QR code to sign in again.${hubNote}`)) return;
     setBusy("others");
     try {
       const data = await readJson<{ devices: Device[] }>(await fetch("/api/auth/devices/revoke-others", { method: "POST" }));

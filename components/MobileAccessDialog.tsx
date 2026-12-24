@@ -20,6 +20,7 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
   const [hubLink, setHubLink] = useState<PairingInfo | null>(null);
   const [hubLinkBusy, setHubLinkBusy] = useState(false);
   const [hubLinkError, setHubLinkError] = useState<string | null>(null);
+  const [hubOriginId, setHubOriginId] = useState("page");
   const [hubCopied, setHubCopied] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -129,13 +130,25 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
     return url.toString();
   }, [pairing, selected]);
   const pairingExpired = pairing ? now >= pairing.expiresAt : false;
+  // The address this page is open at always works for the person looking at it,
+  // even behind Tailscale Serve or on loopback, where no interface address is listed.
+  const hubOrigins = useMemo(() => {
+    const pageOrigin = typeof window === "undefined" ? "" : window.location.origin;
+    const options = pageOrigin ? [{ id: "page", label: "This address", origin: pageOrigin }] : [];
+    for (const address of info?.addresses ?? []) {
+      if (address.reachable && !options.some((option) => option.origin === address.origin)) options.push({ id: address.id, label: address.label, origin: address.origin });
+    }
+    return options;
+  }, [info]);
+  const hubOrigin = hubOrigins.find((option) => option.id === hubOriginId) ?? hubOrigins[0] ?? null;
+  const hubOriginLoopback = hubOrigin ? ["localhost", "127.0.0.1", "[::1]"].includes(new URL(hubOrigin.origin).hostname) : false;
   // The token travels in the fragment, which a browser never sends to a server.
   const hubLinkUrl = useMemo(() => {
-    if (!selected || !hubLink) return null;
-    const url = new URL("/hub-link", selected.origin);
+    if (!hubOrigin || !hubLink) return null;
+    const url = new URL("/hub-link", hubOrigin.origin);
     url.hash = `token=${hubLink.token}`;
     return url.toString();
-  }, [hubLink, selected]);
+  }, [hubLink, hubOrigin]);
   const hubLinkExpired = hubLink ? now >= hubLink.expiresAt : false;
   const effectivePairingUrl = pairingUrl && !pairingExpired ? pairingUrl : null;
 
@@ -260,12 +273,23 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
                 </>
               )}
 
-              {selected && (
+              {hubOrigin && (
                 <div style={{ marginTop: 18, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
                   <h3 style={{ ...sectionHeadingStyle, margin: 0 }}>Connect to a hub</h3>
                   <p style={{ margin: "4px 0 8px", color: "var(--text-dim)", fontSize: 10.5, lineHeight: 1.5 }}>
                     Paste a one-time link into a hub to add this machine to it. The hub gets full access to this machine until you remove it under Devices.
                   </p>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8, fontSize: 10.5, color: "var(--text-muted)" }}>
+                    {hubOrigins.length > 1
+                      ? <>
+                        <label htmlFor="hub-link-address">Address</label>
+                        <select id="hub-link-address" aria-label="Hub link address" value={hubOrigin.id} onChange={(event) => setHubOriginId(event.target.value)} style={{ minWidth: 0, maxWidth: "100%", padding: "4px 6px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)", color: "var(--text)", font: "10.5px var(--font-mono)" }}>
+                          {hubOrigins.map((option) => <option key={option.id} value={option.id}>{`${option.label} (${option.origin})`}</option>)}
+                        </select>
+                      </>
+                      : <span style={{ font: "10.5px var(--font-mono)", overflowWrap: "anywhere" }}>{`${hubOrigin.label} (${hubOrigin.origin})`}</span>}
+                  </div>
+                  {hubOriginLoopback && <p style={{ margin: "0 0 8px", color: "var(--text-dim)", fontSize: 10.5, lineHeight: 1.5 }}>This address only works for a hub on this computer.</p>}
                   {hubLinkError && <div role="alert" style={errorStyle}>{hubLinkError}</div>}
                   {hubLinkUrl && !hubLinkExpired ? (
                     <div style={{ display: "grid", gap: 8 }}>

@@ -18,9 +18,9 @@ async function openSettingsPage(page: Page, name: string) {
   return dialog;
 }
 
-async function openRemoteAccess(page: Page) {
+async function openRemoteAccess(page: Page, access: object = ACCESS) {
   await mockLists(page);
-  await page.route("**/api/access", (route) => route.fulfill({ json: ACCESS }));
+  await page.route("**/api/access", (route) => route.fulfill({ json: access }));
   await page.route("**/api/auth/pair", (route) => route.fulfill({ json: { token: "pair-token", expiresAt: Date.now() + 300_000 } }));
   return openSettingsPage(page, "Remote access");
 }
@@ -39,6 +39,7 @@ test("creates a hub link only on request, copies it and offers a new one after i
   await expect(connect).toBeVisible();
   expect(creates).toBe(0);
 
+  await dialog.getByLabel("Hub link address").selectOption("lan");
   await connect.click();
   const link = "https://192.168.1.5:30141/hub-link#token=tok1";
   await expect(dialog.getByText(link, { exact: true })).toBeVisible();
@@ -104,4 +105,50 @@ test("a machine without a password still lists and disconnects its hubs", async 
   await expect(dialog.getByText("Hub: Studio hub")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Disconnect Studio hub" })).toBeVisible();
   await expect(dialog.getByRole("button", { name: /Sign out all other devices/ })).toHaveCount(0);
+});
+
+const HUB_TEST_SKIP = "the project rail Settings button is desktop-only";
+
+test("offers the page's own address when every listed address is unreachable", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), HUB_TEST_SKIP);
+  await page.route("**/api/hub-link/create", (route) => route.fulfill({ json: { token: "tokA", expiresAt: Date.now() + 300_000 } }));
+  const access = { ...ACCESS, addresses: [{ ...ACCESS.addresses[0], reachable: false }] };
+  const dialog = await openRemoteAccess(page, access);
+  const origin = new URL(page.url()).origin;
+  // A single option is plain text, not a chooser.
+  await expect(dialog.getByLabel("Hub link address")).toHaveCount(0);
+  await expect(dialog.getByText(`This address (${origin})`)).toBeVisible();
+  await dialog.getByRole("button", { name: "Connect to a hub" }).click();
+  await expect(dialog.getByText(`${origin}/hub-link#token=tokA`, { exact: true })).toBeVisible();
+});
+
+test("offers the page's own address when no address is listed", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), HUB_TEST_SKIP);
+  await page.route("**/api/hub-link/create", (route) => route.fulfill({ json: { token: "tokB", expiresAt: Date.now() + 300_000 } }));
+  const dialog = await openRemoteAccess(page, { ...ACCESS, addresses: [] });
+  const origin = new URL(page.url()).origin;
+  await dialog.getByRole("button", { name: "Connect to a hub" }).click();
+  await expect(dialog.getByText(`${origin}/hub-link#token=tokB`, { exact: true })).toBeVisible();
+});
+
+test("switching the hub link address keeps the token and says when a loopback address only works locally", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), HUB_TEST_SKIP);
+  let creates = 0;
+  await page.route("**/api/hub-link/create", (route) => {
+    creates++;
+    return route.fulfill({ json: { token: "tokC", expiresAt: Date.now() + 300_000 } });
+  });
+  const dialog = await openRemoteAccess(page);
+  const origin = new URL(page.url()).origin;
+  const chooser = dialog.getByLabel("Hub link address");
+  await expect(chooser.locator("option")).toHaveCount(2);
+  await expect(chooser).toHaveValue("page");
+  await expect(dialog.getByText(/only works for a hub on this computer/)).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Connect to a hub" }).click();
+  await expect(dialog.getByText(`${origin}/hub-link#token=tokC`, { exact: true })).toBeVisible();
+  await chooser.selectOption("lan");
+  await expect(dialog.getByText("https://192.168.1.5:30141/hub-link#token=tokC", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/only works for a hub on this computer/)).toHaveCount(0);
+  expect(creates).toBe(1);
 });
