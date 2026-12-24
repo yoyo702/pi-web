@@ -17,12 +17,15 @@ function grant(cwd: string) {
   let stat: Stats;
   try {
     stat = statSync(normalizedCwd);
-  } catch {
-    return { error: `Directory does not exist: ${cwd}` };
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    // A caller may give up a folder that is gone. One that cannot be read may only be out of reach for now.
+    if (code === "ENOENT" || code === "ENOTDIR") return { status: 400, error: `Directory does not exist: ${cwd}` };
+    return { status: 500, error: `Directory cannot be read: ${cwd}${code ? ` (${code})` : ""}` };
   }
-  if (!stat.isDirectory()) return { error: `Path is not a directory: ${cwd}` };
+  if (!stat.isDirectory()) return { status: 400, error: `Path is not a directory: ${cwd}` };
   allowFileRoot(normalizedCwd);
-  return { success: true, cwd: normalizedCwd };
+  return { status: 200, success: true, cwd: normalizedCwd };
 }
 
 // A batch is only for the rail's background checks. Interactive activation
@@ -44,8 +47,8 @@ export async function POST(req: Request) {
     }
     const cwd = typeof body.cwd === "string" ? body.cwd.trim() : "";
     if (!cwd) return NextResponse.json({ error: "Path is required" }, { status: 400 });
-    const result = grant(cwd);
-    return NextResponse.json(result, { status: result.success ? 200 : 400 });
+    const { status, ...result } = grant(cwd);
+    return NextResponse.json(result, { status });
   } catch (error) {
     return errorResponse(error);
   }

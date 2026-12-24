@@ -7,6 +7,7 @@
  *
  * Outside such a frame nothing here does anything, and nothing is changed.
  */
+import { hasUnwrittenChat } from "@/lib/chat-storage";
 import { setConfirmHandler, setPromptHandler } from "@/lib/confirm-action";
 import { MAX_HUB_TEXT, hubMessage, parseToMachine, type ToHub, type ToMachine } from "@/lib/hub-protocol";
 
@@ -142,7 +143,7 @@ function createDialogs(send: (message: ToHub) => void, isVisible: () => boolean)
 function hasUnsavedContent(): boolean {
   const event = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(event);
-  return event.defaultPrevented || document.querySelector("[data-unsaved]") !== null;
+  return event.defaultPrevented || document.querySelector("[data-unsaved]") !== null || hasUnwrittenChat();
 }
 
 /** Starts working with the hub at `hubOrigin`, unless this page is not in a frame. Returns what undoes it. */

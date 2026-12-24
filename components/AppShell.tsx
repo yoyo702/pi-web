@@ -1866,7 +1866,7 @@ export function AppShell() {
     <ServerRestartNotice />
     <ServerMemoryNotice />
     <PendingRepliesNotice currentSessionId={viewedTab?.kind === "pi" ? viewedPiSessionId : null} workspaces={projectWorkspaces} onOpen={handleOpenActivityItem} onViewAll={openActivityCenter} />
-    {chatStorage.error && <div role="alert" data-unsaved style={{ flexShrink: 0, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text)" }}>{chatStorage.error}</div>}
+    {chatStorage.error && <div role="alert" style={{ flexShrink: 0, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text)" }}>{chatStorage.error}</div>}
     {projectSyncError && <div role="alert" style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 12, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}><span style={{ flex: 1 }}>{projectSyncError}</span><button type="button" onClick={() => void refreshProjects()} style={{ flexShrink: 0, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer" }}>Retry project sync</button></div>}
     <div
       ref={layoutRootRef}

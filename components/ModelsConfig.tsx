@@ -1640,7 +1640,7 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
   }, [config, loadError]);
 
   const dirty = JSON.stringify(config) !== JSON.stringify(savedConfigRef.current);
-  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+  useEffect(() => { onDirtyChange?.(dirty); return () => onDirtyChange?.(false); }, [dirty, onDirtyChange]);
 
   const providers = Object.entries(config.providers ?? {});
   const activeOAuth = oauthProviders.filter((p) => p.loggedIn);

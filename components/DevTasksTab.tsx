@@ -747,6 +747,8 @@ function TaskView({ cwd, task, drafts, focusSpec, focusSection, tick, runner, se
   const [documentDirty, setDocumentDirty] = useState(false);
   const [checksDirty, setChecksDirty] = useState(false);
   useEffect(() => { setDirty(documentDirty || checksDirty); }, [documentDirty, checksDirty, setDirty]);
+  // The two report their own end only to this view, which is too late when it goes with them.
+  useEffect(() => () => setDirty(false), [setDirty]);
   const write: Write = (body, after) => void runner.run(async () => {
     setConflict(null);
     try { await patchJson(cwd, body); }

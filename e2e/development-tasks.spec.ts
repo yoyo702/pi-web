@@ -965,6 +965,28 @@ test("history tab lists legacy and new tasks and edits documents", async ({ page
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("discarding a task's unsaved document asks once, and nothing stays unsaved", async ({ page }, info) => {
+  test.skip(isMobile(info), "Uses the right panel's toolbar");
+  const { cwd, select } = await setup(page, { sidePanel: true, seed: (dir) => seedLegacyTask(join(dir, "dev-tasks"), "2026-05-01-legacy-recovery") });
+  try {
+    await select(MAIN);
+    const view = sideTab(page);
+    await taskList(view).getByRole("button", { name: /旧版手机恢复/ }).click();
+    const documents = view.getByRole("region", { name: "开发文档" });
+    await documents.getByRole("button", { name: "编辑文档", exact: true }).click();
+    await documents.getByRole("textbox", { name: "需求与验收正文" }).fill("# 没有保存的修改");
+    const asked: string[] = [];
+    page.on("dialog", (dialog) => { asked.push(dialog.message()); void dialog.accept(); });
+    await page.getByRole("button", { name: "Open workspace tool" }).click();
+    await page.getByRole("menuitem", { name: "任务", exact: true }).click();
+    await expect(taskList(view)).toBeVisible();
+    expect(asked).toEqual(["Discard unsaved changes to 任务?"]);
+    await page.getByRole("button", { name: "Open Git Review" }).click();
+    await expect(page.getByRole("tab", { name: "Git Review" })).toHaveAttribute("aria-selected", "true");
+    expect(asked).toHaveLength(1);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("a project with only an app-managed legacy dev-notes shows its old task after migration", async ({ page }) => {
   const { cwd, select } = await setup(page, { sidePanel: true, seed: (dir) => seedLegacyTask(join(dir, "dev-notes"), "2026-05-01-legacy-recovery") });
   try {

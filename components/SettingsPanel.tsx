@@ -63,7 +63,7 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
   const requestClose = () => whenDiscardable(onClose);
   const requestSection = (id: SettingsSection) => { if (id !== section) whenDiscardable(() => setSection(id)); };
 
-  return <div className="settings-backdrop" role="dialog" aria-modal="true" aria-label="Settings" data-unsaved={(section === "models" && modelsDirty) || undefined} onMouseDown={(event) => { if (event.target === event.currentTarget) whenDiscardable(onClose); }}>
+  return <div className="settings-backdrop" role="dialog" aria-modal="true" aria-label="Settings" data-unsaved={modelsDirty || undefined} onMouseDown={(event) => { if (event.target === event.currentTarget) whenDiscardable(onClose); }}>
     <section className={`settings-panel${section === "instructions" ? " is-instructions" : ""}`}>
       <header className="settings-header"><Settings size={16} /><strong>Settings</strong><button type="button" aria-label="Close settings" disabled={instructionsSaving} onClick={requestClose}><X size={15} /></button></header>
       <div className="settings-layout">

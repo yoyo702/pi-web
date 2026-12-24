@@ -1,6 +1,9 @@
 /** Browser-local recovery for unsent messages, including image attachments. */
 const values = new Map<string, unknown>();
 const changed = new Set<string>();
+/** Keys whose last change is not in the database, with a number for that change. */
+const unwritten = new Map<string, number>();
+let changes = 0;
 const listeners = new Set<() => void>();
 let database: IDBDatabase | null = null;
 let opening: Promise<void> | null = null;
@@ -57,14 +60,21 @@ export function readChatStorage<T>(key: string): T | undefined { return values.g
 export function writeChatStorage(key: string, value: unknown): void {
   if (value === undefined) values.delete(key); else values.set(key, value);
   changed.add(key);
+  unwritten.set(key, ++changes);
   persist(key);
+}
+/** Whether a draft or queued message exists only in this page. */
+export function hasUnwrittenChat(): boolean {
+  return [...unwritten.keys()].some((key) => values.has(key));
 }
 function persist(key: string): void {
   if (!database) return;
+  const change = unwritten.get(key);
   try {
     const transaction = database.transaction("messages", "readwrite");
     const store = transaction.objectStore("messages");
     if (values.has(key)) store.put(values.get(key), key); else store.delete(key);
+    transaction.oncomplete = () => { if (unwritten.get(key) === change) unwritten.delete(key); };
     transaction.onerror = unavailable;
     transaction.onabort = unavailable;
   } catch { unavailable(); }
