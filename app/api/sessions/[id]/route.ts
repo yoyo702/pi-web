@@ -1,3 +1,5 @@
+import { readSessionLiveState } from "@/lib/session-live-state";
+import { sessionAdvancing } from "@/lib/session-advancing";
 import { NextResponse } from "next/server";
 import { sessionJson } from "@/lib/session-json";
 import { readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
@@ -145,11 +147,18 @@ export async function GET(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
+    const searchParams = new URL(req.url).searchParams;
+    // Choose the tip on this side of the network, before reading the file.
+    // A failed state probe must never prevent read-only history access.
+    const agentState = searchParams.get("includeState") === "1"
+      ? await readSessionLiveState(id).catch((error) => {
+        console.error(`Failed to read live state of session ${id}:`, error);
+        return null;
+      }) : undefined;
     const sm = openSessionForRead(filePath);
     const entries = sm.getEntries() as Array<{ id: string }> as never;
     const latestLeafId = sm.getLeafId();
-    const searchParams = new URL(req.url).searchParams;
-    const requestedLeafId = searchParams.get("leafId");
+    const requestedLeafId = sessionAdvancing(agentState ?? null) ? null : searchParams.get("leafId");
     const leafId = requestedLeafId && (entries as Array<{ id: string }>).some((entry) => entry.id === requestedLeafId)
       ? searchParams.get("followLeaf") === "1" ? followSessionLeaf(entries, requestedLeafId) : requestedLeafId
       : latestLeafId;
@@ -160,7 +169,7 @@ export async function GET(
     const limit = Number.parseInt(searchParams.get("limit") ?? "", 10);
     const fullContext = buildSessionContext(entries, leafId, { deferThinking, deferToolResultImages });
     const context = Number.isFinite(limit) && limit > 0
-      ? paginateSessionContext(fullContext, limit)
+      ? paginateSessionContext(fullContext, limit, null, searchParams.get("fromEntryId"))
       : fullContext;
 
     const header = sm.getHeader();
@@ -188,6 +197,7 @@ export async function GET(
     } : null;
 
     const response = await sessionJson(req, {
+      agentState,
       sessionId: id,
       filePath,
       modified,

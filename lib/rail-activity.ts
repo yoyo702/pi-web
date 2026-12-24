@@ -1,7 +1,7 @@
 import type { TerminalSession } from "./agents/terminal";
 import type { ProjectWorkspace } from "./project-workspaces";
 import type { SessionInfo } from "./types";
-import type { ActivityNotification, ClaudeRuntimeStatus, CodexRuntimeStatus } from "./workspace-status-store";
+import type { ActivityNotification, ClaudeRuntimeStatus, CodexRuntimeStatus, WorkspaceStatusSnapshot } from "./workspace-status-store";
 import { runningSubAgents } from "./sub-agents";
 
 /**
@@ -117,6 +117,13 @@ export interface RailActivityResult {
 /** A running terminal that is not a Claude or Codex CLI waiting for the next message. */
 export function terminalIsBusy(terminal: Pick<TerminalSession, "state" | "activity">): boolean {
   return terminal.state === "running" && terminal.activity !== "waiting";
+}
+
+/** Whether an agent may be changing files now. An open plain shell does not count: it stays "running" for days. */
+export function agentsAreWorking(status: Pick<WorkspaceStatusSnapshot, "runningSessionIds" | "terminals" | "codexRuntimes" | "claudeRuntimes">): boolean {
+  return Boolean(status.runningSessionIds?.length)
+    || [...status.codexRuntimes ?? [], ...status.claudeRuntimes ?? []].some((runtime) => runtime.state === "running")
+    || (status.terminals ?? []).some((terminal) => terminal.provider !== "shell" && terminalIsBusy(terminal));
 }
 
 export function computeRailActivity(input: RailActivityInput): RailActivityResult {

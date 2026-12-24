@@ -15,7 +15,7 @@ const SAMPLE_FIELDS = ["at", "heapUsedMB", "heapLimitMB", "rssMB", "externalMB",
   "oldSpaceMB", "largeObjectSpaceMB", "codeMB", "bytecodeMB", "sourceMB", "nativeContexts", "detachedContexts",
   "piSessions", "runningPiSessions", "pendingQuestionSessions", "queuedMessages", "piSubscribers",
   "runningSubscribers", "sessionEventSubscribers", "workspaceSubscribers", "authenticatedConnections",
-  "readCacheEntries", "readCacheMB", "sessionDirectoryEntries", "sessionPathEntries", "modelCacheEntries",
+  "readCacheEntries", "readCacheMB", "sessionInfoEntries", "sessionPathEntries", "modelCacheEntries",
   "loadedModules", "loadedNextBuildModules"];
 const RECLAIM_FIELDS = ["at", "beforeHeapUsedMB", "afterHeapUsedMB", "releasedIdleSessions", "releasedCacheEntries"];
 function numbers(value, fields) {
@@ -48,7 +48,7 @@ function sampleMemory() {
     piSubscribers: subscribers, runningSubscribers: count(globalThis.__piRunningListeners), sessionEventSubscribers: count(globalThis.__piSessionEventListeners),
     workspaceSubscribers: count(globalThis.__piWebWorkspaceStatus?.listeners), authenticatedConnections: count(globalThis.__piWebAuthState?.connections),
     readCacheEntries: count(globalThis.__piWebSessionFileCache), readCacheMB: mib(cacheBytes),
-    sessionDirectoryEntries: count(globalThis.__piSessionDirCache), sessionPathEntries: count(globalThis.__piSessionPathCache),
+    sessionInfoEntries: count(globalThis.__piSessionInfoCache?.files), sessionPathEntries: count(globalThis.__piSessionPathCache),
     modelCacheEntries: count(globalThis.__piModelsCacheState?.entries), loadedModules: modules.length,
     loadedNextBuildModules: modules.filter((file) => /[/\\]\.next[^/\\]*[/\\]/.test(file)).length };
 }

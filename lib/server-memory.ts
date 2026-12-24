@@ -23,7 +23,7 @@ export interface MemorySample {
   piSessions: number; runningPiSessions: number; pendingQuestionSessions: number; queuedMessages: number;
   piSubscribers: number; runningSubscribers: number; sessionEventSubscribers: number;
   workspaceSubscribers: number; authenticatedConnections: number; readCacheEntries: number; readCacheMB: number;
-  sessionDirectoryEntries: number; sessionPathEntries: number; modelCacheEntries: number;
+  sessionInfoEntries: number; sessionPathEntries: number; modelCacheEntries: number;
   loadedModules: number; loadedNextBuildModules: number;
 }
 export interface MemoryDiagnostics {

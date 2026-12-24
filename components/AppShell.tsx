@@ -1,5 +1,6 @@
 "use client";
 
+import { startVisiblePoll } from "@/lib/visible-poll";
 import { readSessionList, readSessionListWithin } from "@/lib/session-network";
 import { useState, useCallback, useReducer, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { NetworkNotice } from "./NetworkNotice";
@@ -13,7 +14,7 @@ import { ProjectRail } from "./ProjectRail";
 import { ProjectBottomBar } from "./ProjectBottomBar";
 import { useBottomBar } from "@/hooks/useBottomBar";
 import { useProjectGitStatus } from "@/hooks/useProjectGitStatus";
-import { ChatWindow } from "./ChatWindow";
+import { ProjectChats } from "./ProjectChats";
 import { NewAgentDialog } from "./agents/NewAgentDialog";
 import { dialogOverlayStyle } from "./agents/ConfirmDialog";
 import { useDialogEscape } from "./agents/use-dialog-escape";
@@ -57,7 +58,7 @@ import { archiveProjectWorkspace, restoreArchivedProject, useArchivedProjects } 
 import { useWorkspaceActivity } from "@/hooks/useWorkspaceActivity";
 import { toggleFavoriteFile } from "@/hooks/useFavoriteFiles";
 import { recordRecentFile } from "@/hooks/useRecentFiles";
-import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
+import { useWorkspaceStatusSelector, workspaceStatusStore } from "@/hooks/useWorkspaceStatus";
 import { useChatStorage } from "@/hooks/useChatStorage";
 import { ServerRestartNotice } from "./ServerRestartNotice";
 import { ServerMemoryNotice } from "./ServerMemoryNotice";
@@ -70,7 +71,7 @@ import { Activity, ArrowLeft, Bot, CheckSquare, Files, GitBranch, Maximize2, Min
 import { projectLabel, upsertProjectWorkspace, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { getProductStatus } from "@/lib/product-status";
 import { windowTitle } from "@/lib/window-title";
-import type { ActivityTarget } from "@/lib/rail-activity";
+import { agentsAreWorking, type ActivityTarget } from "@/lib/rail-activity";
 
 const rightPanelHeaderButtonStyle: React.CSSProperties = { width: 36, height: 36, display: "grid", placeItems: "center", padding: 0, border: 0, borderLeft: "1px solid var(--border)", background: "transparent", color: "var(--text-muted)", cursor: "pointer" };
 const rightPanelToolMenuStyle: React.CSSProperties = { position: "absolute", zIndex: 500, top: 38, right: 2, width: 190, display: "grid", gap: 2, padding: 5, border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 14px 36px rgba(0,0,0,.26)" };
@@ -757,14 +758,11 @@ export function AppShell() {
     const onVisible = () => {
       if (document.visibilityState === "visible") refreshExternal();
     };
-    const poll = () => {
-      if (document.visibilityState === "visible") refreshExternal();
-    };
-    const interval = setInterval(poll, EXTERNAL_POLL_MS);
+    const stopPoll = startVisiblePoll(refreshExternal, EXTERNAL_POLL_MS, undefined, () => agentsAreWorking(workspaceStatusStore.getSnapshot()));
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", refreshExternal);
     return () => {
-      clearInterval(interval);
+      stopPoll();
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", refreshExternal);
     };
@@ -1968,8 +1966,10 @@ export function AppShell() {
         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
           <div style={{ position: "absolute", inset: 0, display: activeWorkspaceTabId === "pi" ? "block" : "none" }}>
           {showChat ? (
-            <ChatWindow
-              key={sessionKey}
+            <ProjectChats
+              revision={sessionKey}
+              mobile={isMobile}
+              workspaces={projectWorkspaces}
               active={activeWorkspaceTabId === "pi"}
               session={selectedSession}
               newSessionCwd={effectiveNewSessionCwd}

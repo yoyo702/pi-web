@@ -130,6 +130,10 @@ test("restores the current tip when returning to a running session", async ({ pa
     firstMessage: "Start the task",
   };
   const detailRequests: string[] = [];
+  let separateStateReads = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/api/sessions/running-session/state")) separateStateReads++;
+  });
 
   await page.addInitScript(() => {
     localStorage.setItem("pi-web:active-leaf:running-session", "leaf-before-run");
@@ -144,6 +148,7 @@ test("restores the current tip when returning to a running session", async ({ pa
       sessionId: session.id,
       filePath: session.path,
       info: session,
+      agentState: { running: true, state: { isStreaming: true, isPromptRunning: true } },
       leafId: "current-running-tip",
       tree: [],
       context: {
@@ -171,9 +176,11 @@ test("restores the current tip when returning to a running session", async ({ pa
   await page.goto("/?session=running-session");
   await expect.poll(() => detailRequests.length).toBeGreaterThan(0);
   const initialDetailParams = new URL(detailRequests[0]).searchParams;
-  expect(initialDetailParams.has("leafId")).toBe(false);
+  expect(initialDetailParams.get("includeState")).toBe("1");
+  expect(initialDetailParams.get("leafId")).toBe("leaf-before-run");
   expect(initialDetailParams.get("limit")).toBe(expectedPageSize);
   await expect(page.getByText("Background progress is already persisted", { exact: true })).toBeVisible();
+  expect(separateStateReads).toBe(0);
   const selected = await page.getByText("Background progress is already persisted", { exact: true }).evaluate((element) => {
     const selection = window.getSelection();
     const range = document.createRange();
@@ -555,7 +562,11 @@ test("switches between persisted project workspaces", async ({ page }, testInfo)
   });
   await page.route("**/api/sessions", async (route) => route.fulfill({ json: { sessions, runningSessionIds: [] } }));
   await page.route("**/api/cwd/validate", async (route) => {
-    const body = route.request().postDataJSON() as { cwd?: string };
+    const body = route.request().postDataJSON() as { cwd?: string; cwds?: string[] };
+    if (body.cwds) {
+      body.cwds.forEach(cwd => authorizedCwds.add(cwd));
+      return route.fulfill({ json: { granted: body.cwds } });
+    }
     if (!body.cwd) return route.fulfill({ status: 400, json: { error: "cwd required" } });
     authorizedCwds.add(body.cwd);
     return route.fulfill({ json: { success: true, cwd: body.cwd } });

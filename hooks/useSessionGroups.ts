@@ -1,5 +1,6 @@
 "use client";
 
+import { startVisiblePoll } from "@/lib/visible-poll";
 import { useEffect } from "react";
 import { createServerListStore } from "./server-list-store";
 import type { SessionGroup } from "@/lib/session-groups";
@@ -42,14 +43,7 @@ async function groupRequest(url: string, method: string, body: Record<string, un
 
 export function useSessionGroups(): SessionGroup[] {
   const groups = sessionGroupStore.useItems();
-  // Session lists already reconcile on a visible 20s poll. Match that cadence
-  // without loading a Pi runtime or touching a conversation file.
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void sessionGroupStore.refresh();
-    }, 20_000);
-    return () => clearInterval(timer);
-  }, []);
+  useEffect(() => startVisiblePoll(() => void sessionGroupStore.refresh(), 20_000), []);
   return groups;
 }
 

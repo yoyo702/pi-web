@@ -16,7 +16,7 @@ test("memory diagnostics show trends and cleanup, retry reads and copy a numeric
     oldSpaceMB: 6500, largeObjectSpaceMB: 400, codeMB: 30, bytecodeMB: 10, sourceMB: 9, nativeContexts: 60, detachedContexts: 0,
     piSessions: 1, runningPiSessions: 1, pendingQuestionSessions: 0, queuedMessages: 0, piSubscribers: 1,
     runningSubscribers: 1, sessionEventSubscribers: 1, workspaceSubscribers: 1, authenticatedConnections: 2,
-    readCacheEntries: 0, readCacheMB: 0, sessionDirectoryEntries: 4, sessionPathEntries: 10, modelCacheEntries: 2,
+    readCacheEntries: 0, readCacheMB: 0, sessionInfoEntries: 4, sessionPathEntries: 10, modelCacheEntries: 2,
     loadedModules: 1200, loadedNextBuildModules: 100 };
   const report: MemoryDiagnostics = { version: 1, pid: 123, nodeVersion: "v22.0.0", mode: "development", uptimeSeconds: 7200,
     startedAt: point.at, intervalMs: 30000, maxSamples: 240, cleanupHistoryMode: "complete", current: { ...point, at: point.at + 60000, heapUsedMB: 7200 },

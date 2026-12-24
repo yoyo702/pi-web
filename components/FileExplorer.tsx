@@ -1,5 +1,8 @@
 "use client";
 
+import { startVisiblePoll } from "@/lib/visible-poll";
+import { agentsAreWorking } from "@/lib/rail-activity";
+import { workspaceStatusStore } from "@/hooks/useWorkspaceStatus";
 import { forwardRef, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { getFileIcon, FolderIcon } from "./FileIcons";
@@ -1101,10 +1104,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   }, [cwd, revealRequest]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!document.hidden && !uploadBusy && !mutationBusy) refreshTree();
-    }, 10_000);
-    return () => window.clearInterval(timer);
+    return startVisiblePoll(() => {
+      if (!uploadBusy && !mutationBusy) refreshTree();
+    }, 10_000, 30_000, () => agentsAreWorking(workspaceStatusStore.getSnapshot()));
   }, [mutationBusy, refreshTree, uploadBusy]);
 
   useEffect(() => {

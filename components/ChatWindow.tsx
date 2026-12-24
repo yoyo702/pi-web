@@ -3,7 +3,7 @@
 import type { ContextUsage } from "@/lib/context-usage";
 import { formatRunDuration } from "@/lib/run-duration";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, CustomMessage, ExtensionUiRequest, ImageContent, SessionInfo, SessionTreeNode, TextContent, ToolResultMessage, UserMessage } from "@/lib/types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
@@ -377,7 +377,11 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
   }, [handleSteer, respondToExtensionUi, sessionIdRef]);
 
   useEffect(() => () => {
-    if (extensionSelectReferenceTimerRef.current) clearTimeout(extensionSelectReferenceTimerRef.current);
+    if (!extensionSelectReferenceTimerRef.current) return;
+    // A hidden chat keeps its state, so the reference must go with its timer.
+    clearTimeout(extensionSelectReferenceTimerRef.current);
+    extensionSelectReferenceTimerRef.current = null;
+    setExtensionSelectReference(null);
   }, []);
 
   useEffect(() => {
@@ -450,6 +454,18 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
   // Reaching the top fetches the preceding page and preserves the viewport.
   const sentinelRef = useRef<HTMLDivElement>(null);
   const prevScrollDistanceRef = useRef<number | null>(null);
+
+  // Browsers do not reliably keep the offset of a chat hidden by ProjectChats.
+  // At 0 the sentinel would also load another page as soon as it is shown.
+  const hiddenScrollTopRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (container && hiddenScrollTopRef.current !== null) container.scrollTop = hiddenScrollTopRef.current;
+    hiddenScrollTopRef.current = null;
+    // The list may mount after this effect, so read the ref when hiding.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => { hiddenScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? null; };
+  }, [scrollContainerRef]);
 
   // IntersectionObserver on the sentinel div at the top of the message list.
   // When it becomes visible, load the next page of older messages. After a

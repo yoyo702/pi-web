@@ -45,6 +45,13 @@ if (diagnosticTempDirs.length) process.once("exit", () => {
   for (const dir of diagnosticTempDirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+if (inherited) delete process.env.PI_WEB_SESSION_INFO_FILE;
+if (!process.env.PI_WEB_SESSION_INFO_FILE) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-session-info-"));
+  process.env.PI_WEB_SESSION_INFO_FILE = path.join(dir, "session-info.json");
+  process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+}
+
 if (inherited) delete process.env.PI_WEB_PROJECTS_FILE;
 if (!process.env.PI_WEB_PROJECTS_FILE) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-projects-"));

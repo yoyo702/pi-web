@@ -3,15 +3,16 @@ import { homedir } from "os";
 import path from "path";
 import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
 import { isExistingPathWithinRoots } from "./path-security";
-import { listAllSessions } from "./session-reader";
+import { listSessionRoots } from "./session-reader";
 export { allowFileRoot, normalizeSlashes } from "./allowed-roots";
 
 // Short-TTL cache for the allowed-roots set. Without this, every file list/read
-// request re-scans every pi session on disk just to check access. 5s is short
+// request reads every pi session's header just to check access. 5s is short
 // enough that newly-created cwds appear promptly; stored on globalThis so it
-// survives Next.js hot-reload.
+// survives Next.js hot-reload. Simultaneous requests share one read.
 declare global {
   var __piAllowedRootsCache: { roots: Set<string>; expiresAt: number } | undefined;
+  var __piAllowedRootsPromise: Promise<Set<string>> | undefined;
 }
 
 const ALLOWED_ROOTS_TTL_MS = 5_000;
@@ -29,14 +30,15 @@ export async function getAllowedFileRoots(): Promise<Set<string>> {
     return cached.roots;
   }
 
-  const sessions = await listAllSessions();
-  const roots = new Set<string>();
-  for (const s of sessions) {
-    if (s.cwd) roots.add(normalizeSlashes(s.cwd));
-    // The project root (main repo shared by all worktrees) is browsable too —
-    // the project dropdown lists it even when only worktrees have sessions.
-    if (s.projectRoot) roots.add(normalizeSlashes(s.projectRoot));
-  }
+  globalThis.__piAllowedRootsPromise ??= loadAllowedFileRoots()
+    .finally(() => { globalThis.__piAllowedRootsPromise = undefined; });
+  return globalThis.__piAllowedRootsPromise;
+}
+
+async function loadAllowedFileRoots(): Promise<Set<string>> {
+  // The project root (main repo shared by all worktrees) is browsable too —
+  // the project dropdown lists it even when only worktrees have sessions.
+  const roots = new Set([...await listSessionRoots()].map(normalizeSlashes));
 
   // Also allow ~/pi-cwd-* directories created by the default-cwd endpoint.
   try {
@@ -51,7 +53,7 @@ export async function getAllowedFileRoots(): Promise<Set<string>> {
 
   for (const root of getAdditionalAllowedRoots()) roots.add(root);
 
-  globalThis.__piAllowedRootsCache = { roots, expiresAt: now + ALLOWED_ROOTS_TTL_MS };
+  globalThis.__piAllowedRootsCache = { roots, expiresAt: Date.now() + ALLOWED_ROOTS_TTL_MS };
   return roots;
 }
 

@@ -32,6 +32,7 @@ import { subscribePageResume } from "@/lib/page-resume";
 import { mergePiSubagents, type PiSubagent } from "@/lib/pi-subagent-types";
 import { recordRender } from "@/lib/network-metrics";
 import { historyPageSize } from "@/lib/session-network";
+import { sessionAdvancing } from "@/lib/session-advancing";
 import { readSessionJson } from "@/lib/session-read";
 import { useWorkspaceStatusMessages } from "./useWorkspaceStatus";
 
@@ -322,10 +323,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   } = opts;
 
   const isNew = session === null && newSessionCwd !== null;
-  const initialSnapshotRef = useRef<SessionSnapshot | null>(
-    session?.id ? getMemorySessionSnapshot(session.id) : null,
-  );
-  const initialSnapshot = initialSnapshotRef.current;
+  const [initialSnapshot] = useState(() => session?.id ? getMemorySessionSnapshot(session.id) : null);
 
   const [data, setData] = useState<SessionData | null>((initialSnapshot?.data as SessionData | undefined) ?? null);
   const [loading, setLoading] = useState(!isNew && !initialSnapshot);
@@ -469,6 +467,24 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setLoading(false);
   }, []);
 
+  // Activity reconnects effects when a project becomes visible. Read any
+  // background updates before the retained view writes its old state back.
+  const suspendedAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (session?.id && suspendedAt.current !== null) {
+      const cached = getMemorySessionSnapshot(session.id);
+      if (cached && cached.updatedAt > suspendedAt.current) {
+        snapshotRef.current = cached;
+        applySessionSnapshot(cached);
+      }
+    }
+    return () => {
+      suspendedAt.current = Date.now();
+      const snapshot = snapshotRef.current;
+      if (snapshot) saveSessionSnapshot(snapshot);
+    };
+  }, [session?.id, applySessionSnapshot]);
+
   // Keep a small LRU snapshot hot in memory for instant conversation switches.
   // IndexedDB writes are debounced so streaming tokens do not cause write churn.
   useEffect(() => {
@@ -485,11 +501,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }, agentRunning ? 1200 : 400);
     return () => clearTimeout(timer);
   }, [agentRunning, data, messages, streamState]);
-
-  useEffect(() => () => {
-    const snapshot = snapshotRef.current;
-    if (snapshot) saveSessionSnapshot(snapshot);
-  }, [session?.id]);
 
   const setToolPresetState = opts.setToolPreset ?? setToolPreset;
 
@@ -536,7 +547,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } satisfies SessionStatsInfo;
   }, [messages, sessionStatsOverride, contextUsage, data?.context.stats, data?.filePath, session?.id, session?.name]);
 
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { preferStoredLeaf?: boolean; quiet?: boolean }) => {
+  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { preferStoredLeaf?: boolean; quiet?: boolean; keepLoaded?: boolean }) => {
     const contextVersion = contextReadVersionRef.current;
     sessionLoadRef.current?.abort();
     const controller = new AbortController();
@@ -550,39 +561,47 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const stateVersion = sessionEventVersionRef.current;
     try {
       if (showLoading) setLoading(true);
-      // Determine whether this session is actively advancing before choosing
-      // a branch to restore. The locally remembered leaf is intentionally
-      // useful for idle branch browsing, but it becomes stale as soon as a
-      // background prompt appends entries. Loading that old leaf first made a
-      // running conversation appear to jump back to where the prompt started.
-      let agentState: { running: boolean; state?: AgentStateResponse } | null = null;
-      if (includeState) {
-        try {
-          agentState = await readSessionJson<{ running: boolean; state?: AgentStateResponse }>(`/api/sessions/${encodeURIComponent(sid)}/state`, controller.signal);
-        } catch (e) {
-          if (!controller.signal.aborted) console.error("Failed to load agent state:", e);
-        }
-        if (!isCurrent()) return null;
-      }
-
-      const liveState = agentState?.state;
-      const isActivelyAdvancing = Boolean(agentState?.running && liveState && (
-        liveState.isStreaming
-        || liveState.isPromptRunning
-        || liveState.isBashRunning
-        || liveState.isCompacting
-      ));
+      type Live = { running: boolean; state?: AgentStateResponse };
+      const url = `/api/sessions/${encodeURIComponent(sid)}`;
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
       params.set("limit", String(contextPageSizeRef.current));
-      if (options?.preferStoredLeaf !== false && !isActivelyAdvancing) {
+      // Returning to a retained chat must not drop the older pages it already shows.
+      const firstLoadedId = options?.keepLoaded && entryIdsRef.current.length > contextPageSizeRef.current ? entryIdsRef.current[0] : null;
+      if (firstLoadedId) params.set("fromEntryId", firstLoadedId);
+      if (includeState) params.set("includeState", "1");
+      if (options?.preferStoredLeaf !== false) {
         const storedLeafId = getStoredActiveLeafId(sid);
         if (storedLeafId) {
           params.set("leafId", storedLeafId);
           if (!isStoredLeafPinned(sid)) params.set("followLeaf", "1");
         }
       }
-      const d = await readSessionJson<SessionData>(`/api/sessions/${encodeURIComponent(sid)}?${params}`, controller.signal, SESSION_HISTORY_TIMEOUT_MS);
+      const readHistory = () => readSessionJson<SessionData & { agentState?: Live | null }>(
+        `${url}?${params}`, controller.signal, SESSION_HISTORY_TIMEOUT_MS,
+      );
+      const response = await readHistory();
       if (!isCurrent()) return null;
+      // Never persist transient UI requests or queued prompts in IndexedDB.
+      const { agentState: embedded, ...history } = response;
+      let d: SessionData = history;
+      let agentState = embedded ?? null;
+      // Older servers ignore includeState. Only they need the second request.
+      if (includeState && embedded === undefined) {
+        agentState = await readSessionJson<Live>(url + "/state", controller.signal).catch((error) => {
+          if (!controller.signal.aborted) console.error("Failed to read live session state:", error);
+          return null;
+        });
+        if (!isCurrent()) return null;
+        if (sessionAdvancing(agentState) && params.has("leafId")) {
+          params.delete("leafId");
+          params.delete("followLeaf");
+          params.delete("includeState");
+          d = await readHistory();
+          if (!isCurrent()) return null;
+        }
+      }
+      const liveState = agentState?.state;
+      const isActivelyAdvancing = sessionAdvancing(agentState);
       // Remember the on-disk signature we just loaded so the focus probe can
       // skip redundant full reloads when nothing changed.
       if (d.modified) lastLoadedModifiedRef.current = d.modified;
@@ -2002,7 +2021,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, []);
 
   const restoreSession = useCallback(async (sid: string, showLoading: boolean) => {
-    const agentState = await loadSession(sid, showLoading, true);
+    const agentState = await loadSession(sid, showLoading, true, { keepLoaded: true });
     if (sessionIdRef.current !== sid) return;
     if (agentState?.running) {
       void loadTools(sid);
@@ -2030,12 +2049,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // ask a question outside a model run, and a second device must see it.
       connectEvents(session.id);
       void (async () => {
-        let restoredSnapshot = initialSnapshotRef.current;
+        let restoredSnapshot = snapshotRef.current;
         if (!restoredSnapshot) {
           restoredSnapshot = await getPersistedSessionSnapshot(session.id);
           if (cancelled) return;
           if (restoredSnapshot) {
-            initialSnapshotRef.current = restoredSnapshot;
             applySessionSnapshot(restoredSnapshot);
           }
         }
@@ -2088,7 +2106,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     };
   }, [messages.length, loading, handleScrollPositionChange, markUserScrollIntent]);
 
+  // A retained chat reruns this effect when it is shown again. Only new
+  // messages or a finished run may move a reader who scrolled up.
+  const lastScrollInputRef = useRef({ count: 0, running: false });
   useEffect(() => {
+    const last = lastScrollInputRef.current;
+    const changed = last.count !== messages.length || last.running !== agentRunning;
+    lastScrollInputRef.current = { count: messages.length, running: agentRunning };
     if (messages.length > 0) {
       if (pendingScrollToUserRef.current) {
         pendingScrollToUserRef.current = false;
@@ -2097,7 +2121,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       } else if (!initialScrollDoneRef.current) {
         initialScrollDoneRef.current = true;
         scrollToBottom("instant");
-      } else if (!agentRunningRef.current && completionScrollAllowedRef.current) {
+      } else if (changed && !agentRunningRef.current && completionScrollAllowedRef.current) {
         scrollToBottom("smooth");
       }
     }
@@ -2129,7 +2153,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [loadModels]);
 
   // Keep the failure inspectable; transient notices retain their five-second timeout.
+  // Showing a retained chat again must not repeat a notice already given.
+  const notifiedCompactErrorRef = useRef<string | null>(null);
   useEffect(() => {
+    if (notifiedCompactErrorRef.current === compactError) return;
+    notifiedCompactErrorRef.current = compactError;
     if (!compactError) return;
     addNotice({ type: "error", message: compactError });
   }, [compactError, addNotice]);

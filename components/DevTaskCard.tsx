@@ -1,5 +1,6 @@
 "use client";
 
+import { startVisiblePoll } from "@/lib/visible-poll";
 import DevTaskRunState from "@/components/DevTaskRunState";
 import DoorHelp from "@/components/DoorHelp";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -150,7 +151,10 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
     // A write supersedes the read in flight (it may predate the write), so its follow-up read is never skipped.
     abortRead.current = () => controller?.abort();
     void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
+    const stopPoll = startVisiblePoll(() => void refresh(), 5000, 30_000, () => {
+      const { task, draft } = devTasksForPiChat(published.current, sessionId);
+      return Boolean(task || draft);
+    });
     const resume = () => void refresh();
     window.addEventListener("focus", resume);
     window.addEventListener("online", resume);
@@ -160,7 +164,7 @@ function LiveCard({ cwd, sessionId, active, models = [], thinkingLevels = {}, ma
       controller?.abort();
       refreshRef.current = () => {};
       abortRead.current = () => {};
-      clearInterval(timer);
+      stopPoll();
       window.removeEventListener("focus", resume);
       window.removeEventListener("online", resume);
       document.removeEventListener("visibilitychange", resume);

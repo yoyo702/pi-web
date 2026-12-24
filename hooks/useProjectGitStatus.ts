@@ -27,28 +27,22 @@ export function useProjectGitStatus(workspaces: ProjectWorkspace[], refreshKey?:
       refreshing = true;
       try {
         // Saved projects need their grants restored after a server restart.
-        const validate = async (workspace: Target) => {
-          try {
-            const response = await fetch("/api/cwd/validate", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ cwd: workspace.cwd }),
-              signal: controller.signal,
-              priority: "low",
-            } as RequestInit);
-            return response.ok ? workspace : null;
-          } catch { return null; }
-        };
-        const authorized = [];
-        const width = mobile ? 2 : GIT_OVERVIEW_MAX_PROJECTS;
-        for (let i = 0; i < projects.length && !cancelled; i += width) {
-          authorized.push(...await Promise.all(projects.slice(i, i + width).map(validate)));
-        }
         const entries: [string, ProjectGitStatus][] = [];
-        const granted = authorized.filter((workspace): workspace is Target => workspace !== null);
-        for (let offset = 0; offset < granted.length; offset += GIT_OVERVIEW_MAX_PROJECTS) {
+        for (let offset = 0; offset < projects.length; offset += GIT_OVERVIEW_MAX_PROJECTS) {
           if (cancelled) return;
-          const batch = granted.slice(offset, offset + GIT_OVERVIEW_MAX_PROJECTS);
+          const targets = projects.slice(offset, offset + GIT_OVERVIEW_MAX_PROJECTS);
+          const validation = await fetch("/api/cwd/validate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cwds: targets.map(project => project.cwd) }),
+            signal: controller.signal,
+            priority: "low",
+          } as RequestInit);
+          if (!validation.ok) return;
+          const { granted } = await validation.json() as { granted?: string[] };
+          if (!Array.isArray(granted) || cancelled) return;
+          const batch = targets.filter(project => granted.includes(project.cwd));
+          if (!batch.length) continue;
           const response = await fetch("/api/git/overview?coalesce=rail", {
             method: "POST",
             headers: { "Content-Type": "application/json" },

@@ -1,96 +1,71 @@
 import {
-  SessionManager,
   buildContextEntries as piBuildContextEntries,
   buildSessionContext as piBuildSessionContext,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { closeSync, openSync, readSync } from "fs";
-import { readdir, stat } from "fs/promises";
+import { readdir } from "fs/promises";
 import { join, normalize as normalizePath } from "path";
 import type { AgentMessage, AssistantMessage, SessionEntry, SessionHeader, SessionInfo, SessionContext } from "./types";
-import type { SessionEntry as PiSessionEntry, SessionInfo as PiSessionInfo } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry as PiSessionEntry } from "@earendil-works/pi-coding-agent";
 import { normalizeToolCalls } from "./normalize";
 import { isModelContextOnlyMessage } from "./model-context-messages";
 import { sessionPathKey } from "./session-path";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { openSessionForRead } from "./session-file-cache";
+import { listSessionInfos } from "./session-info-cache";
 import { traceOperation } from "./memory-attribution";
 
 export { getAgentDir };
 
 /**
- * Pi stores sessions in one directory per cwd. Parsing every session file is
- * the expensive part of listing, and a finished prompt only changes one
- * directory, so reuse each directory's parsed sessions until its files'
- * names, sizes, or mtimes change.
+ * Every session file's path and header. Reads only first lines, so it stays
+ * fast even when listAllSessions() has to parse conversations.
  */
-async function listPiSessionsByDirectory(): Promise<PiSessionInfo[]> {
+async function listSessionHeaders(): Promise<{ path: string; header: SessionHeader }[]> {
   const sessionsDir = join(getAgentDir(), "sessions");
-  let dirs: string[];
-  try {
-    const entries = await readdir(sessionsDir, { withFileTypes: true });
-    dirs = entries.filter((entry) => entry.isDirectory() || entry.isSymbolicLink()).map((entry) => join(sessionsDir, entry.name));
-  } catch {
-    return [];
-  }
-
-  if (!globalThis.__piSessionDirCache) globalThis.__piSessionDirCache = new Map();
-  const cache = globalThis.__piSessionDirCache;
+  const dirs = await readdir(sessionsDir).catch(() => [] as string[]);
   const perDirectory = await Promise.all(dirs.map(async (dir) => {
-    let signature: string;
-    try {
-      const files = (await readdir(dir)).filter((file) => file.endsWith(".jsonl")).sort();
-      const stats = await Promise.all(files.map(async (file) => {
-        try {
-          const fileStat = await stat(join(dir, file));
-          return `${file}:${fileStat.size}:${fileStat.mtimeMs}`;
-        } catch {
-          return `${file}:missing`;
-        }
-      }));
-      signature = stats.join("|");
-    } catch {
-      cache.delete(dir);
-      return [];
-    }
-    const cached = cache.get(dir);
-    if (cached?.signature === signature) return cached.sessions;
-    const sessions = await SessionManager.listAll(dir);
-    cache.set(dir, { signature, sessions });
-    return sessions;
+    const files = await readdir(join(sessionsDir, dir)).catch(() => [] as string[]);
+    return files.filter((file) => file.endsWith(".jsonl")).flatMap((file) => {
+      const path = join(sessionsDir, dir, file);
+      try {
+        const header = readSessionHeader(path);
+        return header ? [{ path, header }] : [];
+      } catch {
+        return []; // Removed meanwhile, or unreadable.
+      }
+    });
   }));
+  return perDirectory.flat();
+}
 
-  const liveDirs = new Set(dirs);
-  for (const dir of cache.keys()) if (!liveDirs.has(dir)) cache.delete(dir);
-  return perDirectory.flat().sort((left, right) => right.modified.getTime() - left.modified.getTime());
+/** The folders sessions belong to: every session's cwd and its project root. */
+export async function listSessionRoots(): Promise<Set<string>> {
+  const headers = await listSessionHeaders();
+  const cwds = new Set(headers.map(({ header }) => header.cwd).filter((cwd) => typeof cwd === "string" && cwd));
+  const projects = await Promise.all([...cwds].map(resolveProject));
+  return new Set([...cwds, ...projects.map((project) => project.projectRoot)]);
 }
 
 async function loadAllSessions(): Promise<SessionInfo[]> {
-  const piSessions: PiSessionInfo[] = await listPiSessionsByDirectory();
-  const pathToId = new Map<string, string>();
-  for (const s of piSessions) pathToId.set(sessionPathKey(s.path), s.id);
+  const sessions = await listSessionInfos(join(getAgentDir(), "sessions"));
+  const pathToId = new Map(sessions.map((s) => [sessionPathKey(s.path), s.id]));
 
   // Resolve each unique cwd to its project root (main repo shared by all
   // worktrees). resolveProject caches per-cwd, so this is cheap after warmup.
-  const uniqueCwds = [...new Set(piSessions.map((s) => s.cwd).filter(Boolean))];
+  const uniqueCwds = [...new Set(sessions.map((s) => s.cwd).filter(Boolean))];
   const projectByCwd = new Map<string, ProjectInfo>();
   await Promise.all(uniqueCwds.map(async (cwd) => {
     projectByCwd.set(cwd, await resolveProject(cwd));
   }));
 
-  return piSessions.map((s) => {
+  return sessions.map(({ parentSessionPath, ...s }) => {
     cacheSessionPath(s.id, s.path);
     const project = s.cwd ? projectByCwd.get(s.cwd) : undefined;
     return {
-      path: s.path,
-      id: s.id,
-      cwd: s.cwd,
-      name: s.name,
-      created: s.created instanceof Date ? s.created.toISOString() : String(s.created),
-      modified: s.modified instanceof Date ? s.modified.toISOString() : String(s.modified),
-      messageCount: s.messageCount,
-      firstMessage: s.firstMessage || "(no messages)",
-      parentSessionId: s.parentSessionPath ? pathToId.get(sessionPathKey(s.parentSessionPath)) : undefined,
+      ...s,
+      parentSessionId: parentSessionPath ? pathToId.get(sessionPathKey(parentSessionPath)) : undefined,
       projectRoot: project?.projectRoot ?? s.cwd,
       ...(project?.isWorktree && project.branch ? { worktreeBranch: project.branch } : {}),
     };
@@ -142,7 +117,6 @@ declare global {
   var __piSessionListPromiseGeneration: number | undefined;
   var __piSessionListGeneration: number | undefined;
   var __piSessionListCache: { data: SessionInfo[]; ts: number } | undefined;
-  var __piSessionDirCache: Map<string, { signature: string; sessions: PiSessionInfo[] }> | undefined;
 }
 
 const SESSION_LIST_CACHE_TTL_MS = 30_000;
@@ -166,8 +140,8 @@ export async function resolveSessionPath(sessionId: string): Promise<string | nu
   const cached = getPathCache().get(sessionId);
   if (cached) return cached;
 
-  // Cache miss: scan all sessions to populate cache, then retry
-  await listAllSessions();
+  // Cache miss: read all session headers to populate cache, then retry
+  await cacheAllSessionPaths();
   return getPathCache().get(sessionId) ?? null;
 }
 
@@ -176,8 +150,14 @@ export async function resolveSessionIdByPath(filePath: string): Promise<string |
   const cached = getPathToIdCache().get(pathKey);
   if (cached) return cached;
 
-  await listAllSessions();
+  await cacheAllSessionPaths();
   return getPathToIdCache().get(pathKey);
+}
+
+async function cacheAllSessionPaths(): Promise<void> {
+  for (const { path, header } of await listSessionHeaders()) {
+    if (typeof header.id === "string") cacheSessionPath(header.id, path);
+  }
 }
 
 export function cacheSessionPath(sessionId: string, filePath: string): void {
@@ -321,20 +301,24 @@ function summarizeSessionMessages(messages: AgentMessage[]): NonNullable<Session
  * Return one backwards page from an already branch-resolved session context.
  * `beforeEntryId` is the first entry currently held by the client; the page
  * immediately preceding it is returned. Keeping messages and entry ids sliced
- * together preserves fork/navigation targets.
+ * together preserves fork/navigation targets. `fromEntryId` extends the page
+ * back to that entry (within the size cap) when it is still in the context.
  */
 export function paginateSessionContext(
   context: SessionContext,
   limit: number,
   beforeEntryId?: string | null,
+  fromEntryId?: string | null,
 ): SessionContext {
   const totalMessages = context.messages.length;
-  const safeLimit = Math.min(Math.max(Math.trunc(limit) || 1, 1), 500);
   let end = totalMessages;
   if (beforeEntryId) {
     const cursorIndex = context.entryIds.indexOf(beforeEntryId);
     if (cursorIndex >= 0) end = cursorIndex;
   }
+  const fromIndex = fromEntryId ? context.entryIds.indexOf(fromEntryId) : -1;
+  const wanted = Math.max(Math.trunc(limit) || 1, fromIndex >= 0 ? end - fromIndex : 1);
+  const safeLimit = Math.min(wanted, 500);
   const start = Math.max(0, end - safeLimit);
   const messages = context.messages.slice(start, end);
   const entryIds = context.entryIds.slice(start, end);
