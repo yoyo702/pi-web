@@ -1,4 +1,4 @@
-import { createHubStatusStream, createHubStatusTracker, keepLastGood } from "@/lib/hub-status";
+import { createHubStatusStream, createHubStatusTracker } from "@/lib/hub-status";
 import { createBoundedSseWriter, SSE_QUEUE_BYTES } from "@/lib/bounded-sse";
 import { getProjectCatalog } from "@/lib/project-catalog";
 import { archivedProjects } from "@/lib/pi-web-archive";
@@ -26,33 +26,19 @@ const bounded = (error: unknown) => {
 // because route bundles can load separate copies of this module.
 function sharedTracker(workspaceStatus: WorkspaceStatusBus, machine: () => { machineName: string; version: string }): HubTracker {
   const holder = globalThis as { __piWebHubStatusTracker?: HubTracker };
-  return holder.__piWebHubStatusTracker ??= (() => {
-    // A failing provider keeps its last good value and a retry is armed; one that
-    // never read successfully fails the update, so nothing false is sent.
-    let stale = false;
-    const reader = (kind: string, field: string) => {
-      const read = keepLastGood(() => (workspaceStatus.snapshot(kind)[field] ?? []) as never);
-      return () => read((error) => { stale = true; console.error(`[hub-link] ${kind} snapshot failed: ${bounded(error)}`); }).value;
-    };
-    const terminals = reader("terminals", "terminals");
-    const codexRuntimes = reader("codex_runtimes", "runtimes");
-    const claudeRuntimes = reader("claude_runtimes", "runtimes");
-    const notifications = reader("notifications", "notifications");
-    return createHubStatusTracker({
-      status: () => {
-        stale = false;
-        const input = {
-          terminals: terminals(), runningSessionIds: getRunningRpcSessionIds(),
-          codexRuntimes: codexRuntimes(), claudeRuntimes: claudeRuntimes(), notifications: notifications(),
-        };
-        return { ...input, stale };
-      },
-      listSessions: listAllSessions,
-      catalogProjects: () => getProjectCatalog().projects,
-      archivedRoots: () => new Set(archivedProjects().map((project) => project.path)),
-      machine: () => ({ name: machine().machineName, version: machine().version }),
-    });
-  })();
+  const snapshot = (kind: string, field: string) => (workspaceStatus.snapshot(kind)[field] ?? []) as never;
+  return holder.__piWebHubStatusTracker ??= createHubStatusTracker({
+    terminals: () => snapshot("terminals", "terminals"),
+    runningSessionIds: getRunningRpcSessionIds,
+    codexRuntimes: () => snapshot("codex_runtimes", "runtimes"),
+    claudeRuntimes: () => snapshot("claude_runtimes", "runtimes"),
+    notifications: () => snapshot("notifications", "notifications"),
+    listSessions: listAllSessions,
+    catalogProjects: () => getProjectCatalog().projects,
+    archivedRoots: () => new Set(archivedProjects().map((project) => project.path)),
+    machine: () => ({ name: machine().machineName, version: machine().version }),
+    onError: (input, error) => console.error(`[hub-link] status input ${input} failed: ${bounded(error)}`),
+  });
 }
 
 // GET /api/hub-link/status - SSE stream for a hub: one summary per project of
