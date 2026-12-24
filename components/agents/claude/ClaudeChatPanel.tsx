@@ -15,6 +15,7 @@ import { ClaudeAgentContext, ClaudeAgentSteps, isAgentTool, type ClaudeAgentProg
 import { ClaudePermissionCard, type ClaudePermissionAnswer, type ClaudePermissionRequest } from "./ClaudePermissionCard";
 import { CLAUDE_CHAT_PERMISSION_OPTIONS } from "@/lib/chat-permissions";
 import { CLAUDE_MODEL_OPTIONS, claudeModelLabel, claudeModelMenuLabel, type ClaudeModelOption } from "@/lib/agents/claude-models";
+import { confirmAction } from "@/lib/confirm-action";
 
 type ClaudeEvent = ClaudeRecord & { piRuntime?: string; runtimeId?: string; request_id?: string; request?: ClaudePermissionRequest["request"]; requestId?: string; permissionMode?: string; model?: string; interrupted?: boolean; error?: string; code?: string; compacting?: boolean; commands?: SlashCommand[]; models?: ClaudeModelOption[]; defaultModel?: string | null; tool_use_id?: string; description?: string; last_tool_name?: string; status?: string; background?: boolean; updatedAt?: number; usage?: { tool_uses?: number; duration_ms?: number } };
 type Runtime = { lastEventSeq?: number; runtimeId: string; running: boolean; compacting?: boolean; model: string | null; permissionMode: string | null; process: boolean; requests: ClaudePermissionRequest[]; agents?: ClaudeEvent[] };
@@ -421,7 +422,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
     if (!sessionId) return;
     const external = conflict?.kind === "external";
     // Closing Claude elsewhere ends whatever it is doing there.
-    if (external && !window.confirm("Close Claude on this computer and continue here? A reply it is writing there stops.")) return;
+    if (external && !await confirmAction("Close Claude on this computer and continue here? A reply it is writing there stops.")) return;
     setSending(true);
     try {
       const response = await post(`/api/claude/chat/${encodeURIComponent(sessionId)}/claim`, { cwd, external });

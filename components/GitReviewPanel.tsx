@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction, promptAction } from "@/lib/confirm-action";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   GitBranch,
@@ -177,6 +178,9 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Read after a confirmation dialog: another write may have started meanwhile.
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const [actionError, setActionError] = useState<string | null>(null);
   const [generatingCommitMessage, setGeneratingCommitMessage] = useState(false);
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
@@ -367,9 +371,9 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
     if (!selected || !diff?.fingerprint) return;
     void runWrite("/api/git/lines", { path: selected.file.filePath, scope: selected.scope, action, fingerprint: diff.fingerprint, lineIds });
   }, [diff, runWrite, selected]);
-  const discard = useCallback((files: GitFileStatus[]) => {
+  const discard = useCallback(async (files: GitFileStatus[]) => {
     if (!files.length) return;
-    if (window.confirm(discardConfirmMessage(files))) {
+    if (await confirmAction(discardConfirmMessage(files)) && !busyRef.current) {
       void runWrite("/api/git/discard", { paths: files.map((file) => file.filePath) });
     }
   }, [runWrite]);
@@ -406,17 +410,18 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
   const syncRemote = useCallback(async (action: "fetch" | "pull" | "push" | "publish") => {
     if (action !== "fetch" && action !== "publish" && !status?.upstream) return;
     const target = status?.upstream ?? "the default remote";
-    if (action === "pull" && !window.confirm(
+    if (action === "pull" && !await confirmAction(
       `Pull ${target} into ${status?.branch ?? "the current branch"}?\n\n` +
       "Only fast-forward updates are allowed. The operation will stop rather than create a merge commit or rebase.",
     )) return;
-    if (action === "push" && !window.confirm(
+    if (action === "push" && !await confirmAction(
       `Push ${status?.branch ?? "the current branch"} to ${target}?`,
     )) return;
-    if (action === "publish" && !window.confirm(
+    if (action === "publish" && !await confirmAction(
       `Publish ${status?.branch ?? "the current branch"} to the default remote and set its upstream?\n\n` +
       "This creates or updates the remote branch, but never force-pushes.",
     )) return;
+    if (busyRef.current) return;
     if (await runWrite("/api/git/sync", { action })) refresh();
   }, [refresh, runWrite, status]);
   if (!cwd) {
@@ -692,6 +697,9 @@ function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { c
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Read after a confirmation dialog: another write may have started meanwhile.
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const [showRemotes, setShowRemotes] = useState(false);
@@ -745,11 +753,11 @@ function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { c
     }
   }, [newName, mutate]);
 
-  const checkout = useCallback((name: string) => {
+  const checkout = useCallback(async (name: string) => {
     const warning = hasUncommittedChanges
       ? "You have uncommitted changes.\n\nSwitching branches will carry them into the target branch, or fail if they conflict. Consider committing, stashing, or discarding them first.\n\n"
       : "Your working tree is clean.\n\n";
-    if (!window.confirm(`${warning}Switch to "${name}"?`)) return;
+    if (!await confirmAction(`${warning}Switch to "${name}"?`) || busyRef.current) return;
     void mutate({ action: "checkout", name });
   }, [hasUncommittedChanges, mutate]);
 
@@ -787,13 +795,12 @@ function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { c
           branch={branch}
           busy={busy}
           onCheckout={() => checkout(branch.name)}
-          onDelete={() => {
-            if (window.confirm(`Delete branch "${branch.name}"?`)) {
-              void mutate({ action: "delete", name: branch.name }).then((ok) => {
-                if (!ok && window.confirm(`"${branch.name}" is not fully merged. Force delete?`)) {
-                  void mutate({ action: "delete", name: branch.name, force: true });
-                }
-              });
+          onDelete={async () => {
+            if (await confirmAction(`Delete branch "${branch.name}"?`) && !busyRef.current) {
+              const deleted = await mutate({ action: "delete", name: branch.name });
+              if (!deleted && await confirmAction(`"${branch.name}" is not fully merged. Force delete?`)) {
+                void mutate({ action: "delete", name: branch.name, force: true });
+              }
             }
           }}
         />
@@ -823,6 +830,9 @@ function StashView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { cw
   const [stashes, setStashes] = useState<GitStashEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Read after a confirmation dialog: another write may have started meanwhile.
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
     setLoading(true);
@@ -860,9 +870,9 @@ function StashView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { cw
       setBusy(false);
     }
   }, [cwd, load, onChanged]);
-  const save = useCallback(() => {
-    const message = window.prompt("Optional stash message (leave blank for Git's default):");
-    if (message === null) return;
+  const save = useCallback(async () => {
+    const message = await promptAction("Optional stash message (leave blank for Git's default):");
+    if (message === null || busyRef.current) return;
     void mutate("save", undefined, message);
   }, [mutate]);
   return (
@@ -879,9 +889,9 @@ function StashView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { cw
       ) : stashes.map((stash) => (
         <div key={stash.ref} style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 0", borderBottom: "1px solid var(--border)", minWidth: 0 }}>
           <div title={stash.message} style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 11 }}>{stash.ref}: {stash.message}</div>
-          <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Apply ${stash.ref}? The stash will be kept.`)) void mutate("apply", stash.index); }} title="Apply this stash to the worktree but keep the saved stash" style={stashButtonStyle}>Apply</button>
-          <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Pop ${stash.ref}? This applies it and then removes the saved stash.`)) void mutate("pop", stash.index); }} title="Apply this stash and remove it if Git succeeds" style={stashButtonStyle}>Pop</button>
-          <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Drop ${stash.ref}? This permanently deletes the saved stash.`)) void mutate("drop", stash.index); }} title="Permanently delete this saved stash" style={{ ...stashButtonStyle, color: STATUS_COLORS.deleted }}>Drop</button>
+          <button type="button" disabled={busy} onClick={async () => { if (await confirmAction(`Apply ${stash.ref}? The stash will be kept.`) && !busyRef.current) void mutate("apply", stash.index); }} title="Apply this stash to the worktree but keep the saved stash" style={stashButtonStyle}>Apply</button>
+          <button type="button" disabled={busy} onClick={async () => { if (await confirmAction(`Pop ${stash.ref}? This applies it and then removes the saved stash.`) && !busyRef.current) void mutate("pop", stash.index); }} title="Apply this stash and remove it if Git succeeds" style={stashButtonStyle}>Pop</button>
+          <button type="button" disabled={busy} onClick={async () => { if (await confirmAction(`Drop ${stash.ref}? This permanently deletes the saved stash.`) && !busyRef.current) void mutate("drop", stash.index); }} title="Permanently delete this saved stash" style={{ ...stashButtonStyle, color: STATUS_COLORS.deleted }}>Drop</button>
         </div>
       ))}
     </section>
@@ -1162,6 +1172,8 @@ function CommitDetailView({ cwd, hash, onChanged }: { cwd: string; hash: string;
   const [error, setError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [reverting, setReverting] = useState(false);
+  const revertingRef = useRef(reverting);
+  revertingRef.current = reverting;
   const [revertError, setRevertError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1187,7 +1199,7 @@ function CommitDetailView({ cwd, hash, onChanged }: { cwd: string; hash: string;
   }, [cwd, hash]);
 
   const revert = useCallback(async () => {
-    if (!window.confirm(`Revert "${detail?.subject ?? hash}"? This creates a new commit that undoes it.`)) return;
+    if (!await confirmAction(`Revert "${detail?.subject ?? hash}"? This creates a new commit that undoes it.`) || revertingRef.current) return;
     setReverting(true);
     setRevertError(null);
     try {

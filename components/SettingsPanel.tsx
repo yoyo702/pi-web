@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NetworkDiagnostics } from "./NetworkDiagnostics";
 import { Activity, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
 import { useAudio } from "@/hooks/useAudio";
@@ -13,6 +13,7 @@ import { SignedInDevices } from "./SignedInDevices";
 import { SkillsConfig } from "./SkillsConfig";
 import { CustomInstructions } from "./CustomInstructions";
 import { SETTINGS_SECTIONS, type SettingsSection } from "@/lib/settings-sections";
+import { confirmAction } from "@/lib/confirm-action";
 
 interface Props {
   initialSection?: SettingsSection;
@@ -37,15 +38,17 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
   const [instructionsSaving, setInstructionsSaving] = useState(false);
   const { soundEnabled, onSoundToggle } = useAudio();
 
-  const confirmDiscardChanges = () => {
+  const instructionsSavingRef = useRef(instructionsSaving);
+  instructionsSavingRef.current = instructionsSaving;
+  const confirmDiscardChanges = async (): Promise<boolean> => {
     if (instructionsSaving) return false;
-    if (section === "models" && modelsDirty) return window.confirm(UNSAVED_MODELS_WARNING);
-    if (section === "instructions" && instructionsDirty) return window.confirm("You have unsaved custom instructions. Discard them?");
+    if (section === "models" && modelsDirty) return await confirmAction(UNSAVED_MODELS_WARNING) && !instructionsSavingRef.current;
+    if (section === "instructions" && instructionsDirty) return await confirmAction("You have unsaved custom instructions. Discard them?") && !instructionsSavingRef.current;
     return true;
   };
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape" && confirmDiscardChanges()) onClose(); };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") void confirmDiscardChanges().then((ok) => { if (ok) onClose(); }); };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -54,10 +57,10 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
   const closeChild = () => setSection("general");
   const embedded = section === "access" || section === "models" || section === "skills" || section === "plugins";
 
-  const requestClose = () => { if (confirmDiscardChanges()) onClose(); };
-  const requestSection = (id: SettingsSection) => { if (id !== section && confirmDiscardChanges()) setSection(id); };
+  const requestClose = async () => { if (await confirmDiscardChanges()) onClose(); };
+  const requestSection = async (id: SettingsSection) => { if (id !== section && await confirmDiscardChanges()) setSection(id); };
 
-  return <div className="settings-backdrop" role="dialog" aria-modal="true" aria-label="Settings" onMouseDown={(event) => { if (event.target === event.currentTarget && confirmDiscardChanges()) onClose(); }}>
+  return <div className="settings-backdrop" role="dialog" aria-modal="true" aria-label="Settings" onMouseDown={async (event) => { if (event.target === event.currentTarget && await confirmDiscardChanges()) onClose(); }}>
     <section className={`settings-panel${section === "instructions" ? " is-instructions" : ""}`}>
       <header className="settings-header"><Settings size={16} /><strong>Settings</strong><button type="button" aria-label="Close settings" disabled={instructionsSaving} onClick={requestClose}><X size={15} /></button></header>
       <div className="settings-layout">

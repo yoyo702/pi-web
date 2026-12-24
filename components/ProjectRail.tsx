@@ -22,6 +22,7 @@ import { groupedProjects, type ProjectGroup } from "@/lib/project-groups";
 import { changeProjectGroups, useProjectGroups } from "@/hooks/useProjectGroups";
 import { ProjectGroupEditor, ProjectGroupPicker } from "./ProjectGroups";
 import { RecentProjects } from "./RecentProjects";
+import { confirmAction } from "@/lib/confirm-action";
 
 interface Props {
   workspaces: ProjectWorkspace[];
@@ -34,9 +35,9 @@ interface Props {
   activeId: string | null;
   onSelect: (workspace: ProjectWorkspace) => void;
   onAdd: (path: string) => void | Promise<void>;
-  onClose: (workspace: ProjectWorkspace) => void;
+  onClose: (workspace: ProjectWorkspace) => void | Promise<unknown>;
   /** Closes the project and archives it; false when the user kept it open. */
-  onArchive: (workspace: ProjectWorkspace) => boolean;
+  onArchive: (workspace: ProjectWorkspace) => Promise<boolean>;
   /** Reopens a closed or archived project (archived ones are restored). */
   onRestore: (workspace: ProjectWorkspace) => void;
   onReorder: (sourceId: string, targetId: string) => void;
@@ -234,19 +235,19 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
     return () => document.removeEventListener("keydown", reopen);
   }, [onRestore, recentlyClosed]);
 
-  const closeWorkspace = (workspace: ProjectWorkspace) => {
+  const closeWorkspace = async (workspace: ProjectWorkspace) => {
     // Counted like the rail badges: the project root and its worktrees, every kind of run.
     const warning = workspaceCloseWarning(workspace.label, activityById[workspace.id]);
-    if (warning && !window.confirm(warning)) return;
-    onClose(workspace);
+    if (warning && !await confirmAction(warning)) return;
+    await onClose(workspace);
     setRecentlyClosed(workspace);
     setRecentlyClosedArchived(false);
   };
 
-  const archiveWorkspace = (workspace: ProjectWorkspace) => {
+  const archiveWorkspace = async (workspace: ProjectWorkspace) => {
     const warning = workspaceCloseWarning(workspace.label, activityById[workspace.id]);
-    if (warning && !window.confirm(warning)) return;
-    if (!onArchive(workspace)) return;
+    if (warning && !await confirmAction(warning)) return;
+    if (!await onArchive(workspace)) return;
     setRecentlyClosed(workspace);
     setRecentlyClosedArchived(true);
   };

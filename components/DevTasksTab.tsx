@@ -26,6 +26,7 @@ import { targetNotice, type ImplementationTarget } from "@/lib/dev-tasks-impleme
 import { EMPTY_CHOICES, acceptanceKey, confirmBlockers, confirmConflictKind, confirmPayload, finalDoor, offersWorkspaceChoice, isApproved, mergeChoicesAfterReload, rulingOf, rulingOptions, withLiveDoors, type ConfirmChoices } from "@/lib/dev-tasks-confirm";
 import type { DevTasksSection, DevTasksTab as DevTasksTabState, DevTasksTarget } from "@/lib/workspace/tabs";
 import styles from "./DevTasksTab.module.css";
+import { confirmAction } from "@/lib/confirm-action";
 
 type Target = DevTasksTarget;
 interface DocumentFile { path: string; content: string; version: string }
@@ -159,16 +160,18 @@ function DevTasks({ tab, cwd, visible, onNavigate, onInsertPiDraft, onDirtyChang
     target.current = next.taskId ?? null;
     onNavigate(next);
   };
-  const navigate = (target: Target) => {
-    if (busy || (dirty && !window.confirm("有尚未保存的内容，放弃这些修改？"))) return;
+  const navigate = async (target: Target) => {
+    if (busy || (dirty && !await confirmAction("有尚未保存的内容，放弃这些修改？"))) return;
+    // A write may have started while the dialog was open.
+    if (mutating.current) return;
     go(target);
   };
   const insertPi = async (prompt: string, success: string, sessionId?: string) => {
     const failure = await onInsertPiDraft(prompt, sessionId);
     if (alive.current) setNotice(failure ?? success);
   };
-  const plan = () => {
-    if (busy || (dirty && !window.confirm("有尚未保存的内容，放弃这些修改？"))) return;
+  const plan = async () => {
+    if (busy || (dirty && !await confirmAction("有尚未保存的内容，放弃这些修改？"))) return;
     void run(async () => {
       await patchJson(cwd, { action: "setup" });
       actions.refreshFiles();
@@ -265,8 +268,8 @@ function TaskList({ cwd, list, loading, onOpen, onChanged }: { cwd: string; list
   const archive = (tasks: TaskV2Record[], value: boolean) => run(async () => {
     for (const task of tasks) await patchJson(cwd, { action: "archive-task", id: task.id, version: task.version, archived: value });
   });
-  const remove = (task: TaskV2Record) => {
-    if (!window.confirm(`永久删除任务“${task.title}”？它的记录目录（方案、评审、总结等）会被删除，无法恢复。`)) return;
+  const remove = async (task: TaskV2Record) => {
+    if (!await confirmAction(`永久删除任务“${task.title}”？它的记录目录（方案、评审、总结等）会被删除，无法恢复。`)) return;
     void run(async () => { await patchJson(cwd, { action: "delete-task", id: task.id, version: task.version }); });
   };
   return <>
@@ -388,11 +391,11 @@ function DraftView({ cwd, draftId, listDraft, listLoaded, tasks, tick, runner, s
       return null;
     } catch (cause) { return messageOf(cause, "改名失败"); }
   };
-  const abandon = () => {
+  const abandon = async () => {
     const text = draft.revisionOf
       ? `放弃修订草稿“${draft.title}”？草稿目录会被删除，任务按原需求继续（修订前的暂停会恢复）。`
       : `放弃草稿“${draft.title}”？草稿目录会被删除，无法恢复。`;
-    if (!window.confirm(text)) return;
+    if (!await confirmAction(text)) return;
     void runner.run(async () => {
       await patchJson(cwd, { action: "abandon", draftId: draft.id, version: draft.version });
       onLeave(draft.revisionOf ? { taskId: draft.revisionOf } : {});
@@ -653,8 +656,8 @@ function ConfirmView({ cwd, detail: rawDetail, stale, readError, missing, runner
       }
     });
   };
-  const sendBack = () => {
-    if (!window.confirm("把方案打回重新评审？作者和评审会再处理一轮，你在这里的勾选和裁决不会保存。")) return;
+  const sendBack = async () => {
+    if (!await confirmAction("把方案打回重新评审？作者和评审会再处理一轮，你在这里的勾选和裁决不会保存。")) return;
     void runner.run(async () => {
       try { await patchJson(cwd, { action: "draft-state", draftId: detail.draft.id, version: detail.draft.version, state: "reviewing" }); }
       catch (cause) { if (cause instanceof RequestError && cause.status === 409) { setConflict(cause.message); return; } throw cause; }
@@ -769,8 +772,8 @@ function TaskView({ cwd, task, drafts, focusSpec, focusSection, tick, runner, se
     {conflict && <div className={styles.conflict} role="alert"><span>{conflict}</span>{completeHint && <span className={styles.warning} data-testid="dev-task-complete-hint">{completeHint}</span>}</div>}
     {readOnly && <p className={styles.warning} role="note">这个任务位于未能迁移的旧 dev-notes 目录中，只读显示；迁移或合并到 dev-tasks 后才能修改。</p>}
     {task.schemaVersion === 2 && <ControlSection key={task.id} task={task} drafts={drafts} busy={runner.busy} control={control} onOpenDraft={onOpenDraft}
-      onRevise={() => {
-        if ((documentDirty || checksDirty) && !window.confirm("有尚未保存的内容，放弃这些修改？")) return;
+      onRevise={async () => {
+        if ((documentDirty || checksDirty) && !await confirmAction("有尚未保存的内容，放弃这些修改？")) return;
         control({ action: "revise", id: task.id, version: task.version }, (data) => {
           const draftId = (data as { draft?: { id?: string } })?.draft?.id;
           if (draftId) onRevised(task, draftId);
@@ -1302,7 +1305,7 @@ function ChecksSection({ task, busy, write, setDirty }: { task: TaskV2Record; bu
       <label className={styles.inline}><input type="checkbox" checked={form.link} disabled={busy} onChange={(event) => { const link = event.target.checked; setForm((current) => current && { ...current, link }); }} />lockfile 相同时链接主目录的 node_modules（Next.js 项目总是安装）</label>
       <div className={styles.actions}>
         <button type="button" className={styles.primary} disabled={busy || !form.test.trim()} onClick={save}>保存检查命令</button>
-        <button type="button" disabled={busy} onClick={() => { if (!dirty || window.confirm("放弃检查命令的修改？")) setForm(null); }}>取消</button>
+        <button type="button" disabled={busy} onClick={async () => { if (!dirty || await confirmAction("放弃检查命令的修改？")) setForm(null); }}>取消</button>
       </div>
     </div>}
   </section>;
@@ -1343,9 +1346,10 @@ function Documents({ cwd, task, tick, runner, setDirty, readOnly = false, reques
   const section = useRef<HTMLElement>(null);
   const dirty = editing && file !== null && draft !== file.content;
   /** Shows `item`; false when the user kept unsaved edits of the current document. */
-  const select = (item: DocumentName): boolean => {
+  const select = async (item: DocumentName): Promise<boolean> => {
     if (item === name) return true;
-    if (dirty && !window.confirm("放弃当前文档的未保存修改？")) return false;
+    if (dirty && !await confirmAction("放弃当前文档的未保存修改？")) return false;
+    if (!alive.current) return false;
     controller.current?.abort(); controller.current = null;
     setName(item); setEditing(false); setFile(null); setError(null);
     return true;
@@ -1355,8 +1359,8 @@ function Documents({ cwd, task, tick, runner, setDirty, readOnly = false, reques
     if (!request || handledRequest.current === request.seq) return;
     handledRequest.current = request.seq;
     // A write in flight, or a declined discard, leaves the documents as they are.
-    if (runner.busy || !select(request.name)) return;
-    section.current?.scrollIntoView?.({ block: "start" });
+    if (runner.busy) return;
+    void select(request.name).then((shown) => { if (shown) section.current?.scrollIntoView?.({ block: "start" }); });
     // Only a new request (seq) selects; `select` changes every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request]);
@@ -1415,7 +1419,7 @@ function Documents({ cwd, task, tick, runner, setDirty, readOnly = false, reques
           <div className={styles.actions}>
             <button type="button" className={styles.primary} disabled={runner.busy || !dirty} onClick={save}>保存文档</button>
             <button type="button" disabled={runner.busy} onClick={readLatest}>读取最新版本（保留草稿）</button>
-            <button type="button" disabled={runner.busy} onClick={() => { if (!dirty || window.confirm("放弃文档修改？")) { setEditing(false); setDraft(file.content); } }}>取消编辑</button>
+            <button type="button" disabled={runner.busy} onClick={async () => { if (!dirty || await confirmAction("放弃文档修改？")) { setEditing(false); setDraft(file.content); } }}>取消编辑</button>
           </div>
           <details className={styles.details}><summary>核对已读取的磁盘版本</summary><pre className={styles.pre}>{file.content}</pre></details>
         </> : <div className={styles.markdown}><MarkdownBody cwd={cwd}>{file.content || "*文档为空*"}</MarkdownBody></div>}

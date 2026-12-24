@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SessionIssue } from "@/lib/session-diagnosis";
 import type { ContextRecoveryStatus } from "@/lib/context-recovery-status";
 import { CopyTextButton } from "../CopyTextButton";
+import { confirmAction } from "@/lib/confirm-action";
 
 interface Report {
   size: number;
@@ -106,7 +107,7 @@ export function SessionFileCheck({ sessionId }: { sessionId: string }) {
   }, [agentUrl, watchVersion]);
 
   const run = async (kind: "check" | "repair") => {
-    if (kind === "repair" && !window.confirm("Repair this session file? The original is kept as a .bak file next to it.")) return;
+    if (kind === "repair" && !await confirmAction("Repair this session file? The original is kept as a .bak file next to it.")) return;
     setBusy(kind);
     setError("");
     try {

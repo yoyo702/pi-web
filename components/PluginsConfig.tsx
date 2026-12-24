@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import type { PluginPackageInfo, PluginsResponse } from "@/lib/api-types";
+import { confirmAction } from "@/lib/confirm-action";
 
 type PluginScope = PluginPackageInfo["scope"];
 type PluginAction = "install" | "remove" | "update" | "disable" | "enable";
@@ -489,7 +490,7 @@ function PackageDetail({
             {reloadBusy ? "Reloading..." : "Reload session"}
           </button>
           <button
-            onClick={() => { if (window.confirm(`Remove "${pkg.packageName ?? pkg.source}"? This uninstalls the plugin from ${pkg.scope === "project" ? "this project" : "your global config"}.`)) onAction("remove", pkg); }}
+            onClick={async () => { if (await confirmAction(`Remove "${pkg.packageName ?? pkg.source}"? This uninstalls the plugin from ${pkg.scope === "project" ? "this project" : "your global config"}.`)) onAction("remove", pkg); }}
             disabled={busy || reloadBusy}
             style={buttonStyle(busy || reloadBusy, true)}
           >

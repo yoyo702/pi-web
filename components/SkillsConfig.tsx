@@ -8,6 +8,7 @@ import type {
   SkillSearchResult,
   SkillUpdateResult,
 } from "@/lib/api-types";
+import { confirmAction } from "@/lib/confirm-action";
 
 function shortenPath(p: string): string {
   // Match common home dir patterns: /Users/xxx, /home/xxx
@@ -820,7 +821,7 @@ export function SkillsConfig({
     if (remove) {
       if (!skill.removal) return;
       const action = skill.removal.link ? "仅移除链接，保留源目录" : "移到同目录下的隐藏备份中";
-      if (!window.confirm(`确认${skill.removal.link ? "移除链接" : "删除技能"}「${skill.name}」？\n${skill.removal.path}\n${action}。使用此路径的其他项目或工具也会受到影响。`)) return;
+      if (!await confirmAction(`确认${skill.removal.link ? "移除链接" : "删除技能"}「${skill.name}」？\n${skill.removal.path}\n${action}。使用此路径的其他项目或工具也会受到影响。`)) return;
     }
     const next = !skill.disableModelInvocation;
     setToggling(s => new Set(s).add(skill.filePath));

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { GitLineAction } from "@/lib/git-types";
 import { hunkLineIds, parsePatch, type ParsedPatch, type PatchLine } from "@/lib/git-partial-patch";
 import { DiffView, FILE_CODE_STYLE, FILE_LINE_NUMBER_STYLE } from "./DiffView";
+import { confirmAction } from "@/lib/confirm-action";
 
 export type LineScope = "staged" | "unstaged" | "untracked";
 
@@ -41,6 +42,8 @@ export function GitLineDiffView({ patch, scope, fileLabel, busy, onApply }: {
     try { return parsePatch(patch); } catch { return null; }
   }, [patch]);
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const anchor = useRef<number | null>(null);
   // While dragging: the selection before the drag and whether lines are being added or removed.
   const drag = useRef<{ start: number; base: Set<number>; adding: boolean } | null>(null);
@@ -55,10 +58,14 @@ export function GitLineDiffView({ patch, scope, fileLabel, busy, onApply }: {
   if (!parsed) return <DiffView patch={patch} />;
   const actions = SCOPE_ACTIONS[scope];
 
-  function apply(action: GitLineAction, ids: number[]) {
+  async function apply(action: GitLineAction, ids: number[]) {
     if (ids.length === 0 || busy) return;
     const count = ids.length === 1 ? "1 line" : `${ids.length} lines`;
-    if (action === "discard" && !window.confirm(`Discard ${count} in ${fileLabel}? This cannot be undone.`)) return;
+    if (action === "discard") {
+      if (!await confirmAction(`Discard ${count} in ${fileLabel}? This cannot be undone.`)) return;
+      // Another action may have started while the dialog was open.
+      if (busyRef.current) return;
+    }
     onApply(action, ids);
   }
 

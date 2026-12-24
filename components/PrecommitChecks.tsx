@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import type { GitAiReviewResponse, GitPrecheckFinding, GitPrecheckResponse } from "@/lib/git-types";
 import { openWorkReminders } from "@/lib/open-work-reminders";
+import { confirmAction } from "@/lib/confirm-action";
 
 const OPEN_STORAGE_KEY = "pi-web:precommit-checks-open";
 
@@ -86,7 +87,7 @@ export function PrecommitChecks({ cwd, repoRoot, stagedCount, statusVersion, onO
   async function runReview() {
     if (reviewing) return;
     if (precheck?.findings.some((finding) => finding.kind === "secret")
-      && !window.confirm("The staged lines may contain secrets. Send them to the model anyway?")) return;
+      && !await confirmAction("The staged lines may contain secrets. Send them to the model anyway?")) return;
     const request = ++reviewRequest.current;
     setReviewing(true);
     setReviewError(null);

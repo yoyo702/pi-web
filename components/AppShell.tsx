@@ -71,6 +71,7 @@ import { Activity, ArrowLeft, Bot, CheckSquare, Files, GitBranch, Maximize2, Min
 import { projectLabel, upsertProjectWorkspace, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { getProductStatus } from "@/lib/product-status";
 import { windowTitle } from "@/lib/window-title";
+import { confirmAction } from "@/lib/confirm-action";
 import { agentsAreWorking, type ActivityTarget } from "@/lib/rail-activity";
 
 const rightPanelHeaderButtonStyle: React.CSSProperties = { width: 36, height: 36, display: "grid", placeItems: "center", padding: 0, border: 0, borderLeft: "1px solid var(--border)", background: "transparent", color: "var(--text-muted)", cursor: "pointer" };
@@ -103,6 +104,11 @@ function replaceProjectUrl(session?: SessionInfo) {
   if (location.pathname + location.search + location.hash !== url) {
     window.history.replaceState(null, "", url);
   }
+}
+
+/** Runs `next` once a project record succeeded; stays synchronous unless a dialog made it a Promise. */
+function afterRecorded(recorded: boolean | Promise<boolean>, next: () => boolean): boolean | Promise<boolean> {
+  return typeof recorded === "boolean" ? recorded && next() : recorded.then((ok) => ok && next());
 }
 
 export function AppShell() {
@@ -248,10 +254,10 @@ export function AppShell() {
     if (dirty) dirtyFileTabsRef.current.add(tabId);
     else dirtyFileTabsRef.current.delete(tabId);
   }, []);
-  const confirmDiscardFileTab = useCallback((tabId: string): boolean => {
+  const confirmDiscardFileTab = useCallback(async (tabId: string): Promise<boolean> => {
     if (!dirtyFileTabsRef.current.has(tabId)) return true;
     const tab = side.tabs.find((t) => t.id === tabId);
-    const ok = window.confirm(`Discard unsaved changes to ${tab?.label ?? "this file"}?`);
+    const ok = await confirmAction(`Discard unsaved changes to ${tab?.label ?? "this file"}?`);
     if (ok) dirtyFileTabsRef.current.delete(tabId);
     return ok;
   }, [side.tabs]);
@@ -261,10 +267,10 @@ export function AppShell() {
   // once rather than just the active one — confirmDiscardFileTab alone only
   // guards a single tab. Gate every user-initiated project switch/close with
   // this instead.
-  const confirmDiscardAllDirtyFileTabs = useCallback((): boolean => {
+  const confirmDiscardAllDirtyFileTabs = useCallback(async (): Promise<boolean> => {
     const count = dirtyFileTabsRef.current.size;
     if (count === 0) return true;
-    const ok = window.confirm(
+    const ok = await confirmAction(
       count === 1
         ? "Discard unsaved changes to 1 open file?"
         : `Discard unsaved changes to ${count} open files?`
@@ -393,13 +399,24 @@ export function AppShell() {
   // effects in that case. Same-project calls (including mount-time restore,
   // where activeProjectId is whatever was just set, or the no-project-yet
   // case, where dirtyFileTabsRef is necessarily empty) never prompt.
-  const recordProjectWorkspace = useCallback((cwd: string, projectRoot = cwd, sessionId?: string | null): boolean => {
-    if (projectRoot !== activeProjectId && !confirmDiscardAllDirtyFileTabs()) return false;
-    setProjectSelectionDismissed(false);
-    setActiveProjectId(projectRoot);
-    setProjectWorkspaces((current) => upsertProjectWorkspace(current, { projectRoot, cwd, sessionId }));
-    void restoreArchivedProject(projectRoot);
-    return true;
+  //
+  // The result is a plain boolean unless the user has to be asked: with no dirty
+  // file tab nothing awaits, so the caller's own state updates stay in the same
+  // tick as before (restore paths rely on that ordering). With a dialog it is a
+  // Promise, and a project switch that began meanwhile (token change) cancels.
+  const recordProjectWorkspace = useCallback((cwd: string, projectRoot = cwd, sessionId?: string | null): boolean | Promise<boolean> => {
+    const commit = () => {
+      setProjectSelectionDismissed(false);
+      setActiveProjectId(projectRoot);
+      setProjectWorkspaces((current) => upsertProjectWorkspace(current, { projectRoot, cwd, sessionId }));
+      void restoreArchivedProject(projectRoot);
+      return true;
+    };
+    if (projectRoot !== activeProjectId && dirtyFileTabsRef.current.size > 0) {
+      const switchToken = projectSwitchTokenRef.current;
+      return confirmDiscardAllDirtyFileTabs().then((ok) => ok && switchToken === projectSwitchTokenRef.current && commit());
+    }
+    return commit();
   }, [activeProjectId, confirmDiscardAllDirtyFileTabs, setActiveProjectId, setProjectWorkspaces]);
 
 
@@ -455,31 +472,38 @@ export function AppShell() {
     const selectedProject = selectedSession ? selectedSession.projectRoot ?? selectedSession.cwd : null;
     // Ask before any state changes if this would silently swap the side panel
     // out from under a dirty draft; on cancel, don't touch activeCwd either.
-    if (!recordProjectWorkspace(cwd, newProject, selectedProject === newProject ? selectedSession?.id : undefined)) return;
-    setActiveCwd(cwd);
-    if (suppressCwdBumpRef.current) {
-      suppressCwdBumpRef.current = false;
-      return;
+    const apply = () => {
+      setActiveCwd(cwd);
+      if (suppressCwdBumpRef.current) {
+        suppressCwdBumpRef.current = false;
+        return;
+      }
+      // Worktrees of one repo share a project root. Moving the effective cwd
+      // within the same project (e.g. switching worktree, or clicking a session
+      // that lives in another worktree) must not close the open session.
+      if (selectedSession && (selectedSession.projectRoot ?? selectedSession.cwd) === newProject) {
+        return;
+      }
+      // Close any session that belongs to a different project — it no longer
+      // matches the selected project directory.
+      setSelectedSession(null);
+      setNewSessionCwd((prev) => {
+        if (prev && prev !== cwd) return null;
+        return prev;
+      });
+      setSessionKey((k) => k + 1);
+      setBranchTree([]);
+      setBranchActiveLeafId(null);
+      setSystemPrompt(null);
+      setActiveTopPanel(null);
+      router.replace("/", { scroll: false });
+    };
+    const recorded = recordProjectWorkspace(cwd, newProject, selectedProject === newProject ? selectedSession?.id : undefined);
+    if (typeof recorded === "boolean") {
+      if (recorded) apply();
+    } else {
+      void recorded.then((ok) => { if (ok) apply(); });
     }
-    // Worktrees of one repo share a project root. Moving the effective cwd
-    // within the same project (e.g. switching worktree, or clicking a session
-    // that lives in another worktree) must not close the open session.
-    if (selectedSession && (selectedSession.projectRoot ?? selectedSession.cwd) === newProject) {
-      return;
-    }
-    // Close any session that belongs to a different project — it no longer
-    // matches the selected project directory.
-    setSelectedSession(null);
-    setNewSessionCwd((prev) => {
-      if (prev && prev !== cwd) return null;
-      return prev;
-    });
-    setSessionKey((k) => k + 1);
-    setBranchTree([]);
-    setBranchActiveLeafId(null);
-    setSystemPrompt(null);
-    setActiveTopPanel(null);
-    router.replace("/", { scroll: false });
   }, [recordProjectWorkspace, router, selectedSession]);
 
   // A switch already validated its destination before mounting any views.
@@ -503,50 +527,53 @@ export function AppShell() {
     return () => controller.abort();
   }, [activeCwd]);
 
-  const handleSelectSession = useCallback((session: SessionInfo, isRestore = false): boolean => {
+  const handleSelectSession = useCallback((session: SessionInfo, isRestore = false): boolean | Promise<boolean> => {
     // On cancel, abort the whole selection — no session/tab/cwd change. The
     // boolean return lets SessionSidebar's own optimistic selectedCwd update
     // (which would otherwise re-trigger this same guard a second time via the
     // onCwdChange effect) skip itself too, instead of drifting out of sync.
-    if (!recordProjectWorkspace(session.cwd, session.projectRoot ?? session.cwd, session.id)) return false;
-    projectValidation.current?.abort();
-    activateWorkspaceTab("pi");
-    setNewSessionCwd(null);
-    setSelectedSession(session);
-    setSessionKey((k) => k + 1);
-    setSystemPrompt(null);
-    setInitialSessionRestored(true);
-    // On mobile, collapse the overlay drawer so the chat is revealed after pick.
-    if (isMobile && !isRestore) setSidebarOpen(false);
-    if (isRestore) {
-      // Suppress the redundant sessionKey bump that would come from the
-      // onCwdChange effect firing after setSelectedCwd in the sidebar
-      suppressCwdBumpRef.current = true;
-    }
-    // Skip router.replace when restoring from URL — the param is already correct
-    // and calling replace in production Next.js triggers a Suspense remount loop
-    if (!isRestore) {
-      consumeMobileOverlayForNavigation();
-      router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
-    }
-    return true;
+    // A Promise only while a discard dialog is open; otherwise everything below runs synchronously.
+    return afterRecorded(recordProjectWorkspace(session.cwd, session.projectRoot ?? session.cwd, session.id), () => {
+      projectValidation.current?.abort();
+      activateWorkspaceTab("pi");
+      setNewSessionCwd(null);
+      setSelectedSession(session);
+      setSessionKey((k) => k + 1);
+      setSystemPrompt(null);
+      setInitialSessionRestored(true);
+      // On mobile, collapse the overlay drawer so the chat is revealed after pick.
+      if (isMobile && !isRestore) setSidebarOpen(false);
+      if (isRestore) {
+        // Suppress the redundant sessionKey bump that would come from the
+        // onCwdChange effect firing after setSelectedCwd in the sidebar
+        suppressCwdBumpRef.current = true;
+      }
+      // Skip router.replace when restoring from URL — the param is already correct
+      // and calling replace in production Next.js triggers a Suspense remount loop
+      if (!isRestore) {
+        consumeMobileOverlayForNavigation();
+        router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+      }
+      return true;
+    });
   }, [recordProjectWorkspace, router, isMobile, activateWorkspaceTab, consumeMobileOverlayForNavigation]);
 
-  const handleNewSession = useCallback((_sessionId: string, cwd: string) => {
-    if (!recordProjectWorkspace(cwd, activeProjectId ?? cwd, null)) return false;
-    projectValidation.current?.abort();
-    activateWorkspaceTab("pi");
-    setSelectedSession(null);
-    setNewSessionCwd(cwd);
-    setSessionKey((k) => k + 1);
-    setBranchTree([]);
-    setBranchActiveLeafId(null);
-    setSystemPrompt(null);
-    setActiveTopPanel(null);
-    if (isMobile) setSidebarOpen(false);
-    consumeMobileOverlayForNavigation();
-    router.replace("/", { scroll: false });
-    return true;
+  const handleNewSession = useCallback((_sessionId: string, cwd: string): boolean | Promise<boolean> => {
+    return afterRecorded(recordProjectWorkspace(cwd, activeProjectId ?? cwd, null), () => {
+      projectValidation.current?.abort();
+      activateWorkspaceTab("pi");
+      setSelectedSession(null);
+      setNewSessionCwd(cwd);
+      setSessionKey((k) => k + 1);
+      setBranchTree([]);
+      setBranchActiveLeafId(null);
+      setSystemPrompt(null);
+      setActiveTopPanel(null);
+      if (isMobile) setSidebarOpen(false);
+      consumeMobileOverlayForNavigation();
+      router.replace("/", { scroll: false });
+      return true;
+    });
   }, [activeProjectId, recordProjectWorkspace, router, isMobile, activateWorkspaceTab, consumeMobileOverlayForNavigation]);
 
   const activateProjectWorkspace = useCallback(async (workspace: ProjectWorkspace, onActivated?: (activation: { token: number; cwd: string }) => void) => {
@@ -588,7 +615,9 @@ export function AppShell() {
     // Only ask if this activation actually swaps the side-panel scope away
     // from the current project (re-activating the same project, e.g. the
     // initial-restore-on-mount effect, never touches its own tabs).
-    if (authorizedWorkspace.id !== activeProjectId && !confirmDiscardAllDirtyFileTabs()) return;
+    if (authorizedWorkspace.id !== activeProjectId && !await confirmDiscardAllDirtyFileTabs()) return;
+    // The dialog can outlive a newer selection; only the latest switch may continue.
+    if (controller.signal.aborted || token !== projectSwitchTokenRef.current) return;
     persistCurrentProjectPanels();
     rememberRecentProject(authorizedWorkspace);
     // Reuse only the sidebar metadata for this exact workspace. ChatWindow
@@ -624,7 +653,8 @@ export function AppShell() {
       // in the session that goes with it, so this call should always no-op
       // through to true (activeProjectId already matches by now). Still check
       // the return value for correctness/future-proofing.
-      if (!recordProjectWorkspace(session.cwd, session.projectRoot ?? authorizedWorkspace.projectRoot, session.id)) return;
+      if (!await recordProjectWorkspace(session.cwd, session.projectRoot ?? authorizedWorkspace.projectRoot, session.id)) return;
+      if (controller.signal.aborted || token !== projectSwitchTokenRef.current) return;
       setNewSessionCwd(null);
       setSelectedSession(session);
       setSessionKey((key) => key + 1);
@@ -638,11 +668,11 @@ export function AppShell() {
   }, [activateProjectWorkspace]);
 
   /** False when the user kept the project open (unsaved files). */
-  const handleCloseProjectWorkspace = useCallback((workspace: ProjectWorkspace): boolean => {
+  const handleCloseProjectWorkspace = useCallback(async (workspace: ProjectWorkspace): Promise<boolean> => {
     // Closing the active project clears or hands off its entire side-panel
     // tab set (see activateProjectWorkspace's own guard, and the no-`next`
     // branch below) — ask before dropping any of it.
-    if (workspace.id === activeProjectId && !confirmDiscardAllDirtyFileTabs()) return false;
+    if (workspace.id === activeProjectId && dirtyFileTabsRef.current.size > 0 && !await confirmDiscardAllDirtyFileTabs()) return false;
     if (workspace.id === activeProjectId) persistCurrentProjectPanels();
     const remaining = projectWorkspaces.filter((candidate) => candidate.id !== workspace.id);
     setProjectWorkspaces((current) => current.filter((candidate) => candidate.id !== workspace.id));
@@ -663,8 +693,8 @@ export function AppShell() {
     return true;
   }, [activeProjectId, activateProjectWorkspace, confirmDiscardAllDirtyFileTabs, persistCurrentProjectPanels, projectWorkspaces, router, setActiveProjectId, setProjectWorkspaces]);
 
-  const handleArchiveProjectWorkspace = useCallback((workspace: ProjectWorkspace): boolean => {
-    if (!handleCloseProjectWorkspace(workspace)) return false;
+  const handleArchiveProjectWorkspace = useCallback(async (workspace: ProjectWorkspace): Promise<boolean> => {
+    if (!await handleCloseProjectWorkspace(workspace)) return false;
     void archiveProjectWorkspace(workspace);
     return true;
   }, [handleCloseProjectWorkspace]);
@@ -711,12 +741,14 @@ export function AppShell() {
 
   // Called by ChatWindow when a new session gets its real id from pi
   const handleSessionCreated = useCallback((session: SessionInfo) => {
-    if (!recordProjectWorkspace(session.cwd, session.projectRoot ?? activeProjectId ?? session.cwd, session.id)) return;
-    setNewSessionCwd(null);
-    setSelectedSession(session);
-    setRefreshKey((k) => k + 1);
-    hydrateSelectedSession(session.id);
-    router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+    afterRecorded(recordProjectWorkspace(session.cwd, session.projectRoot ?? activeProjectId ?? session.cwd, session.id), () => {
+      setNewSessionCwd(null);
+      setSelectedSession(session);
+      setRefreshKey((k) => k + 1);
+      hydrateSelectedSession(session.id);
+      router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+      return true;
+    });
   }, [activeProjectId, recordProjectWorkspace, router, hydrateSelectedSession]);
 
   const handleAgentEnd = useCallback(() => {
@@ -799,8 +831,8 @@ export function AppShell() {
     }
   }, [selectedSession, router]);
 
-  const handleOpenFile = useCallback((filePath: string, fileName: string, sourceSessionId?: string | null) => {
-    if (activeFileTabId && activeFileTabId !== fileTabId(filePath) && !confirmDiscardFileTab(activeFileTabId)) return;
+  const handleOpenFile = useCallback(async (filePath: string, fileName: string, sourceSessionId?: string | null) => {
+    if (activeFileTabId && activeFileTabId !== fileTabId(filePath) && !await confirmDiscardFileTab(activeFileTabId)) return;
     dispatchSide({ type: "openFile", filePath, label: fileName, sourceSessionId });
     // Files outside the project (e.g. opened from a chat) aren't its recent files.
     if (activeProjectId && [activeProjectId, activeCwd].some((root) => root && filePath.startsWith(`${root}/`))) recordRecentFile(filePath, activeProjectId);
@@ -843,7 +875,7 @@ export function AppShell() {
     }
   }, [isMobile, prepareMobileOverlayHistory, setRightPanelOpen]);
 
-  const handleExplorerPathRenamed = useCallback((oldPath: string, newPath: string, isDir: boolean) => {
+  const handleExplorerPathRenamed = useCallback(async (oldPath: string, newPath: string, isDir: boolean) => {
     // pathRenamed (lib/workspace/panel-state.ts) gives a renamed file tab a
     // new id/filePath, which remounts its FileViewer under a new key and
     // drops any in-progress draft with no chance for FileViewer's own
@@ -852,7 +884,7 @@ export function AppShell() {
     // confirm before letting the tab (and its draft) go.
     const isUnder = (value: string) => value === oldPath || (isDir && value.startsWith(`${oldPath}/`));
     const affectsDirtyTab = side.tabs.some((tab) => tab.kind === "file" && isUnder(tab.filePath) && dirtyFileTabsRef.current.has(tab.id));
-    if (affectsDirtyTab && !window.confirm("Renaming will discard unsaved changes to an open file. Continue?")) return;
+    if (affectsDirtyTab && !await confirmAction("Renaming will discard unsaved changes to an open file. Continue?")) return;
     dispatchSide({ type: "pathRenamed", oldPath, newPath, isDir });
   }, [side.tabs]);
 
@@ -877,12 +909,14 @@ export function AppShell() {
     dispatchSide({ type: "pathDeleted", path: deletedPath, isDir });
   }, [side.tabs]);
 
-  const handleCloseFileTabs = useCallback((tabIds: string[]) => {
-    const ids = tabIds.filter((id) => confirmDiscardFileTab(id));
+  const handleCloseFileTabs = useCallback(async (tabIds: string[]) => {
+    // One dialog at a time, in tab order.
+    const ids: string[] = [];
+    for (const id of tabIds) if (await confirmDiscardFileTab(id)) ids.push(id);
     if (ids.length > 0) dispatchSide({ type: "close", ids });
   }, [confirmDiscardFileTab]);
-  const handleCloseFileTab = useCallback((tabId: string) => {
-    if (!confirmDiscardFileTab(tabId)) return;
+  const handleCloseFileTab = useCallback(async (tabId: string) => {
+    if (!await confirmDiscardFileTab(tabId)) return;
     dispatchSide({ type: "close", ids: [tabId] });
   }, [confirmDiscardFileTab]);
   const handleToggleFileTabLocked = useCallback((tabId: string) => dispatchSide({ type: "toggleLock", id: tabId }), []);
@@ -1131,15 +1165,15 @@ export function AppShell() {
     dispatchCenter({ type: "removeWhere", predicate: (tab) => "terminalId" in tab && tab.terminalId === terminalId });
   }, [updateTerminals]);
 
-  const openGitReview = useCallback(() => {
+  const openGitReview = useCallback(async () => {
     if (!activeCwd) return;
-    if (activeFileTabId && activeFileTabId !== GIT_REVIEW_TAB_ID && !confirmDiscardFileTab(activeFileTabId)) return;
+    if (activeFileTabId && activeFileTabId !== GIT_REVIEW_TAB_ID && !await confirmDiscardFileTab(activeFileTabId)) return;
     dispatchSide({ type: "openGitReview" });
     if (isMobile) setSidebarOpen(false);
   }, [activeCwd, activeFileTabId, confirmDiscardFileTab, isMobile]);
 
   const devTasksTab = side.tabs.find((tab) => tab.id === DEV_TASKS_TAB_ID);
-  const openDevTasks = useCallback((target: DevTasksTarget) => {
+  const openDevTasks = useCallback(async (target: DevTasksTarget) => {
     const taskId = target.taskId || undefined;
     const draftId = taskId ? undefined : target.draftId || undefined;
     const specId = taskId ? target.specId || undefined : undefined;
@@ -1147,7 +1181,7 @@ export function AppShell() {
     // Pointing at another spec of the shown task keeps the same task view (and its unsaved edits).
     const same = devTasksTab?.kind === "dev-tasks" && devTasksTab.taskId === taskId && devTasksTab.draftId === draftId;
     // Retargeting the dev-tasks tab replaces what it shows, so its unsaved edits need the same check as switching tabs.
-    if (activeFileTabId && !(activeFileTabId === DEV_TASKS_TAB_ID && same) && !confirmDiscardFileTab(activeFileTabId)) return;
+    if (activeFileTabId && !(activeFileTabId === DEV_TASKS_TAB_ID && same) && !await confirmDiscardFileTab(activeFileTabId)) return;
     dispatchSide({ type: "openDevTasks", ...(taskId ? { taskId, ...(specId ? { specId } : {}), ...(section ? { section } : {}) } : draftId ? { draftId } : {}) });
     if (isMobile) setSidebarOpen(false);
   }, [activeFileTabId, confirmDiscardFileTab, devTasksTab, isMobile]);
@@ -1180,7 +1214,7 @@ export function AppShell() {
     const previous = getDraft(sessionId);
     // ChatInput restores this draft when the session's composer mounts.
     setDraft(sessionId, { value: [prompt, previous?.value].filter((text) => text?.trim()).join("\n\n"), images: previous?.images ?? [] });
-    if (!handleSelectSession(record)) {
+    if (!await handleSelectSession(record)) {
       setDraft(sessionId, previous ?? { value: "", images: [] });
       return `没有切换到任务的主聊天“${name}”；接续提示没有插入。`;
     }
@@ -1571,9 +1605,9 @@ export function AppShell() {
     refreshFiles: handleExplorerRefresh,
     insertPiDraft,
     isFileDirty: (path) => dirtyFileTabsRef.current.has(fileTabId(path)),
-    openTurnChanges: (target) => {
+    openTurnChanges: async (target) => {
       const id = turnChangesTabId(target.sessionId, target.replyEntryId, target.filePath, target.provider);
-      if (activeFileTabId && activeFileTabId !== id && !confirmDiscardFileTab(activeFileTabId)) return;
+      if (activeFileTabId && activeFileTabId !== id && !await confirmDiscardFileTab(activeFileTabId)) return;
       dispatchSide({ type: "openTurnChanges", ...target });
       if (isMobile) setSidebarOpen(false);
     },
@@ -2093,8 +2127,8 @@ export function AppShell() {
               ariaLabel="File and tool tabs"
               tabs={fileTabs}
               activeTabId={activeFileTabId ?? ""}
-              onSelectTab={(id) => {
-                if (activeFileTabId && id !== activeFileTabId && !confirmDiscardFileTab(activeFileTabId)) return;
+              onSelectTab={async (id) => {
+                if (activeFileTabId && id !== activeFileTabId && !await confirmDiscardFileTab(activeFileTabId)) return;
                 dispatchSide({ type: "activate", id });
               }}
               onCloseTab={handleCloseFileTab}

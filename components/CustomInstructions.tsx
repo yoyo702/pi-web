@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Check, FileText, RotateCw, Save } from "lucide-react";
 import { INSTRUCTION_ENGINES, type InstructionEngine, type InstructionScope, type InstructionsSnapshot } from "@/lib/instruction-types";
 import styles from "./CustomInstructions.module.css";
+import { confirmAction } from "@/lib/confirm-action";
 
 const LABELS = { pi: "Pi", claude: "Claude", codex: "Codex" };
 const DISCARD = "You have unsaved custom instructions. Discard them?";
@@ -68,7 +69,7 @@ export function CustomInstructions({ cwd, sessionId, onDirtyChange, onSavingChan
     return () => controller.abort();
   }, [engine, projectCwd, targetSessionId, reloadKey]);
 
-  const reload = () => { if (!dirty || window.confirm(DISCARD)) setReloadKey((key) => key + 1); };
+  const reload = async () => { if (!dirty || await confirmAction(DISCARD)) setReloadKey((key) => key + 1); };
   const save = async () => {
     if (!document || saving || !scopeDirty) return;
     const content = drafts[scope];
@@ -105,8 +106,10 @@ export function CustomInstructions({ cwd, sessionId, onDirtyChange, onSavingChan
       <section className={styles.preferences} aria-label="Instruction settings">
         <div className={styles.controls}>
           <label className={styles.agent}>Agent
-            <select aria-label="Instruction agent" value={engine} disabled={saving} onChange={(event) => {
-              if (!dirty || window.confirm(DISCARD)) setEngine(event.target.value as InstructionEngine);
+            <select aria-label="Instruction agent" value={engine} disabled={saving} onChange={async (event) => {
+              // Read before the dialog: the controlled select resets its DOM value after this handler returns.
+              const next = event.target.value as InstructionEngine;
+              if (!dirty || await confirmAction(DISCARD)) setEngine(next);
             }}>{INSTRUCTION_ENGINES.map((id) => <option key={id} value={id}>{LABELS[id]}</option>)}</select>
           </label>
           <div className={styles.scopeField}>

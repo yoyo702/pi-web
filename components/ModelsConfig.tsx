@@ -34,6 +34,7 @@ import NvidiaColorIcon from "@lobehub/icons/es/Nvidia/components/Color";
 import OpenCodeIcon from "@lobehub/icons/es/OpenCode/components/Mono";
 import XiaomiMiMoIcon from "@lobehub/icons/es/XiaomiMiMo/components/Mono";
 import ZAIIcon from "@lobehub/icons/es/ZAI/components/Mono";
+import { confirmAction } from "@/lib/confirm-action";
 
 type IconComponent = React.ComponentType<{ size?: number | string; style?: React.CSSProperties }>;
 
@@ -380,7 +381,7 @@ function ProviderDetail({ name, provider, saved, onChange, onRename, onDelete }:
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <SectionTitle>Provider</SectionTitle>
-        <button onClick={() => { if (window.confirm(`Delete provider "${name}"? This removes its base URL and API key settings.`)) onDelete(); }}
+        <button onClick={async () => { if (await confirmAction(`Delete provider "${name}"? This removes its base URL and API key settings.`)) onDelete(); }}
           style={{ padding: "3px 8px", background: "none", border: "1px solid rgba(239,68,68,0.3)", borderRadius: 4, color: "#ef4444", cursor: "pointer", fontSize: 11 }}>
           Delete
         </button>
@@ -1275,7 +1276,7 @@ function ApiKeyDetail({ provider, onRefresh }: { provider: ApiKeyProvider; onRef
 
       {provider.configured && (
         <button
-          onClick={() => { if (window.confirm(`Remove the saved API key for ${provider.displayName}? Models using it will stop working until you add a new key.`)) handleRemove(); }}
+          onClick={async () => { if (await confirmAction(`Remove the saved API key for ${provider.displayName}? Models using it will stop working until you add a new key.`)) handleRemove(); }}
           disabled={removing}
           style={{
             alignSelf: "flex-start", padding: "5px 12px",

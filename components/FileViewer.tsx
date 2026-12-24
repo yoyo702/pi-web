@@ -28,6 +28,7 @@ import { Star } from "lucide-react";
 import { isFavoriteFile, useFavoriteFiles } from "@/hooks/useFavoriteFiles";
 import { FAVORITE_COLOR } from "./FavoriteButton";
 import type { GitFileDiffResponse } from "@/lib/git-types";
+import { confirmAction } from "@/lib/confirm-action";
 
 interface Props {
   filePath: string;
@@ -1167,8 +1168,8 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
           {saveError.includes("changed on disk") && (
             <button
               type="button"
-              onClick={() => {
-                if (!window.confirm("Discard your unsaved changes and reload the file from disk?")) return;
+              onClick={async () => {
+                if (!await confirmAction("Discard your unsaved changes and reload the file from disk?")) return;
                 setSaveError(null);
                 setExternalChangeWhileEditing(false);
                 void fetchContent(filePath).then((d) => {

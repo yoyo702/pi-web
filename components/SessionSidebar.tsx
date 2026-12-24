@@ -34,7 +34,7 @@ interface Props {
   // cancelled a cross-project discard-unsaved-changes prompt) — the sidebar
   // must not apply its own optimistic cwd change in that case, or the
   // subsequent onCwdChange effect re-fires the same guard a second time.
-  onSelectSession: (session: SessionInfo, isRestore?: boolean) => boolean | void;
+  onSelectSession: (session: SessionInfo, isRestore?: boolean) => boolean | void | Promise<boolean | void>;
   onNewSession?: (sessionId: string, cwd: string) => void;
   initialSessionId?: string | null;
   skipInitialProjectSelection?: boolean;
@@ -731,7 +731,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     // Ask the caller first — if it declines (returns false), don't move our
     // own selectedCwd state at all, or the onCwdChange effect below would
     // notice the drift and prompt the same discard confirm a second time.
-    if (onSelectSession(s) === false) return;
+    // A Promise only while a discard dialog is open; without one this stays in the click's tick.
+    const result = onSelectSession(s);
+    if (result instanceof Promise) {
+      void result.then((accepted) => { if (accepted !== false && s.cwd) setSelectedCwd(s.cwd); });
+      return;
+    }
+    if (result === false) return;
     if (s.cwd) setSelectedCwd(s.cwd);
   }, [onSelectSession]);
 

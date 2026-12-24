@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { LogOut, Monitor, Smartphone } from "lucide-react";
 import { deviceLabel, lastActiveLabel } from "@/lib/device-label";
+import { confirmAction } from "@/lib/confirm-action";
 
 interface Device {
   id: string;
@@ -38,7 +39,7 @@ export function SignedInDevices() {
   useEffect(() => { void load(); }, [load]);
 
   const signOut = async (device: Device) => {
-    if (device.current && !window.confirm("Sign out of this browser?")) return;
+    if (device.current && !await confirmAction("Sign out of this browser?")) return;
     setBusy(device.id);
     try {
       const data = await readJson<{ current: boolean }>(await fetch("/api/auth/devices/revoke", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: device.id }) }));
@@ -54,7 +55,7 @@ export function SignedInDevices() {
   };
 
   const signOutOthers = async () => {
-    if (!window.confirm("Sign out every other device? They will need the password or a new QR code to sign in again.")) return;
+    if (!await confirmAction("Sign out every other device? They will need the password or a new QR code to sign in again.")) return;
     setBusy("others");
     try {
       const data = await readJson<{ devices: Device[] }>(await fetch("/api/auth/devices/revoke-others", { method: "POST" }));
