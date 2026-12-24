@@ -17,7 +17,7 @@
  * A machine's `link` is one attempt or connection. Everything asynchronous checks
  * that its link (or Git check) is still the machine's, so nothing late is applied.
  */
-const { HubUpstreamError, upstreamError } = require("./upstream.cjs");
+const { CONNECTION_FIELDS, HubUpstreamError, upstreamError } = require("./upstream.cjs");
 
 const STATUS_PATH = "/api/hub-link/status";
 const PROTOCOL = 1;
@@ -38,8 +38,6 @@ const MAX_PATH_LENGTH = 4096;
 const MAX_LABEL_LENGTH = 200;
 const MAX_COUNT = 1_000_000;
 const PROJECT_STATES = ["approval", "failed", "working", "completed", "idle"];
-/** A change of these needs a new connection. */
-const CONNECTION_FIELDS = ["address", "grantId", "secret", "fingerprint"];
 
 const REASONS = {
   lost: "The connection to the machine was lost. Check that it is on and pi-web is running there.",

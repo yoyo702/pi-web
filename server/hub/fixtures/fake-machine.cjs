@@ -38,13 +38,21 @@ function send(res, status, body, headers = {}) {
 
 async function startFakeMachine({ certificate = null, port = 0 } = {}) {
   const grant = { grantId: "grant-1", secret: "secret-1" };
-  const sessions = new Set();
+  /** Open sessions: token to the grant's id. */
+  const sessions = new Map();
   const routes = new Map();
   const sockets = new Set();
   const statusStreams = new Set();
   const webSockets = new WebSocketServer({ noServer: true });
   const machine = {
     grant,
+    /** One-time links not used yet. The first one redeemed gives `grant`, the next ones grant-2, grant-3 … */
+    links: new Set(["link-1"]),
+    /** Grants given out for links, and the ids of revoked ones. */
+    issued: [],
+    revoked: [],
+    /** `hubName` of every redeemed link. */
+    hubNames: [],
     /** Requests other than those for sessions and links, refused ones included: { method, url, headers, accepted }. */
     requests: [],
     /** WebSocket upgrades, refused ones included. */
@@ -80,6 +88,10 @@ async function startFakeMachine({ certificate = null, port = 0 } = {}) {
     route: (pathname, handler) => routes.set(pathname, handler),
     /** As after a restart: open sessions are forgotten. */
     restart() { sessions.clear(); },
+    revoke(grantId) {
+      machine.revoked.push(grantId);
+      for (const [token, id] of sessions) if (id === grantId) sessions.delete(token);
+    },
     dropConnections() { for (const socket of sockets) socket.destroy(); },
     async close() {
       machine.dropConnections();
@@ -87,10 +99,8 @@ async function startFakeMachine({ certificate = null, port = 0 } = {}) {
     },
   };
 
-  const signedIn = (req) => {
-    const tokens = [...String(req.headers.cookie || "").matchAll(/(?:^|;)\s*pi_web_session=([^;]*)/g)].map((match) => decodeURIComponent(match[1]));
-    return !machine.refuseSessions && sessions.has(tokens.at(-1));
-  };
+  const sessionToken = (req) => [...String(req.headers.cookie || "").matchAll(/(?:^|;)\s*pi_web_session=([^;]*)/g)].map((match) => decodeURIComponent(match[1])).at(-1);
+  const signedIn = (req) => !machine.refuseSessions && sessions.has(sessionToken(req));
 
   async function handle(req, res) {
     const { pathname } = new URL(req.url, "http://machine");
@@ -100,10 +110,17 @@ async function startFakeMachine({ certificate = null, port = 0 } = {}) {
       if (machine.sessionDelayMs) await new Promise((resolve) => setTimeout(resolve, machine.sessionDelayMs));
       if (machine.sessionAnswer) return machine.sessionAnswer(req, res);
       const about = { machineName: "fake", version: "1.0.0", protocol: 1 };
-      if (pathname.endsWith("/redeem")) return body.token === "link-1" ? send(res, 200, { ...grant, ...about }) : send(res, 401, { error: "expired", code: "invalid_link" });
-      if (body.grantId !== grant.grantId || body.secret !== grant.secret) return send(res, 401, { error: "gone", code: "grant_revoked" });
+      if (pathname.endsWith("/redeem")) {
+        if (!machine.links.delete(body.token)) return send(res, 401, { error: "expired", code: "invalid_link" });
+        const number = machine.issued.length + 1;
+        machine.issued.push(number === 1 ? grant : { grantId: `grant-${number}`, secret: `secret-${number}` });
+        machine.hubNames.push(body.hubName);
+        return send(res, 200, { ...machine.issued.at(-1), ...about });
+      }
+      const known = [grant, ...machine.issued].some(({ grantId, secret }) => body.grantId === grantId && body.secret === secret && !machine.revoked.includes(grantId));
+      if (!known) return send(res, 401, { error: "gone", code: "grant_revoked" });
       const token = `h1.${crypto.randomBytes(32).toString("base64url")}`;
-      sessions.add(token);
+      sessions.set(token, body.grantId);
       return send(res, 200, { token, expiresAt: Date.now() + 24 * 60 * 60 * 1000, ...about });
     }
     const accepted = signedIn(req);
@@ -111,6 +128,10 @@ async function startFakeMachine({ certificate = null, port = 0 } = {}) {
     if (!accepted) return send(res, 401, { error: "authentication required" });
     const route = routes.get(pathname);
     if (route) return route(req, res);
+    if (pathname === "/api/hub-link/grant" && req.method === "DELETE") {
+      machine.revoke(sessions.get(sessionToken(req)));
+      return send(res, 200, { revoked: true });
+    }
     if (pathname === "/api/stream") {
       machine.openStreams += 1;
       res.once("close", () => { machine.openStreams -= 1; });

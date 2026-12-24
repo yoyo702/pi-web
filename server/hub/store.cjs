@@ -155,6 +155,14 @@ function openStore(dir) {
   const find = (draft, id) => draft.machines.find((m) => m.id === id);
   const missing = (message = "That machine is not in the hub.") => new HubStoreError("machine_not_found", message);
 
+  /** Refuses an address machine `id` cannot have; without an `id`, one no new machine can. */
+  function checkAddress(draft, address, id = null) {
+    if (draft.machines.some((m) => m.id !== id && m.address === address)) throw new HubStoreError("machine_exists", "That machine is already in the hub.");
+    if (id !== null) return;
+    if (draft.machines.length >= MAX_MACHINES) throw new HubStoreError("machine_limit", `The hub holds at most ${MAX_MACHINES} machines.`);
+    if (draft.nextPort > MAX_PORT) throw new HubStoreError("machine_limit", "The hub has no machine ports left.");
+  }
+
   /** Validated machine fields; a patch only checks the ones it carries. */
   function checkFields(fields, partial) {
     const out = {};
@@ -191,14 +199,15 @@ function openStore(dir) {
   }
 
   return {
+    /** Throws what `addMachine`, or `updateMachine` for machine `id`, would refuse this normalized address with. */
+    checkAddress(address, id = null) { checkAddress(state, address, id); },
+
     snapshot() { return { machines: state.machines.map(copyMachine), bar: state.bar.map(copyEntry) }; },
 
     addMachine(input) {
       return mutate((draft) => {
         const fields = checkFields(input && typeof input === "object" ? input : {}, false);
-        if (draft.machines.some((m) => m.address === fields.address)) throw new HubStoreError("machine_exists", "That machine is already in the hub.");
-        if (draft.machines.length >= MAX_MACHINES) throw new HubStoreError("machine_limit", `The hub holds at most ${MAX_MACHINES} machines.`);
-        if (draft.nextPort > MAX_PORT) throw new HubStoreError("machine_limit", "The hub has no machine ports left.");
+        checkAddress(draft, fields.address);
         // copyMachine fixes the key order, which the unchanged-state comparison in `mutate` relies on.
         const machine = copyMachine({ id: crypto.randomUUID(), port: draft.nextPort, ...fields });
         draft.nextPort += 1;
@@ -215,7 +224,7 @@ function openStore(dir) {
           throw new HubStoreError("invalid_machine", "Only name, address, grantId, secret, fingerprint and plainHttpAccepted can change.");
         }
         const fields = checkFields(patch, true);
-        if (fields.address && draft.machines.some((m) => m !== machine && m.address === fields.address)) throw new HubStoreError("machine_exists", "That machine is already in the hub.");
+        if (fields.address) checkAddress(draft, fields.address, id);
         Object.assign(machine, fields);
         return copyMachine(machine);
       });
@@ -295,4 +304,4 @@ function openStore(dir) {
   };
 }
 
-module.exports = { openStore, HubStoreError, BOTTOM_BAR_MAX, FIRST_MACHINE_PORT, normalizeAddress };
+module.exports = { openStore, HubStoreError, BOTTOM_BAR_MAX, FIRST_MACHINE_PORT, normalizeAddress, cleanLine };

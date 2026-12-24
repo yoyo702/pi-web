@@ -1,0 +1,248 @@
+#!/usr/bin/env node
+/* eslint-disable @typescript-eslint/no-require-imports */
+"use strict";
+
+/**
+ * The hub: one address and one sign-in for the pi-web of several machines.
+ * `pi-web hub`, or `npm run dev:hub`. A process of its own, which starts no
+ * agent, terminal or scheduler.
+ *
+ * The main port serves the shell page, its files, signing in and /api/hub. It
+ * shares the Next app with pi-web, whose other pages and endpoints must not be
+ * reachable here, so everything not listed below is a 404 and never gets to
+ * Next. Each machine has a port of its own (machine-ports.cjs).
+ *
+ * Who holds the hub's data holds every machine: the password leaves the
+ * environment before anything else is loaded, and auth.cjs, which reads its
+ * settings once, is only loaded after they were made the hub's own. There can
+ * be one hub per process.
+ */
+const { EventEmitter } = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { createAllowedHost, isLoopbackHost } = require("../allowed-host.cjs");
+const { openStore, HubStoreError } = require("./store.cjs");
+
+const ROOT = path.resolve(__dirname, "../..");
+const DEFAULT_PORT = 30140;
+const FORCED_EXIT_MS = 3000;
+const LOGIN_NOTICE = "This hub is password protected. Signing in grants access to the projects and terminals of all machines connected to this hub.";
+const SIGN_IN_PATHS = new Set(["/login", "/api/auth/session", "/api/auth/login", "/api/auth/logout"]);
+const HOT_RELOAD_PATH = "/_next/webpack-hmr";
+
+/** Why the hub does not start, for the user. */
+class HubStartError extends Error {}
+
+function hubDirectory() {
+  return path.resolve(process.env.PI_WEB_HUB_DIR || path.join(os.homedir(), ".pi-web", "hub"));
+}
+
+/** auth.cjs would take a damaged file for an empty one, and so let signed-out browsers back in. */
+function checkSignInFile(file) {
+  let content;
+  try { content = fs.readFileSync(file, "utf8"); } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw new HubStartError(`The hub data file ${file} cannot be read (${error.code}).`);
+  }
+  let stored = null;
+  try { stored = JSON.parse(content); } catch { /* damaged */ }
+  if (!stored || typeof stored !== "object") throw new HubStartError(`The hub data file ${file} is damaged. It was left as it is; fix or move it, then start the hub again.`);
+}
+
+/** Points auth.cjs to the hub's password, cookie and files. A pi-web's settings may be in the same environment. */
+function prepareSignIn(password, dir) {
+  const files = { PI_WEB_AUTH_DEVICES_FILE: "auth-devices.json", PI_WEB_REVOKED_SESSIONS_FILE: "revoked-sessions.json", PI_WEB_HUB_GRANTS_FILE: "hub-grants.json" };
+  for (const [name, file] of Object.entries(files)) {
+    process.env[name] = path.join(dir, file);
+    checkSignInFile(process.env[name]);
+  }
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  process.env.PI_WEB_SESSION_COOKIE = "pi_web_hub_session";
+  process.env.PI_WEB_PASSWORD = password;
+  try { require("../auth.cjs"); } finally { delete process.env.PI_WEB_PASSWORD; }
+}
+
+function warnAboutSharedUser() {
+  const dir = path.join(os.homedir(), ".pi-web");
+  if (!["allowed-roots.json", "projects.json"].some((name) => fs.existsSync(path.join(dir, name)))) return;
+  console.warn("WARNING: pi-web is or was used by the same system user. Its agents and terminals can read the hub's data and with it reach every machine. Run the hub as a user of its own, or on a computer without agents.");
+}
+
+/** The Next app of this repository, for the shell page. */
+async function loadNext({ dev, hostname, port }) {
+  if (dev) {
+    require("../react-async-debugging.cjs").install();
+    // Apart from that of a pi-web in development.
+    process.env.PI_WEB_NEXT_DIST_DIR ||= ".next-hub";
+  }
+  const next = require("next");
+  // Next adds its upgrade listener here instead of to the server, so it only gets what the hub lets through.
+  const upgrades = new EventEmitter();
+  const app = next({ dev, dir: ROOT, hostname, port, httpServer: upgrades });
+  await app.prepare();
+  return { nextHandler: app.getRequestHandler(), nextUpgrade: (req, socket, head) => upgrades.emit("upgrade", req, socket, head) };
+}
+
+/** The path of a request, or null when it is written in a way that Next could read as another one. */
+function plainPath(req) {
+  const written = String(req.url).split("?", 1)[0];
+  // No other host, no empty or dotted segments, nothing encoded twice.
+  try { return /^[^/]|%|#|\\|\/\/|\/\.\.?(\/|$)/.test(decodeURIComponent(written)) ? null : written; } catch { return null; }
+}
+
+/**
+ * Starts the hub and resolves once it listens: { port, close() }. Rejects with
+ * the reason otherwise. The password comes from PI_WEB_HUB_PASSWORD.
+ * `nextHandler(req, res)` and `nextUpgrade(req, socket, head)`, which tells
+ * whether it took the socket, replace Next in tests.
+ */
+async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hubDirectory(), tls = null, dev = false, nextHandler, nextUpgrade } = {}) {
+  const password = process.env.PI_WEB_HUB_PASSWORD;
+  delete process.env.PI_WEB_HUB_PASSWORD;
+  delete process.env.PI_WEB_PASSWORD;
+  if (!password) throw new HubStartError("PI_WEB_HUB_PASSWORD must be set to start the hub.");
+  const isOpen = !isLoopbackHost(hostname) && !tls;
+  if (isOpen && process.env.PI_WEB_HUB_ALLOW_HTTP !== "1") {
+    throw new HubStartError("On a non-loopback host the hub needs HTTPS: set PI_WEB_HTTPS_CERT and PI_WEB_HTTPS_KEY. If the network itself is encrypted, as with Tailscale, PI_WEB_HUB_ALLOW_HTTP=1 allows plain HTTP.");
+  }
+  const store = openStore(dir);
+  prepareSignIn(password, dir);
+
+  const auth = require("../auth.cjs");
+  const { writeJson, isPublicAsset, handleAuthRequest, handleClientError } = require("../auth-http.cjs");
+  const authDevicesApi = require("../auth-devices-api.cjs");
+  const { createHubApi } = require("./api.cjs");
+  const { createMachinePorts, createServer, listen } = require("./machine-ports.cjs");
+  const { createHubStatus } = require("./status.cjs");
+  // Without this, app/hub/page.tsx is a 404.
+  globalThis.__piWebHub = true;
+  if (!nextHandler) ({ nextHandler, nextUpgrade } = await loadNext({ dev, hostname, port }));
+
+  const { isAllowedHost } = createAllowedHost(hostname);
+  let api = null;
+
+  /** `Host` is checked first: a name that is not ours may be another site's, resolved to this address. */
+  function handleRequest(req, res) {
+    if (!isAllowedHost(req.headers.host)) return writeJson(res, 421, { error: "unrecognized Host header; set PI_WEB_ALLOWED_HOSTS to allow it" });
+    if (!api) return writeJson(res, 503, { error: "The hub is starting." });
+    const pathname = plainPath(req);
+    const isPage = pathname === "/" || pathname === "/hub";
+    const isAsset = pathname !== null && isPublicAsset(pathname);
+    const isOwnApi = pathname !== null && (authDevicesApi.isPath(pathname) || api.isPath(pathname));
+    if (!isPage && !isAsset && !isOwnApi && !SIGN_IN_PATHS.has(pathname) && pathname !== "/api/client-error") return writeJson(res, 404, { error: "not found" });
+    if ((isPage || isAsset) && req.method !== "GET" && req.method !== "HEAD") return writeJson(res, 405, { error: "method not allowed" });
+    if (isAsset) return nextHandler(req, res);
+    const url = new URL(req.url, `${tls ? "https" : "http"}://hub`);
+    if (SIGN_IN_PATHS.has(pathname)) return handleAuthRequest(req, res, url, { notice: LOGIN_NOTICE });
+
+    if (auth.signInRequired(req)) {
+      if (!isPage) return writeJson(res, 401, { error: "authentication required" });
+      res.writeHead(302, { Location: "/login", "Cache-Control": "no-store" });
+      return res.end();
+    }
+    // Reading too: a machine's page comes with the same cookie.
+    if (!isPage && !auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin request rejected" });
+    // Signing out also ends what is still being answered, such as event streams.
+    res.once("close", auth.trackConnection(req, () => res.destroy()));
+    if (pathname === "/") {
+      res.writeHead(302, { Location: "/hub", "Cache-Control": "no-store" });
+      return res.end();
+    }
+    if (isPage) {
+      res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+      return nextHandler(req, res);
+    }
+    if (pathname === "/api/client-error") return req.method === "POST" ? handleClientError(req, res) : writeJson(res, 405, { error: "method not allowed" });
+    if (api.isPath(pathname)) return api.handle(req, res, pathname);
+    return authDevicesApi.handle(req, res, url);
+  }
+
+  function refuseUpgrade(socket, status) {
+    socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+  }
+
+  /** WebSockets of the main port: only the page's hot reload in development. */
+  function handleUpgrade(req, socket, head) {
+    // Without a listener a reset connection would end the hub.
+    socket.on("error", () => socket.destroy());
+    if (!isAllowedHost(req.headers.host)) return refuseUpgrade(socket, "421 Misdirected Request");
+    if (!dev || plainPath(req) !== HOT_RELOAD_PATH) return refuseUpgrade(socket, "404 Not Found");
+    if (auth.signInRequired(req)) return refuseUpgrade(socket, "401 Unauthorized");
+    if (!auth.isSameOrigin(req)) return refuseUpgrade(socket, "403 Forbidden");
+    socket.once("close", auth.trackConnection(req, () => socket.destroy()));
+    // Next takes sockets only after its first page.
+    if (!nextUpgrade(req, socket, head)) refuseUpgrade(socket, "503 Service Unavailable");
+  }
+
+  const main = createServer(tls, {
+    request(req, res) {
+      Promise.resolve().then(() => handleRequest(req, res)).catch((error) => {
+        // Not the error itself, whose text could hold what was sent.
+        console.error("[pi-web hub] request failed", error?.code || error?.name);
+        if (!res.headersSent) writeJson(res, 500, { error: "internal server error" });
+        else res.destroy();
+      });
+    },
+    upgrade: handleUpgrade,
+  });
+  try { await listen(main.server, port, hostname); } catch (error) {
+    throw new HubStartError(error.code === "EADDRINUSE" ? `Port ${port} is already in use.` : `The hub cannot listen on ${hostname}:${port} (${error.code || error.name}).`);
+  }
+  main.server.on("error", (error) => console.error("[pi-web hub] main port:", error.code || error.name));
+  const hubPort = main.server.address().port;
+
+  // Only now: a second hub started by mistake must not touch the machines or the data.
+  let status = null;
+  // Before the status, which asks for upstreams when the store changes.
+  const ports = createMachinePorts({ store, hostname, tls, hubPort, isAllowedHost, onPortInUse: (id, inUse) => status.setPortInUse(id, inUse) });
+  status = createHubStatus({ store, upstreamFor: ({ id }) => ports.upstream(id) });
+  api = createHubApi({ store, status, ports });
+
+  if (isOpen) console.warn("WARNING: the hub is reachable from the network over plain HTTP. Unless the network is encrypted, others can read the password and everything the machines send.");
+  warnAboutSharedUser();
+  console.log(`Ready on ${tls ? "https" : "http"}://${hostname}:${hubPort} (hub)`);
+
+  return {
+    port: hubPort,
+    /** Ends every listener, connection and timer. */
+    async close() {
+      status.stop();
+      ports.close();
+      main.end();
+    },
+  };
+}
+
+function readTls() {
+  const { PI_WEB_HTTPS_CERT: cert, PI_WEB_HTTPS_KEY: key } = process.env;
+  if (!cert && !key) return null;
+  if (!cert || !key) throw new HubStartError("HTTPS needs both PI_WEB_HTTPS_CERT and PI_WEB_HTTPS_KEY.");
+  try { return { cert: fs.readFileSync(cert), key: fs.readFileSync(key) }; } catch (error) {
+    throw new HubStartError(`The HTTPS certificate or key cannot be read (${error.code}).`);
+  }
+}
+
+/** `hub-server.cjs dev|start [-p port] [-H host]`. `overrides` go to `startHub`. */
+async function main([mode, ...args], overrides = {}) {
+  let hub = null;
+  const stop = async () => {
+    setTimeout(() => process.exit(1), FORCED_EXIT_MS).unref();
+    await hub?.close();
+    process.exit(0);
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    const { port, hostname } = require("../../bin/pi-web-options.js").parseHubOptions(args);
+    if (!/^\d{1,5}$/.test(port) || Number(port) > 65535) throw new HubStartError("The port must be a number up to 65535.");
+    hub = await startHub({ port: Number(port), hostname, tls: readTls(), dev: mode === "dev", ...overrides });
+  } catch (error) {
+    console.error(error instanceof HubStartError || error instanceof HubStoreError ? error.message : error);
+    process.exit(1);
+  }
+}
+
+module.exports = { startHub, main };
+
+if (require.main === module) void main(process.argv.slice(2));

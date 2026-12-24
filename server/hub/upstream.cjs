@@ -23,6 +23,8 @@ const PROTOCOL = 1;
 /** The machine's session cookie, whatever the hub calls its own. */
 const MACHINE_COOKIE = "pi_web_session";
 const SESSION_PATH = "/api/hub-link/session";
+/** The fields of a saved machine an upstream is made of: when one changes, it takes a new upstream. */
+const CONNECTION_FIELDS = ["address", "grantId", "secret", "fingerprint"];
 const HUB_LINK_PATHS = new Set([SESSION_PATH, "/api/hub-link/redeem"]);
 const CONNECT_TIMEOUT_MS = 10_000;
 const SESSION_TIMEOUT_MS = 15_000;
@@ -87,11 +89,38 @@ function lacksHubSupport(status, body) {
   return (status === 401 && !body?.code) || status === 404 || status === 405 || (status >= 300 && status < 400);
 }
 
-function createUpstream(machine) {
-  const url = new URL(normalizeAddress(machine.address));
+function parseAddress(address) {
+  const url = new URL(normalizeAddress(address));
   const secure = url.protocol === "https:";
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  const port = Number(url.port) || (secure ? 443 : 80);
+  return { url, secure, host: url.hostname.replace(/^\[|\]$/g, ""), port: Number(url.port) || (secure ? 443 : 80) };
+}
+
+/** Any certificate passes the handshake: whoever uses the socket checks it before writing. */
+function connectTls(host, port) {
+  return tls.connect({ host, port, servername: net.isIP(host) ? "" : host, rejectUnauthorized: false, ALPNProtocols: ["http/1.1"] });
+}
+
+/** The certificate a machine presents now, without sending it anything:
+ * `fingerprint`, null for plain HTTP, and whether it is `trusted` without the user's confirmation. */
+function readCertificate(address) {
+  const { secure, host, port } = parseAddress(address);
+  if (!secure) return Promise.resolve({ fingerprint: null, trusted: true });
+  return new Promise((resolve, reject) => {
+    const socket = connectTls(host, port);
+    const failed = () => { reject(new HubUpstreamError("unreachable")); socket.destroy(); };
+    // `close` follows in every case, and changes nothing after an answer.
+    socket.setTimeout(CONNECT_TIMEOUT_MS, failed).on("error", failed).once("close", failed);
+    socket.once("secureConnect", () => {
+      const fingerprint = socket.getPeerCertificate().fingerprint256;
+      if (!fingerprint) return failed();
+      resolve({ fingerprint, trusted: socket.authorized });
+      socket.destroy();
+    });
+  });
+}
+
+function createUpstream(machine) {
+  const { url, secure, host, port } = parseAddress(machine.address);
   const sockets = new Set();
   let destroyed = false;
   let session = null;
@@ -110,10 +139,8 @@ function createUpstream(machine) {
   /** `createConnection` of both agents. The request gets the socket, and writes, only through `callback`. */
   function connect(_options, callback) {
     if (destroyed) { callback(new HubUpstreamError("unreachable")); return; }
-    // An unknown certificate is let through the handshake only to be compared below.
-    const socket = secure
-      ? tls.connect({ host, port, servername: net.isIP(host) ? "" : host, rejectUnauthorized: false, ALPNProtocols: ["http/1.1"] })
-      : net.connect({ host, port });
+    // The certificate is compared below.
+    const socket = secure ? connectTls(host, port) : net.connect({ host, port });
     sockets.add(socket);
     // Node stops listening once a request is answered or upgraded; a reset right
     // then would otherwise end the hub.
@@ -243,7 +270,11 @@ function createUpstream(machine) {
     single.destroy();
   }
 
-  return { request, json, sessionToken, invalidateSession, destroy };
+  return {
+    request, json, sessionToken, invalidateSession, destroy,
+    /** The machine refused the grant, and is not asked again for a while. */
+    get refused() { return Date.now() < revokedUntil; },
+  };
 }
 
-module.exports = { parseHubLink, inspectAddress, createUpstream, HubUpstreamError, upstreamError, closedWhileKept, MACHINE_COOKIE };
+module.exports = { parseHubLink, inspectAddress, readCertificate, createUpstream, CONNECTION_FIELDS, HubUpstreamError, upstreamError, closedWhileKept, MACHINE_COOKIE };

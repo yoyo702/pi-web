@@ -152,3 +152,7 @@ test("switching the hub link address keeps the token and says when a loopback ad
   await expect(dialog.getByText(/only works for a hub on this computer/)).toHaveCount(0);
   expect(creates).toBe(1);
 });
+
+test("the hub's own page does not exist in pi-web", async ({ request }) => {
+  expect((await request.get("/hub")).status()).toBe(404);
+});

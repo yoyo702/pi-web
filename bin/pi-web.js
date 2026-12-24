@@ -16,15 +16,16 @@ const path = require("path");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const fs = require("fs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { parseLaunchOptions } = require("./pi-web-options");
+const { parseLaunchOptions, parseHubOptions } = require("./pi-web-options");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { serverNodeArgs } = require("../server/node-options.cjs");
 
 const pkgDir = path.join(__dirname, "..");
 const nextDir = path.join(pkgDir, ".next");
 
-const serverPath = path.join(pkgDir, "server", "pi-web-server.js");
-const { port, hostname, openBrowser } = parseLaunchOptions();
+const isHub = process.argv[2] === "hub";
+const serverPath = isHub ? path.join(pkgDir, "server", "hub", "hub-server.cjs") : path.join(pkgDir, "server", "pi-web-server.js");
+const { port, hostname, openBrowser } = isHub ? parseHubOptions(process.argv.slice(3)) : parseLaunchOptions();
 const loopbackHostnames = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 if (!fs.existsSync(nextDir)) {
@@ -32,11 +33,12 @@ if (!fs.existsSync(nextDir)) {
   process.exit(1);
 }
 
-if (!loopbackHostnames.has(hostname) && !process.env.PI_WEB_PASSWORD) {
+// The hub checks its own password, and that it is not open to a network without HTTPS.
+if (!isHub && !loopbackHostnames.has(hostname) && !process.env.PI_WEB_PASSWORD) {
   console.error("PI_WEB_PASSWORD must be set when TianForge pi listens on a non-loopback host.");
   process.exit(1);
 }
-const serverArgs = [...serverNodeArgs(), serverPath, "start", "-p", port, "-H", hostname];
+const serverArgs = [...(isHub ? [] : serverNodeArgs()), serverPath, "start", "-p", port, "-H", hostname];
 
 const child = spawn(process.execPath, serverArgs, {
   cwd: pkgDir,
@@ -45,7 +47,8 @@ const child = spawn(process.execPath, serverArgs, {
 });
 
 let browserOpened = false;
-const url = `http://${hostname}:${port}`;
+const isHttps = isHub && process.env.PI_WEB_HTTPS_CERT && process.env.PI_WEB_HTTPS_KEY;
+const url = `${isHttps ? "https" : "http"}://${hostname}:${port}`;
 
 child.stdout.on("data", (chunk) => {
   const text = chunk.toString();

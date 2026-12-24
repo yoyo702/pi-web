@@ -47,6 +47,7 @@
     "dev": "node server/launch.cjs dev -H 127.0.0.1 -p 30141",
     "dev:local": "node server/launch.cjs dev -H 127.0.0.1 -p 30141",
     "dev:lan": "node server/launch.cjs dev -H 0.0.0.0 -p 30141",
+    "dev:hub": "node server/hub/hub-server.cjs dev -H 127.0.0.1 -p 30140",
     "dev:https": "node scripts/dev-https.cjs",
     "build": "next build --webpack",
     "start": "node server/launch.cjs start -H 127.0.0.1 -p 30141",
