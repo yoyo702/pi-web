@@ -743,6 +743,8 @@ function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { c
       setActionError(cause instanceof Error ? cause.message : String(cause));
       return false;
     } finally {
+      // The question about a forced delete may come before the next render.
+      busyRef.current = false;
       setBusy(false);
     }
   }, [cwd, onChanged]);
@@ -801,7 +803,7 @@ function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { c
           onDelete={async () => {
             if (await confirmAction(`Delete branch "${branch.name}"?`) && !busyRef.current) {
               const deleted = await mutate({ action: "delete", name: branch.name });
-              if (!deleted && await confirmAction(`"${branch.name}" is not fully merged. Force delete?`)) {
+              if (!deleted && await confirmAction(`"${branch.name}" is not fully merged. Force delete?`) && !busyRef.current) {
                 void mutate({ action: "delete", name: branch.name, force: true });
               }
             }

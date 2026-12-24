@@ -129,7 +129,7 @@ function browser(protocol, hubPort, cookies = "") {
 }
 
 /** A running hub with a signed-in browser. Its first machine gets `firstPort`. */
-async function useHub(t, { args = [], mode = "start", env = {}, home = tempDir(t), firstPort, tls = null } = {}) {
+async function useHub(t, { args = [], mode = "start", env = {}, home = tempDir(t), firstPort, tls = null, password = PASSWORD } = {}) {
   const dir = path.join(home, "hub");
   if (!fs.existsSync(path.join(dir, "hub.json"))) {
     firstPort ??= await freePorts();
@@ -140,12 +140,12 @@ async function useHub(t, { args = [], mode = "start", env = {}, home = tempDir(t
     for (const name of ["key", "cert"]) fs.writeFileSync(path.join(home, `${name}.pem`), tls[name]);
     env = { ...env, PI_WEB_HTTPS_CERT: path.join(home, "cert.pem"), PI_WEB_HTTPS_KEY: path.join(home, "key.pem") };
   }
-  const child = spawnHub(t, [mode, "-p", "0", ...args], { PI_WEB_HUB_DIR: dir, HOME: home, PI_WEB_HUB_PASSWORD: PASSWORD, ...env });
+  const child = spawnHub(t, [mode, "-p", "0", ...args], { PI_WEB_HUB_DIR: dir, HOME: home, PI_WEB_HUB_PASSWORD: password, ...env });
   const ready = /Ready on (https?):\/\/\S*:(\d+)/;
   await until(() => { assert.equal(child.process.exitCode, null, child.output()); return ready.test(child.output()); }, "the hub is ready");
   const [, protocol, port] = ready.exec(child.output());
   const anonymous = () => browser(protocol, Number(port));
-  const user = await anonymous().signIn();
+  const user = await anonymous().signIn(password);
   const state = async () => (await user.get("/api/hub/state")).body;
   const machineState = async (id) => (await state()).machines.find((machine) => machine.id === id);
   return {
@@ -429,6 +429,35 @@ test("the hub's sign-ins are its own files, and a local pi-web's hub access is n
   await last.post("/api/auth/logout", {});
   for (const name of ["hub.json", "auth-devices.json", "revoked-sessions.json"]) assert.equal(fs.statSync(path.join(hub.dir, name)).mode & 0o777, 0o600, name);
   assert.equal(fs.statSync(hub.dir).mode & 0o777, 0o700);
+});
+
+test("a new password and a restart end every sign-in and what it has open", async (t) => {
+  const hub = await useHub(t);
+  const machine = await useMachine(t);
+  const { port } = await add(hub, machine);
+  const events = await hub.user.events();
+  const stream = await hub.user.open("GET", "/api/stream", { port });
+  const terminal = hub.user.webSocket(port);
+  const open = new Set(["stream", "terminal"]);
+  stream.on("error", () => {}).on("close", () => open.delete("stream")).resume();
+  terminal.on("close", () => open.delete("terminal"));
+  await once(terminal, "message");
+  await hub.stop();
+  await until(() => events.closed && !open.size, "nothing is left open");
+  await until(() => machine.openStreams === 0, "nor on the machine");
+
+  const again = await useHub(t, { home: hub.home, password: "another long password" });
+  const lost = again.anonymous();
+  lost.cookies = hub.user.cookies;
+  assert.equal((await lost.get("/api/hub/state")).status, 401);
+  assert.equal((await lost.get("/api/hub/events")).status, 401);
+  assert.equal((await lost.get("/api/x", { port })).status, 401);
+  const [, refused] = await soon(lost.webSocket(port), "unexpected-response");
+  assert.equal(refused.statusCode, 401);
+  assert.equal((await lost.post("/api/auth/login", { password: PASSWORD })).status, 401);
+  // The machines stay connected.
+  assert.equal((await again.get("/api/x", { port })).status, 200);
+  assert.equal(machine.issued.length, 1);
 });
 
 // Adding machines

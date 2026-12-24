@@ -35,7 +35,7 @@ const state = global.__piWebHubGrants || {
   links: new Map(),
   sessions: new Map(),
   seen: new Map(),
-  // Revoked grant ids, and the last "every hub but `except`": it covers all grants created up to `at`.
+  // Ids of revoked grants that may still be in the file, and the last "every hub but `except`": it covers all grants created up to `at`.
   revoked: new Set(),
   cutoff: { at: 0, except: null },
   // File problems already logged ("read", "saved"), until that works again.
@@ -224,15 +224,17 @@ function listGrants() {
   return grants.map(({ id, hubName, address, createdAt, lastSeenAt }) => ({ grantId: id, hubName, address, createdAt, lastSeenAt }));
 }
 
-/** Remove the grants not in `isKept` from the file. Whether there were any.
- * Callers have already ended them here, so a failure means only that. */
+/** Remove the grants not in `isKept` from the file, with those whose revocation
+ * could not be saved before. Returns the ids of all of them. Callers have
+ * already ended them here, so a failure means only that. */
 function removeGrants(isKept) {
   try {
     const stored = read();
-    const grants = stored.grants.filter((grant) => isKept(grant.id));
-    if (grants.length === stored.grants.length) return false;
-    save({ ...stored, grants });
-    return true;
+    const isStaying = (grant) => isKept(grant.id) && !isRevoked(grant);
+    const removed = stored.grants.filter((grant) => !isStaying(grant)).map(({ id }) => id);
+    if (removed.length) save({ ...stored, grants: stored.grants.filter(isStaying) });
+    for (const id of removed) state.revoked.delete(id);
+    return removed;
   } catch (error) {
     if (!(error instanceof HubGrantsError)) throw error;
     throw new HubGrantsError("revocation_not_saved", "Hub access was ended, but this could not be saved: the hub could connect again after pi-web restarts. Check hub-grants.json in its pi-web data folder, then try again.");
@@ -246,7 +248,10 @@ function revokeGrant(grantId, except) {
   state.revoked.add(grantId);
   state.seen.delete(grantId);
   endSessions((id) => id === grantId, except);
-  return removeGrants((id) => id !== grantId);
+  const removed = removeGrants((id) => id !== grantId);
+  // Also when it was not in the file.
+  state.revoked.delete(grantId);
+  return removed.includes(grantId);
 }
 
 /** Remove every grant but `grantId` (null for all), and links nobody used yet:

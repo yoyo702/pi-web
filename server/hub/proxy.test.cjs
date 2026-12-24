@@ -110,7 +110,7 @@ test("requests reach the machine as its own, without anything of the hub", async
 
 test("other cookies are kept, a foreign referer is not", async (t) => {
   const { machine, get, cookie } = await useHub(t);
-  await get("/api/x", { cookie: `a=1; pi_web_session=old; ${cookie}; b=2;;`, referer: `${HUB_ORIGIN}/hub` });
+  await get("/api/x", { cookie: `a=1; pi_web_session=old; ${cookie}; b=2;;`, referer: `${HUB_ORIGIN}/hub`, accept: "text/html" });
   const { headers } = machine.requests[0];
   assert.match(headers.cookie, /^a=1; b=2; pi_web_session=h1\.[\w-]+$/);
   assert.equal("referer" in headers, false);
@@ -175,6 +175,28 @@ test("the request's origin decides what may pass", async (t) => {
   assert.equal(await upgradeStatus("/api/terminals/t/stream", { Origin: "null" }), 403);
   assert.equal(await upgradeStatus("/api/terminals/t/stream", site("same-site", "navigate")), 403);
   assert.equal((await open("TRACE", "/").response).statusCode, 405);
+  assert.equal(machine.requests.length, accepted);
+});
+
+test("without Sec-Fetch headers a read is judged by its Referer, except for opening a page", async (t) => {
+  const { machine, origin, port, call } = await useHub(t);
+  const status = async (method, headers) => (await call(method, "/api/x", { headers })).status;
+  const page = { accept: "text/html,application/xhtml+xml,*/*;q=0.8" };
+  const other = `http://127.0.0.1:${port + 1}/`;
+  for (const [method, headers] of [
+    ["GET", { referer: `${origin}/?cwd=%2Fx` }], ["HEAD", { referer: `${origin}/` }],
+    // A page that hides the Referer looks like this too.
+    ["GET", { accept: "*/*" }],
+    ["GET", page], ["GET", { ...page, referer: `${HUB_ORIGIN}/hub` }], ["GET", { ...page, referer: "https://elsewhere.test/a" }],
+    // With them they decide.
+    ["GET", { referer: other, "sec-fetch-site": "same-origin" }],
+  ]) assert.equal(await status(method, headers), 200, `${method} ${JSON.stringify(headers)}`);
+  const accepted = machine.requests.length;
+  for (const [method, headers] of [
+    ["GET", { referer: other }], ["GET", { accept: "*/*", referer: other }], ["GET", { referer: "https://elsewhere.test/a" }], ["GET", { referer: "nonsense" }],
+    ["HEAD", { ...page, referer: other }], ["GET", { ...page, referer: other, "sec-fetch-mode": "no-cors" }],
+    ["GET", { ...page, referer: `${origin}/`, "sec-fetch-site": "same-site" }],
+  ]) assert.equal(await status(method, headers), 403, `${method} ${JSON.stringify(headers)}`);
   assert.equal(machine.requests.length, accepted);
 });
 
@@ -348,6 +370,18 @@ test("a mutation whose connection broke is reported, not repeated", async (t) =>
   machine.dropConnections();
   assert.equal((await post("/api/x", {})).status, 200);
   assert.equal(machine.accepted("POST", "/api/x"), 1);
+});
+
+test("a mutation the machine answered with a protocol change nobody asked for may have been carried out", async (t) => {
+  const { machine, call } = await useHub(t);
+  let received = 0;
+  machine.route("/api/switch", (req) => { received += 1; req.socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: other\r\n\r\n"); });
+  for (const [method, count] of [["POST", 1], ["DELETE", 2]]) {
+    const { status, body } = await call(method, "/api/switch", { body: "" });
+    assert.deepEqual([status, body.code, received], [502, "unreachable", count]);
+    assert.match(body.error, /^dev1: .*may have been carried out/);
+  }
+  assert.match((await call("GET", "/api/switch")).body.error, /^dev1: The machine cannot be reached/);
 });
 
 test("reads survive kept connections the machine has closed", async (t) => {

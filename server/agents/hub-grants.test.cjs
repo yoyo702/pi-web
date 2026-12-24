@@ -408,6 +408,52 @@ test("a revoked hub that could not be removed from the file stays listed until i
   assert.deepEqual(hubs.listGrants(), []);
 });
 
+for (const [first, revokeFirst] of [
+  ["one hub", (hubs, unsaved) => hubs.revokeGrant(unsaved)],
+  ["all hubs but one", (hubs, _unsaved, other) => hubs.revokeAllExcept(other)],
+]) {
+  test(`revoking ${first} without being able to save it is made up for by the next revocation`, (t) => {
+    captureWarnings(t);
+    for (const [next, revokeNext, expected] of [
+      ["another hub", (hubs, _unsaved, other) => hubs.revokeGrant(other), true],
+      ["the same hub", (hubs, unsaved) => hubs.revokeGrant(unsaved), true],
+      ["an unknown hub", (hubs) => hubs.revokeGrant("unknown"), false],
+      ["all hubs", (hubs) => hubs.revokeAllExcept(null), undefined],
+    ]) {
+      let { hubs } = start();
+      const unsaved = link(hubs, "dev1");
+      const other = link(hubs, "dev2");
+      const repair = blockSaving(t);
+      assert.throws(() => revokeFirst(hubs, unsaved.grantId, other.grantId), NOT_SAVED);
+      assert.equal(hubs.listGrants().length, 2);
+      repair();
+      assert.equal(revokeNext(hubs, unsaved.grantId, other.grantId), expected, next);
+      assert.equal(hubs.openSession(unsaved.grantId, unsaved.secret, {}), null, next);
+      assert.equal(hubs.listGrants().some((grant) => grant.grantId === unsaved.grantId), false, next);
+      ({ hubs } = start({ keepFiles: true }));
+      assert.equal(hubs.openSession(unsaved.grantId, unsaved.secret, {}), null, next);
+    }
+  });
+}
+
+test("a revoked grant is only remembered while it is in the file", (t) => {
+  const { hubs } = start();
+  captureWarnings(t);
+  const { revoked } = global.__piWebHubGrants;
+  const [first, second] = [link(hubs, "dev1"), link(hubs, "dev2")];
+  assert.equal(hubs.revokeGrant("unknown"), false);
+  assert.equal(hubs.revokeGrant(first.grantId), true);
+  assert.deepEqual([...revoked], []);
+  const repair = blockSaving(t);
+  assert.throws(() => hubs.revokeGrant(second.grantId), NOT_SAVED);
+  repair();
+  assert.deepEqual([...revoked], [second.grantId]);
+  assert.equal(hubs.openSession(second.grantId, second.secret, {}), null);
+  assert.equal(hubs.revokeGrant("unknown"), false);
+  assert.deepEqual([...revoked], []);
+  assert.deepEqual(hubs.listGrants(), []);
+});
+
 test("hub names are short plain text", () => {
   const { hubs } = start();
   link(hubs, "  dev\u0000\n1\u202e  ");

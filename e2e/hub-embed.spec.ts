@@ -598,6 +598,57 @@ test("confirms a Git discard and asks for a stash message through the hub", asyn
   await expect.poll(() => readFileSync(file, "utf8")).toBe("committed\n");
 });
 
+test("a branch is not force-deleted while another change runs, even if the hub's dialog says yes", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Uses the project rail");
+  const repo = mkdtempSync(join(root, "repo-"));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--no-verify", "--allow-empty", "-m", "init");
+  git("checkout", "-q", "-b", "old");
+  git("commit", "-q", "--no-verify", "--allow-empty", "-m", "not merged");
+  git("checkout", "-q", "main");
+  const actions: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((done) => { release = done; });
+  await prepare(page, [{ ...project("alpha"), id: repo, projectRoot: repo, cwd: repo, label: "repo" }]);
+  await page.route("**/api/git/branches", async (route) => {
+    const { action, force } = route.request().postDataJSON();
+    actions.push(force ? `force ${action}` : action);
+    if (action === "create") await held;
+    return route.continue();
+  });
+  const { frame, send, received, last, expectLast } = await openHub(page);
+  const answer = async () => send({ type: "confirm-result", requestId: (await last("confirm"))!.requestId, ok: true });
+  await expectLast("active", { projectRoot: repo });
+  await frame.getByRole("button", { name: "Show file panel" }).click();
+  await frame.getByRole("button", { name: "Open Git Review" }).first().click();
+  await frame.getByRole("button", { name: "Branch", exact: true }).click();
+  const remove = frame.getByTitle("Delete local branch old (confirmation required)");
+  await remove.click();
+  await expectLast("confirm", { message: 'Delete branch "old"?' });
+  await answer();
+  await expectLast("confirm", { message: '"old" is not fully merged. Force delete?' });
+  await frame.getByTitle("Create a new local branch").click();
+  await frame.getByPlaceholder("new-branch-name").fill("new");
+  await frame.getByTitle("Create the branch with this name").click();
+  await expect.poll(() => actions).toEqual(["delete", "create"]);
+  await expect(remove).toBeDisabled();
+  await answer();
+  await page.waitForTimeout(300);
+  expect(actions).toEqual(["delete", "create"]);
+  release();
+  await expect(frame.getByTitle("Current branch: new")).toBeVisible();
+
+  // Alone it goes through.
+  await remove.click();
+  await expect.poll(async () => (await received("confirm")).length).toBe(3);
+  await answer();
+  await expectLast("confirm", { message: '"old" is not fully merged. Force delete?' });
+  await expect.poll(async () => (await received("confirm")).length).toBe(4);
+  await answer();
+  await expect.poll(() => git("branch", "--list", "old")).toBe("");
+});
+
 test("a hidden page knows that nobody looks at it", async ({ page, isMobile }) => {
   test.skip(isMobile, "Uses the project rail");
   const session = { id: "s1", cwd: at("alpha"), projectRoot: at("alpha"), path: "/tmp/s1.jsonl", firstMessage: "Alpha chat", created: "2026-08-03T00:00:00.000Z", modified: "2026-08-03T00:00:00.000Z", messageCount: 60 };

@@ -452,6 +452,43 @@ test("the commit message draft is saved per repository in localStorage and resto
   await expect(reloadedCommitBox).toHaveValue("wip: draft message survives a reload");
 });
 
+test("a branch that is not merged is deleted after the second confirmation", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop Git Review test");
+  const repo = "/tmp/pi-web-e2e/service-a";
+  const requests: Array<Record<string, unknown>> = [];
+  let local = ["main", "old"];
+  const branches = () => ({ isGitRepository: true, current: "main", detached: false, remotes: [], local: local.map((name) => ({ name, current: name === "main" })) });
+  await page.route("**/api/sessions", async (route) => route.fulfill({ json: { sessions: [{
+    id: "pi-session", path: "/tmp/pi-web-e2e/session.jsonl", cwd: "/tmp/pi-web-e2e", projectRoot: "/tmp/pi-web-e2e",
+    created: "2026-08-03T00:00:00.000Z", modified: "2026-08-03T00:00:00.000Z", messageCount: 1, firstMessage: "test",
+  }], runningSessionIds: [] } }));
+  await page.route("**/api/files/**", async (route) => route.fulfill({ json: { entries: [] } }));
+  await page.route("**/api/cwd/validate", async (route) => route.fulfill({ json: { success: true, cwd: "/tmp/pi-web-e2e" } }));
+  await page.route("**/api/git/repositories?*", async (route) => route.fulfill({ json: { repositories: [
+    { path: repo, repositoryRoot: repo, label: "service-a", relativePath: "service-a" },
+  ] } }));
+  await page.route("**/api/git/status?*", async (route) => route.fulfill({ json: { isGitRepository: true, repositoryRoot: repo, branch: "main", remotes: [], files: [] } }));
+  await page.route("**/api/git/branches*", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: branches() });
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    if (body.force) local = ["main"];
+    return body.force ? route.fulfill({ json: branches() }) : route.fulfill({ status: 409, json: { error: "The branch 'old' is not fully merged." } });
+  });
+  const questions: string[] = [];
+  page.on("dialog", (dialog) => { questions.push(dialog.message()); void dialog.accept(); });
+
+  await page.goto("/");
+  await projectLoaded(page);
+  await page.getByRole("button", { name: "Show file panel" }).click();
+  await page.getByRole("button", { name: "Open Git Review" }).click();
+  await page.getByRole("button", { name: "Branch", exact: true }).click();
+  await page.getByTitle("Delete local branch old (confirmation required)").click();
+  await expect.poll(() => requests).toEqual([{ cwd: repo, action: "delete", name: "old" }, { cwd: repo, action: "delete", name: "old", force: true }]);
+  expect(questions).toEqual(['Delete branch "old"?', '"old" is not fully merged. Force delete?']);
+  await expect(page.getByTitle("Delete local branch old (confirmation required)")).toHaveCount(0);
+});
+
 test("pull only blocks when Git itself would overwrite a file, not on unrelated local edits", async ({ request }, testInfo) => {
   const origin = mkdtempSync(join(tmpdir(), `pi-web-e2e-pull-origin-${testInfo.project.name}-`));
   execFileSync("git", ["init", "-q", "-b", "main", origin]);

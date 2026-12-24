@@ -110,7 +110,9 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
     const site = req.headers["sec-fetch-site"];
     const reading = req.method === "GET" || req.method === "HEAD";
     if (origin !== undefined || !reading || req.headers.upgrade !== undefined) return auth.isSameOrigin(req);
-    if (site === undefined || site === "same-origin" || site === "none") return true;
+    // Old browsers, and any on plain HTTP: the Referer tells, unless the page hides it. Links from elsewhere open pages here.
+    if (site === undefined) return isNavigation(req) || auth.isSameOrigin(req);
+    if (site === "same-origin" || site === "none") return true;
     // Opening a page, as the hub does in its frames.
     return req.method === "GET" && req.headers["sec-fetch-mode"] === "navigate";
   }
@@ -207,7 +209,8 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
           if (headers.upgrade) request.on("upgrade", (response, socket, head) => resolve({ response, socket, head }));
           // Stays for the request's whole life; after an answer it changes nothing.
           request.on("error", reject);
-          request.on("close", () => reject(new HubUpstreamError("unreachable")));
+          // Without an error, as after an unasked 101. Not one of ours, which say that nothing was sent.
+          request.on("close", () => reject(new Error("closed without an answer")));
           start(request);
         });
       } catch (error) {
