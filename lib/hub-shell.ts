@@ -7,7 +7,9 @@
  * answer to the latest question counts: a late one never moves the user.
  */
 import type { BottomBarTab } from "@/components/BottomBarTabs";
+import { activitySummary } from "@/lib/activity-center";
 import type { HubProjectStatus } from "@/lib/hub-status";
+import type { WorkspaceActivityState } from "@/lib/rail-activity";
 
 /** As GET /api/hub/state answers (server/hub/status.cjs). */
 export interface HubMachine {
@@ -103,14 +105,15 @@ export function applyReady(state: ShellState, machineId: string): ShellState {
   return pending ? ask(next, { machineId, projectRoot: current.projectRoot }) : restore(next, current);
 }
 
-export function applyActive(state: ShellState, machineId: string, { projectRoot }: { projectRoot: string | null }): ShellState {
+/** `byUser`: the user may just have chosen this project in the page. */
+export function applyActive(state: ShellState, machineId: string, { projectRoot }: { projectRoot: string | null }, byUser = false): ShellState {
   const next = { ...state, activeProjects: { ...state.activeProjects, [machineId]: projectRoot } };
   const { current, pending } = state;
   if (current?.machineId !== machineId) return next;
   if (!pending) return { ...next, current: { machineId, projectRoot } };
   // While starting, a page first says that nothing is open.
   if (!pending.restoring || projectRoot === null || current.projectRoot === null) return next;
-  return projectRoot === current.projectRoot ? { ...next, pending: null } : ask(next, { machineId, projectRoot: current.projectRoot });
+  return projectRoot === current.projectRoot || byUser ? { ...next, current: { machineId, projectRoot }, pending: null } : ask(next, { machineId, projectRoot: current.projectRoot });
 }
 
 /** `error`: what the user has to be told. */
@@ -162,6 +165,14 @@ export function settleState(previous: HubState | null, next: HubState): HubState
     const before = machine.connection === "connecting" ? previous?.machines.find(({ id }) => id === machine.id) : undefined;
     return before?.connection === "offline" ? { ...machine, connection: before.connection, code: before.code, reason: before.reason } : machine;
   }) };
+}
+
+/** What goes on on a machine, projects outside the bottom bar included. Same ranking and words as the activity center (lib/rail-activity.ts). */
+export function machineActivity({ working, approval, projects }: HubMachine): { state: WorkspaceActivityState; text: string } {
+  const failed = projects.reduce((sum, project) => sum + project.failed, 0);
+  const state = approval ? "approval" : failed ? "failed" : working ? "working" : projects.some((project) => project.state === "completed") ? "completed" : "idle";
+  // How many have completed is not reported.
+  return { state, text: activitySummary({ approval, failed, working, completed: 0 }) || (state === "completed" ? "Recently completed" : "Nothing running") };
 }
 
 /** `live`: whether the hub itself is connected. */

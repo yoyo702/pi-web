@@ -1,17 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronUp, Plus, Server, Settings2 } from "lucide-react";
+import { ChevronUp, LogOut, Plus, Server, Settings2 } from "lucide-react";
 import { activityDefinition } from "@/components/ActivityCenter";
 import { getProductStatus } from "@/lib/product-status";
-import type { HubMachine } from "@/lib/hub-shell";
+import { machineActivity, type HubMachine } from "@/lib/hub-shell";
 
-/** The machine's dot and what it says. Counts include projects that are not in the bottom bar. */
-function machineStatus({ connection, reason, working, approval }: HubMachine, live: boolean): { color: string; filled: boolean; text: string } {
-  if (connection === "offline") return { color: getProductStatus("offline").color, filled: true, text: `Offline: ${reason}` };
-  if (!live || connection === "connecting") return { color: "var(--text-dim)", filled: false, text: "Connecting…" };
-  const text = [working ? `${working} running` : "", approval ? `${approval} waiting for you` : ""].filter(Boolean).join(" · ") || "Nothing running";
-  return { color: activityDefinition(approval ? "approval" : working ? "working" : "idle").color, filled: true, text };
+/** The machine's dot and what it says. */
+function machineStatus(machine: HubMachine, live: boolean): { color: string; filled: boolean; text: string } {
+  if (machine.connection === "offline") return { color: getProductStatus("offline").color, filled: true, text: `Offline: ${machine.reason}` };
+  if (!live || machine.connection === "connecting") return { color: "var(--text-dim)", filled: false, text: "Connecting…" };
+  const { state, text } = machineActivity(machine);
+  return { color: activityDefinition(state).color, filled: true, text };
 }
 
 interface Props {
@@ -21,10 +21,11 @@ interface Props {
   onSelect: (machineId: string) => void;
   onAdd: () => void;
   onManage: () => void;
+  onSignOut: () => void;
 }
 
 /** The button at the left end of the bottom bar: the machine on screen, and a menu with all of them. */
-export function MachineMenu({ machines, currentId, live, onSelect, onAdd, onManage }: Props) {
+export function MachineMenu({ machines, currentId, live, onSelect, onAdd, onManage, onSignOut }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -73,6 +74,7 @@ export function MachineMenu({ machines, currentId, live, onSelect, onAdd, onMana
       {machines.length > 0 && <div className="project-rail-context-separator" role="separator" />}
       <button type="button" role="menuitem" onClick={() => run(onAdd)}><Plus size={14} aria-hidden="true" />Add machine…</button>
       <button type="button" role="menuitem" onClick={() => run(onManage)}><Settings2 size={14} aria-hidden="true" />Manage machines…</button>
+      <button type="button" role="menuitem" onClick={() => run(onSignOut)}><LogOut size={14} aria-hidden="true" />Sign out of the hub</button>
     </div>}
   </div>;
 }

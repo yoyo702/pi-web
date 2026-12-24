@@ -43,7 +43,8 @@ export interface FakePage {
   open(project: FakePage["project"]): void;
 }
 
-/** pi-web reduced to its side of the hub's messages. Like pi-web it opens its last project by itself and first says that none is open. */
+/** pi-web reduced to its side of the hub's messages. Like pi-web it opens its last project by itself and first says that none is open.
+ * `startDelay` in its localStorage: how many milliseconds that takes. */
 const machinePage = (hub: string, dark: boolean, first: FakePage["project"]) => `<!doctype html><html><head><meta charset="utf-8"><title>machine</title>
 <style>html{height:100%;background:${dark ? "#1a1a1a" : "#fff"};color:${dark ? "#ddd" : "#222"};font:14px system-ui}body{margin:0;padding:24px}</style></head><body>
 <h1 id="project">No project</h1><input aria-label="Draft"><script>
@@ -78,7 +79,7 @@ document.addEventListener("keydown", (event) => {
 });
 fake.post({ type: "ready", version: "1.0.0" });
 fake.open(null);
-setTimeout(() => { if (!fake.project) fake.open(JSON.parse(localStorage.getItem("project")) || ${JSON.stringify(first)}); }, 30);
+setTimeout(() => { if (!fake.project) fake.open(JSON.parse(localStorage.getItem("project")) || ${JSON.stringify(first)}); }, Number(localStorage.getItem("startDelay")) || 30);
 </script></body></html>`;
 
 export const project = (projectRoot: string, label: string, fields: Partial<HubProjectStatus> = {}): HubProjectStatus =>

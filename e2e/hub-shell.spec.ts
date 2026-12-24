@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import { frameOf, project, startHub, startMachine, type FakeMachine, type FakePage } from "./support/hub";
 
 const { createCertificate } = createRequire(__filename)("../server/hub/fixtures/fake-machine.cjs") as { createCertificate(): { fingerprint: string } };
@@ -251,15 +251,25 @@ test("order, additions and removals are shared by all browsers and survive a rel
 
 test("the machine menu shows all machines, and they can be renamed, ordered, tried again and removed", async ({ page }) => {
   machines.dev2.setSummary({ projects: [project("/srv/docs", "docs", { state: "working", working: 1 })], other: { working: 1, approval: 3 } });
+  // A failure in a project that is not in the bar.
+  machines.dev3.setSummary({ projects: [project("/srv/three", "three", { state: "failed", failed: 1 }), project("/srv/more", "more", { state: "working", working: 1 })] });
+  machines.dev4.setSummary({ projects: [project("/srv/four", "four", { state: "completed" })] });
   await open(page);
   await tabs(page).nth(1).click();
   await shows(page, "dev1", "api");
   await expect(menuButton(page)).toHaveText("dev1");
   await menuButton(page).click();
   const menu = page.getByRole("menu", { name: "Machines" });
-  await expect(menu.getByRole("menuitem")).toHaveCount(6);
-  // Also what runs outside the bottom bar.
-  await expect(menu.getByRole("menuitem", { name: /^dev2/ })).toContainText("2 running · 3 waiting for you");
+  await expect(menu.getByRole("menuitem")).toHaveCount(7);
+  // Also what runs outside the bottom bar, in the words and colours of the activity center.
+  const row = async (name: string, text: string, color: string) => {
+    await expect(menu.getByRole("menuitem", { name: new RegExp(`^${name}`) })).toContainText(text);
+    await expect(menu.getByRole("menuitem", { name: new RegExp(`^${name}`) }).locator(".project-bottom-dot")).toHaveAttribute("style", new RegExp(`background: var\\(--${color}\\)`));
+  };
+  await row("dev1", "Nothing running", "text-dim");
+  await row("dev2", "3 waiting · 2 working", "status-approval");
+  await row("dev3", "1 failed · 1 working", "status-failed");
+  await row("dev4", "Recently completed", "status-completed");
   await expect(menu.getByRole("menuitem", { name: /^dev1/ })).toHaveAttribute("aria-current", "true");
   await expect(menu.getByRole("menuitem", { name: /^dev1/ })).toBeFocused();
   // Its own shortcuts are off while it is open, and Escape gives the focus back.
@@ -410,9 +420,10 @@ test("only the machine on screen can ask the user, and its name is shown", async
   await shows(page, "dev2", "app");
   const dialogs: string[] = [];
   page.on("dialog", (dialog) => { dialogs.push(`${dialog.type()} ${dialog.message()} [${dialog.defaultValue()}]`); void dialog.accept(dialog.type() === "prompt" ? "named" : undefined); });
+  // The second question follows from the answer to the first.
   for (const name of ["dev1", "dev2"]) await inPage(page, name, (fake) => {
+    addEventListener("message", (event) => { if (event.data.type === "confirm-result") fake.post({ type: "prompt", requestId: 8, message: "Stash message", value: "wip" }); }, { once: false });
     fake.post({ type: "confirm", requestId: 7, message: "Discard changes?" });
-    fake.post({ type: "prompt", requestId: 8, message: "Stash message", value: "wip" });
   });
   await expect.poll(() => received(page, "dev2", "prompt-result")).toMatchObject([{ requestId: 8, value: "named" }]);
   expect(await received(page, "dev2", "confirm-result")).toMatchObject([{ requestId: 7, ok: true }]);
@@ -433,6 +444,38 @@ test("only the machine on screen can ask the user, and its name is shown", async
   await page.waitForTimeout(200);
   await expect(active(page)).toHaveAttribute("aria-label", /^dev2 · app/);
   expect(dialogs).toHaveLength(2);
+});
+
+test("a page cannot pile up dialogs", async ({ page }) => {
+  await open(page);
+  let dialogs = 0;
+  // Long enough for everything sent meanwhile to arrive.
+  page.on("dialog", (dialog) => { dialogs += 1; setTimeout(() => void dialog.accept(), 300); });
+  await inPage(page, "dev1", (fake) => { for (let requestId = 1; requestId <= 20; requestId++) fake.post({ type: "confirm", requestId, message: "Again?" }); });
+  await expect.poll(async () => (await received(page, "dev1", "confirm-result")).length).toBe(20);
+  expect((await received(page, "dev1", "confirm-result")).map(({ ok }) => ok)).toEqual([true, ...Array(19).fill(false)]);
+  expect(dialogs).toBe(1);
+  // Afterwards it may ask again.
+  await inPage(page, "dev1", (fake) => fake.post({ type: "confirm", requestId: 21, message: "Really?" }));
+  await expect.poll(async () => (await received(page, "dev1", "confirm-result")).at(-1)).toMatchObject({ requestId: 21, ok: true });
+  expect(dialogs).toBe(2);
+});
+
+test("a page that never started is dropped before one that works", async ({ page }) => {
+  await open(page);
+  machines.dev3.route("/", (_req, res) => { res.writeHead(200, { "Content-Type": "text/html" }); res.end("<p>Not pi-web</p>"); });
+  const kept = () => page.locator("iframe").evaluateAll((frames) => frames.map((frame) => (frame as HTMLIFrameElement).title).sort());
+  for (const name of ["dev2", "dev3", "dev4"]) {
+    await menuButton(page).click();
+    await page.getByRole("menuitem", { name: new RegExp(`^${name}`) }).click();
+    await expect(page.locator(`iframe[title="${name}"]`)).toBeVisible();
+  }
+  await page.waitForTimeout(1500);
+  expect(await kept()).toEqual(["dev1", "dev2", "dev4"]);
+
+  const { port } = machines.dev3;
+  await machines.dev3.close();
+  machines.dev3 = await startMachine({ port, first: PROJECTS.dev3[0] });
 });
 
 test("keeps three machines' pages, and never drops the one on screen or unsaved work", async ({ page }) => {
@@ -521,6 +564,157 @@ test("the tab opens the folder the user works in", async ({ page }) => {
   await tabs(page).nth(0).click();
   await shows(page, "dev1", "app");
   expect((await received(page, "dev1", "open-project")).at(-1)).toMatchObject({ projectRoot: "/srv/app", cwd: "/srv/app-worktrees/fix" });
+});
+
+test("a folder is saved once, again after a failure, and used before the hub has confirmed it", async ({ page }) => {
+  await open(page);
+  const updates: { route: Route; cwd: string }[] = [];
+  await page.route("**/api/hub/bar", (route) => { updates.push({ route, cwd: route.request().postDataJSON().cwd }); });
+  const work = () => inPage(page, "dev1", (fake) => fake.open({ projectRoot: "/srv/app", cwd: "/srv/app-worktrees/fix", label: "app" }));
+  await work();
+  await expect.poll(() => updates.length).toBe(1);
+  await work();
+  await work();
+  await page.waitForTimeout(200);
+  expect(updates.map(({ cwd }) => cwd)).toEqual(["/srv/app-worktrees/fix"]);
+  // Left and back while it is still being saved.
+  await tabs(page).nth(1).click();
+  await shows(page, "dev1", "api");
+  await tabs(page).nth(0).click();
+  await shows(page, "dev1", "app");
+  expect((await received(page, "dev1", "open-project")).at(-1)).toMatchObject({ projectRoot: "/srv/app", cwd: "/srv/app-worktrees/fix" });
+  expect(updates).toHaveLength(1);
+
+  await updates[0].route.fulfill({ status: 503, json: { error: "The hub could not save its data.", code: "hub_data_unavailable" } });
+  await page.waitForTimeout(200);
+  await work();
+  await expect.poll(() => updates.length).toBe(2);
+  await updates[1].route.continue();
+  await expect.poll(async () => (await hub.api(page.request, "GET", "state")).bar[0].cwd).toBe("/srv/app-worktrees/fix");
+});
+
+test("a project chosen in a page that is still starting stays chosen", async ({ page }) => {
+  await open(page);
+  await (await frameOf(page, "dev1")).evaluate(() => localStorage.setItem("startDelay", "4000"));
+  await page.reload();
+  await expect(active(page)).toHaveAttribute("aria-label", /^dev1 · app/);
+  await expect.poll(async () => (await received(page, "dev1", "init").catch(() => [])).length).toBe(1);
+  await inPage(page, "dev1", (fake) => {
+    const button = document.createElement("button");
+    button.textContent = "Open api";
+    button.onclick = () => fake.open({ projectRoot: "/srv/api", cwd: "/srv/api", label: "api" });
+    document.body.append(button);
+  });
+  await page.frameLocator('iframe[title="dev1"]').getByRole("button", { name: "Open api" }).click();
+  await shows(page, "dev1", "api");
+  await page.waitForTimeout(300);
+  await shows(page, "dev1", "api");
+  expect(await received(page, "dev1", "open-project")).toEqual([]);
+});
+
+/** The hub as it is, with dev1 as given. The browser gets this state once. */
+async function mockDev1(page: Page, fields: object) {
+  const state = await hub.api(page.request, "GET", "state");
+  Object.assign(state.machines[0], fields);
+  await page.route("**/api/hub/events", (route) => route.fulfill({ contentType: "text/event-stream", body: `retry: 60000\ndata: ${JSON.stringify({ type: "state", state })}\n\n` }));
+  await page.goto(`${hub.url}/hub`);
+  await expect(tabs(page)).toHaveCount(5);
+  return state;
+}
+const openManage = async (page: Page) => {
+  await menuButton(page).click();
+  await page.getByRole("menuitem", { name: "Manage machines…" }).click();
+  return page.getByRole("dialog", { name: "Machines" });
+};
+
+test("a cancelled connection moves nobody when it succeeds after all", async ({ page }) => {
+  await open(page);
+  const [, , dev3] = (await hub.api(page.request, "GET", "state")).machines;
+  let answer = () => {};
+  await page.route("**/api/hub/machines", (route) => { answer = () => void route.fulfill({ status: 201, json: { machine: dev3 } }); });
+  await menuButton(page).click();
+  await page.getByRole("menuitem", { name: "Add machine…" }).click();
+  const add = page.getByRole("dialog", { name: "Add a machine" });
+  await add.getByLabel("Hub link").fill("https://dev3:30141/hub-link#token=t");
+  const asked = page.waitForRequest("**/api/hub/machines");
+  await add.getByRole("button", { name: "Connect" }).click();
+  await asked;
+  await add.getByRole("button", { name: "Cancel" }).click();
+  const manage = await openManage(page);
+  answer();
+  await page.waitForTimeout(500);
+  await expect(manage).toBeVisible();
+  await shows(page, "dev1", "app");
+});
+
+test("a certificate accepted in a closed dialog leaves the next one open", async ({ page }) => {
+  await mockDev1(page, { connection: "offline", code: "certificate_changed", reason: "The machine's certificate has changed." });
+  await page.route("**/api/hub/machines/dev1/certificate", (route) => route.fulfill({ json: { saved: "AA:AA", presented: "BB:BB" } }));
+  let answer = () => {};
+  await page.route("**/api/hub/machines/dev1", (route) => { answer = () => void route.fulfill({ json: { machine: {} } }); });
+  await card(page).getByRole("button", { name: "Check certificate…" }).click();
+  const asked = page.waitForRequest((request) => request.method() === "PATCH");
+  await page.getByRole("button", { name: "Accept new certificate" }).click();
+  await asked;
+  await page.keyboard.press("Escape");
+  const manage = await openManage(page);
+  answer();
+  await page.waitForTimeout(500);
+  await expect(manage).toBeVisible();
+});
+
+test("a new link for a machine with another certificate shows the old and the new one", async ({ page }) => {
+  await mockDev1(page, { connection: "offline", code: "grant_revoked", reason: "The machine no longer accepts this hub." });
+  let certificate: object = { status: 502, json: { error: "The machine cannot be reached.", code: "unreachable" } };
+  await page.route("**/api/hub/machines/dev1/certificate", (route) => route.fulfill(certificate));
+  const sent: object[] = [];
+  await page.route("**/api/hub/machines/dev1", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { error: "The machine's certificate has changed.", code: "certificate_changed", fingerprint: "BB:BB" } });
+  });
+  await card(page).getByRole("button", { name: "Connect again…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Connect dev1 again" });
+  const link = "https://dev1:30141/hub-link#token=t";
+  await dialog.getByLabel("Hub link").fill(link);
+  // Without the old one there is nothing to compare, so nothing to agree to.
+  await dialog.getByRole("button", { name: "Connect" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("The machine cannot be reached.");
+  await expect(dialog.getByRole("button", { name: "Trust and connect" })).toHaveCount(0);
+  certificate = { json: { saved: "AA:AA", presented: "BB:BB" } };
+  await dialog.getByRole("button", { name: "Connect" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("somebody may be intercepting the connection");
+  await expect(dialog.getByRole("alert")).toContainText(/Known to the hub\s*AA:AA\s*Shown by the machine now\s*BB:BB/);
+  await dialog.getByRole("button", { name: "Trust and connect" }).click();
+  await expect.poll(() => sent).toEqual([{ link }, { link }, { link, fingerprint: "BB:BB" }]);
+});
+
+test("signing out ends the hub in this browser, and asks first only if something would be lost", async ({ page }) => {
+  await open(page);
+  const other = await page.context().newPage();
+  await other.goto(`${hub.url}/hub`);
+  await shows(other, "dev1", "app");
+  await tabs(page).nth(3).click();
+  await shows(page, "dev2", "app");
+  const questions: string[] = [];
+  page.on("dialog", (dialog) => { questions.push(dialog.message()); void dialog.dismiss(); });
+  const signOut = async () => {
+    await menuButton(page).click();
+    await page.getByRole("menuitem", { name: "Sign out of the hub" }).click();
+  };
+  // In a page that is not on screen.
+  await inPage(page, "dev1", (fake) => { fake.dirty = true; });
+  await signOut();
+  await expect.poll(() => questions).toEqual(["Sign out of the hub? There may be unsaved changes, which would be lost: dev1."]);
+  await page.waitForTimeout(300);
+  await shows(page, "dev2", "app");
+  expect((await page.request.get(`${hub.url}/api/hub/state`, { headers: { "Sec-Fetch-Site": "same-origin" } })).status()).not.toBe(401);
+
+  await inPage(page, "dev1", (fake) => { fake.dirty = false; });
+  await signOut();
+  await expect(page).toHaveURL(`${hub.url}/login`);
+  expect(questions).toHaveLength(1);
+  expect((await page.request.get(`${hub.url}/api/hub/state`, { headers: { "Sec-Fetch-Site": "same-origin" } })).status()).toBe(401);
+  await expect(other.getByRole("alertdialog", { name: "Signed out" })).toBeVisible();
 });
 
 test("the shell takes the colours of the machine on screen", async ({ page }) => {

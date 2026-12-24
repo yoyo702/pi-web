@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { BottomBarTabs } from "@/components/BottomBarTabs";
 import { useHubState } from "@/hooks/useHubState";
 import { BOTTOM_BAR_MAX, bottomBarShortcut } from "@/lib/bottom-bar";
+import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import { hubRequest } from "@/lib/hub-client";
 import { HUB_PROTOCOL, HUB_SOURCE, hubMessage, parseToHub, type ToHub, type ToMachine } from "@/lib/hub-protocol";
 import {
@@ -24,7 +25,10 @@ const barOf = ({ bar }: HubState, machineId: string) => ({
   barFull: bar.length >= BOTTOM_BAR_MAX,
 });
 
-/** What a page needs to open a project that may have left the bottom bar meanwhile. */
+/** This window's message to itself after a dialog. */
+const DIALOG_CLOSED = "pi-web-hub-dialog-closed";
+
+/** What a page needs to open a project, which may have left the bottom bar meanwhile. */
 function projectToOpen({ bar, machines }: HubState, machineId: string, projectRoot: string) {
   const { cwd, label } = bar.find(({ key }) => key === projectKey(machineId, projectRoot))
     ?? machines.find(({ id }) => id === machineId)?.projects.find((project) => project.projectRoot === projectRoot)
@@ -47,6 +51,7 @@ export function HubShell() {
   const [notice, setNotice] = useState<string | null>(null);
   /** A machine just added here, to be shown once the hub's state has it. */
   const [addedId, setAddedId] = useState<string | null>(null);
+  const [isSignedOut, setIsSignedOut] = useState(false);
 
   // Messages and answers arrive between renders and must build on the latest state.
   const shellRef = useRef(shell);
@@ -60,6 +65,9 @@ export function HubShell() {
   const questions = useRef(new Map<string, (dirty: boolean) => void>());
   const lastQuestion = useRef(0);
   const wantsFocus = useRef(true);
+  const isAsking = useRef(false);
+  /** Folders sent to the hub for a bottom bar entry, by its key, until the hub's state has them. */
+  const savingFolders = useRef(new Map<string, string>());
 
   const post = useCallback((machineId: string, message: ToMachine) => {
     const machine = hubRef.current?.machines.find(({ id }) => id === machineId);
@@ -73,8 +81,9 @@ export function HubShell() {
     return next;
   }), []);
 
-  /** Whether dropping a machine's page would lose something. So does a page that does not answer. */
+  /** Whether dropping a machine's page may lose something: it says so, or does not answer. One that never started has nothing to lose. */
   const isUnsaved = useCallback((machineId: string) => new Promise<boolean>((resolve) => {
+    if (!told.current.has(machineId)) { resolve(false); return; }
     const requestId = ++lastQuestion.current;
     const question = `${machineId} ${requestId}`;
     const answer = (dirty: boolean) => { clearTimeout(timer); questions.current.delete(question); resolve(dirty); };
@@ -82,6 +91,16 @@ export function HubShell() {
     questions.current.set(question, answer);
     post(machineId, { type: "can-unload", requestId });
   }), [post]);
+
+  /** Shows a browser dialog. It stops this window, so what pages ask for meanwhile arrives right after it and is `refused`: no page can pile up dialogs. */
+  const ask = <T,>(show: () => T, refused: T): T => {
+    if (isAsking.current) return refused;
+    isAsking.current = true;
+    const answer = show();
+    // Arrives behind everything that is waiting now, and before a question that follows from the answer.
+    window.postMessage(DIALOG_CLOSED, location.origin);
+    return answer;
+  };
 
   // Which machine and project
 
@@ -137,10 +156,15 @@ export function HubShell() {
       if (visible !== before.visible) post(id, { type: "visibility", visible });
       if (now.bar !== before.bar) post(id, { type: "bar", ...bar });
     }
+    for (const [key, cwd] of savingFolders.current) {
+      const entry = hub.bar.find((candidate) => candidate.key === key);
+      if (!entry || entry.cwd === cwd) savingFolders.current.delete(key);
+    }
     const { pending } = shell;
     if (current?.projectRoot && pending && !pending.restoring && pages[current.machineId] === "ready" && sentRequestId.current !== pending.requestId) {
       sentRequestId.current = pending.requestId;
-      post(current.machineId, { type: "open-project", requestId: pending.requestId, ...projectToOpen(hub, current.machineId, current.projectRoot) });
+      const project = projectToOpen(hub, current.machineId, current.projectRoot);
+      post(current.machineId, { type: "open-project", requestId: pending.requestId, ...project, cwd: savingFolders.current.get(pending.key) ?? project.cwd });
     }
     giveFocus();
   }, [current, currentId, giveFocus, hub, pages, post, shell]);
@@ -181,7 +205,9 @@ export function HubShell() {
       await Promise.all(hidden.map(async (id) => { if (await isUnsaved(id)) dirty.add(id); }));
       if (isOutdated) return;
       const latest = shellRef.current;
-      update(framesToEvict({ ...latest, frames: latest.frames.filter((id) => ids.includes(id)) }, PAGE_LIMIT, dirty).reduce(forgetPage, latest));
+      const drop = (state: ShellState, protectedIds: ReadonlySet<string>) => framesToEvict({ ...state, frames: state.frames.filter((id) => ids.includes(id)) }, PAGE_LIMIT, protectedIds).reduce(forgetPage, state);
+      // Before any page that works, those in which pi-web never started.
+      update(drop(drop(latest, new Set(told.current.keys())), dirty));
     })();
     return () => { isOutdated = true; };
   }, [isUnsaved, kept, update]);
@@ -205,11 +231,15 @@ export function HubShell() {
       }
       case "active": {
         const { projectRoot, cwd, dark } = message;
-        update(applyActive(shellRef.current, id, message));
+        // A click in a frame counts as one in this window too. Browsers that cannot tell (Safari before 16.4) go back to the last project.
+        update(applyActive(shellRef.current, id, message, navigator.userActivation?.isActive));
         setDarkPages((current) => current[id] === dark ? current : { ...current, [id]: dark });
         const entry = projectRoot === null ? undefined : state.bar.find(({ key }) => key === projectKey(id, projectRoot));
-        // The tab opens the worktree the user left. If saving fails, the next change of folder tries again.
-        if (isShown && entry && cwd && entry.cwd !== cwd) changeBar({ action: "update", key: entry.key, cwd }).catch(() => {});
+        // The tab opens the worktree the user left. If saving fails, the page's next `active` tries again.
+        if (isShown && entry && cwd && entry.cwd !== cwd && savingFolders.current.get(entry.key) !== cwd) {
+          savingFolders.current.set(entry.key, cwd);
+          changeBar({ action: "update", key: entry.key, cwd }).catch(() => { if (savingFolders.current.get(entry.key) === cwd) savingFolders.current.delete(entry.key); });
+        }
         break;
       }
       case "open-result": {
@@ -230,10 +260,10 @@ export function HubShell() {
         break;
       // Only for the page the user sees, and with its name: the dialog does not show where it comes from.
       case "confirm":
-        post(id, { type: "confirm-result", requestId: message.requestId, ok: isShown && window.confirm(`${name} — ${message.message}`) });
+        post(id, { type: "confirm-result", requestId: message.requestId, ok: isShown && ask(() => window.confirm(`${name} — ${message.message}`), false) });
         break;
       case "prompt":
-        post(id, { type: "prompt-result", requestId: message.requestId, value: isShown ? window.prompt(`${name} — ${message.message}`, message.value) : null });
+        post(id, { type: "prompt-result", requestId: message.requestId, value: isShown ? ask(() => window.prompt(`${name} — ${message.message}`, message.value), null) : null });
         break;
       case "unload-state":
         // Also the answer to onLoad's question.
@@ -246,6 +276,7 @@ export function HubShell() {
     }
   };
   const onMessage = (event: MessageEvent) => {
+    if (event.source === window && event.data === DIALOG_CLOSED) { isAsking.current = false; return; }
     const machine = hub?.machines.find(({ id }) => event.source !== null && frames.current.get(id)?.contentWindow === event.source);
     if (!hub || !machine || event.origin !== machineOrigin(machine)) return;
     if (event.data?.source === HUB_SOURCE && event.data.protocol !== HUB_PROTOCOL) {
@@ -291,11 +322,26 @@ export function HubShell() {
     const tabs = hub?.bar.filter(({ machineId }) => machineId === id).length ?? 0;
     const mayLose = pages[id] === "ready" && await isUnsaved(id);
     const question = [`Remove ${name} from the hub?`, tabs ? `Its tabs in the bottom bar (${tabs}) are removed too.` : "", mayLose ? "Its page may have unsaved changes, which would be lost." : ""];
-    if (!window.confirm(question.filter(Boolean).join(" "))) return;
+    if (!ask(() => window.confirm(question.filter(Boolean).join(" ")), false)) return;
     const { revoked } = await hubRequest<{ revoked: boolean }>("DELETE", `machines/${id}`);
     if (!revoked) setNotice(`${name} was removed here, but could not be told. To end the hub's access, remove the hub there under Settings → Devices.`);
   };
 
+  /** Also ends this browser's terminals and streams on all machines. */
+  const signOut = async () => {
+    const unsaved = await Promise.all((hub?.machines ?? []).filter(({ id }) => pages[id]).map(async ({ id, name }) => await isUnsaved(id) ? name : null));
+    const names = unsaved.filter((name) => name !== null);
+    if (names.length && !ask(() => window.confirm(`Sign out of the hub? There may be unsaved changes, which would be lost: ${names.join(", ")}.`), false)) { backToPage(); return; }
+    try {
+      const { response } = await fetchJsonWithTimeout("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error();
+      setIsSignedOut(true);
+    } catch { setNotice("The hub could not sign you out. Try again."); }
+  };
+  // Once the pages are gone, so that the browser does not ask about them again.
+  useEffect(() => { if (isSignedOut) window.location.assign("/login"); }, [isSignedOut]);
+
+  if (isSignedOut) return <main className="hub-shell"><p className="hub-page-loading" role="status">Signed out</p></main>;
   if (!hub) return <main className="hub-shell"><p className="hub-page-loading" role="status">{live ? "Opening the hub…" : "Not connected to the hub. Trying again…"}</p></main>;
   const { machines, bar } = hub;
   return <main className="hub-shell">
@@ -310,7 +356,7 @@ export function HubShell() {
     {!live && <p className="hub-notice" role="status">Not connected to the hub. Trying again…</p>}
     {notice && <p className="hub-notice" role="alert"><span>{notice}</span><button type="button" aria-label="Dismiss" title="Dismiss" onClick={() => { setNotice(null); backToPage(); }}><X size={13} /></button></p>}
     {machines.length > 0 && <div className="hub-bar">
-      <MachineMenu machines={machines} currentId={currentId} live={live} onSelect={openMachine} onAdd={() => setDialog({ view: "add" })} onManage={() => setDialog({ view: "manage" })} />
+      <MachineMenu machines={machines} currentId={currentId} live={live} onSelect={openMachine} onAdd={() => setDialog({ view: "add" })} onManage={() => setDialog({ view: "manage" })} onSignOut={() => void signOut()} />
       {bar.length ? <BottomBarTabs tabs={hubBarTabs(hub, live)} activeKey={activeKey(shell)}
         onSelect={(key) => openEntry(bar.find((entry) => entry.key === key))}
         onRemove={(key) => { orNotice(changeBar({ action: "remove", key })); backToPage(); }}

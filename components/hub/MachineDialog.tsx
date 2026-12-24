@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { dialogOverlayStyle, dialogStyle } from "@/components/agents/ConfirmDialog";
 import { useDialogEscape } from "@/components/agents/use-dialog-escape";
@@ -14,7 +14,27 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : S
 /** What to say about a certificate that is not the one the hub knows. */
 const interceptionWarning = (name: string) => `If nobody renewed the certificate of ${name}, somebody may be intercepting the connection.`;
 
-interface Question { text: string; fingerprint: string | null; confirm: string }
+/** False once the component is gone, as after a cancelled dialog: what its requests answer must not act on the page any more. */
+function useIsMounted() {
+  const isMounted = useRef(false);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => { isMounted.current = false; };
+  }, []);
+  return isMounted;
+}
+
+interface Certificates { saved: string | null; presented: string | null }
+
+function Fingerprints({ saved, presented }: Certificates) {
+  return <dl className="hub-fingerprints">
+    <dt>Known to the hub</dt><dd><code>{saved ?? "None: it was from a known authority."}</code></dd>
+    <dt>Shown by the machine now</dt><dd><code>{presented ?? "None: the machine uses plain HTTP."}</code></dd>
+  </dl>;
+}
+
+/** `fingerprint`: the certificate the user agrees to. `saved` is given when it replaces another one. */
+interface Question { text: string; fingerprint: string | null; saved?: string | null; confirm: string }
 
 /** Connects a machine with a one-time link: a new one, or `machine` again. The hub may first ask for something; the link stays valid for the second attempt. */
 export function MachineLinkForm({ machine, onDone, onCancel }: { machine?: HubMachine; onDone: (machine: HubMachine) => void; onCancel?: () => void }) {
@@ -24,6 +44,18 @@ export function MachineLinkForm({ machine, onDone, onCancel }: { machine?: HubMa
   const [question, setQuestion] = useState<Question | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const isMounted = useIsMounted();
+
+  /** What the hub asks for before it uses the link, or null when the request simply failed. */
+  const questionFor = async ({ code, message, fingerprint }: HubRequestError): Promise<Question | null> => {
+    if (code === "plain_http") return { text: message, fingerprint: null, confirm: "Connect without encryption" };
+    if (!fingerprint) return null;
+    if (code === "certificate_unverified") return { text: "The machine's certificate is not from a known authority. Compare its fingerprint with the one on the machine: if they differ, somebody may be intercepting the connection.", fingerprint, confirm: "Trust and connect" };
+    if (code !== "certificate_changed" || !machine) return null;
+    // If it cannot be had, that is the error: without the old one the user could not compare.
+    const { saved } = await hubRequest<Certificates>("GET", `machines/${machine.id}/certificate`);
+    return { text: `The machine shows another certificate than before. ${interceptionWarning(machine.name)}`, fingerprint, saved, confirm: "Trust and connect" };
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -36,13 +68,12 @@ export function MachineLinkForm({ machine, onDone, onCancel }: { machine?: HubMa
     try {
       const fields = { link: link.trim(), ...(name.trim() && { name: name.trim() }), ...agreed };
       const answer = await hubRequest<{ machine: HubMachine }>(machine ? "PATCH" : "POST", machine ? `machines/${machine.id}` : "machines", fields);
-      onDone(answer.machine);
+      if (isMounted.current) onDone(answer.machine);
     } catch (cause) {
-      const { code = null, fingerprint = null } = cause instanceof HubRequestError ? cause : {};
-      if (code === "plain_http") setQuestion({ text: errorText(cause), fingerprint: null, confirm: "Connect without encryption" });
-      else if (code === "certificate_changed" && fingerprint) setQuestion({ text: `The machine shows another certificate than before. ${interceptionWarning(machine?.name ?? "the machine")}`, fingerprint, confirm: "Trust and connect" });
-      else if (code === "certificate_unverified" && fingerprint) setQuestion({ text: "The machine's certificate is not from a known authority. Compare its fingerprint with the one on the machine: if they differ, somebody may be intercepting the connection.", fingerprint, confirm: "Trust and connect" });
-      else setError(errorText(cause));
+      try {
+        const asked = cause instanceof HubRequestError ? await questionFor(cause) : null;
+        if (asked) setQuestion(asked); else setError(errorText(cause));
+      } catch (other) { setError(errorText(other)); }
     } finally { setBusy(false); }
   };
   const changeLink = (value: string) => {
@@ -58,7 +89,7 @@ export function MachineLinkForm({ machine, onDone, onCancel }: { machine?: HubMa
     <p>On the machine, open pi-web and go to Settings → Remote access → Connect to a hub. Paste the link it creates here within five minutes.</p>
     <label>Hub link<input autoFocus required value={link} disabled={busy} onChange={(event) => changeLink(event.target.value)} placeholder="https://machine:30141/hub-link#token=…" autoComplete="off" spellCheck={false} /></label>
     {!machine && <label>Name<input value={name} disabled={busy} maxLength={60} onChange={(event) => setName(event.target.value)} placeholder="Optional: the machine's own name otherwise" autoComplete="off" /></label>}
-    {question && <div className="hub-question" role="alert"><p>{question.text}</p>{question.fingerprint && <code>{question.fingerprint}</code>}</div>}
+    {question && <div className="hub-question" role="alert"><p>{question.text}</p>{question.saved !== undefined ? <Fingerprints saved={question.saved} presented={question.fingerprint} /> : question.fingerprint && <code>{question.fingerprint}</code>}</div>}
     {error && <p className="hub-error" role="alert">{error}</p>}
     <div className="hub-card-actions">
       {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}
@@ -69,9 +100,10 @@ export function MachineLinkForm({ machine, onDone, onCancel }: { machine?: HubMa
 
 /** Both certificates of a machine that shows another one than the hub knows, and whether to accept the new one. */
 function CertificateCheck({ machine: { id, name }, onDone, onCancel }: { machine: HubMachine; onDone: () => void; onCancel: () => void }) {
-  const [certificate, setCertificate] = useState<{ saved: string | null; presented: string | null } | null>(null);
+  const [certificate, setCertificate] = useState<Certificates | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(true);
+  const isMounted = useIsMounted();
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -84,7 +116,7 @@ function CertificateCheck({ machine: { id, name }, onDone, onCancel }: { machine
     setError(null);
     try {
       await hubRequest("PATCH", `machines/${id}`, { fingerprint: certificate?.presented });
-      onDone();
+      if (isMounted.current) onDone();
     } catch (cause) {
       const { fingerprint = null } = cause instanceof HubRequestError ? cause : {};
       // It has changed once more since it was shown here.
@@ -96,10 +128,7 @@ function CertificateCheck({ machine: { id, name }, onDone, onCancel }: { machine
   return <div className="hub-form">
     <h2>Certificate of {name}</h2>
     <p>{interceptionWarning(name)} Accept the new certificate only if you expected it.</p>
-    {certificate && <dl className="hub-fingerprints">
-      <dt>Known to the hub</dt><dd><code>{certificate.saved ?? "None: it was from a known authority."}</code></dd>
-      <dt>Shown by the machine now</dt><dd><code>{certificate.presented ?? "None: the machine uses plain HTTP."}</code></dd>
-    </dl>}
+    {certificate && <Fingerprints {...certificate} />}
     {error && <p className="hub-error" role="alert">{error}</p>}
     <div className="hub-card-actions">
       <button type="button" autoFocus onClick={onCancel}>Cancel</button>
