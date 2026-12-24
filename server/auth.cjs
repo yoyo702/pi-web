@@ -228,6 +228,18 @@ function isLoopbackAddress(address) {
   return normalized === "127.0.0.1" || normalized === "::1";
 }
 
+/** Whether a proxy on this machine, such as Tailscale Serve, took this request over HTTPS. From elsewhere the header is only a claim. */
+function isBehindLocalTls(req) {
+  return isLoopbackAddress(req?.socket?.remoteAddress) && header(req, "x-forwarded-proto") === "https";
+}
+
+/** Whether the sign-in cookie may be Secure: browsers do not keep such a cookie from a page over plain HTTP,
+ * so nobody could sign in there. `url` has the protocol of this server. */
+function usesHttps(req, url) {
+  if (url.protocol === "https:") return true;
+  return isBehindLocalTls(req) && ![header(req, "origin"), header(req, "referer")].some((page) => page.startsWith("http:"));
+}
+
 /**
  * Rate-limit key for login attempts. The direct socket peer is always trusted.
  * X-Forwarded-For is only honored when that peer is loopback AND the operator
@@ -488,6 +500,8 @@ module.exports = {
   configured,
   hubGrantKey,
   safeEqual,
+  isBehindLocalTls,
+  usesHttps,
   clientKey,
   isRateLimited,
   recordFailure,

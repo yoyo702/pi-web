@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { devices, expect, test, type BrowserContext, type FrameLocator, type Locator, type Page } from "@playwright/test";
-import { HUB_PASSWORD, frameOf, startHub } from "./support/hub";
+import { HUB_PASSWORD, createHub, frameOf } from "./support/hub";
 import { createRelay, createRepository, createServer } from "./support/server";
 
 /**
@@ -25,7 +25,7 @@ const MACHINE_PASSWORD = "machine-password";
 const TABS = (Object.keys(PROJECTS) as Name[]).flatMap((name) => PROJECTS[name].map((label) => ({ name, label })));
 
 let root: string;
-let hub: Awaited<ReturnType<typeof startHub>>;
+let hub: ReturnType<typeof createHub>;
 const machines = {} as Record<Name, ReturnType<typeof createServer>>;
 /** Between the hub and dev2. */
 const relayPort = basePort + 25;
@@ -54,7 +54,8 @@ test.beforeAll(async ({ playwright }) => {
   }
   writeConversation(at("dev1", "app"));
   await relay.join();
-  [hub] = await Promise.all([startHub(basePort, basePort + 10, [], `${DIST}/hub`), ...Object.values(machines).map((machine) => machine.start())]);
+  hub = createHub(basePort, basePort + 10, [], `${DIST}/hub`);
+  await Promise.all([hub.start(), ...Object.values(machines).map((machine) => machine.start())]);
   // Their projects, as if they had been opened before.
   const request = await playwright.request.newContext();
   for (const name of Object.keys(PROJECTS) as Name[]) {

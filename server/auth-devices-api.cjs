@@ -24,7 +24,7 @@ async function handle(req, res, url) {
     // The server checks this only when a password is set.
     if (!auth.isSameOrigin(req)) return send(res, 403, { error: "cross-origin mutation rejected" });
   }
-  const secure = url.protocol === "https:";
+  const secure = auth.usesHttps(req, url);
   if (url.pathname === "/api/auth/devices") {
     if (req.method !== "GET") return send(res, 405, { error: "method not allowed" });
     return send(res, 200, { passwordRequired: true, devices: auth.listDevices(req) });

@@ -80,13 +80,16 @@ export function createRelay(port: number, target: number) {
 /** A Git repository whose first commit is pushed to a remote, which is a folder next to it. */
 export function createRepository(folder: string) {
   const remote = `${folder}-remote.git`;
-  const git = (...args: string[]) => execFileSync("git", ["-C", folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { encoding: "utf8" }).trim();
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
-  execFileSync("git", ["init", "-q", "-b", "main", folder]);
+  // Without the settings of whoever runs the test, such as hooks or signing.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const run = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", env }).trim();
+  const git = (...args: string[]) => run("-C", folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args);
+  run("init", "-q", "--bare", "-b", "main", remote);
+  run("init", "-q", "-b", "main", folder);
   writeFileSync(join(folder, "notes.txt"), "first\n");
   git("add", ".");
   git("commit", "-q", "-m", "first");
   git("remote", "add", "origin", remote);
   git("push", "-q", "-u", "origin", "main");
-  return { git, remoteHead: () => execFileSync("git", ["-C", remote, "rev-parse", "main"], { encoding: "utf8" }).trim() };
+  return { git, remoteHead: () => run("-C", remote, "rev-parse", "main") };
 }

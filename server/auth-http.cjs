@@ -75,7 +75,7 @@ async function handleAuthRequest(req, res, url, { notice } = {}) {
     }
     const session = auth.redeemPairingToken(url.searchParams.get("token"), auth.requestMeta(req, "pair"));
     if (!session) return writePairingErrorPage(res, "This sign-in QR code has expired or was already used. Generate a new one from your computer.");
-    res.writeHead(303, { Location: "/", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Set-Cookie": auth.cookieValue(session.token, session.expiresAt, url.protocol === "https:") });
+    res.writeHead(303, { Location: "/", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Set-Cookie": auth.cookieValue(session.token, session.expiresAt, auth.usesHttps(req, url)) });
     res.end();
     return;
   }
@@ -112,7 +112,7 @@ async function handleAuthRequest(req, res, url, { notice } = {}) {
     }
     auth.clearFailures(key);
     const { token, expiresAt } = auth.createSession(auth.requestMeta(req, "password"));
-    res.writeHead(303, { Location: "/", "Cache-Control": "no-store", "Set-Cookie": auth.cookieValue(token, expiresAt, url.protocol === "https:") });
+    res.writeHead(303, { Location: "/", "Cache-Control": "no-store", "Set-Cookie": auth.cookieValue(token, expiresAt, auth.usesHttps(req, url)) });
     res.end();
     return;
   }
@@ -123,7 +123,7 @@ async function handleAuthRequest(req, res, url, { notice } = {}) {
   if (url.pathname === "/api/auth/logout" && req.method === "POST") {
     if (!auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin mutation rejected" });
     auth.revokeSessionFromRequest(req);
-    return writeJson(res, 200, { authenticated: false }, { "Set-Cookie": auth.clearCookie(url.protocol === "https:") });
+    return writeJson(res, 200, { authenticated: false }, { "Set-Cookie": auth.clearCookie(auth.usesHttps(req, url)) });
   }
   if (url.pathname === "/api/auth/login" && req.method === "POST") {
     if (!auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin mutation rejected" });
@@ -138,7 +138,7 @@ async function handleAuthRequest(req, res, url, { notice } = {}) {
     }
     auth.clearFailures(key);
     const { token, expiresAt } = auth.createSession(auth.requestMeta(req, "password"));
-    return writeJson(res, 200, { authenticated: true, passwordRequired: true }, { "Set-Cookie": auth.cookieValue(token, expiresAt, url.protocol === "https:") });
+    return writeJson(res, 200, { authenticated: true, passwordRequired: true }, { "Set-Cookie": auth.cookieValue(token, expiresAt, auth.usesHttps(req, url)) });
   }
   writeJson(res, 405, { error: "method not allowed" });
 }

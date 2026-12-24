@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { frameOf, project, startHub, startMachine, type FakeMachine, type FakePage } from "./support/hub";
+import { frameOf, project, createHub, startMachine, type FakeMachine, type FakePage } from "./support/hub";
 
 const { createCertificate } = createRequire(__filename)("../server/hub/fixtures/fake-machine.cjs") as { createCertificate(): { fingerprint: string } };
 
@@ -21,7 +21,7 @@ const PROJECTS: Record<Dev, { projectRoot: string; cwd: string; label: string }[
 const NAMES = Object.keys(PROJECTS) as Dev[];
 function entry(projectRoot: string, label: string) { return { projectRoot, cwd: projectRoot, label }; }
 
-let hub: Awaited<ReturnType<typeof startHub>>;
+let hub: ReturnType<typeof createHub>;
 const machines = {} as Record<Dev, FakeMachine>;
 
 test.skip(({ isMobile }) => isMobile, "The bottom bar is hidden on phones");
@@ -30,7 +30,8 @@ test.beforeAll(async ({ isMobile }) => {
   test.skip(isMobile, "The bottom bar is hidden on phones");
   test.setTimeout(180_000);
   for (const name of NAMES) machines[name] = await startMachine({ dark: name === "dev2", first: PROJECTS[name][0] });
-  hub = await startHub(hubPort, machinePort, NAMES.map((name) => ({ name, address: machines[name].address })));
+  hub = createHub(hubPort, machinePort, NAMES.map((name) => ({ name, address: machines[name].address })));
+  await hub.start();
 });
 test.afterAll(async () => {
   await hub?.stop();

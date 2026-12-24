@@ -70,7 +70,7 @@ function prepareSignIn(password, dir) {
 function warnAboutSharedUser() {
   const dir = path.join(os.homedir(), ".pi-web");
   if (!["allowed-roots.json", "projects.json"].some((name) => fs.existsSync(path.join(dir, name)))) return;
-  console.warn("WARNING: pi-web is or was used by the same system user. Its agents and terminals can read the hub's data and with it reach every machine. Run the hub as a user of its own, or on a computer without agents.");
+  console.warn("WARNING: pi-web is or was used by the same system user. Its agents and terminals can read the hub's data and with it reach every machine. Run the hub on a computer without agents, or apart from them as described in deploy/hub.md.");
 }
 
 /** The Next app of this repository, for the shell page. */

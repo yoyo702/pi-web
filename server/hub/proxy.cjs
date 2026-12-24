@@ -89,9 +89,7 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
   function siteOf(req) {
     const host = HOST.exec(req.headers.host || "");
     if (!host || !isAllowedHost(req.headers.host)) return null;
-    // Tailscale Serve or another local proxy may add the TLS.
-    const behindTls = req.headers["x-forwarded-proto"] === "https" && /^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress || "");
-    const scheme = behindTls || String(protocol).startsWith("https") ? "https" : "http";
+    const scheme = auth.isBehindLocalTls(req) || String(protocol).startsWith("https") ? "https" : "http";
     try { return { origin: new URL(`${scheme}://${host[0]}`).origin, hubOrigin: new URL(`${scheme}://${host[1]}:${hubPort}`).origin }; } catch { return null; }
   }
 

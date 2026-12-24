@@ -12,6 +12,52 @@ test("malformed cookie encoding does not throw", () => {
   assert.doesNotThrow(() => auth.getSessionFromRequest(req));
 });
 
+test("the sign-in cookie is Secure behind a local HTTPS proxy, and only there", async () => {
+  const { handleAuthRequest } = require("../auth-http.cjs");
+  const state = global.__piWebAuthState;
+  const before = { password: state.password, signingKey: state.signingKey };
+  Object.assign(state, { password: "p", signingKey: Buffer.from("key") });
+  /** Of signing in with JSON, with the form and by QR code, and of signing out: all the same. */
+  const isSecure = async (protocol, remoteAddress, headers) => {
+    const ask = async (method, path, body, type) => {
+      const req = Object.assign(Readable.from(body ? [Buffer.from(body)] : []), { method, url: path, socket: { remoteAddress }, headers: { host: "pi.test", ...(type && { "content-type": type }), ...headers } });
+      let cookie;
+      await handleAuthRequest(req, { writeHead: (_status, sent) => { cookie = sent["Set-Cookie"]; }, end() {} }, new URL(path, `${protocol}://pi.test`));
+      assert.match(cookie, /^pi_web_session=/, path);
+      return /; Secure$/.test(cookie);
+    };
+    const answers = [
+      await ask("POST", "/api/auth/login", '{"password":"p"}', "application/json"),
+      await ask("POST", "/login", "password=p", "application/x-www-form-urlencoded"),
+      await ask("GET", `/pair?token=${auth.createPairingToken().token}`),
+      await ask("POST", "/api/auth/logout"),
+    ];
+    assert.equal(new Set(answers).size, 1, JSON.stringify([protocol, remoteAddress, headers, answers]));
+    return answers[0];
+  };
+  const https = { "x-forwarded-proto": "https" };
+  try {
+    for (const [expected, protocol, peer, headers] of [
+      // Its own TLS needs nobody's word.
+      [true, "https", "100.64.0.9", {}],
+      [true, "https", "127.0.0.1", { "x-forwarded-proto": "http" }],
+      [false, "http", "127.0.0.1", {}],
+      [false, "http", "100.64.0.9", {}],
+      [true, "http", "127.0.0.1", https],
+      [true, "http", "::1", https],
+      [true, "http", "::ffff:127.0.0.1", { ...https, origin: "https://pi.test" }],
+      [false, "http", "127.0.0.1", { "x-forwarded-proto": "http" }],
+      [false, "http", "127.0.0.1", { "x-forwarded-proto": "http, https" }],
+      // From elsewhere it is only a claim.
+      [false, "http", "100.64.0.9", https],
+      [false, "http", "::ffff:192.168.1.5", https],
+      // The browser says that it does not use HTTPS, so there is another proxy in front. It would not keep a Secure cookie.
+      [false, "http", "127.0.0.1", { ...https, origin: "http://pi.test" }],
+      [false, "http", "127.0.0.1", { ...https, referer: "http://pi.test/login" }],
+    ]) assert.equal(await isSecure(protocol, peer, headers), expected, JSON.stringify([protocol, peer, headers]));
+  } finally { Object.assign(state, before); }
+});
+
 test("login rate-limit key ignores spoofable X-Forwarded-For", () => {
   const req = { headers: { "x-forwarded-for": "1.2.3.4" }, socket: { remoteAddress: "10.0.0.5" } };
   assert.equal(auth.clientKey(req), "10.0.0.5");

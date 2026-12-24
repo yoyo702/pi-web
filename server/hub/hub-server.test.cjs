@@ -374,6 +374,19 @@ test("the hub's cookie and that of a pi-web on the same computer do not affect e
   assert.ok(piWeb.getSessionFromRequest({ headers: { cookie: both } }));
 });
 
+test("behind Tailscale Serve the hub's cookie is only sent over HTTPS, without it plain HTTP works", async (t) => {
+  const hub = await useHub(t);
+  const cookieFor = async (headers) => (await hub.anonymous().post("/api/auth/login", { password: PASSWORD }, { headers })).headers["set-cookie"][0];
+  const served = { host: "hub.tail.ts.net:30140", origin: "https://hub.tail.ts.net:30140", "x-forwarded-proto": "https" };
+  assert.match(await cookieFor(served), /^pi_web_hub_session=.*; Secure$/);
+  assert.doesNotMatch(await cookieFor({}), /Secure/);
+  // Also when all other devices are signed out, which gives this one a new cookie.
+  const cookies = (await cookieFor(served)).split(";")[0];
+  const { status, headers } = await hub.anonymous().post("/api/auth/devices/revoke-others", {}, { headers: { ...served, cookie: cookies } });
+  assert.equal(status, 200);
+  assert.match(headers["set-cookie"][0], /; Secure$/);
+});
+
 test("signing out ends the browser's streams and terminals on every port at once, and only its own", async (t) => {
   const hub = await useHub(t);
   const machine = await useMachine(t);

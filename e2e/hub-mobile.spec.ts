@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "./support/test";
-import { frameOf, project, startHub, startMachine, type FakeMachine, type FakePage } from "./support/hub";
+import { frameOf, project, createHub, startMachine, type FakeMachine, type FakePage } from "./support/hub";
 
 const machineUrl = `http://127.0.0.1:${process.env.PI_WEB_E2E_PORT ?? "30142"}`;
 const hubPort = Number(process.env.PI_WEB_E2E_PORT ?? "30142") + 230;
@@ -23,7 +23,7 @@ function entry(projectRoot: string, label: string) { return { projectRoot, cwd: 
 
 /** For the pi-web of this test run, which has to find it. */
 let realCwd: string;
-let hub: Awaited<ReturnType<typeof startHub>>;
+let hub: ReturnType<typeof createHub>;
 const machines = {} as Record<Dev, FakeMachine>;
 
 test.skip(({ isMobile }) => !isMobile, "The hub on phones");
@@ -33,7 +33,8 @@ test.beforeAll(async ({ isMobile }) => {
   test.setTimeout(180_000);
   realCwd = realpathSync(mkdtempSync(join(tmpdir(), "pi-web-e2e-hub-mobile-")));
   for (const name of NAMES) machines[name] = await start(name);
-  hub = await startHub(hubPort, machinePort, NAMES.map((name) => ({ name, address: machines[name].address })));
+  hub = createHub(hubPort, machinePort, NAMES.map((name) => ({ name, address: machines[name].address })));
+  await hub.start();
 });
 test.afterAll(async () => {
   await hub?.stop();
