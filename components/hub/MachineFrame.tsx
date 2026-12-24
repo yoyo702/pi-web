@@ -83,7 +83,7 @@ export function MachineFrame({ machine, visible, page, onFrame, onLoad, onTimeou
         <h1>{name}</h1>
         <p>{problem.reason}</p>
         <div className="hub-card-actions">
-          {onSwitch && <button type="button" onClick={onSwitch}>Switch project…</button>}
+          {onSwitch && <button type="button" data-hub-switch onClick={onSwitch}>Switch project…</button>}
           <button type="button" disabled={retrying} onClick={() => void retry()}>{retrying ? "Trying…" : "Try again"}</button>
           {fix && <button type="button" className="is-primary" onClick={() => onOpenDialog({ view: fix.view, machineId: id })}>{fix.label}</button>}
         </div>

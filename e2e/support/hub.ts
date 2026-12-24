@@ -50,7 +50,7 @@ export interface FakePage {
 
 /** pi-web reduced to its side of the hub's messages. Like pi-web it opens its last project by itself and first says that none is open.
  * Like pi-web on phones it gives its sidebar a history entry (hooks/useMobileOverlayHistory.ts); "Choose session" closes the sidebar without taking that back.
- * `startDelay` in its localStorage: how many milliseconds that takes. */
+ * `startDelay` in its localStorage: how many milliseconds that takes. `dirty` there: unsaved work from the start. */
 const machinePage = (hub: string, dark: boolean, first: FakePage["project"]) => `<!doctype html><html><head><meta charset="utf-8"><title>machine</title>
 <style>html{height:100%;background:${dark ? "#1a1a1a" : "#fff"};color:${dark ? "#ddd" : "#222"};font:14px system-ui}body{margin:0;padding:24px}</style></head><body>
 <button id="switch">Switch project</button> <button id="show">Show sidebar</button>
@@ -58,7 +58,7 @@ const machinePage = (hub: string, dark: boolean, first: FakePage["project"]) => 
 <div id="sidebar" role="region" aria-label="Sidebar" hidden><button id="choose">Choose session</button></div><script>
 const hub = ${JSON.stringify(hub)};
 const fake = window.fake = {
-  received: [], project: null, dirty: false, clicks: 0, pops: 0, silent: false, hold: false, held: [], refuse: {},
+  received: [], project: null, dirty: Boolean(localStorage.getItem("dirty")), clicks: 0, pops: 0, silent: false, hold: false, held: [], refuse: {},
   post(message) { parent.postMessage({ source: "pi-web-hub", protocol: 1, ...message }, hub); },
   open(project) {
     fake.project = project;

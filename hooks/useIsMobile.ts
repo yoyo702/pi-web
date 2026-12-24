@@ -40,6 +40,25 @@ export function useIsMobile(): boolean {
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
 
+// Held sideways it is wider than the breakpoint, and has the desktop layout. Tablets are not that low.
+const PHONE_QUERY = `${MOBILE_QUERY}, (hover: none) and (pointer: coarse) and (max-height: 640px)`;
+
+function subscribePhone(cb: () => void): () => void {
+  if (typeof window === "undefined" || !window.matchMedia) return () => {};
+  const mql = window.matchMedia(PHONE_QUERY);
+  mql.addEventListener("change", cb);
+  return () => mql.removeEventListener("change", cb);
+}
+
+function getPhoneSnapshot(): boolean {
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.(PHONE_QUERY).matches);
+}
+
+/** For what depends on the device and not on the layout: true for a phone, whichever way it is held. */
+export function useIsPhone(): boolean {
+  return useSyncExternalStore(subscribePhone, getPhoneSnapshot, getServerSnapshot);
+}
+
 function subscribeDevToolsVisibility(cb: () => void): () => void {
   if (typeof window === "undefined" || !window.matchMedia) return () => {};
   const mql = window.matchMedia(HIDE_DEVTOOLS_QUERY);

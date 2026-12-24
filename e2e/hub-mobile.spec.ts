@@ -1,3 +1,6 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "./support/test";
 import { frameOf, project, startHub, startMachine, type FakeMachine, type FakePage } from "./support/hub";
 
@@ -18,6 +21,8 @@ const PROJECTS: Record<Dev, { projectRoot: string; cwd: string; label: string }[
 const NAMES = Object.keys(PROJECTS) as Dev[];
 function entry(projectRoot: string, label: string) { return { projectRoot, cwd: projectRoot, label }; }
 
+/** For the pi-web of this test run, which has to find it. */
+let realCwd: string;
 let hub: Awaited<ReturnType<typeof startHub>>;
 const machines = {} as Record<Dev, FakeMachine>;
 
@@ -26,11 +31,13 @@ test.skip(({ isMobile }) => !isMobile, "The hub on phones");
 test.beforeAll(async ({ isMobile }) => {
   test.skip(!isMobile, "The hub on phones");
   test.setTimeout(180_000);
+  realCwd = realpathSync(mkdtempSync(join(tmpdir(), "pi-web-e2e-hub-mobile-")));
   for (const name of NAMES) machines[name] = await start(name);
   hub = await startHub(hubPort, machinePort, NAMES.map((name) => ({ name, address: machines[name].address })));
 });
 test.afterAll(async () => {
   await hub?.stop();
+  if (realCwd) rmSync(realCwd, { recursive: true, force: true });
   await Promise.all(Object.values(machines).map((machine) => machine.close()));
 });
 
@@ -50,7 +57,12 @@ test.beforeEach(async ({ page }) => {
   for (const name of NAMES) machines[name].setSummary({ projects: PROJECTS[name].map(({ projectRoot, label }) => project(projectRoot, label)), other: { working: 0, approval: 0 } });
   for (const { key } of (await hub.api(page.request, "GET", "state")).bar) await hub.api(page.request, "POST", "bar", { action: "remove", key });
   for (const machineId of ["dev1", "dev2"] as const) for (const item of PROJECTS[machineId]) await hub.api(page.request, "POST", "bar", { action: "add", machineId, ...item });
-  await expect.poll(async () => (await hub.api(page.request, "GET", "state")).machines.map(({ connection }) => connection)).toEqual(["online", "online", "online"]);
+  // One that was offline in the test before: the hub's own next try may be half a minute away.
+  await expect.poll(async () => {
+    const offline = (await hub.api(page.request, "GET", "state")).machines.filter(({ connection }) => connection !== "online");
+    for (const { id } of offline) await hub.api(page.request, "POST", `machines/${id}/retry`);
+    return offline;
+  }, { timeout: 20_000 }).toEqual([]);
   await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
 });
 
@@ -320,6 +332,13 @@ test("another project can be chosen while a machine is offline or its page does 
   await expect(panel(page).getByRole("button", { name: "All projects on dev1" })).toBeDisabled();
   await page.keyboard.press("Escape");
   await expect(button).toBeFocused();
+  // Also from a dialog, whose own button was in the panel.
+  await button.tap();
+  await panel(page).getByRole("button", { name: "Add machine…" }).tap();
+  await expect(page.getByLabel("Hub link")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(button).toBeFocused();
   await button.tap();
   await back(page);
   await expect(panel(page)).toHaveCount(0);
@@ -376,10 +395,111 @@ test("keeps one machine's page, and more only for unsaved work", async ({ page }
   expect(await received(page, "dev2", "init")).toHaveLength(1);
 });
 
+test("turning the phone alone drops no page", async ({ page }) => {
+  await open(page, { width: 390, height: 844 });
+  await inPage(page, "dev1", (fake) => { fake.dirty = true; });
+  await choose(page, "dev1", "dev2 · docs");
+  await shows(page, "dev2", "docs");
+  await inPage(page, "dev1", (fake) => { fake.dirty = false; });
+  for (const size of [{ width: 844, height: 390 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    await page.waitForTimeout(300);
+    expect(await kept(page)).toEqual(["dev1", "dev2"]);
+  }
+  await choose(page, "dev2", "dev1 · app");
+  await expect.poll(() => kept(page)).toEqual(["dev1"]);
+  expect(await received(page, "dev1", "init")).toHaveLength(1);
+});
+
+/** Machines chosen faster than pages answer. By keyboard, from the page on screen; dev3's project is the sixth. */
+async function shortcut(page: Page, from: string, index: number) {
+  await (await frameOf(page, from)).evaluate((index) => (window as unknown as FakeWindow).fake.post({ type: "shortcut", index }), index);
+}
+/** `dev3` offline, so that going there needs no page; dev1 never answers whether it has unsaved work. */
+async function prepareQuickSwitching(page: Page) {
+  await hub.api(page.request, "POST", "bar", { action: "add", machineId: "dev3", ...PROJECTS.dev3[0] });
+  await open(page);
+  await inPage(page, "dev1", (fake) => { fake.dirty = true; });
+  await choose(page, "dev1", "dev2 · app");
+  await shows(page, "dev2", "app");
+  const { port } = machines.dev3;
+  await machines.dev3.close();
+  await openPanel(page, "dev2");
+  await expect(row(page, "dev3")).toHaveAttribute("aria-label", /Offline/, { timeout: 15_000 });
+  await page.keyboard.press("Escape");
+  await expect(panel(page)).toHaveCount(0);
+  await inPage(page, "dev1", (fake) => { fake.silent = true; });
+  return async () => { machines.dev3 = await start("dev3", port); };
+}
+
+test("a page left before it was asked is not dropped", async ({ page }) => {
+  const restore = await prepareQuickSwitching(page);
+  try {
+    await inPage(page, "dev2", (fake) => { fake.dirty = true; });
+    // Back and forth, so that nobody has been asked when it begins.
+    await shortcut(page, "dev2", 0);
+    await shows(page, "dev1", "app");
+    await shortcut(page, "dev1", 3);
+    await shows(page, "dev2", "app");
+    await shortcut(page, "dev2", 5);
+    await expect(card(page)).toContainText("dev3");
+    await page.waitForTimeout(1500);
+    expect(await kept(page)).toEqual(["dev1", "dev2"]);
+    // It is asked now that it is hidden: once it has nothing to lose, it goes.
+    await card(page).getByRole("button", { name: "Switch project…" }).tap();
+    await row(page, "dev1 · app").tap();
+    await shows(page, "dev1", "app");
+    await inPage(page, "dev2", (fake) => { fake.dirty = false; });
+    await shortcut(page, "dev1", 5);
+    await expect.poll(() => kept(page)).toEqual(["dev1"]);
+  } finally { await restore(); }
+});
+
+test("an answer from before the user went back to a page does not count", async ({ page }) => {
+  const restore = await prepareQuickSwitching(page);
+  try {
+    // dev2 says that it has nothing to lose, while dev1 keeps the hub waiting.
+    await shortcut(page, "dev2", 5);
+    await expect(card(page)).toContainText("dev3");
+    await expect.poll(async () => (await received(page, "dev2", "can-unload")).length).toBeGreaterThan(0);
+    await card(page).getByRole("button", { name: "Switch project…" }).tap();
+    await row(page, "dev2 · app").tap();
+    await expect(page.locator('iframe[title="dev2"]')).toBeVisible();
+    await inPage(page, "dev2", (fake) => { fake.dirty = true; });
+    await shortcut(page, "dev2", 5);
+    await expect(card(page)).toContainText("dev3");
+    await page.waitForTimeout(1500);
+    expect(await kept(page)).toEqual(["dev1", "dev2"]);
+  } finally { await restore(); }
+});
+
+test("a page that starts while others are asked is asked too", async ({ page }) => {
+  let answer = () => {};
+  await page.route((url) => url.port === String(machinePort + 1) && url.pathname === "/", (route) => { answer = () => void route.continue(); });
+  // As when pi-web comes back with something that is not saved.
+  await page.addInitScript(() => localStorage.setItem("dirty", String(location.port)));
+  await open(page);
+  await inPage(page, "dev1", (fake) => { fake.dirty = true; fake.silent = true; });
+  const { port } = machines.dev3;
+  await machines.dev3.close();
+  try {
+    await choose(page, "dev1", "dev2 · app");
+    await page.getByRole("button", { name: "Switch project…" }).tap();
+    await expect(row(page, "dev3")).toHaveAttribute("aria-label", /Offline/, { timeout: 15_000 });
+    await row(page, "dev3").tap();
+    answer();
+    await expect(card(page)).toContainText("dev3");
+    await page.waitForTimeout(2500);
+    expect(await kept(page)).toEqual(["dev1", "dev2"]);
+    expect(await received(page, "dev2", "can-unload")).not.toHaveLength(0);
+  } finally { machines.dev3 = await start("dev3", port); }
+});
+
 test("turning the phone keeps the page and the project", async ({ page }) => {
   await open(page, { width: 390, height: 844 });
   await choose(page, "dev1", "dev1 · api");
   await inFrame(page, "dev1").getByLabel("Draft").fill("half a sentence");
+  await inPage(page, "dev1", (fake) => { fake.dirty = true; });
   await openPanel(page, "dev1");
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(panel(page)).toHaveCount(0);
@@ -387,8 +507,12 @@ test("turning the phone keeps the page and the project", async ({ page }) => {
   await expect(active).toHaveAttribute("aria-label", /^dev1 · api\./);
   await page.locator(".project-bottom-select").nth(4).click();
   await shows(page, "dev2", "docs");
+  // It is a phone this way round too: one page, and more only for unsaved work.
+  await page.waitForTimeout(300);
+  expect(await kept(page)).toEqual(["dev1", "dev2"]);
   await page.locator(".project-bottom-select").nth(1).click();
   await shows(page, "dev1", "api");
+  await expect.poll(() => kept(page)).toEqual(["dev1"]);
   // Back is safe here too, now that there are entries of the phone.
   await back(page);
   await shows(page, "dev1", "api");
@@ -421,21 +545,66 @@ test("a page the phone has discarded comes back where it was", async ({ page }) 
 });
 
 /** The keyboard covers the lower part: browsers only change the visual viewport. */
-async function openKeyboard(page: Page, height: number) {
-  await page.evaluate((visible) => {
+async function openKeyboard(page: Page, height: number, { offsetTop = 0, scale = 1 } = {}) {
+  await page.evaluate((values) => {
     const viewport = window.visualViewport!;
-    Object.defineProperties(viewport, { height: { configurable: true, value: visible }, offsetTop: { configurable: true, value: 0 } });
+    for (const [name, value] of Object.entries(values)) Object.defineProperty(viewport, name, { configurable: true, value });
     viewport.dispatchEvent(new Event("resize"));
-  }, height);
+  }, { height, offsetTop, scale });
 }
 async function closeKeyboard(page: Page) {
   await page.evaluate(() => {
     const viewport = window.visualViewport! as unknown as Record<string, unknown>;
     delete viewport.height;
     delete viewport.offsetTop;
+    delete viewport.scale;
     window.visualViewport!.dispatchEvent(new Event("resize"));
   });
 }
+
+test("the page ends above the keyboard, wherever the browser has moved the window", async ({ page }) => {
+  await open(page, { width: 390, height: 800 });
+  const box = () => page.locator('iframe[title="dev1"]').boundingBox();
+  const whole = { x: 0, y: 0, width: 390, height: 800 };
+  await openKeyboard(page, 480);
+  await expect.poll(box).toEqual({ ...whole, height: 480 });
+  // As iPhones do to keep the field in view.
+  await openKeyboard(page, 480, { offsetTop: 120 });
+  await expect.poll(box).toEqual({ ...whole, y: 120, height: 480 });
+  // Zooming with two fingers shows a detail of the same, with the keyboard and without.
+  await openKeyboard(page, 240, { offsetTop: 300, scale: 2 });
+  await page.waitForTimeout(200);
+  expect(await box()).toEqual({ ...whole, y: 120, height: 480 });
+  await openKeyboard(page, 400, { offsetTop: 300, scale: 2 });
+  await expect.poll(box).toEqual(whole);
+  await closeKeyboard(page);
+  await openKeyboard(page, 799.4);
+  await page.waitForTimeout(200);
+  expect(await box()).toEqual(whole);
+  await closeKeyboard(page);
+
+  // Held sideways too. The panel stays above the keyboard as well.
+  await page.setViewportSize({ width: 800, height: 390 });
+  await openKeyboard(page, 200);
+  await expect.poll(async () => { const bar = (await page.locator(".hub-bar").boundingBox())!; return bar.y + bar.height; }).toBe(200);
+  await closeKeyboard(page);
+  expect(await received(page, "dev1", "init")).toHaveLength(1);
+});
+
+test("a removed last machine takes the panel with it", async ({ page }) => {
+  const state = await hub.api(page.request, "GET", "state");
+  let sent: object = state;
+  await page.route("**/api/hub/events", (route) => route.fulfill({ contentType: "text/event-stream", body: `retry: 200\ndata: ${JSON.stringify({ type: "state", state: sent })}\n\n` }));
+  await open(page);
+  await openPanel(page, "dev1");
+  sent = { machines: [], bar: [] };
+  await expect(page.getByLabel("Hub link")).toBeVisible();
+  await expect(panel(page)).toHaveCount(0);
+  sent = state;
+  await expect(page.locator("iframe")).toHaveCount(1);
+  await page.waitForTimeout(300);
+  await expect(panel(page)).toHaveCount(0);
+});
 
 test("machines are added and managed at 320px with the keyboard open", async ({ page }) => {
   await open(page, { width: 320, height: 568 });
@@ -529,7 +698,7 @@ test("a full bar scrolls, and says what is not known", async ({ page }) => {
   await expect(row(page, "dev1 · p34")).toBeInViewport({ ratio: 1 });
   await expect(row(page, "dev1 · p34")).toBeFocused();
   await expect(row(page, "dev2 · p1")).toContainText("Connecting…");
-  await expect(row(page, "dev1 · p2")).toContainText("Closed");
+  await expect(row(page, "dev1 · p2")).toContainText(/^dev1 · p2Closed — select to reopen$/);
   const list = panel(page).locator(".hub-switcher-list");
   expect(await list.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
   // Scrolling past its end moves nothing behind it, and the close button stays.
@@ -569,7 +738,8 @@ test("the safe areas are left free once", async ({ page }) => {
   expect(box.y + box.height).toBeLessThanOrEqual(809);
 });
 
-test("pi-web itself works in it: menu, sidebar, Back and the way to another machine", async ({ page }) => {
+/** The pi-web of this test run as a machine of the hub, with one project, without the user's conversations. */
+async function openReal(page: Page, tabs: object[], run: (real: ReturnType<typeof inFrame>, button: Locator) => Promise<void>) {
   await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [], runningSessionIds: [] } }));
   await page.route("**/api/codex/sessions?*", (route) => route.fulfill({ json: { sessions: [], nextCursor: null } }));
   await page.route("**/api/claude/sessions?*", (route) => route.fulfill({ json: { sessions: [], nextCursor: null } }));
@@ -577,10 +747,11 @@ test("pi-web itself works in it: menu, sidebar, Back and the way to another mach
   const { token } = await (await page.request.post(`${machineUrl}/api/hub-link/create`, { data: {}, headers: { Origin: machineUrl } })).json();
   const { machine } = await hub.api<{ machine: { id: string; port: number } }>(page.request, "POST", "machines", { link: `${machineUrl}/hub-link#token=${token}`, name: "real" });
   try {
-    await page.addInitScript(([port, id]) => {
-      if (location.port === port) localStorage.setItem("pi-web:project-workspaces:v1", JSON.stringify({ activeId: "/srv/real", workspaces: [{ id: "/srv/real", projectRoot: "/srv/real", cwd: "/srv/real", label: "real project", sessionId: null, lastActive: 1 }] }));
+    await page.addInitScript(([port, id, tabs, cwd]) => {
+      if (location.port === port) localStorage.setItem(`pi-web:workspace-tabs:${encodeURIComponent(cwd)}`, tabs);
+      if (location.port === port) localStorage.setItem("pi-web:project-workspaces:v1", JSON.stringify({ activeId: cwd, workspaces: [{ id: cwd, projectRoot: cwd, cwd, label: "real project", sessionId: null, lastActive: 1 }] }));
       else if (window === parent && !localStorage.getItem("pi-web-hub:last:v1")) localStorage.setItem("pi-web-hub:last:v1", JSON.stringify({ machineId: id, projectRoot: null }));
-    }, [String(machine.port), machine.id]);
+    }, [String(machine.port), machine.id, JSON.stringify({ tabs, activeId: "pi", split: null }), realCwd]);
     await page.setViewportSize({ width: 412, height: 839 });
     await page.goto(`${hub.url}/hub`);
     const real = inFrame(page, "real");
@@ -589,7 +760,14 @@ test("pi-web itself works in it: menu, sidebar, Back and the way to another mach
     // The page's own navigation ends at the edge of the screen.
     const navigation = (await real.getByRole("navigation", { name: "Mobile navigation" }).boundingBox())!;
     expect(navigation.y + navigation.height).toBe(839);
+    await run(real, button);
+  } finally {
+    await hub.api(page.request, "DELETE", `machines/${machine.id}`);
+  }
+}
 
+test("pi-web itself works in it: menu, sidebar, Back and the way to another machine", async ({ page }) => {
+  await openReal(page, [], async (real, button) => {
     await button.tap();
     await expect(panel(page)).toBeVisible();
     await panel(page).getByRole("button", { name: "All projects on real" }).tap();
@@ -612,7 +790,49 @@ test("pi-web itself works in it: menu, sidebar, Back and the way to another mach
     await shows(page, "dev2", "docs");
     await back(page);
     await shows(page, "dev2", "docs");
-  } finally {
-    await hub.api(page.request, "DELETE", `machines/${machine.id}`);
-  }
+  });
+});
+
+test("pi-web's composer and the terminal's keys stay above the keyboard", async ({ page }) => {
+  const terminal = {
+    id: "t1", title: "Shell", provider: "shell", state: "running", exitCode: null, cwd: realCwd, pid: 1, permissionMode: "confirm", launchMode: "new", noAltScreen: false, cols: 80, rows: 24,
+    createdAt: "2026-08-03T00:00:00.000Z", endedAt: null, signal: null, bufferBytes: 0, bufferTruncated: false, history: [],
+  };
+  await page.routeWebSocket("**/api/terminals/t1/stream", () => {});
+  await page.route(/\/api\/terminals(\/|\?)/, (route) => route.fulfill({ json: new URL(route.request().url()).pathname === "/api/terminals" ? { cwd: realCwd, terminals: [terminal], stats: null } : { terminal } }));
+  await openReal(page, [{ id: "terminal:t1", label: "Shell", kind: "terminal", terminalId: "t1", cwd: realCwd, status: "running" }], async (real) => {
+    const composer = real.getByPlaceholder("Message… Type / for commands, @ for files");
+    const navigation = real.getByRole("navigation", { name: "Mobile navigation" });
+    const area = async (element: Locator) => { const { y, height } = (await element.boundingBox())!; return { top: Math.round(y), bottom: Math.round(y + height) }; };
+    /** The page's own lower edge is the keyboard's upper one, and `element` is above it: as far as without a keyboard, if `distance` is given. */
+    const endsAbove = async (element: Locator, visible: { top: number; bottom: number }, distance?: number) => {
+      await expect.poll(async () => (await area(navigation)).bottom).toBe(visible.bottom);
+      const above = expect.poll(async () => (await area(navigation)).top - (await area(element)).bottom);
+      if (distance === undefined) await above.toBeGreaterThanOrEqual(0); else await above.toBe(distance);
+      expect((await area(element)).top).toBeGreaterThanOrEqual(visible.top);
+    };
+    await expect(composer).toBeVisible();
+    await composer.tap();
+    await composer.fill("half a sentence");
+    await openKeyboard(page, 480);
+    await endsAbove(composer, { top: 0, bottom: 480 });
+    await openKeyboard(page, 480, { offsetTop: 100 });
+    await endsAbove(composer, { top: 100, bottom: 580 });
+    await closeKeyboard(page);
+    await endsAbove(composer, { top: 0, bottom: 839 });
+    await expect(composer).toHaveValue("half a sentence");
+
+    await real.getByRole("tab", { name: "Shell" }).tap();
+    const keys = real.getByLabel("Terminal shortcuts");
+    await expect(keys).toBeVisible();
+    const keysDistance = (await area(navigation)).top - (await area(keys)).bottom;
+    await openKeyboard(page, 480);
+    await endsAbove(keys, { top: 0, bottom: 480 }, keysDistance);
+    // pi-web's own rule for the keyboard does not add to it.
+    expect(await real.locator(".agent-terminal").evaluate((element) => (element as HTMLElement).style.height)).toBe("");
+    await openKeyboard(page, 480, { offsetTop: 100 });
+    await endsAbove(keys, { top: 100, bottom: 580 }, keysDistance);
+    await closeKeyboard(page);
+    await endsAbove(keys, { top: 0, bottom: 839 }, keysDistance);
+  });
 });

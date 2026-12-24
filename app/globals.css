@@ -2048,8 +2048,8 @@ html.dark .turn-changes-counts > span:last-child { color: #f87171; }
 .project-bottom-tab:hover .project-bottom-key, .project-bottom-tab:focus-within .project-bottom-key { visibility: hidden; }
 @media (max-width: 767px) { .project-bottom-bar { display: none; } }
 
-/* The hub's page: the machines' pages above one bottom bar. */
-.hub-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); background: var(--bg-panel); color: var(--text); }
+/* The hub's page: the machines' pages above one bottom bar. The covered parts are those of the on-screen keyboard (hooks/useKeyboardSpace.ts). */
+.hub-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; margin: var(--covered-top, 0px) 0 var(--covered-bottom, 0px); padding: max(0px, calc(env(safe-area-inset-top, 0px) - var(--covered-top, 0px))) env(safe-area-inset-right, 0px) max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--covered-bottom, 0px))) env(safe-area-inset-left, 0px); background: var(--bg-panel); color: var(--text); }
 .hub-pages { position: relative; flex: 1; min-height: 0; background: var(--bg); }
 .hub-page, .hub-page iframe, .hub-page-cover { position: absolute; inset: 0; }
 .hub-page iframe { width: 100%; height: 100%; border: 0; }
@@ -2105,10 +2105,10 @@ html.dark .turn-changes-counts > span:last-child { color: #f87171; }
 .hub-machine-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hub-machine-text strong { font-weight: 600; }
 .hub-machine-text small { color: var(--text-muted); font-size: 11px; }
-/* Above the install tip. The covered parts are those of the on-screen keyboard. */
-.hub-overlay { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1400; display: grid; grid-template-rows: minmax(0, 1fr); place-items: center; padding: calc(var(--covered-top) + max(20px, env(safe-area-inset-top, 0px))) 20px calc(var(--covered-bottom) + max(20px, env(safe-area-inset-bottom, 0px))); background: rgb(0 0 0 / 55%); }
+/* Above the install tip. */
+.hub-overlay { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1400; display: grid; grid-template-rows: minmax(0, 1fr); place-items: center; padding: max(calc(var(--covered-top, 0px) + 20px), env(safe-area-inset-top, 0px)) 20px max(calc(var(--covered-bottom, 0px) + 20px), env(safe-area-inset-bottom, 0px)); background: rgb(0 0 0 / 55%); }
 .hub-overlay > section { width: min(100%, 460px); max-height: min(720px, 100%); overflow-y: auto; overscroll-behavior: contain; padding: 18px; border: 1px solid var(--border); border-radius: 10px; outline: none; background: var(--bg-panel); color: var(--text); box-shadow: 0 20px 60px rgb(0 0 0 / 45%); }
-.hub-overlay.is-sheet { place-items: end center; padding: calc(var(--covered-top) + env(safe-area-inset-top, 0px) + 64px) 0 var(--covered-bottom); }
+.hub-overlay.is-sheet { place-items: end center; padding: calc(max(var(--covered-top, 0px), env(safe-area-inset-top, 0px)) + 64px) 0 var(--covered-bottom, 0px); }
 .hub-overlay.is-sheet > section { width: min(100%, 640px); max-height: 100%; display: flex; flex-direction: column; overflow: hidden; padding: 0; border-width: 1px 0 0; border-radius: 14px 14px 0 0; }
 .hub-switcher-header { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 0 16px; }
 .hub-overlay.is-sheet h2 { margin: 0; color: var(--text-muted); font-size: 12px; font-weight: 600; }

@@ -5,7 +5,8 @@ import { X } from "lucide-react";
 import { BottomBarTabs } from "@/components/BottomBarTabs";
 import { useHubBack } from "@/hooks/useHubBack";
 import { useHubState } from "@/hooks/useHubState";
-import { useIsMobile } from "@/hooks/useIsMobile";
+import { useIsMobile, useIsPhone } from "@/hooks/useIsMobile";
+import { useKeyboardSpace } from "@/hooks/useKeyboardSpace";
 import { BOTTOM_BAR_MAX, bottomBarShortcut } from "@/lib/bottom-bar";
 import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import { hubRequest } from "@/lib/hub-client";
@@ -47,7 +48,8 @@ function projectToOpen({ bar, machines }: HubState, machineId: string, projectRo
  */
 export function HubShell() {
   const { hub, live } = useHubState();
-  const isPhone = useIsMobile();
+  const isMobile = useIsMobile();
+  useKeyboardSpace();
   const [shell, setShell] = useState<ShellState>(EMPTY_SHELL);
   /** Of machines that have a frame. */
   const [pages, setPages] = useState<Record<string, PageStatus>>({});
@@ -152,8 +154,9 @@ export function HubShell() {
 
   const openSwitcher = useCallback(() => setIsSwitcherOpen(true), []);
   const closeSwitcher = useCallback(() => { wantsFocus.current = true; setIsSwitcherOpen(false); }, []);
-  // There is the bottom bar instead.
-  useEffect(() => { if (!isPhone) closeSwitcher(); }, [closeSwitcher, isPhone]);
+  // There is the bottom bar instead, or nothing to choose from.
+  const hasPanel = isMobile && hub?.machines.length !== 0;
+  useEffect(() => { if (!hasPanel) closeSwitcher(); }, [closeSwitcher, hasPanel]);
   /** For a choice in the panel, which closes it. */
   const fromSwitcher = <T extends unknown[]>(action: (...args: T) => void) => (...args: T) => { closeSwitcher(); action(...args); };
 
@@ -207,28 +210,31 @@ export function HubShell() {
   }, [isUnsaved, setPage]);
   const onTimeout = useCallback((machineId: string) => setPage(machineId, "failed"), [setPage]);
 
-  // By use, so that a page shown again since is asked about again.
-  const pageLimit = isPhone ? PAGE_LIMIT.phone : PAGE_LIMIT.desktop;
-  const kept = JSON.stringify(shell.frames.filter((id) => pages[id]));
+  // Over the limit, a page goes only after it said, while hidden, that it has nothing to lose. Whatever changes meanwhile starts this over:
+  // another machine on screen, so that no answer is older than the user's last visit, and a page that has started, as it was not asked before.
+  const pageLimit = useRef(PAGE_LIMIT.desktop);
+  // Not a reason to start by itself: a window made smaller drops nothing before the next change.
+  pageLimit.current = useIsPhone() ? PAGE_LIMIT.phone : PAGE_LIMIT.desktop;
+  const kept = JSON.stringify(shell.frames.filter((id) => pages[id]).map((id) => [id, pages[id]]));
   useEffect(() => {
-    const ids = JSON.parse(kept) as string[];
-    if (ids.length <= pageLimit) return;
+    const ids = (JSON.parse(kept) as [string, PageStatus][]).map(([id]) => id);
+    if (ids.length <= pageLimit.current) return;
     let isOutdated = false;
     void (async () => {
-      const dirty = new Set<string>();
-      const hidden = ids.filter((id) => id !== shellRef.current.current?.machineId);
-      await Promise.all(hidden.map(async (id) => { if (await isUnsaved(id)) dirty.add(id); }));
-      if (isOutdated) return;
+      const asked = ids.filter((id) => id !== currentId && told.current.has(id));
+      const unsaved = await Promise.all(asked.map(isUnsaved));
       const latest = shellRef.current;
-      const drop = (state: ShellState, protectedIds: ReadonlySet<string>) => framesToEvict({ ...state, frames: state.frames.filter((id) => ids.includes(id)) }, pageLimit, protectedIds).reduce(forgetPage, state);
+      if (isOutdated || latest.current?.machineId !== currentId) return;
+      const drop = (state: ShellState, canGo: (id: string) => boolean) => framesToEvict({ ...state, frames: state.frames.filter((id) => ids.includes(id)) }, pageLimit.current, new Set(ids.filter((id) => !canGo(id)))).reduce(forgetPage, state);
       // Before any page that works, those in which pi-web never started.
-      update(drop(drop(latest, new Set(told.current.keys())), dirty));
+      const started = drop(latest, (id) => !told.current.has(id));
+      update(drop(started, (id) => asked.some((askedId, index) => askedId === id && !unsaved[index])));
     })();
     return () => { isOutdated = true; };
-  }, [isUnsaved, kept, pageLimit, update]);
+  }, [currentId, isUnsaved, kept, update]);
 
   const closeDialog = useCallback(() => { wantsFocus.current = true; setDialog(null); }, []);
-  const { onPageStart } = useHubBack({ isPhone, machineId: currentId, isOpen: isSwitcherOpen || dialog !== null, onBack: dialog ? closeDialog : closeSwitcher });
+  const { onPageStart } = useHubBack({ isPhone: isMobile, machineId: currentId, isOpen: isSwitcherOpen || dialog !== null, onBack: dialog ? closeDialog : closeSwitcher });
 
   // What the pages say
 
@@ -372,12 +378,12 @@ export function HubShell() {
       {/* Always in the same order: a frame that moves in the document loads again. */}
       {[...shell.frames].sort().map((id) => {
         const machine = machines.find((candidate) => candidate.id === id);
-        return machine && <MachineFrame key={id} machine={machine} visible={id === currentId} page={pages[id]} onFrame={onFrame} onLoad={onLoad} onTimeout={onTimeout} onRetry={retry} onOpenDialog={setDialog} onSwitch={isPhone ? openSwitcher : null} />;
+        return machine && <MachineFrame key={id} machine={machine} visible={id === currentId} page={pages[id]} onFrame={onFrame} onLoad={onLoad} onTimeout={onTimeout} onRetry={retry} onOpenDialog={setDialog} onSwitch={isMobile ? openSwitcher : null} />;
       })}
     </div>
     {!live && <p className="hub-notice" role="status">Not connected to the hub. Trying again…</p>}
     {notice && <p className="hub-notice" role="alert"><span>{notice}</span><button type="button" aria-label="Dismiss" title="Dismiss" onClick={() => { setNotice(null); backToPage(); }}><X size={13} /></button></p>}
-    {machines.length > 0 && !isPhone && <div className="hub-bar">
+    {machines.length > 0 && !isMobile && <div className="hub-bar">
       <MachineMenu machines={machines} currentId={currentId} live={live} onSelect={openMachine} onAdd={() => setDialog({ view: "add" })} onManage={() => setDialog({ view: "manage" })} onSignOut={() => void signOut()} />
       {bar.length ? <BottomBarTabs tabs={hubBarTabs(hub, live)} activeKey={activeKey(shell)}
         onSelect={(key) => openEntry(bar.find((entry) => entry.key === key))}
