@@ -49,8 +49,8 @@ function send(res, status, body) {
 
 /** `ports`: machine-ports.cjs. */
 function createHubApi({ store, status, ports }) {
-  /** Addresses a link is being used for: a second request must not use up its link. */
-  const connecting = new Set();
+  /** Addresses a link is being used for, and whether for a new machine. Requests that cannot succeed next to these must not use up their link. */
+  const connecting = new Map();
 
   const find = (id) => store.snapshot().machines.find((machine) => machine.id === id);
   const shown = (id) => { const machine = status.state().machines.find((entry) => entry.id === id); if (!machine) throw notFound(); return machine; };
@@ -82,14 +82,14 @@ function createHubApi({ store, status, ports }) {
   async function connect({ link, fingerprint, acceptPlainHttp }, machine, save) {
     const { address, token } = parseHubLink(link);
     const isNewAddress = address !== machine?.address;
-    store.checkAddress(address, machine?.id ?? null);
+    if (connecting.has(address)) throw new HubApiError("machine_busy", "This machine is being connected already.");
+    store.checkAddress(address, machine ? { id: machine.id } : { adding: [...connecting.values()].filter((isNew) => isNew).length });
     const { plainHttp, trusted } = inspectAddress(address);
     const isRisky = plainHttp && !trusted;
     if (isRisky && isNewAddress && acceptPlainHttp !== true) {
       throw new HubApiError("plain_http", "This address uses plain HTTP. Everyone on the way there can read what is sent, and use the machine through it. Confirm to connect anyway.");
     }
-    if (connecting.has(address)) throw new HubApiError("machine_busy", "This machine is being connected already.");
-    connecting.add(address);
+    connecting.set(address, !machine);
     try {
       const pinned = await checkCertificate(address, fingerprint, isNewAddress ? null : machine.fingerprint);
       const { grantId, secret, machineName } = await redeem({ address, fingerprint: pinned }, token);
@@ -201,6 +201,16 @@ function createHubApi({ store, status, ports }) {
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
     let isWaiting = false;
     let latest = null;
+    let unsubscribe = () => {};
+    // Nothing may be written once the stream has ended, and `close` can take a while with a browser that does not read.
+    const stop = () => { clearInterval(heartbeat); unsubscribe(); leave(); latest = null; };
+    const leave = status.viewerJoined();
+    const heartbeat = setInterval(() => {
+      // The sign-in may have expired since.
+      if (!auth.getSessionFromRequest(req)) { stop(); res.destroy(); }
+      else if (!isWaiting) res.write(":\n\n");
+    }, HEARTBEAT_MS);
+    res.on("error", stop).once("close", stop);
     const push = (state) => {
       if (isWaiting) latest = state;
       else isWaiting = !res.write(`data: ${JSON.stringify({ type: "state", state })}\n\n`);
@@ -212,14 +222,7 @@ function createHubApi({ store, status, ports }) {
       if (state) push(state);
     });
     push(status.state());
-    const unsubscribe = status.subscribe(push);
-    const leave = status.viewerJoined();
-    const heartbeat = setInterval(() => {
-      // The sign-in may have expired since.
-      if (!auth.getSessionFromRequest(req)) res.end();
-      else if (!isWaiting) res.write(":\n\n");
-    }, HEARTBEAT_MS);
-    res.once("close", () => { clearInterval(heartbeat); unsubscribe(); leave(); });
+    unsubscribe = status.subscribe(push);
   }
 
   async function readFields(req) {

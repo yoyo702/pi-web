@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -209,16 +209,21 @@ test("a wrong port, or one in use, ends the start with its reason", async (t) =>
 });
 
 test("damaged data stops the start and stays as it is", async (t) => {
-  for (const name of ["hub.json", "auth-devices.json", "revoked-sessions.json"]) {
+  const device = { hash: "h", id: "h", expiresAt: 1 };
+  for (const [name, content] of [
+    ...["hub.json", "auth-devices.json", "revoked-sessions.json"].flatMap((file) => ['{"secret-1', "", "null", "[]", '"x"'].map((text) => [file, text])),
+    ...[{}, { devices: [] }, { notBefore: "x", devices: [] }, { notBefore: 1 }, { notBefore: 1, devices: {} }, ...[null, { ...device, hash: 1 }, { ...device, id: undefined }, { ...device, expiresAt: "1" }].map((entry) => ({ notBefore: 1, devices: [device, entry] }))].map((value) => ["auth-devices.json", JSON.stringify(value)]),
+    ...[{ h: "1" }, { h: 1, i: null }].map((value) => ["revoked-sessions.json", JSON.stringify(value)]),
+  ]) {
     const home = tempDir(t);
     const file = path.join(home, "hub", name);
     fs.mkdirSync(path.dirname(file));
-    fs.writeFileSync(file, '{"secret-1');
+    fs.writeFileSync(file, content);
     const { code, output } = await runHub(t, { home, env: { PI_WEB_HUB_PASSWORD: PASSWORD } });
-    assert.equal(code, 1, name);
+    assert.equal(code, 1, `${name}: ${content}`);
     assert.match(output, new RegExp(`${name}.*damaged`));
     assert.doesNotMatch(output, /secret-1/);
-    assert.equal(fs.readFileSync(file, "utf8"), '{"secret-1');
+    assert.equal(fs.readFileSync(file, "utf8"), content);
   }
 });
 
@@ -231,6 +236,38 @@ test("nobody else sees the password: not this process, not its children, no log"
   }
   assert.equal((await hub.anonymous().post("/api/auth/login", { password: "pi-web's" })).status, 401);
   assert.doesNotMatch(hub.child.output(), /correct horse|pi-web's/);
+});
+
+test("nor does the program that opens the browser", async (t) => {
+  const dir = tempDir(t);
+  // The real launcher, with other servers and another `open`, which note their environment.
+  fs.cpSync(path.join(__dirname, "../../bin"), path.join(dir, "bin"), { recursive: true });
+  for (const name of [".next", "server/hub", "tools"]) fs.mkdirSync(path.join(dir, name), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, "../node-options.cjs"), path.join(dir, "server/node-options.cjs"));
+  const note = (name) => `require("node:fs").writeFileSync(${JSON.stringify(path.join(dir, name))}, JSON.stringify(process.env));`;
+  for (const [file, name] of [["server/hub/hub-server.cjs", "hub"], ["server/pi-web-server.js", "pi-web"]]) fs.writeFileSync(path.join(dir, file), `${note(name)} console.log("Ready"); setInterval(() => {}, 1000);`);
+  for (const name of ["open", "xdg-open"]) fs.writeFileSync(path.join(dir, "tools", name), `#!${process.execPath}\n${note("opener")}`, { mode: 0o755 });
+  const read = (name) => until(() => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")); } catch { return null; } }, name);
+  for (const [args, server, variable] of [[["hub"], "hub", "PI_WEB_HUB_PASSWORD"], [[], "pi-web", "PI_WEB_PASSWORD"]]) {
+    fs.rmSync(path.join(dir, "opener"), { force: true });
+    const launcher = spawn(process.execPath, [path.join(dir, "bin/pi-web.js"), ...args], { env: { PATH: path.join(dir, "tools"), PI_WEB_HUB_PASSWORD: PASSWORD, PI_WEB_PASSWORD: PASSWORD }, stdio: "ignore" });
+    t.after(() => launcher.kill());
+    assert.equal((await read(server))[variable], PASSWORD);
+    assert.doesNotMatch(JSON.stringify(await read("opener")), new RegExp(PASSWORD));
+    launcher.kill();
+    await soon(launcher, "exit");
+  }
+});
+
+test("Next does not load pi-web's endpoints into the hub when it starts", () => {
+  // With Next's own loader, as the server uses it in production. It keeps its result, so each case needs a process.
+  const preloads = (setup) => JSON.parse(execFileSync(process.execPath, ["-e", `${setup}
+    const { default: loadConfig } = require("next/dist/server/config");
+    const { PHASE_PRODUCTION_SERVER } = require("next/constants");
+    loadConfig(PHASE_PRODUCTION_SERVER, process.cwd(), { silent: true }).then((config) => console.log(JSON.stringify([config.experimental.preloadEntriesOnStart, config.experimental.turbopackMemoryLimit > 0])));
+  `], { cwd: path.join(__dirname, "../.."), encoding: "utf8" }));
+  assert.deepEqual(preloads("globalThis.__piWebHub = true;"), [false, true]);
+  assert.deepEqual(preloads(""), [true, true]);
 });
 
 test("the same user's pi-web data is a warning, not an obstacle", async (t) => {
@@ -470,6 +507,20 @@ test("the hub's limit of machines is checked before the link is used", async (t)
   assert.ok(machine.links.has("link-1"));
 });
 
+test("machines being added at the same time count towards the limit", async (t) => {
+  const home = tempDir(t);
+  fs.mkdirSync(path.join(home, "hub"));
+  // One port is left.
+  fs.writeFileSync(path.join(home, "hub", "hub.json"), JSON.stringify({ nextPort: 65535, bar: [], machines: [] }));
+  const hub = await useHub(t, { home });
+  const machines = [await useMachine(t), await useMachine(t)];
+  for (const machine of machines) machine.sessionDelayMs = 100;
+  const answers = await Promise.all(machines.map((machine) => hub.post("/api/hub/machines", { link: machine.link() })));
+  assert.deepEqual(answers.map(({ status, body }) => body.code ?? status).sort(), [201, "machine_limit"]);
+  const refused = machines[answers.findIndex(({ status }) => status === 409)];
+  assert.deepEqual([refused.links.has("link-1"), refused.issued.length], [true, 0]);
+});
+
 test("a link that does not work says why", async (t) => {
   const hub = await useHub(t);
   const machine = await useMachine(t);
@@ -674,8 +725,15 @@ test("a removed machine is revoked, and its port and connections end", async (t)
 
 test("a machine that is gone, or never answers, is removed all the same", async (t) => {
   const hub = await useHub(t);
-  const [gone, silent, refusing] = [await useMachine(t), await useMachine(t), await useMachine(t)];
-  const [a, b, c] = [await add(hub, gone), await add(hub, silent), await add(hub, refusing)];
+  const [gone, silent, refusing, left] = [await useMachine(t), await useMachine(t), await useMachine(t), await useMachine(t)];
+  const [a, b, c, d] = [await add(hub, gone), await add(hub, silent), await add(hub, refusing), await add(hub, left)];
+  // This answer comes when the browser that asked has signed out. The hub must survive it.
+  left.route("/api/hub-link/grant", () => {});
+  const leaving = await hub.anonymous().signIn();
+  const unanswered = assert.rejects(leaving.send("DELETE", `/api/hub/machines/${d.id}`));
+  await until(() => left.accepted("DELETE", "/api/hub-link/grant"));
+  await leaving.post("/api/auth/logout", {});
+  await unanswered;
   await gone.close();
   assert.deepEqual((await hub.send("DELETE", `/api/hub/machines/${a.id}`)).body, { revoked: false });
   silent.route("/api/hub-link/grant", () => {});

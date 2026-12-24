@@ -198,7 +198,8 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
       let answer;
       try {
         answer = await new Promise((resolve, reject) => {
-          request.on("response", (response) => resolve({ response }));
+          // Whatever becomes of the answer, its end is never an unheard error.
+          request.on("response", (response) => { response.on("error", () => {}); resolve({ response }); });
           if (headers.upgrade) request.on("upgrade", (response, socket, head) => resolve({ response, socket, head }));
           // Stays for the request's whole life; after an answer it changes nothing.
           request.on("error", reject);
@@ -212,7 +213,6 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
         continue;
       }
       if (answer.response.statusCode !== 401) return answer;
-      answer.response.on("error", () => {});
       request.destroy();
       upstream.invalidateSession(token);
       attempt += 1;

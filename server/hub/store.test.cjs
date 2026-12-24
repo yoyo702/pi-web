@@ -194,3 +194,15 @@ test("an unreadable file is an error, a missing one is a first start", () => {
   fs.mkdirSync(file(directory), { recursive: true });
   assert.throws(() => openStore(directory), { code: "hub_data_unavailable" });
 });
+
+test("an address is checked as adding or changing would, with machines still being added counted", () => {
+  const store = openStore(tmp());
+  const ids = Array.from({ length: 30 }, (_, index) => store.addMachine(machine(index)).id);
+  const code = (...args) => { try { store.checkAddress(...args); return null; } catch (error) { return error.code; } };
+  assert.equal(code("https://new"), null);
+  assert.equal(code("https://new", { adding: 1 }), null);
+  assert.equal(code("https://new", { adding: 2 }), "machine_limit");
+  assert.equal(code("https://host3:30141", { adding: 2 }), "machine_exists");
+  assert.equal(code("https://host3:30141", { id: ids[3], adding: 2 }), null);
+  assert.equal(code("https://host3:30141", { id: ids[4] }), "machine_exists");
+});

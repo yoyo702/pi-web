@@ -45,6 +45,9 @@ const child = spawn(process.execPath, serverArgs, {
   stdio: ["inherit", "pipe", "inherit"],
   env: { ...process.env },
 });
+// Only for the server, not for the browser opened below.
+delete process.env.PI_WEB_HUB_PASSWORD;
+delete process.env.PI_WEB_PASSWORD;
 
 let browserOpened = false;
 const isHttps = isHub && process.env.PI_WEB_HTTPS_CERT && process.env.PI_WEB_HTTPS_KEY;

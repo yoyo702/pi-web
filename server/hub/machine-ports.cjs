@@ -20,7 +20,12 @@ const { createMachineProxy } = require("./proxy.cjs");
 
 /** An unstarted server. `end()` stops it and closes all its connections, WebSockets included. */
 function createServer(tls, { request, upgrade }) {
-  const server = tls ? https.createServer(tls, request) : http.createServer(request);
+  const answer = (req, res) => {
+    // Writing an answer too late is an error of the response. Without a listener it would end the hub, and with it every machine's connections.
+    res.on("error", () => res.destroy());
+    request(req, res);
+  };
+  const server = tls ? https.createServer(tls, answer) : http.createServer(answer);
   server.on("upgrade", upgrade);
   const sockets = new Set();
   for (const event of tls ? ["connection", "secureConnection"] : ["connection"]) {

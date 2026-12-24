@@ -38,8 +38,12 @@ function hubDirectory() {
   return path.resolve(process.env.PI_WEB_HUB_DIR || path.join(os.homedir(), ".pi-web", "hub"));
 }
 
+const isDeviceFile = ({ notBefore, devices }) => Number.isFinite(notBefore) && Array.isArray(devices)
+  && devices.every((device) => device && typeof device.hash === "string" && typeof device.id === "string" && Number.isFinite(device.expiresAt));
+const isRevocationFile = (stored) => typeof stored === "object" && !Array.isArray(stored) && Object.values(stored).every(Number.isFinite);
+
 /** auth.cjs would take a damaged file for an empty one, and so let signed-out browsers back in. */
-function checkSignInFile(file) {
+function checkSignInFile(file, isValid) {
   let content;
   try { content = fs.readFileSync(file, "utf8"); } catch (error) {
     if (error.code === "ENOENT") return;
@@ -47,16 +51,16 @@ function checkSignInFile(file) {
   }
   let stored = null;
   try { stored = JSON.parse(content); } catch { /* damaged */ }
-  if (!stored || typeof stored !== "object") throw new HubStartError(`The hub data file ${file} is damaged. It was left as it is; fix or move it, then start the hub again.`);
+  if (!stored || !isValid(stored)) throw new HubStartError(`The hub data file ${file} is damaged. It was left as it is; fix or move it, then start the hub again.`);
 }
 
 /** Points auth.cjs to the hub's password, cookie and files. A pi-web's settings may be in the same environment. */
 function prepareSignIn(password, dir) {
-  const files = { PI_WEB_AUTH_DEVICES_FILE: "auth-devices.json", PI_WEB_REVOKED_SESSIONS_FILE: "revoked-sessions.json", PI_WEB_HUB_GRANTS_FILE: "hub-grants.json" };
-  for (const [name, file] of Object.entries(files)) {
-    process.env[name] = path.join(dir, file);
-    checkSignInFile(process.env[name]);
-  }
+  process.env.PI_WEB_AUTH_DEVICES_FILE = path.join(dir, "auth-devices.json");
+  process.env.PI_WEB_REVOKED_SESSIONS_FILE = path.join(dir, "revoked-sessions.json");
+  process.env.PI_WEB_HUB_GRANTS_FILE = path.join(dir, "hub-grants.json");
+  checkSignInFile(process.env.PI_WEB_AUTH_DEVICES_FILE, isDeviceFile);
+  checkSignInFile(process.env.PI_WEB_REVOKED_SESSIONS_FILE, isRevocationFile);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   process.env.PI_WEB_SESSION_COOKIE = "pi_web_hub_session";
   process.env.PI_WEB_PASSWORD = password;
@@ -76,6 +80,8 @@ async function loadNext({ dev, hostname, port }) {
     // Apart from that of a pi-web in development.
     process.env.PI_WEB_NEXT_DIST_DIR ||= ".next-hub";
   }
+  // Next adds what .env files define to the environment, but never replaces a variable.
+  process.env.PI_WEB_HUB_PASSWORD = process.env.PI_WEB_PASSWORD = "";
   const next = require("next");
   // Next adds its upgrade listener here instead of to the server, so it only gets what the hub lets through.
   const upgrades = new EventEmitter();

@@ -155,12 +155,12 @@ function openStore(dir) {
   const find = (draft, id) => draft.machines.find((m) => m.id === id);
   const missing = (message = "That machine is not in the hub.") => new HubStoreError("machine_not_found", message);
 
-  /** Refuses an address machine `id` cannot have; without an `id`, one no new machine can. */
-  function checkAddress(draft, address, id = null) {
+  /** Refuses an address machine `id` cannot have; without an `id`, one no new machine can, with `adding` others on their way. */
+  function checkAddress(draft, address, { id = null, adding = 0 } = {}) {
     if (draft.machines.some((m) => m.id !== id && m.address === address)) throw new HubStoreError("machine_exists", "That machine is already in the hub.");
     if (id !== null) return;
-    if (draft.machines.length >= MAX_MACHINES) throw new HubStoreError("machine_limit", `The hub holds at most ${MAX_MACHINES} machines.`);
-    if (draft.nextPort > MAX_PORT) throw new HubStoreError("machine_limit", "The hub has no machine ports left.");
+    if (draft.machines.length + adding >= MAX_MACHINES) throw new HubStoreError("machine_limit", `The hub holds at most ${MAX_MACHINES} machines.`);
+    if (draft.nextPort + adding > MAX_PORT) throw new HubStoreError("machine_limit", "The hub has no machine ports left.");
   }
 
   /** Validated machine fields; a patch only checks the ones it carries. */
@@ -199,8 +199,8 @@ function openStore(dir) {
   }
 
   return {
-    /** Throws what `addMachine`, or `updateMachine` for machine `id`, would refuse this normalized address with. */
-    checkAddress(address, id = null) { checkAddress(state, address, id); },
+    /** Throws what `addMachine`, or `updateMachine` for machine `id`, would refuse this normalized address with. `adding`: how many machines are being added already. */
+    checkAddress(address, options) { checkAddress(state, address, options); },
 
     snapshot() { return { machines: state.machines.map(copyMachine), bar: state.bar.map(copyEntry) }; },
 
@@ -224,7 +224,7 @@ function openStore(dir) {
           throw new HubStoreError("invalid_machine", "Only name, address, grantId, secret, fingerprint and plainHttpAccepted can change.");
         }
         const fields = checkFields(patch, true);
-        if (fields.address) checkAddress(draft, fields.address, id);
+        if (fields.address) checkAddress(draft, fields.address, { id });
         Object.assign(machine, fields);
         return copyMachine(machine);
       });

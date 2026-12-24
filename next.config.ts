@@ -28,6 +28,9 @@ const nextConfig: NextConfig = {
     // This app is commonly kept running for days. Bound Turbopack's in-memory
     // task cache so repeated HMR generations cannot grow until V8's heap limit.
     turbopackMemoryLimit: turbopackMemoryMb * 1024 * 1024,
+    // In production Next loads every route when it starts. The hub (server/hub/hub-server.cjs)
+    // shares this build but not pi-web's endpoints, whose modules start timers and runtimes.
+    ...((globalThis as { __piWebHub?: boolean }).__piWebHub ? { preloadEntriesOnStart: false } : {}),
   },
   serverExternalPackages: [
     "undici",
