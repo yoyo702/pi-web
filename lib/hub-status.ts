@@ -1,4 +1,4 @@
-import { computeRailActivity, groupClosedProjectActivity, groupRailActivity, type RailActivityInput, type RailActivityItem, type RailCompletedEntry, type WorkspaceActivityState } from "./rail-activity";
+import { computeRailActivity, groupClosedProjectActivity, groupRailActivity, RECENTLY_COMPLETED_MS, type RailActivityInput, type RailActivityItem, type RailCompletedEntry, type WorkspaceActivityState } from "./rail-activity";
 import type { ProjectWorkspace } from "./project-workspaces";
 import type { SessionInfo } from "./types";
 
@@ -21,17 +21,17 @@ export interface HubMachineSummary {
   name: string;
   version: string;
   projects: HubProjectStatus[];
-  /** Activity of projects that are not in the catalog. */
+  /** Activity of projects that are not in the catalog, and running sessions whose project is not known yet. */
   other: { working: number; approval: number };
 }
 
-/** How soon a stale input, a failed lookup or update, or a lost heartbeat is tried again. */
+/** How soon a failed input, lookup or update is tried again. */
 const RETRY_MS = 5_000;
 const HEARTBEAT_MS = 30_000;
 
 type Inputs = Pick<RailActivityInput, "terminals" | "runningSessionIds" | "codexRuntimes" | "claudeRuntimes" | "notifications">;
 
-/** Every input is read through the tracker, which keeps the last good value of each; a read may throw. */
+/** What the tracker reads; every read may throw (see createHubStatusTracker). */
 export interface HubStatusDeps {
   terminals(): Inputs["terminals"];
   runningSessionIds(): string[];
@@ -42,7 +42,7 @@ export interface HubStatusDeps {
   archivedRoots(): ReadonlySet<string>;
   listSessions(): Promise<SessionInfo[]>;
   machine(): { name: string; version: string };
-  /** A failed input, at most once per retry. Log only a bounded description: the error can quote file contents. */
+  /** A failed input, at most once per 5 s each. Log only a bounded description: the error can quote file contents. */
   onError?(input: string, error: unknown): void;
   now?(): number;
 }
@@ -54,83 +54,90 @@ export interface HubStatusDeps {
  * connection of a process. Only counts and project names leave it: no session
  * titles, ids or message text.
  *
- * One rule for every input (status kinds, project list, archived projects,
- * session lookup): one that fails keeps its last good value, makes the summary
- * stale and is retried after 5 s while the others keep updating; one that never
- * read successfully holds the summary back (the update rejects). Kept values
- * are dropped with the completion memory when a viewer arrives after a long gap.
+ * An input that fails keeps its last good value and is read again after 5 s
+ * while the others keep updating; until each was read once there is no summary.
+ * The session lookup only tells which project a running session belongs to: a
+ * session it has not found yet, or could not look up, counts in `other`.
  */
 export function createHubStatusTracker(deps: HubStatusDeps) {
   const now = deps.now ?? Date.now;
   let previousRunning: Map<string, RailActivityItem> | null = null;
   let completed = new Map<string, RailCompletedEntry>();
-  let sessionsById: Map<string, SessionInfo> | null = null;
-  let nextLookupAt = -Infinity;
+  const kept = new Map<string, unknown>();
+  const sessionsById = new Map<string, SessionInfo>();
+  let nextLookupAt = 0;
+  let stale = false;
   let expiry = Infinity;
   let viewers = 0;
   let lastViewerLeftAt = -Infinity;
   let queue: Promise<unknown> = Promise.resolve();
-  const kept = new Map<string, { value: unknown }>();
   const lastReported = new Map<string, number>();
-  let stale = false;
 
   function report(name: string, error: unknown) {
-    stale = true;
     if (now() - (lastReported.get(name) ?? -Infinity) < RETRY_MS) return;
     lastReported.set(name, now());
     deps.onError?.(name, error);
   }
-  function input<T>(name: string, read: () => T): T {
+  /** The input's value, or its last good one when the read fails; undefined when it was never read. */
+  function input<T>(name: string, read: () => T): T | undefined {
     try {
-      const value = read();
-      kept.set(name, { value });
-      return value;
+      kept.set(name, read());
     } catch (error) {
-      const good = kept.get(name);
-      if (!good) throw error;
+      stale = true;
       report(name, error);
-      return good.value as T;
+    }
+    return kept.get(name) as T | undefined;
+  }
+  const runningIds = () => input("runningSessionIds", deps.runningSessionIds);
+  const withoutProject = (ids: string[]) => ids.filter((id) => !sessionsById.has(id));
+
+  async function lookUpSessions() {
+    try {
+      // Added to what is known: a running session missing from one list must not look finished.
+      for (const session of await deps.listSessions()) sessionsById.set(session.id, session);
+      nextLookupAt = now() + SESSION_LOOKUP_THROTTLE_MS;
+    } catch (error) {
+      nextLookupAt = now() + RETRY_MS;
+      report("sessions", error);
     }
   }
-  const runningIds = () => input("runningSessionIds", deps.runningSessionIds) ?? [];
 
-  async function compute(): Promise<HubMachineSummary> {
+  async function compute(): Promise<HubMachineSummary | null> {
     stale = false;
-    // A catalog entry is a folder: its cwd is its root.
-    const workspaces: ProjectWorkspace[] = input("catalogProjects", deps.catalogProjects).map((project) => ({
-      id: project.projectRoot, projectRoot: project.projectRoot, cwd: project.projectRoot, label: project.label, sessionId: null, lastActive: 0,
-    }));
-    const unknown = () => runningIds().some((id) => !sessionsById?.has(id));
-    if (unknown() && now() >= nextLookupAt) {
-      try {
-        sessionsById = new Map((await deps.listSessions()).map((session) => [session.id, session]));
-        nextLookupAt = now() + SESSION_LOOKUP_THROTTLE_MS;
-      } catch (error) {
-        // Keep the previous map and look again soon, not on every update. Without any map a
-        // running session cannot be placed, and sending that would show it as idle.
-        nextLookupAt = now() + RETRY_MS;
-        report("sessions", error);
-        if (!sessionsById) throw error;
-      }
-    }
+    if (withoutProject(runningIds() ?? []).length && now() >= nextLookupAt) await lookUpSessions();
     // Read after the lookup: what it waited for may have changed.
-    const archivedRoots = input("archivedRoots", deps.archivedRoots);
     const runningSessionIds = runningIds();
+    const terminals = input("terminals", deps.terminals);
+    const codexRuntimes = input("codexRuntimes", deps.codexRuntimes);
+    const claudeRuntimes = input("claudeRuntimes", deps.claudeRuntimes);
+    const notifications = input("notifications", deps.notifications);
+    const catalogProjects = input("catalogProjects", deps.catalogProjects);
+    const archivedRoots = input("archivedRoots", deps.archivedRoots);
     const time = now();
+    if (!runningSessionIds || !terminals || !codexRuntimes || !claudeRuntimes || !notifications || !catalogProjects || !archivedRoots) {
+      expiry = time + RETRY_MS;
+      return null;
+    }
+
+    const unplaced = new Set(withoutProject(runningSessionIds));
     const result = computeRailActivity({
-      terminals: input("terminals", deps.terminals) ?? [], runningSessionIds, codexRuntimes: input("codexRuntimes", deps.codexRuntimes) ?? [],
-      claudeRuntimes: input("claudeRuntimes", deps.claudeRuntimes) ?? [], notifications: input("notifications", deps.notifications) ?? [],
-      sessionsById: sessionsById ?? new Map(), previousRunning, completed, now: time,
+      terminals, runningSessionIds, codexRuntimes, claudeRuntimes,
+      // A running session is not waiting for a reply; the rail can only tell for sessions it knows.
+      notifications: notifications.filter((notification) => notification.kind !== "pi" || !unplaced.has(notification.targetId)),
+      sessionsById, previousRunning, completed, now: time,
     });
     previousRunning = result.running;
     completed = result.completed;
     expiry = result.nextExpiry;
-    // A running session whose project is still unknown gets another lookup once the throttle lapses.
-    if (runningSessionIds.some((id) => !sessionsById?.has(id))) expiry = Math.min(expiry, nextLookupAt);
+    if (unplaced.size) expiry = Math.min(expiry, nextLookupAt);
     if (stale) expiry = Math.min(expiry, time + RETRY_MS);
 
+    // A catalog entry is a folder: its cwd is its root.
+    const workspaces: ProjectWorkspace[] = catalogProjects.map((project) => ({
+      id: project.projectRoot, projectRoot: project.projectRoot, cwd: project.projectRoot, label: project.label, sessionId: null, lastActive: 0,
+    }));
     const activities = groupRailActivity(result.items, workspaces);
-    const other = { working: 0, approval: 0 };
+    const other = { working: unplaced.size, approval: 0 };
     for (const closed of groupClosedProjectActivity(result.items, workspaces, archivedRoots)) {
       other.working += closed.activity.working;
       other.approval += closed.activity.approval;
@@ -147,8 +154,8 @@ export function createHubStatusTracker(deps: HubStatusDeps) {
   }
 
   return {
-    /** Updates run one at a time: each reads its input after the lookup and builds on the one before. */
-    update(): Promise<HubMachineSummary> {
+    /** Updates run one at a time: each builds on the one before. Null until every input was read once. */
+    update(): Promise<HubMachineSummary | null> {
       const run = queue.then(compute);
       queue = run.catch(() => undefined);
       return run;
@@ -160,8 +167,8 @@ export function createHubStatusTracker(deps: HubStatusDeps) {
      * Returns the disconnect function.
      */
     connect(): () => void {
-      if (viewers === 0 && now() - lastViewerLeftAt > SESSION_LOOKUP_THROTTLE_MS) {
-        previousRunning = null; completed = new Map(); kept.clear(); sessionsById = null; nextLookupAt = -Infinity;
+      if (viewers === 0 && now() - lastViewerLeftAt > RECENTLY_COMPLETED_MS) {
+        previousRunning = null; completed = new Map(); kept.clear(); sessionsById.clear(); nextLookupAt = 0;
       }
       viewers += 1;
       let left = false;
@@ -179,7 +186,8 @@ export function createHubStatusTracker(deps: HubStatusDeps) {
 }
 
 export interface HubStatusLoopOptions {
-  update(): Promise<HubMachineSummary>;
+  /** Null when there is nothing to send yet. */
+  update(): Promise<HubMachineSummary | null>;
   nextExpiry(): number;
   send(summary: HubMachineSummary): void;
   /** Receives the failure to report; the loop retries by itself. */
@@ -222,8 +230,10 @@ export function createHubStatusLoop(options: HubStatusLoopOptions) {
         try {
           const summary = await options.update();
           if (closed) return;
-          const serialized = JSON.stringify(summary);
-          if (serialized !== lastSent) { lastSent = serialized; options.send(summary); }
+          if (summary) {
+            const serialized = JSON.stringify(summary);
+            if (serialized !== lastSent) { lastSent = serialized; options.send(summary); }
+          }
           if (closed) return;
           const expiry = options.nextExpiry();
           if (Number.isFinite(expiry)) arm(Math.max(0, expiry - now()));
