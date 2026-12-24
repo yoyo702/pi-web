@@ -99,6 +99,13 @@ if (!process.env.PI_WEB_HUB_GRANTS_FILE) {
   diagnosticTempDirs.push(dir);
 }
 
+if (inherited) delete process.env.PI_WEB_HUB_DIR;
+if (!process.env.PI_WEB_HUB_DIR) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-hub-"));
+  process.env.PI_WEB_HUB_DIR = dir;
+  diagnosticTempDirs.push(dir);
+}
+
 if (!process.env.CLAUDE_CONFIG_DIR) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-claude-"));
   process.env.CLAUDE_CONFIG_DIR = dir;
