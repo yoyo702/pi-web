@@ -84,7 +84,7 @@ Open [http://127.0.0.1:30140](http://127.0.0.1:30140). Then, on each machine, cr
 
 The hub is a separate process and also uses one port per machine, starting at 30151. It listens on `127.0.0.1` by default; on any other address it requires HTTPS (`PI_WEB_HTTPS_CERT` and `PI_WEB_HTTPS_KEY`).
 
-Whoever controls the hub controls all machines, and any program of the same system user can read its access to them, agents included. Run it on a machine without agents, or as a user of its own. Safari has not been tested yet. See [deploying the hub](./deploy/hub.md) with systemd and Tailscale Serve, and [the hub in detail](./docs/product/hub.md) (Chinese).
+Whoever controls the hub controls all machines. Agents on the hub's own machine can get there: through its files if they run as the same system user, and through the sign-in cookie, which browsers send to every port of the same host name. Run the hub on a machine without agents, or give it a tailnet name and network of its own. Safari has not been tested yet. See [deploying the hub](./deploy/hub.md) with systemd and Tailscale Serve, and [the hub in detail](./docs/product/hub.md) (Chinese).
 
 ## HTTP Proxy
 

@@ -1,109 +1,210 @@
 # Hub deployment
 
-How to run the hub on one machine (called `dev1` here) and reach it over Tailscale. What the hub is and how to use it: [docs/product/hub.md](../docs/product/hub.md) (Chinese). For the pi-web of a machine itself, see [README.md](README.md).
+How to run the hub and reach it over Tailscale. What the hub is and how to use it: [docs/product/hub.md](../docs/product/hub.md) (Chinese). For the pi-web of a machine itself, see [README.md](README.md).
 
-**These steps have not been carried out yet**, and the hub has so far only run in development mode. Do the checks at the end.
+**None of these steps has been carried out yet**, and the hub has so far only run in development mode. Do the checks of the recipe you choose.
 
-## What it needs
+## Where to run it
 
-- Node.js 22.19.0 or newer, in a place every user can read, such as `/usr/bin/node`. One from nvm in somebody's home does not work for another user.
-- `dev1` in the tailnet, with HTTPS certificates enabled for it, and allowed to reach the other machines.
-- On every machine a pi-web that supports the hub. **Updating it means restarting pi-web, which ends its running tasks and terminals.** Do that when their work is finished.
+Whoever gets the hub's files, its password or the cookie of a signed-in browser controls every machine. Files are kept apart by a system user of their own. **The cookie is not: browsers send it to every port of the hub's host name.** Any program that answers under that name can read it, and a page in one of the hub's frames can make the browser contact it.
 
-## A system user of its own
+| Choice | Use it when |
+|---|---|
+| [A machine without agents](#a-a-machine-without-agents) | You have one. This is the simplest strong choice |
+| [Its own tailnet name, in containers](#b-its-own-name-on-a-machine-with-agents) | The hub has to run on a machine with agents, such as `dev1` |
+| [The name of a machine with agents](#c-weaker-the-machines-own-name) | Only if you accept that its agents may be able to take over the hub |
 
-Whoever can read the hub's data controls every machine. If agents run on `dev1`, the hub must not run as their user:
+For all of them:
+
+- Every machine needs a pi-web that supports the hub. **Updating it means restarting pi-web, which ends its running tasks and terminals.** Do that when their work is finished.
+- HTTPS certificates must be enabled for the tailnet.
+- The tailnet's access rules must let your devices reach the hub, and the hub reach the machines.
+
+### The password
+
+Long and random, because programs on the same machine can try passwords without being slowed down. This creates one in a file only root can read:
+
+```bash
+sudo sh -c 'umask 077; echo "PI_WEB_HUB_PASSWORD=$(openssl rand -base64 24)" > /etc/pi-web-hub.env'
+sudo cat /etc/pi-web-hub.env      # for your password manager
+```
+
+### Where the source comes from
+
+Agents must not be able to change what the hub runs. Clone it from your Git hosting, or from a machine without agents, as described in the recipes. Do not use a checkout that agents can write to, and do not build as their user. Compare `git rev-parse HEAD` with the commit you expect.
+
+## Serve entries
+
+The hub's page finds each machine by its port, so the port numbers outside must be the same as inside. There is **one entry for the hub (30140) and one for every machine**. Machines get their ports in the order in which they are added, from 30151; a port is never used again.
+
+- **Add an entry only once its machine is connected.** Without the entry the machine shows as online, but its page says that it did not load and names the address with the port you need.
+- **Remove the entry when you remove the machine.**
+
+An entry whose port the hub does not use is an open door unless the hub has a network of its own (recipe B): any program of that computer can listen on `127.0.0.1:3015x`, and Tailscale would publish it with a valid certificate under the hub's name. There it could show a false sign-in page, and would receive the cookie. The same is true for all entries while the hub is stopped.
+
+`tailscale serve status` must say `tailnet only`; do not use `tailscale funnel`.
+
+## A. A machine without agents
+
+It must not run agents or anything else you do not trust, also not under another user.
+
+Needs Node.js 22.19.0 or newer in a place every user can read, such as `/usr/bin/node`. One user runs the hub, another one builds it:
 
 ```bash
 sudo useradd --system --create-home --home-dir /var/lib/pi-hub --shell /usr/sbin/nologin pi-hub
+sudo useradd --system --create-home --home-dir /var/lib/pi-build --shell /usr/sbin/nologin pi-build
 sudo chmod 0700 /var/lib/pi-hub
-```
 
-This only helps if the agents' user cannot become root: with `sudo` without a password, or as a member of the `docker` group, it can read everything anyway. Then use a machine without agents for the hub.
-
-## Install
-
-Build in a checkout of its own, never in the one a development server runs in:
-
-```bash
-npm ci
-npm run build
+sudo -H -u pi-build git clone <source> /var/lib/pi-build/pi-web
+sudo -H -u pi-build sh -c 'cd ~/pi-web && npm ci && npm run build'
 sudo mkdir -p /opt/pi-web-hub
-sudo rsync -a --delete --chown=root:root --chmod=go=rX --exclude .git --exclude '.env*' --exclude .next/cache --exclude .next/dev ./ /opt/pi-web-hub/
+sudo rsync -a --delete --chown=root:root --chmod=go=rX --exclude .git --exclude '.env*' --exclude .next/cache --exclude .next/dev /var/lib/pi-build/pi-web/ /opt/pi-web-hub/
 ```
 
-The files belong to root, so that agents cannot change what the hub runs.
-
-The password goes into a file only root can read. Choose a strong one that is used nowhere else:
-
-```bash
-sudo install -m 0600 -o root -g root /dev/null /etc/pi-web-hub.env
-sudoedit /etc/pi-web-hub.env      # PI_WEB_HUB_PASSWORD='…'
-```
-
-Then the service:
+Create [the password](#the-password), then start the service and the first entry:
 
 ```bash
 sudo cp /opt/pi-web-hub/deploy/pi-web-hub.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now pi-web-hub
 journalctl -u pi-web-hub -n 20    # "Ready on http://127.0.0.1:30140 (hub)"
+
+sudo tailscale serve --bg --https=30140 http://127.0.0.1:30140
 ```
 
-## Tailscale Serve
-
-The hub only listens on `127.0.0.1`. Tailscale Serve adds HTTPS and makes it reachable in the tailnet. The port numbers outside must be the same as inside, because the hub's page finds each machine by its port. So there is **one entry for the hub and one for every machine**:
+After connecting a machine, and after removing it:
 
 ```bash
-sudo tailscale serve --bg --https=30140 http://127.0.0.1:30140
 sudo tailscale serve --bg --https=30151 http://127.0.0.1:30151
-sudo tailscale serve --bg --https=30152 http://127.0.0.1:30152
-tailscale serve status
+sudo tailscale serve --https=30151 off
 ```
 
-Machines get their ports in the order in which they are added, from 30151. A port is never used again, also after its machine was removed. **Adding a machine therefore means adding an entry.** You can add a few in advance; until a machine uses them they answer with an error. Without its entry, a machine shows as online, but its page says that it did not load and names the address that is missing.
+Open the hub at **`https://<name>.ts.net:30140`**, with the full name from `tailscale serve status`.
 
-The status must say `tailnet only`; do not use `tailscale funnel`. Remove an entry with `sudo tailscale serve --https=30152 off`.
+Check:
 
-Open the hub at **`https://<name>.ts.net:30140`**, with the full name from `tailscale serve status`. Names under `*.ts.net` are accepted without further settings.
+```bash
+sudo ss -lntp                     # nothing that you do not know, the hub on 127.0.0.1 only
+sudo tailscale serve status       # an entry for the hub and each connected machine, no others
+sudo -u nobody cat ~pi-hub/.pi-web/hub/hub.json    # Permission denied
+```
+
+To update, repeat the build and the `rsync`, then `sudo systemctl restart pi-web-hub`.
+
+## B. Its own name on a machine with agents
+
+Two containers, in [hub.compose.yaml](hub.compose.yaml): the hub, and a Tailscale of its own that makes it a separate device named `pi-hub`. Both share one network, apart from that of `dev1`. So nothing else answers under the hub's name, and no program of `dev1` can take the hub's ports, also while it is stopped, or connect to them.
+
+This only holds if the agents' user cannot become root. Membership in the `docker` group is the same as being root. As that user:
+
+```bash
+sudo -n true      # must fail
+id -nG            # must not list docker, sudo, wheel, admin or lxd
+```
+
+If either fails, nothing on this machine protects the hub. Use another one.
+
+### Install
+
+Get the source as root, and create the hub's user. It has to exist on `dev1` itself, so that no agent gets the same numeric id: a process with that id could read the hub's data and password through `/proc`.
+
+```bash
+sudo git clone <source> /opt/pi-web-hub
+sudo useradd --system --create-home --home-dir /var/lib/pi-hub --shell /usr/sbin/nologin pi-hub
+sudo chmod 0700 /var/lib/pi-hub
+sudo install -d -m 0700 /var/lib/pi-hub-tailscale
+echo "PI_HUB_IDS=$(id -u pi-hub):$(id -g pi-hub)" | sudo tee /opt/pi-web-hub/deploy/.env
+```
+
+Create [the password](#the-password), and in the Tailscale admin console an [auth key](https://tailscale.com/docs/features/access-control/auth-keys) that is **not reusable**. It is worthless once it was used:
+
+```bash
+sudo install -m 0600 /dev/null /etc/pi-web-hub-tailscale.env
+sudoedit /etc/pi-web-hub-tailscale.env      # TS_AUTHKEY=tskey-auth-…
+```
+
+Start both, then add the hub's entry. The entries are kept in `/var/lib/pi-hub-tailscale`:
+
+```bash
+cd /opt/pi-web-hub/deploy
+sudo docker compose -f hub.compose.yaml up -d --build
+sudo docker compose -f hub.compose.yaml logs hub      # "Ready on http://127.0.0.1:30140 (hub)"
+sudo docker compose -f hub.compose.yaml exec tailscale tailscale serve --bg --https=30140 http://127.0.0.1:30140
+sudo docker compose -f hub.compose.yaml exec tailscale tailscale serve status
+```
+
+After connecting a machine, and after removing it:
+
+```bash
+sudo docker compose -f hub.compose.yaml exec tailscale tailscale serve --bg --https=30151 http://127.0.0.1:30151
+sudo docker compose -f hub.compose.yaml exec tailscale tailscale serve --https=30151 off
+```
+
+Open the hub at **`https://pi-hub.<tailnet>.ts.net:30140`**. If `pi-hub` was taken, Tailscale adds a number; `serve status` shows the name.
+
+In the admin console, turn off key expiry for `pi-hub`, or it leaves the tailnet after 180 days.
+
+### Check
+
+As the agents' user on `dev1`, all of these must fail:
+
+```bash
+sudo -n true
+cat ~pi-hub/.pi-web/hub/hub.json
+cat /etc/pi-web-hub.env
+curl http://127.0.0.1:30140/
+```
+
+As an administrator, in `/opt/pi-web-hub/deploy`:
+
+```bash
+# Nothing but the hub on 127.0.0.1 (30140 and one port per machine) and Tailscale itself:
+sudo docker compose -f hub.compose.yaml exec tailscale netstat -lnt
+# The hub finds the machines by name; prints a status such as 200:
+sudo docker compose -f hub.compose.yaml exec hub node -e "fetch('https://<machine>.ts.net/login').then((answer) => console.log(answer.status))"
+```
+
+Restart `dev1` once when its work allows it, and see that both containers come back. The hub cannot start without the other one; `sudo docker compose -f hub.compose.yaml up -d` repairs that. The hub also has to be restarted if only the `tailscale` container was, since it still has the old network.
+
+To update: `sudo git -C /opt/pi-web-hub pull --ff-only`, compare the commit, then `up -d --build` as above.
+
+### Why not a second tailscaled without containers
+
+Tailscale can run a second time on a machine in [userspace networking](https://tailscale.com/docs/concepts/userspace-networking) mode, with another name. That is not enough here. Connections to ports without a Serve entry are then [passed on to the same port of `127.0.0.1`](https://github.com/tailscale/tailscale/blob/main/wgengine/netstack/netstack.go), so everything that listens on `dev1`'s loopback address answers under the hub's name. And while the hub is stopped, any program can take its ports.
+
+## C. Weaker: the machine's own name
+
+Recipe A on `dev1` itself, opened at `https://dev1.<tailnet>.ts.net:30140`. The separate user still protects the hub's files. But:
+
+- `dev1`'s own pi-web and every development server under that name receive the hub's cookie when they are opened over HTTPS. The agents' user can read what those programs receive, and with the cookie control all machines for up to 24 hours. Not opening them yourself is not enough, because a page in one of the hub's frames can load them.
+- While the hub is stopped, any program of `dev1` can take its ports, and Tailscale publishes it under the hub's name. After a restart it can be faster than the hub.
+
+So this separates the hub from agents that make mistakes, not from an agent that was taken over. Behind Tailscale Serve the cookie is marked `Secure`, which only keeps it away from plain HTTP.
 
 ## Add the machines
 
 For each machine, open its pi-web directly, create a link under Settings → Remote access → Connect to a hub, and paste it into the hub.
 
-- **A machine behind Tailscale Serve**, such as the one in [README.md](README.md): open it at its `https://….ts.net` address. The link then has that address, and its certificate needs no confirmation.
-- **`dev1` itself** keeps running its own pi-web as its usual user and is added like any other machine. The hub can reach it directly: replace what comes before `/hub-link` in the link with `http://127.0.0.1:30141`.
+- **A machine behind Tailscale Serve**, such as the one in [README.md](README.md), or `dev1`'s own pi-web: open it at its `https://….ts.net` address. The link then has that address, and its certificate needs no confirmation.
+- If the hub reaches the machine at another address, replace what comes before `/hub-link` in the link. In recipe B, `127.0.0.1` is the hub's own container, not `dev1`.
 
-## Check
-
-As the user the agents run as, on `dev1`:
-
-```bash
-cat ~pi-hub/.pi-web/hub/hub.json              # Permission denied
-cat /etc/pi-web-hub.env                       # Permission denied
-ss -lnt | grep -E ':(30140|301[5-9][0-9])'    # the hub on 127.0.0.1 only
-```
-
-`ss` also lists Tailscale's own listeners on the tailnet address. The hub's log must not contain the warning that pi-web is used by the same system user.
-
-In a browser: sign in, open each machine, type something in a terminal, and answer a confirmation, for example by discarding a change in Git Review. In Safari too, which has not been tested yet.
+Then sign in to the hub in a browser, open each machine, type something in a terminal, and answer a confirmation, for example by discarding a change in Git Review. In Safari too, which has not been tested yet.
 
 ## Operation
 
 - **Restarting the hub** interrupts the pages for a moment. Work on the machines goes on, and nobody has to sign in again.
-- **Update**: build and `rsync` as above, then `sudo systemctl restart pi-web-hub`. Hub and machines may have different versions; if two do not work together, the hub says so.
+- **Versions**: hub and machines may differ; if two do not work together, the hub says so.
 - **Data** is in `/var/lib/pi-hub/.pi-web/hub`. A backup of it is as sensitive as the hub itself. If a file is damaged, the hub leaves it as it is, does not start and says which one it is. Never let two hubs use the same folder.
-- **Change the password**: edit the file, then restart. Every browser has to sign in again; the machines stay connected.
+- **Change the password**: edit the file, then restart (in recipe B with `up -d --force-recreate`). Every browser has to sign in again; the machines stay connected.
 - **If the hub may have been compromised**: on every machine, directly, Settings → Devices → Disconnect the hub. That ends its access at once.
 
 ## macOS
 
-The hub itself is the same; what differs is the user and the service:
+There is no recipe for a Mac that also runs agents: Docker Desktop belongs to the user who started it, so its containers are open to that user's agents. Use another machine.
 
-- Create a hidden or standard user for it, for example with `sysadminctl`, and set its home to `0700`. Home folders are readable for others by default.
-- Instead of systemd, a launch daemon in `/Library/LaunchDaemons` with `UserName` set to that user, `RunAtLoad` and `KeepAlive`, running the same command. A launch *agent* would only run while somebody is logged in.
-- launchd has no `EnvironmentFile`. Do not put the password into the plist, which others can read. Start a small script instead that reads it from a file only the hub's user can read, and then runs the command with `exec`.
-- The computer must not sleep, or the hub is gone with it.
-- The check is the same: the agents' user must not be able to read the hub's `hub.json`.
+On a Mac without agents, recipe A applies with these differences. None of this was tried.
 
-None of this was tried on a Mac.
+- Create the user with `sysadminctl` and set its home to `0700`; home folders are readable for others by default.
+- Instead of systemd, use a launch daemon in `/Library/LaunchDaemons` with `UserName`, `RunAtLoad` and `KeepAlive`. A launch *agent* only runs while somebody is logged in.
+- launchd has no `EnvironmentFile`. Do not put the password into the plist, which others can read. Start a small script that reads it from a file only the hub's user can read, and then runs the command with `exec`.
+- The computer must not sleep.

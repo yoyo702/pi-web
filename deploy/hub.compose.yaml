@@ -1,0 +1,56 @@
+# The hub with a tailnet name and a network of its own, see hub.md. Not tried yet.
+name: pi-web-hub
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    restart: unless-stopped
+    environment:
+      TS_HOSTNAME: pi-hub
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_AUTH_ONCE: "true"
+      # A real interface: the hub reaches the machines through it, by their tailnet names.
+      TS_USERSPACE: "false"
+      TS_ACCEPT_DNS: "true"
+    # TS_AUTHKEY=…, for the first start; root:root, 0600
+    env_file: /etc/pi-web-hub-tailscale.env
+    volumes:
+      - /var/lib/pi-hub-tailscale:/var/lib/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+
+  hub:
+    image: pi-web-hub
+    build:
+      context: ..
+      dockerfile: deploy/hub.Dockerfile
+    restart: unless-stopped
+    init: true
+    # The hub's 127.0.0.1 is that of the container above. No process of the host can listen or connect there.
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_started
+        restart: true
+    # The host's pi-hub, from .env: a process of the host with the same id could read the hub's data and password.
+    user: ${PI_HUB_IDS:?set PI_HUB_IDS in deploy/.env, see hub.md}
+    # PI_WEB_HUB_PASSWORD=…; root:root, 0600
+    env_file: /etc/pi-web-hub.env
+    environment:
+      # Only Tailscale Serve can connect, so what it says about the client is true.
+      PI_WEB_TRUST_PROXY: "1"
+    volumes:
+      - /var/lib/pi-hub:/var/lib/pi-hub
+    tmpfs:
+      - /opt/pi-web/.next/cache:mode=1777,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

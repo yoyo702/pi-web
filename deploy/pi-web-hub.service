@@ -1,4 +1,4 @@
-# /etc/systemd/system/pi-web-hub.service, see deploy/hub.md
+# /etc/systemd/system/pi-web-hub.service, for a machine without agents, see deploy/hub.md
 [Unit]
 Description=pi-web hub
 Wants=network-online.target
@@ -14,9 +14,12 @@ WorkingDirectory=/opt/pi-web-hub
 EnvironmentFile=/etc/pi-web-hub.env
 Environment=NODE_ENV=production
 # Behind Tailscale Serve: count failed sign-ins per device, not for all together.
+# Programs on this machine can connect directly and claim any address, so the
+# limit does not hold for them. The password has to be long and random.
 Environment=PI_WEB_TRUST_PROXY=1
 ExecStart=/usr/bin/node /opt/pi-web-hub/bin/pi-web.js hub --no-open
-Restart=on-failure
+# Not on-failure: the launcher reports a killed hub as a normal end.
+Restart=always
 RestartSec=5
 NoNewPrivileges=yes
 PrivateTmp=yes

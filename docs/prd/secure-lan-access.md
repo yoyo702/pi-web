@@ -19,7 +19,7 @@ TianForge pi 会暴露本机项目文件、Session 和 Terminal。局域网访�
 - 手机端始终提供 PWA 安装入口；Android 使用可用的浏览器安装事件，iOS 引导“分享 → 添加到主屏幕”。标签页全屏作为独立的可选操作，不覆盖安装入口。
 - Web App Manifest、图标和空缓存 Service Worker 可在未登录时读取，但不暴露 API、项目或会话数据。
 - Tailscale 长期访问推荐用 `tailscale serve --bg https+insecure://127.0.0.1:30141` 暴露受信任的 `*.ts.net` 地址；Serve 配置持久化，TianForge 后端仍独立启停。
-- 登录 Session 使用安全 Cookie，并设置有效期。
+- 登录 Session 使用安全 Cookie，并设置有效期。经本机的 HTTPS 代理（如 Tailscale Serve）访问时，Cookie 同样带 `Secure`：仅当直连对端是 loopback、`X-Forwarded-Proto` 为 `https`，且浏览器的 Origin/Referer 不是 `http:`。同一主机名用 HTTPS 登录后，再用明文 HTTP 打开会登录不上，直到在 HTTPS 那边退出或会话过期。
 - API 未认证返回 401，页面请求跳转登录页。
 - 修改请求执行同源校验；Terminal WebSocket 同样校验认证与 Origin。
 - Next.js 自带的 upgrade listener 只处理 HMR；TianForge 的 listener 只处理 Terminal WebSocket。不要再把 HMR 手工转发给 `app.getUpgradeHandler()`，否则同一握手会被处理两次并在 Tailscale Serve 下表现为 502。

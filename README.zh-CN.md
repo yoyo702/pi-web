@@ -70,7 +70,7 @@ PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
 
 hub 是单独的进程，每台机器另占一个端口，从 30151 起分配。默认只监听 `127.0.0.1`；监听其他地址时必须使用 HTTPS（`PI_WEB_HTTPS_CERT` 和 `PI_WEB_HTTPS_KEY`）。
 
-控制 hub 就等于控制所有机器；与 hub 使用同一系统用户的程序（包括 Agent）都能读到它的授权。请放在不运行 Agent 的机器上，或给它单独的系统用户。Safari 尚未测试。详见 [Hub 说明](./docs/product/hub.md) 和 [部署方法](./deploy/hub.md)（systemd、Tailscale Serve，英文）。
+控制 hub 就等于控制所有机器。与 hub 同机的 Agent 有两条路：使用同一系统用户时直接读它的文件，或通过登录 cookie，因为浏览器会把它发给同一主机名的所有端口。请把 hub 放在不运行 Agent 的机器上，或给它单独的 Tailscale 名称和网络。Safari 尚未测试。详见 [Hub 说明](./docs/product/hub.md) 和 [部署方法](./deploy/hub.md)（英文）。
 
 ## HTTP 代理
 
