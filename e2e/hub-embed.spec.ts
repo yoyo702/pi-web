@@ -277,6 +277,36 @@ test("passes on the bottom bar's shortcuts from a terminal and a text field, not
   expect(await received("shortcut")).toHaveLength(2);
 });
 
+test("a terminal comes back after the hub could not reach the machine, and not once it is gone", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Uses the desktop tabs");
+  const cwd = at("alpha");
+  const terminal = {
+    id: "t1", title: "Shell", provider: "shell", state: "running", exitCode: null, cwd, pid: 1, permissionMode: "confirm", launchMode: "new", noAltScreen: false, cols: 80, rows: 24,
+    createdAt: "2026-08-03T00:00:00.000Z", endedAt: null, signal: null, bufferBytes: 0, bufferTruncated: false, history: [],
+  };
+  await prepare(page, undefined, {
+    [`pi-web:workspace-tabs:${encodeURIComponent(cwd)}`]: { tabs: [{ id: "terminal:t1", label: "Shell", kind: "terminal", terminalId: "t1", cwd, status: "running" }], activeId: "terminal:t1", split: null },
+  });
+  let answer: { status?: number; json: object } = { json: { terminal } };
+  let connections = 0;
+  let drop = () => {};
+  await page.routeWebSocket("**/api/terminals/t1/stream", (socket) => { connections += 1; drop = () => void socket.close(); });
+  await page.route(/\/api\/terminals(\/|\?)/, (route) => route.fulfill(new URL(route.request().url()).pathname === "/api/terminals" ? { json: { cwd, terminals: [terminal], stats: null } } : answer));
+  const { frame } = await openHub(page);
+  const status = frame.locator(".agent-terminal-status");
+  await expect(status).toHaveText("Running");
+  answer = { status: 502, json: { error: "dev1: The machine cannot be reached.", code: "unreachable" } };
+  const before = connections;
+  drop();
+  await expect.poll(() => connections).toBe(before + 1);
+  await expect(status).toHaveText("Running");
+  answer = { status: 404, json: { error: "Terminal not found" } };
+  drop();
+  await expect(status).toHaveText("Disconnected");
+  await page.waitForTimeout(1500);
+  await expect(status).toHaveAttribute("title", "Terminal is no longer available.");
+});
+
 test("asks the hub before losing unsaved files, and reports them", async ({ page, isMobile }) => {
   test.skip(isMobile, "Uses the file panel");
   writeFileSync(join(at("alpha"), "note.txt"), "saved\n");

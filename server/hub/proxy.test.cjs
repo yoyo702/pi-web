@@ -380,6 +380,23 @@ test("the reason a machine is not available reaches the user without details", a
   }
 });
 
+test("a page's event streams ask again while the machine is away", async (t) => {
+  const { machine, get, call } = await useHub(t);
+  const stream = { accept: "text/event-stream" };
+  const retries = async () => { const { status, headers, text } = await get("/api/agent/running/events", stream); return [status, headers["content-type"], headers["cache-control"], text]; };
+  // The machine's own answers are passed on.
+  machine.route("/api/agent/running/events", (_req, res) => { res.writeHead(409, { "Content-Type": "application/json" }); res.end('{"error":"busy"}'); });
+  assert.equal((await get("/api/agent/running/events", stream)).body.error, "busy");
+  // An error of the hub would end an EventSource for good.
+  machine.refuseSessions = true;
+  assert.deepEqual(await retries(), [200, "text/event-stream", "no-store", "retry: 3000\n\n"]);
+  await machine.close();
+  assert.deepEqual(await retries(), [200, "text/event-stream", "no-store", "retry: 3000\n\n"]);
+  // Everything else is told, also the page's question why a stream fails.
+  assert.equal((await get("/api/agent/running/events", { accept: "*/*" })).status, 502);
+  assert.equal((await call("POST", "/api/agent/x", { headers: stream, body: "{}" })).status, 502);
+});
+
 test("a machine that revoked the hub is reported as such", async (t) => {
   const { machine, get, post } = await useHub(t);
   await get("/api/x");

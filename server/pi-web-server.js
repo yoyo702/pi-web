@@ -181,7 +181,15 @@ server.on("upgrade", (req, socket, head) => {
   }
   let url;
   try { url = new URL(req.url || "/", `http://${req.headers.host || hostname}`); } catch { socket.destroy(); return; }
-  if (!isTerminalStream(url)) return;
+  if (!isTerminalStream(url)) {
+    // Right after a restart an open page may ask for HMR before Next listens.
+    // Without an answer Chrome holds back every other WebSocket to this address.
+    if (server.listenerCount("upgrade") === 1) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+    }
+    return;
+  }
 
   if (auth.signInRequired(req)) {
     socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");

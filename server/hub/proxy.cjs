@@ -24,6 +24,8 @@ const KEEP_ALIVE_MS = 30_000;
 const MAX_EARLY_BYTES = 64 * 1024;
 const RESTART_MESSAGE = "The machine restarted. Try again.";
 const RESTARTED = { status: 503, body: { error: RESTART_MESSAGE }, message: RESTART_MESSAGE };
+/** For a page's event stream while the machine is away. An error would end an EventSource for good; after an answer that ends at once it asks again, as after a lost connection. */
+const STREAM_RETRY = "retry: 3000\n\n";
 const HOST = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+)(:\d{1,5})?$/i;
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"];
 // The hub has already answered "Expect"; "Forwarded" is x-forwarded-* in one header.
@@ -72,6 +74,10 @@ function failurePage(name, message) {
 function isNavigation(req) {
   const mode = req.headers["sec-fetch-mode"];
   return req.method === "GET" && (mode ? mode === "navigate" : /\btext\/html\b/.test(req.headers.accept || ""));
+}
+
+function isEventStream(req) {
+  return req.method === "GET" && /\btext\/event-stream\b/.test(req.headers.accept || "");
 }
 
 /** `isAllowedHost(hostHeader)` is the server's check against DNS rebinding. `machine.name` is read when it is shown. */
@@ -226,6 +232,10 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
 
   function send(req, res, { status, headers = {}, body, message }, site) {
     if (res.headersSent || res.destroyed) return res.destroy();
+    if (message && isEventStream(req)) {
+      res.writeHead(200, { "Cache-Control": "no-store", "Content-Type": "text/event-stream" });
+      return res.end(STREAM_RETRY);
+    }
     const page = message && isNavigation(req);
     const content = page ? failurePage(machine.name, message) : body ? JSON.stringify(body) : "";
     res.writeHead(status, {

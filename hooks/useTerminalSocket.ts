@@ -88,7 +88,11 @@ export function useTerminalSocket({ terminalId, terminalRef, socketRef, syncSize
       socketRef.current = null;
       setConnection("disconnected");
       void fetch(`/api/terminals/${encodeURIComponent(terminalId)}`, { cache: "no-store" })
-        .then(async (response) => response.ok ? response.json() as Promise<{ terminal?: TerminalSession }> : null)
+        .then(async (response) => {
+          // From a proxy such as the hub, while it cannot reach this machine: the terminal may still run.
+          if (response.status >= 500) throw new Error(`HTTP ${response.status}`);
+          return response.ok ? response.json() as Promise<{ terminal?: TerminalSession }> : null;
+        })
         .then((data) => {
           if (disposedRef.current) return;
           const latest = data?.terminal;
