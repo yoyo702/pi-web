@@ -143,6 +143,21 @@ Open the `https://<device>.<tailnet>.ts.net/` URL printed by `serve status`. The
 
 On mobile, TianForge always shows how to install the PWA: Android uses the browser install prompt when available, while iOS shows Share → Add to Home Screen instructions. A separate one-tap full-screen action is also shown when the browser supports the Fullscreen API. Launching the installed app removes the browser address bar.
 
+For everyday use without changing the code, run the production build. It uses the same port, password and certificate as `dev:https`, but without the compiler it takes a fraction of the memory.
+
+On macOS it can run in the background from login on, as a process called `TianForge`:
+
+```bash
+npm run service install    # once; builds first, about a minute
+tianforge status           # process, memory, address
+tianforge logs             # follow the log
+tianforge restart          # builds changed code first, while the former build keeps running
+tianforge stop             # until the next login or tianforge start
+tianforge uninstall        # no longer starts by itself
+```
+
+If `~/.local/bin` is not in your `PATH`, use `npm run service <command>` instead of `tianforge <command>`. To run it in the current terminal only, use `npm run start:https`. Builds go to `.next-prod/`; `.next/` is left alone.
+
 Development mode targets a maximum of 1536 MB for Turbopack's in-memory cache so a server kept alive through days of hot reloads does not exhaust Node's heap. Set `PI_WEB_TURBOPACK_MEMORY_MB` before startup to tune it (minimum 512), for example `PI_WEB_TURBOPACK_MEMORY_MB=2048 npm run dev`. Restart the development server after changing it.
 
 Interactive terminals use the native `node-pty` module. TianForge pi verifies the executable permission of its `spawn-helper` after installation and repairs it again at runtime. If your package manager blocks native dependency installation entirely, approve the install script or run `npm exec -- node-gyp rebuild --directory=node_modules/node-pty` with a working native build toolchain.

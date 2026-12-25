@@ -30,7 +30,8 @@
     ]
   },
   "bin": {
-    "pi-web": "bin/pi-web.js"
+    "pi-web": "bin/pi-web.js",
+    "tianforge": "bin/tianforge.js"
   },
   "files": [
     "bin",
@@ -50,6 +51,8 @@
     "dev:https": "node scripts/dev-https.cjs",
     "build": "next build --webpack",
     "start": "node server/launch.cjs start -H 127.0.0.1 -p 30141",
+    "start:https": "node bin/tianforge.js run",
+    "service": "node bin/tianforge.js",
     "start:lan": "node server/launch.cjs start -H 0.0.0.0 -p 30141",
     "lint": "eslint .",
     "postinstall": "node server/agents/ensure-node-pty-helper.cjs && node server/patch-mobile-compat.cjs",

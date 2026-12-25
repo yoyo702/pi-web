@@ -13,6 +13,7 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 const os = require("node:os");
 if (process.argv[2] === "dev") require("./react-async-debugging.cjs").install();
+else require("./child-environment.cjs").install();
 const next = require("next");
 const auth = require("./auth.cjs");
 const { readJsonBody, readFormBody } = require("./http-body.cjs");

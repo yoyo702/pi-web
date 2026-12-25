@@ -20,6 +20,7 @@
 /.next/
 /.next-e2e/
 /.next-dev-tasks/
+/.next-prod/
 /out/
 
 # production
