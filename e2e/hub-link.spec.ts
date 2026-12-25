@@ -62,6 +62,26 @@ test("creates a hub link only on request, copies it and offers a new one after i
   expect(creates).toBe(2);
 });
 
+test("a hub link that arrives after a refresh is not shown", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "the project rail Settings button is desktop-only");
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route("**/api/hub-link/create", async (route) => {
+    await held;
+    await route.fulfill({ json: { token: "late", expiresAt: Date.now() + 300_000 } });
+  });
+  const dialog = await openRemoteAccess(page);
+  const connect = dialog.getByRole("button", { name: "Connect to a hub" });
+  await connect.click();
+  await dialog.getByRole("button", { name: "Refresh addresses" }).click();
+  await expect(connect).toBeEnabled();
+  const late = page.waitForResponse("**/api/hub-link/create");
+  answer();
+  await (await late).finished();
+  await page.waitForTimeout(200);
+  await expect(dialog.getByText(/#token=late/)).toHaveCount(0);
+});
+
 test("shows a refused hub link", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "the project rail Settings button is desktop-only");
   await page.route("**/api/hub-link/create", (route) => route.fulfill({ status: 403, json: { error: "Create hub links on the machine itself, not through a hub" } }));

@@ -67,6 +67,12 @@ function prepareSignIn(password, dir) {
   try { require("../auth.cjs"); } finally { delete process.env.PI_WEB_PASSWORD; }
 }
 
+/** Not changed here: the folder may be one that others need. */
+function warnAboutOpenFolder(dir) {
+  if (process.platform === "win32" || !(fs.statSync(dir).mode & 0o077)) return;
+  console.warn(`WARNING: other users of this computer can open the hub's data folder ${dir}. Its files are private, but the folder should be too: give it mode 0700.`);
+}
+
 function warnAboutSharedUser() {
   const dir = path.join(os.homedir(), ".pi-web");
   if (!["allowed-roots.json", "projects.json"].some((name) => fs.existsSync(path.join(dir, name)))) return;
@@ -206,6 +212,7 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
   api = createHubApi({ store, status, ports });
 
   if (isOpen) console.warn("WARNING: the hub is reachable from the network over plain HTTP. Unless the network is encrypted, others can read the password and everything the machines send.");
+  warnAboutOpenFolder(dir);
   warnAboutSharedUser();
   console.log(`Ready on ${tls ? "https" : "http"}://${hostname}:${hubPort} (hub)`);
 

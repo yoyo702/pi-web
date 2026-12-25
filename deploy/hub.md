@@ -231,7 +231,7 @@ Then sign in to the hub in a browser, open each machine, type something in a ter
 
 - **Restarting the hub** interrupts the pages for a moment. Work on the machines goes on, and nobody has to sign in again.
 - **Versions**: hub and machines may differ; if two do not work together, the hub says so.
-- **Data** is in `/var/lib/pi-hub/.pi-web/hub`. A backup of it is as sensitive as the hub itself. If a file is damaged, the hub leaves it as it is, does not start and says which one it is. Never let two hubs use the same folder.
+- **Data** is in `/var/lib/pi-hub/.pi-web/hub`. A backup of it is as sensitive as the hub itself. If a file is damaged, the hub leaves it as it is, does not start and says which one it is. Never let two hubs use the same folder: the one whose file was changed by the other refuses to save until it is restarted.
 - **Change the password**: edit the file, then restart (in recipe B with `up -d --force-recreate`). Every browser has to sign in again; the machines stay connected. This is also how to shut out a lost or stolen device that was signed in.
 - **If the hub may have been compromised**: on every machine, directly, Settings → Devices → Disconnect the hub. That ends its access at once. It does not undo what was done through it: look for signed-in devices, terminals and files you do not know.
 

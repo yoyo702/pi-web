@@ -59,7 +59,7 @@ export function SignedInDevices() {
   };
 
   const signOutOthers = async () => {
-    const hubNote = state.devices.some((device) => device.via === "hub") ? " Connected hubs are disconnected too and need a new link." : "";
+    const hubNote = state.devices.some((device) => device.via === "hub" && !device.current) ? " Connected hubs are disconnected too and need a new link." : "";
     if (!await confirmAction(`Sign out every other device? They will need the password or a new QR code to sign in again.${hubNote}`)) return;
     setBusy("others");
     try {

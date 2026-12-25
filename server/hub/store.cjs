@@ -4,7 +4,8 @@
 /**
  * The hub's own data: its machines and the bottom bar all browsers share, in
  * `<dir>/hub.json` (directory 0700, file 0600, write-then-rename). One hub
- * process owns the file, so there is no cross-process locking.
+ * process owns the file. A second one by mistake cannot make it lose machines:
+ * nothing is saved over a file that is not as this process last read or wrote it.
  *
  * A machine's port is handed out once and never reused: browsers keep drafts
  * per port, so a reused one would show one machine's drafts on another. The
@@ -31,7 +32,7 @@ const MAX_CREDENTIAL_LENGTH = 512;
 const MAX_FINGERPRINT_LENGTH = 200;
 const MACHINE_FIELDS = ["name", "address", "grantId", "secret", "fingerprint", "plainHttpAccepted"];
 
-/** `code`: hub_data_damaged, hub_data_unavailable, invalid_machine, invalid_address, machine_exists, machine_not_found, machine_limit, invalid_bar_entry, bar_full. */
+/** `code`: hub_data_damaged, hub_data_unavailable, invalid_machine, invalid_address, machine_exists, machine_not_found, machine_limit, invalid_bar_entry, invalid_position, bar_full. */
 class HubStoreError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
@@ -86,12 +87,16 @@ function validState(stored) {
   return keys.size === stored.bar.length && stored.bar.length <= BOTTOM_BAR_MAX && stored.bar.every((e) => ids.has(e.machineId));
 }
 
-function readFile(file) {
-  let content;
-  try { content = fs.readFileSync(file, "utf8"); } catch (error) {
-    if (error?.code === "ENOENT") return { nextPort: FIRST_MACHINE_PORT, machines: [], bar: [] };
+/** The file's text, null when there is none. */
+function readText(file) {
+  try { return fs.readFileSync(file, "utf8"); } catch (error) {
+    if (error?.code === "ENOENT") return null;
     throw new HubStoreError("hub_data_unavailable", `The hub data file ${file} cannot be read (${error?.code || "error"}).`);
   }
+}
+
+function parseState(file, content) {
+  if (content === null) return { nextPort: FIRST_MACHINE_PORT, machines: [], bar: [] };
   let stored = null;
   // Not the parser's message, which quotes the file.
   try { stored = JSON.parse(content); } catch { /* damaged */ }
@@ -101,13 +106,13 @@ function readFile(file) {
   return { nextPort: stored.nextPort, machines: stored.machines.map(copyMachine), bar: stored.bar.map(copyEntry) };
 }
 
-function writeFile(dir, file, state) {
+function writeFile(dir, file, content) {
   const temp = `${file}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     // `mode` only applies to a new file, so drop a temp file left by a crash.
     fs.rmSync(temp, { force: true });
-    fs.writeFileSync(temp, JSON.stringify(state), { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(temp, content, { encoding: "utf8", mode: 0o600 });
     fs.renameSync(temp, file);
   } catch (error) {
     try { fs.rmSync(temp, { force: true }); } catch { /* best effort */ }
@@ -126,13 +131,15 @@ function moved(list, id, targetId, position, idOf) {
 }
 
 function checkPosition(position) {
-  if (position !== "before" && position !== "after") throw new HubStoreError("invalid_machine", "The position must be before or after.");
+  if (position !== "before" && position !== "after") throw new HubStoreError("invalid_position", "The position must be before or after.");
 }
 
 /** Throws `HubStoreError` `hub_data_damaged` / `hub_data_unavailable` for a file it cannot use. */
 function openStore(dir) {
   const file = path.join(dir, "hub.json");
-  let state = readFile(file);
+  /** The file as this process knows it. */
+  let saved = readText(file);
+  let state = parseState(file, saved);
   const listeners = new Set();
 
   function notify() {
@@ -146,7 +153,12 @@ function openStore(dir) {
     const draft = { nextPort: state.nextPort, machines: state.machines.map(copyMachine), bar: state.bar.map(copyEntry) };
     const result = change(draft);
     if (JSON.stringify(draft) === JSON.stringify(state)) return result;
-    writeFile(dir, file, draft);
+    if (readText(file) !== saved) {
+      throw new HubStoreError("hub_data_unavailable", `The hub data file ${file} was changed by another program, such as a second hub with the same folder. Nothing was saved. Run only one hub per folder, then restart this one.`);
+    }
+    const content = JSON.stringify(draft);
+    writeFile(dir, file, content);
+    saved = content;
     state = draft;
     notify();
     return result;

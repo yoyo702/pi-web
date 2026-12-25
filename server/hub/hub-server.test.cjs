@@ -208,6 +208,18 @@ test("a wrong port, or one in use, ends the start with its reason", async (t) =>
   assert.match(output, /already in use/);
 });
 
+test("a data folder that others can open is reported, not changed", async (t) => {
+  const home = tempDir(t);
+  const dir = path.join(home, "hub");
+  fs.mkdirSync(dir);
+  fs.chmodSync(dir, 0o755);
+  const open = await useHub(t, { home });
+  assert.match(open.child.output(), /WARNING.*hub.*0700/);
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o755);
+  const own = await useHub(t);
+  assert.doesNotMatch(own.child.output(), /0700/);
+});
+
 test("damaged data stops the start and stays as it is", async (t) => {
   const device = { hash: "h", id: "h", expiresAt: 1 };
   for (const [name, content] of [

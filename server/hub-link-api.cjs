@@ -54,19 +54,23 @@ async function handleHubServer(req, res, url) {
   if (req.headers.origin !== undefined || req.headers["sec-fetch-site"] !== undefined) return send(res, 403, { error: "only a hub server can call this" });
   if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) return send(res, 415, { error: "expected application/json" });
   const key = auth.clientKey(req);
-  if (auth.isRateLimited(key)) return send(res, 429, { error: "too many failed attempts; try again later" });
   let body;
   try { body = await readJsonBody(req, 4 * 1024); } catch (error) { return send(res, 400, { error: error.message }); }
+  // The limit is shared with passwords, and behind a proxy by all clients. It must not keep out
+  // a hub that may come in: links and secrets are random and too long to be guessed.
+  const refuse = (answer) => {
+    if (auth.isRateLimited(key)) return send(res, 429, { error: "too many failed attempts; try again later" });
+    auth.recordFailure(key);
+    return send(res, 401, answer);
+  };
   if (url.pathname === "/api/hub-link/redeem") {
     const grant = hubGrants.redeemLinkToken(body?.token, { hubName: body?.hubName, address: key });
     if (grant) return send(res, 200, { ...grant, ...machine() });
-    auth.recordFailure(key);
-    return send(res, 401, { error: "This hub link has expired or was already used. Create a new one on the machine.", code: "invalid_link" });
+    return refuse({ error: "This hub link has expired or was already used. Create a new one on the machine.", code: "invalid_link" });
   }
   const session = hubGrants.openSession(body?.grantId, body?.secret, { origin: key });
   if (session) return send(res, 200, { ...session, ...machine() });
-  auth.recordFailure(key);
-  return send(res, 401, { error: "This machine no longer accepts the hub. Connect it again with a new link.", code: "grant_revoked" });
+  return refuse({ error: "This machine no longer accepts the hub. Connect it again with a new link.", code: "grant_revoked" });
 }
 
 module.exports = { isPath, isPublicPath, handle, machine };

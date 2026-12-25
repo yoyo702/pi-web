@@ -93,8 +93,11 @@ export function createHubStatusTracker(deps: HubStatusDeps) {
 
   async function lookUpSessions() {
     try {
-      // Added to what is known: a running session missing from one list must not look finished.
-      for (const session of await deps.listSessions()) sessionsById.set(session.id, session);
+      const sessions = await deps.listSessions();
+      // A running session missing from one list must not look finished; others that are gone are forgotten.
+      const running = new Set(runningIds() ?? []);
+      for (const id of [...sessionsById.keys()]) if (!running.has(id)) sessionsById.delete(id);
+      for (const session of sessions) sessionsById.set(session.id, session);
       nextLookupAt = now() + SESSION_LOOKUP_THROTTLE_MS;
     } catch (error) {
       nextLookupAt = now() + RETRY_MS;
@@ -179,7 +182,6 @@ export function createHubStatusTracker(deps: HubStatusDeps) {
         if (viewers === 0) lastViewerLeftAt = now();
       };
     },
-    viewerCount(): number { return viewers; },
     /** Absolute time of the next change that needs no event (a completed window ends, a retry); Infinity when none. */
     nextExpiry(): number { return expiry; },
   };

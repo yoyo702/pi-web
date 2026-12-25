@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QRCodeSVG } from "@rc-component/qrcode";
 import { Check, Copy, ExternalLink, RefreshCw, ShieldCheck, Wifi, X } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
@@ -24,6 +24,8 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
   const [hubLinkError, setHubLinkError] = useState<string | null>(null);
   const [hubOriginId, setHubOriginId] = useState("page");
   const [hubCopied, setHubCopied] = useState(false);
+  /** The latest request for a hub link; a refresh drops it. */
+  const hubLinkRequest = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,8 +37,10 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
     setError(null);
     setPairing(null);
     setPairingError(null);
+    hubLinkRequest.current += 1;
     setHubLink(null);
     setHubLinkError(null);
+    setHubLinkBusy(false);
     try {
       const response = await fetch("/api/access", { cache: "no-store" });
       const data = await response.json() as AccessInfo & { error?: string };
@@ -163,6 +167,8 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
   };
 
   const createHubLink = async () => {
+    const request = ++hubLinkRequest.current;
+    const isLatest = () => request === hubLinkRequest.current;
     setHubLinkBusy(true);
     setHubLinkError(null);
     setHubLink(null);
@@ -172,12 +178,13 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
       if (!response.ok || typeof data.token !== "string" || typeof data.expiresAt !== "number") {
         throw new Error(data.error || "Unable to create a hub link");
       }
+      if (!isLatest()) return;
       setHubLink({ token: data.token, expiresAt: data.expiresAt });
       setNow(Date.now());
     } catch (cause) {
-      setHubLinkError(cause instanceof Error ? cause.message : "Unable to create a hub link");
+      if (isLatest()) setHubLinkError(cause instanceof Error ? cause.message : "Unable to create a hub link");
     } finally {
-      setHubLinkBusy(false);
+      if (isLatest()) setHubLinkBusy(false);
     }
   };
 

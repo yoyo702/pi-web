@@ -166,6 +166,18 @@ for (const pathname of ["/api/hub-link/redeem", "/api/hub-link/session"]) {
     assert.equal(auth.isRateLimited("127.0.0.1"), true);
   });
 
+  test(`${pathname} still works for a hub while others have used up the sign-in attempts`, async (t) => {
+    // Behind a proxy on this machine all clients can share one limit.
+    const { auth, call } = await useMachine(t);
+    const grants = require("../hub-grants.cjs");
+    const valid = pathname.endsWith("redeem") ? { token: grants.createLinkToken().token, hubName: "Studio" }
+      : grants.redeemLinkToken(grants.createLinkToken().token, { hubName: "Studio" });
+    for (let attempt = 0; attempt < 8; attempt += 1) auth.recordFailure("127.0.0.1");
+    assert.equal((await call("POST", pathname, { body: { token: "wrong", grantId: "wrong", secret: "wrong" } })).status, 429);
+    assert.equal((await call("POST", pathname, { body: valid })).status, 200);
+    assert.equal(auth.isRateLimited("127.0.0.1"), true, "a hub that is let in does not lift the limit for the others");
+  });
+
   test(`${pathname} takes nothing from web pages, which therefore cannot use up the sign-in attempts`, async (t) => {
     const { auth, call, origin } = await useMachine(t);
     const body = { token: "wrong", grantId: "wrong", secret: "wrong" };

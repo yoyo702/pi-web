@@ -726,6 +726,8 @@ function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { c
   useEffect(() => { void load(); }, [load, refreshToken]);
 
   const mutate = useCallback(async (payload: Record<string, unknown>) => {
+    // Not only with the next render: a second Enter can come before it.
+    busyRef.current = true;
     setBusy(true);
     setActionError(null);
     try {
@@ -751,7 +753,7 @@ function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { c
 
   const submitCreate = useCallback(async () => {
     const name = newName.trim();
-    if (!name) return;
+    if (!name || busyRef.current) return;
     if (await mutate({ action: "create", name })) {
       setNewName("");
       setCreating(false);

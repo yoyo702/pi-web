@@ -452,6 +452,45 @@ test("the commit message draft is saved per repository in localStorage and resto
   await expect(reloadedCommitBox).toHaveValue("wip: draft message survives a reload");
 });
 
+test("pressing Enter twice creates a branch once", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop Git Review test");
+  const repo = "/tmp/pi-web-e2e/service-a";
+  const requests: Array<Record<string, unknown>> = [];
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  const branches = (...names: string[]) => ({ isGitRepository: true, current: "main", detached: false, remotes: [], local: names.map((name) => ({ name, current: name === "main" })) });
+  await page.route("**/api/sessions", async (route) => route.fulfill({ json: { sessions: [{
+    id: "pi-session", path: "/tmp/pi-web-e2e/session.jsonl", cwd: "/tmp/pi-web-e2e", projectRoot: "/tmp/pi-web-e2e",
+    created: "2026-08-03T00:00:00.000Z", modified: "2026-08-03T00:00:00.000Z", messageCount: 1, firstMessage: "test",
+  }], runningSessionIds: [] } }));
+  await page.route("**/api/files/**", async (route) => route.fulfill({ json: { entries: [] } }));
+  await page.route("**/api/cwd/validate", async (route) => route.fulfill({ json: { success: true, cwd: "/tmp/pi-web-e2e" } }));
+  await page.route("**/api/git/repositories?*", async (route) => route.fulfill({ json: { repositories: [
+    { path: repo, repositoryRoot: repo, label: "service-a", relativePath: "service-a" },
+  ] } }));
+  await page.route("**/api/git/status?*", async (route) => route.fulfill({ json: { isGitRepository: true, repositoryRoot: repo, branch: "main", remotes: [], files: [] } }));
+  await page.route("**/api/git/branches*", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: branches("main") });
+    requests.push(route.request().postDataJSON());
+    await held;
+    return route.fulfill({ json: branches("main", "feature") });
+  });
+
+  await page.goto("/");
+  await projectLoaded(page);
+  await page.getByRole("button", { name: "Show file panel" }).click();
+  await page.getByRole("button", { name: "Open Git Review" }).click();
+  await page.getByRole("button", { name: "Branch", exact: true }).click();
+  await page.getByTitle("Create a new local branch").click();
+  const name = page.getByPlaceholder("new-branch-name");
+  await name.fill("feature");
+  await name.press("Enter");
+  await name.press("Enter");
+  answer();
+  await expect(name).toHaveCount(0);
+  expect(requests).toEqual([{ cwd: repo, action: "create", name: "feature" }]);
+});
+
 test("a branch that is not merged is deleted after the second confirmation", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "desktop Git Review test");
   const repo = "/tmp/pi-web-e2e/service-a";

@@ -108,6 +108,8 @@ test("update, move and unknown ids", () => {
   const b = store.addMachine(machine(2));
   assert.equal(store.updateMachine(a.id, { name: "renamed", fingerprint: "ab:cd" }).fingerprint, "ab:cd");
   assert.throws(() => store.updateMachine(a.id, { port: 1 }), { code: "invalid_machine" });
+  assert.throws(() => store.moveMachine(a.id, a.id, "left"), { code: "invalid_position" });
+  assert.throws(() => store.moveBar("a", "b"), { code: "invalid_position" });
   assert.throws(() => store.updateMachine("nope", { name: "x" }), { code: "machine_not_found" });
   store.moveMachine(b.id, a.id, "before");
   assert.deepEqual(store.snapshot().machines.map((m) => m.id), [b.id, a.id]);
@@ -173,6 +175,20 @@ test("a failed write throws and leaves memory as it was", () => {
   assert.equal(store.snapshot().machines.length, 1);
   assert.equal(openStore(dir).snapshot().machines.length, 1);
   assert.equal(store.addMachine(machine(2)).port, 30152);
+});
+
+test("a file another hub has changed is not written over", () => {
+  const dir = tmp();
+  const first = openStore(dir);
+  const second = openStore(dir);
+  first.addMachine(machine(1));
+  assert.throws(() => second.addMachine(machine(2)), { code: "hub_data_unavailable", message: /changed by another program/ });
+  assert.deepEqual(second.snapshot().machines, []);
+  assert.deepEqual(openStore(dir).snapshot().machines.map(({ name }) => name), [first.snapshot().machines[0].name]);
+  // The one that wrote last goes on.
+  assert.equal(first.addMachine(machine(3)).port, 30152);
+  fs.rmSync(file(dir));
+  assert.throws(() => first.addMachine(machine(4)), { code: "hub_data_unavailable" }, "removed meanwhile");
 });
 
 test("a damaged file refuses to open and is left byte for byte", () => {

@@ -77,6 +77,20 @@ test("without a password there are no sign-ins to manage", async ({ page }, test
   await expect(dialog.getByRole("button", { name: /Sign out all other devices/ })).toHaveCount(0);
 });
 
+test("the sign-out-all confirmation leaves out the hub this page is open in, which stays connected", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "the project rail Settings button is desktop-only");
+  const now = Date.now();
+  await page.route("**/api/auth/devices", (route) => route.fulfill({ json: { passwordRequired: true, devices: [
+    { id: "hub:g1", createdAt: now, lastSeenAt: now, address: "10.0.0.9", via: "hub", name: "Studio hub", current: true },
+    { id: "laptop", createdAt: now, lastSeenAt: now, userAgent: MAC, address: "127.0.0.1", via: "password", current: false },
+  ] } }));
+  const dialog = await openDevices(page);
+  let confirmText = "";
+  page.once("dialog", (confirm) => { confirmText = confirm.message(); void confirm.dismiss(); });
+  await dialog.getByRole("button", { name: /Sign out all other devices/ }).click();
+  await expect.poll(() => confirmText).toBe("Sign out every other device? They will need the password or a new QR code to sign in again.");
+});
+
 test("the sign-out-all confirmation mentions connected hubs", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "the project rail Settings button is desktop-only");
   const now = Date.now();
