@@ -10,7 +10,8 @@ RUN npm ci --ignore-scripts
 COPY . .
 RUN npm run postinstall && npm rebuild node-pty \
     && NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=4096 npm run build
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOME=/home/node
+# No NODE_ENV: Next sets it for itself, while agents would inherit it and `npm install` skip devDependencies.
+ENV NEXT_TELEMETRY_DISABLED=1 HOME=/home/node
 USER 1000:1000
 EXPOSE 30141
 ENTRYPOINT ["/usr/bin/tini", "--"]
