@@ -60,17 +60,46 @@ PI_WEB_ALLOWED_HOSTS='pi.example.com,*.ts.net' pi-web --hostname 0.0.0.0
 
 ### 用一个 hub 管理多台机器
 
-在多台机器上都运行 TianForge pi 时，可以用 hub 把它们放进同一个标签页：一个地址、一次登录，底部栏里同时放着各台机器的项目，并显示哪些在运行、哪些在等你处理。
+hub 把多台机器放进同一个网页：一个地址、一次登录，底部栏里同时放着各台机器的项目，并显示哪些在运行、哪些在等你处理。
+
+**每台要跑 Agent 的机器都装 TianForge，hub 只装一台。** 只是想在别的电脑或手机上使用，什么都不用装，用浏览器打开 hub 即可。
+
+安装步骤（Mac，需要 Node.js 22.19 以上和 `brew install mkcert`）：
 
 ```bash
-PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
+git clone https://github.com/yoyo702/pi-web.git
+cd pi-web
+npm install
+npm run service install        # 每台机器：安装 TianForge
+npm run service hub install    # 只在一台机器上：安装 hub，并自动连上本机
 ```
 
-打开 [http://127.0.0.1:30140](http://127.0.0.1:30140)，然后在每台机器的 Settings → Remote access → Connect to a hub 里创建一次性链接，粘贴到 hub。每台机器都要先升级到支持 hub 的版本；升级需要重启那台机器的 TianForge pi，正在运行的任务会中断。
+| 打开什么 | 地址 |
+| --- | --- |
+| hub | `https://127.0.0.1:30140` |
+| 在内网其他设备上打开 hub | `https://<hub 那台机器的 IP>:30140`，用 `tianforge hub status` 查看 |
+| 只看本机 | `https://127.0.0.1:30141` |
 
-hub 是单独的进程，每台机器另占一个端口，从 30151 起分配。默认只监听 `127.0.0.1`；监听其他地址时必须使用 HTTPS（`PI_WEB_HTTPS_CERT` 和 `PI_WEB_HTTPS_KEY`）。
+密码与 TianForge 相同，存放在 `~/.pi-web/dev-password`。两者都在登录 Mac 后自动运行，平时不用手动启动。
 
-控制 hub 就等于控制所有机器。与 hub 同机的 Agent 有两条路：使用同一系统用户时直接读它的文件，或通过登录 cookie，因为浏览器会把它发给同一主机名的所有端口。请把 hub 放在不运行 Agent 的机器上，或给它单独的 Tailscale 名称和网络；后者只在 Agent 拿不到 root 权限（sudo、Docker）时有效。Safari 只用 Playwright 的 WebKit 测过。详见 [Hub 说明](./docs/product/hub.md) 和 [部署方法](./deploy/hub.md)（英文）。
+添加另一台机器，每台只做一次：
+
+1. 在那台机器上装好 TianForge，打开它的 Settings → Remote access → Connect to a hub，复制链接。
+2. 在 hub 左下角点机器按钮 → Add machine…，粘贴链接。提示确认证书时点确认。
+
+管理 hub 的命令，重启或停止它不影响各台机器上的任务：
+
+```bash
+tianforge hub status       # 是否在运行、内存、地址
+tianforge hub logs         # 实时日志
+tianforge hub restart      # 重启；代码有变化时先构建
+tianforge hub stop         # 停止，直到下次登录或 tianforge hub start
+tianforge hub uninstall    # 不再自动启动
+```
+
+换一台机器当 hub：在新机器上安装 hub，重新添加各台机器，再在旧机器上运行 `tianforge hub uninstall`。
+
+hub 所在机器上的 Agent 能读到它的授权，所以只连接你愿意让这些 Agent 碰到的机器。Linux 没有上面的后台服务命令。需要更严格的隔离，或部署到 Linux 服务器，见 [部署方法](./deploy/hub.md)（英文）；其他细节见 [Hub 说明](./docs/product/hub.md)。
 
 ## HTTP 代理
 

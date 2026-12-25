@@ -8,20 +8,24 @@ hub 是单独的进程（`pi-web hub`），自己不运行 Agent、终端或会�
 
 ## 启动
 
-```bash
-PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
-```
-
-然后打开 <http://127.0.0.1:30140>，用这个密码登录。开发 hub 代码时用 `npm run dev:hub`（密码同样通过 `PI_WEB_HUB_PASSWORD` 提供），它要占用几 GB 内存，不要同时开多个。
-
-**在自己的 Mac 上同时跑 agent 和 hub**（内网自用）最省事的做法：
+**Mac 上推荐用后台服务**，Agent 和 hub 可以在同一台机器上。首次安装、换机器和添加机器的完整步骤见 [README](../../README.zh-CN.md#用一个-hub-管理多台机器)：
 
 ```bash
 tianforge install        # 本机的 TianForge
 tianforge hub install    # hub，并自动连上本机
 ```
 
-两者都在后台运行、登录后自动启动，密码相同，内网设备用 `https://<本机 IP>:30140` 打开 hub。`tianforge hub status|logs|restart|stop|uninstall` 管理它；重启或停止 hub 不影响各台机器上的任务。本机的 agent 与 hub 使用同一个用户，能读到 hub 的授权，所以只连接你愿意让本机 agent 碰到的机器。
+两者登录后自动启动，密码相同，内网设备用 `https://<本机 IP>:30140` 打开。hub 信任本机 mkcert 的根证书，所以本机换网络、证书重新生成后不用再确认。
+
+**手动运行**（也适用于 Linux），只在当前终端里运行，默认只有本机能打开：
+
+```bash
+PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
+```
+
+开发 hub 代码时用 `npm run dev:hub`，密码同样通过 `PI_WEB_HUB_PASSWORD` 提供。它要占用几 GB 内存，不要同时开多个。
+
+下面的选项用于手动运行：
 
 | 选项或变量 | 作用 |
 | --- | --- |

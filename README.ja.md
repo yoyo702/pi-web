@@ -58,17 +58,36 @@ PI_WEB_ALLOWED_HOSTS='pi.example.com,*.ts.net' pi-web --hostname 0.0.0.0
 
 ### 複数のマシンを 1 つの hub で使う
 
-複数のマシンで TianForge pi を動かしている場合、hub を使うと 1 つのブラウザタブにまとめられます。アドレスとログインは 1 つで、下部バーに全マシンのプロジェクトが並び、実行中か対応待ちかも表示されます。
+hub は複数のマシンを 1 つのページにまとめます。アドレスとログインは 1 つで、下部バーに全マシンのプロジェクトが並び、実行中か対応待ちかも表示されます。
+
+**TianForge はエージェントを動かす全マシンに、hub はそのうち 1 台だけにインストールします。** 別のコンピューターやスマートフォンから使うだけなら、インストールは不要で、ブラウザで hub を開くだけです。
+
+Mac の場合（Node.js 22.19 以降と `brew install mkcert` が必要）：
 
 ```bash
-PI_WEB_HUB_PASSWORD='強力なパスワード' pi-web hub
+git clone https://github.com/yoyo702/pi-web.git
+cd pi-web
+npm install
+npm run service install        # 全マシン：TianForge
+npm run service hub install    # 1 台だけ：hub（このマシンは自動で接続されます）
 ```
 
-[http://127.0.0.1:30140](http://127.0.0.1:30140) を開き、各マシンの Settings → Remote access → Connect to a hub で一度だけ使えるリンクを作成して hub に貼り付けます。各マシンには hub 対応バージョンが必要です。更新時には TianForge pi の再起動が必要で、実行中の作業は終了します。
+| 開くもの | アドレス |
+| --- | --- |
+| hub | `https://127.0.0.1:30140` |
+| ネットワーク内の別デバイスから hub | `https://<hub のマシンの IP>:30140`（`tianforge hub status` で確認） |
+| このマシンだけ | `https://127.0.0.1:30141` |
 
-hub は独立したプロセスで、マシンごとに 30151 から順にポートを 1 つ使います。既定では `127.0.0.1` のみをリッスンし、それ以外のアドレスでは HTTPS（`PI_WEB_HTTPS_CERT` と `PI_WEB_HTTPS_KEY`）が必須です。
+パスワードは TianForge と同じで、`~/.pi-web/dev-password` にあります。どちらも Mac へのログイン時に自動で起動します。
 
-hub を操作できる人は全マシンを操作できます。同じマシンのエージェントには 2 つの経路があります。同じシステムユーザーなら hub のファイルを読めますし、ログイン Cookie はブラウザが同じホスト名の全ポートに送ります。エージェントを動かしていないマシンで実行するか、hub 専用の Tailscale 名とネットワークを用意してください。後者が有効なのは、エージェントが root 権限（`sudo`、Docker）を得られない場合だけです。Safari は Playwright の WebKit でのみ検証済みです。詳細は [hub のデプロイ](./deploy/hub.md)（英語）と [hub の説明](./docs/product/hub.md)（中国語）を参照してください。
+別のマシンの追加（各マシン 1 回だけ）：
+
+1. そのマシンに TianForge をインストールし、Settings → Remote access → Connect to a hub でリンクをコピーします。
+2. hub の左下のマシンボタン → Add machine… にリンクを貼り付けます。証明書の確認を求められたら確認します。
+
+hub の管理には `tianforge hub status|logs|restart|stop|start|uninstall` を使います。hub を再起動・停止しても各マシンの作業には影響しません。hub を移すには、新しいマシンにインストールして各マシンを追加し直し、古いマシンで `tianforge hub uninstall` を実行します。
+
+hub のマシンで動くエージェントは他のマシンへのアクセス権を読み取れるため、アクセスされてもよいマシンだけを接続してください。このバックグラウンドサービスは Linux では使えません。より厳密な分離や Linux サーバーへの配置は [hub のデプロイ](./deploy/hub.md)（英語）、その他の詳細は [hub の説明](./docs/product/hub.md)（中国語）を参照してください。
 
 ## HTTP プロキシ
 

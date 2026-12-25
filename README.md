@@ -74,17 +74,36 @@ Don't set this if the "proxy" is actually a plain TCP/SSH port forward (e.g. `ss
 
 ### One hub for several machines
 
-If TianForge pi runs on several machines, a hub shows them all in one browser tab: one address, one sign-in, and one bottom bar with the projects of every machine, including which are running or waiting for you.
+A hub shows several machines in one page: one address, one sign-in, and one bottom bar with the projects of every machine, including which are running or waiting for you.
+
+**Install TianForge on every machine that runs agents, and the hub on only one of them.** To just use it from another computer or a phone, install nothing and open the hub in a browser.
+
+On a Mac, with Node.js 22.19 or newer and `brew install mkcert`:
 
 ```bash
-PI_WEB_HUB_PASSWORD='use-a-strong-password' pi-web hub
+git clone https://github.com/yoyo702/pi-web.git
+cd pi-web
+npm install
+npm run service install        # on every machine: TianForge
+npm run service hub install    # on one machine: the hub, which connects this computer by itself
 ```
 
-Open [http://127.0.0.1:30140](http://127.0.0.1:30140). Then, on each machine, create a one-time link under Settings → Remote access → Connect to a hub, and paste it into the hub. Every machine needs a version that supports the hub; updating one means restarting its TianForge pi, which ends its running work.
+| To open | Address |
+| --- | --- |
+| The hub | `https://127.0.0.1:30140` |
+| The hub from another device in the network | `https://<IP of the hub's machine>:30140`, shown by `tianforge hub status` |
+| Only this machine | `https://127.0.0.1:30141` |
 
-The hub is a separate process and also uses one port per machine, starting at 30151. It listens on `127.0.0.1` by default; on any other address it requires HTTPS (`PI_WEB_HTTPS_CERT` and `PI_WEB_HTTPS_KEY`).
+The password is TianForge's, kept in `~/.pi-web/dev-password`. Both start by themselves when you log in to the Mac.
 
-Whoever controls the hub controls all machines. Agents on the hub's own machine can get there: through its files if they run as the same system user, and through the sign-in cookie, which browsers send to every port of the same host name. Run the hub on a machine without agents, or give it a tailnet name and network of its own, which only helps if the agents cannot become root (`sudo`, Docker). Safari has only been tested with Playwright's WebKit. See [deploying the hub](./deploy/hub.md) with systemd and Tailscale Serve, and [the hub in detail](./docs/product/hub.md) (Chinese).
+To add another machine, once for each:
+
+1. Install TianForge there, open its Settings → Remote access → Connect to a hub, and copy the link.
+2. In the hub, click the machine button at the bottom left → Add machine…, and paste the link. Confirm the certificate if asked.
+
+`tianforge hub status|logs|restart|stop|start|uninstall` manage the hub. Restarting or stopping it does not affect work on the machines. To move the hub, install it on the new machine, add the machines again, and run `tianforge hub uninstall` on the old one.
+
+Agents on the hub's machine can read its access to the others, so connect only machines they may reach. These background services are not available on Linux. For stricter separation or a Linux server, see [deploying the hub](./deploy/hub.md); for everything else, [the hub in detail](./docs/product/hub.md) (Chinese).
 
 ## HTTP Proxy
 
