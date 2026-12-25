@@ -21,6 +21,7 @@ const HELP = `Usage: tianforge <command>
   install     Start at login and in the background
   uninstall   No longer start at login
   run         Run in this terminal instead
+  hub         Run the hub for several machines in this terminal; -p port, -H host
 
 restart, stop and uninstall ask before they end running work; --force does not ask.`;
 
@@ -35,6 +36,12 @@ function assertPortFree(port) {
 async function main([command = "help", ...args]) {
   const { COMMANDS, runService } = require("../server/service.cjs");
   if (COMMANDS.has(command)) return runService(command, args, root);
+  if (command === "hub") {
+    const { launchHub } = require("../server/production-launch.cjs");
+    const { ensureProductionBuild } = require("../server/production-build.cjs");
+    if (!process.env.PI_WEB_HUB_PASSWORD) throw new Error("PI_WEB_HUB_PASSWORD must be set to start the hub.");
+    return launchHub(root, ensureProductionBuild(root).distDir, args);
+  }
   if (command === "run") {
     const { DEFAULT_PORT, launchProduction } = require("../server/production-launch.cjs");
     const { ensureProductionBuild } = require("../server/production-build.cjs");

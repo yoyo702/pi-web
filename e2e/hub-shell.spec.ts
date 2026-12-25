@@ -253,6 +253,51 @@ test("a machine that was offline from the start opens the project by itself once
   await expect.poll(() => inPage(page, "dev2", () => document.hasFocus())).toBe(true);
 });
 
+test("a machine that is back does not start a page over that is still loading, but does after an error page", async ({ page }) => {
+  let send = () => {};
+  let isHeld = true;
+  const held = new Promise<void>((resolve) => { send = resolve; });
+  const { port } = machines.dev2;
+  await machines.dev2.close();
+  const dev2 = machines.dev2 = await startMachine({ port, dark: true, first: PROJECTS.dev2[0], beforePage: async () => { if (isHeld) await held; } });
+  dev2.setSummary({ projects: PROJECTS.dev2.map(({ projectRoot, label }) => project(projectRoot, label)) });
+  const pageRequests = () => dev2.accepted("GET", "/");
+  // Only the hub's own connection is lost, as when a busy machine is slow to answer.
+  const loseStatus = async () => {
+    dev2.sessionAnswer = (_req, res) => { res.writeHead(503).end(); };
+    dev2.refuseSessions = true;
+    dev2.endStatusStreams();
+    await expect(tabs(page).nth(3)).toHaveAttribute("aria-label", /Offline/);
+  };
+  const restoreStatus = async () => {
+    dev2.sessionAnswer = null;
+    dev2.refuseSessions = false;
+    // The hub's own next try may be 30 seconds away.
+    await hub.api(page.request, "POST", "machines/dev2/retry");
+    await expect(tabs(page).nth(3)).not.toHaveAttribute("aria-label", /Offline|Connecting/);
+  };
+  await open(page);
+  await restoreStatus();
+  await tabs(page).nth(3).click();
+  await expect.poll(pageRequests).toBe(1);
+  for (let time = 0; time < 2; time++) {
+    await loseStatus();
+    await restoreStatus();
+    await page.waitForTimeout(300);
+    expect(pageRequests()).toBe(1);
+  }
+
+  // Now the page itself fails too, before the status is back.
+  await loseStatus();
+  dev2.dropConnections();
+  isHeld = false;
+  await page.waitForTimeout(300);
+  await restoreStatus();
+  await shows(page, "dev2", "app");
+  expect(pageRequests()).toBe(2);
+  send();
+});
+
 test("order, additions and removals are shared by all browsers and survive a reload", async ({ page, browser }) => {
   await open(page);
   const otherContext = await browser.newContext();

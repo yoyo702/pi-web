@@ -5,10 +5,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
-/** Apart from `.next`, which the development server uses. Two builds take turns, so that one can be served while the other is made. */
+/** Apart from `.next`, which the development server uses. They take turns, so that a new one never replaces one that is served: TianForge and a hub can each have another. */
 const BUILDS_DIR = ".next-prod";
 const CURRENT = path.join(BUILDS_DIR, "current.json");
-const SLOTS = ["a", "b"];
+const SLOTS = ["a", "b", "c"];
 // Everything the build reads. Also server/, whose modules the routes bundle.
 const SOURCES = ["app", "components", "hooks", "lib", "public", "server", "instrumentation.ts", "next.config.ts", "package.json", "package-lock.json", "postcss.config.mjs", "proxy.ts", "tailwind.config.ts", "tsconfig.json"];
 const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
@@ -41,6 +41,30 @@ function currentBuild(root) {
   } catch { return null; }
 }
 
+const usersDir = (root, distDir) => path.join(root, `${distDir}.users`);
+
+/** Marks a build as served by this process, until it ends. */
+function useBuild(root, distDir) {
+  const directory = usersDir(root, distDir);
+  const mark = path.join(directory, String(process.pid));
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(mark, "");
+  process.once("exit", () => fs.rmSync(mark, { force: true }));
+}
+
+function isInUse(root, distDir) {
+  let marks = [];
+  try { marks = fs.readdirSync(usersDir(root, distDir)); } catch { return false; }
+  return marks.some((pid) => {
+    try { process.kill(Number(pid), 0); return true; } catch (error) {
+      if (error.code === "EPERM") return true;
+      // It was killed, or the computer restarted.
+      fs.rmSync(path.join(usersDir(root, distDir), pid), { force: true });
+      return false;
+    }
+  });
+}
+
 function buildEnvironment(env = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => BUILD_ENVIRONMENT.test(name)));
 }
@@ -57,7 +81,8 @@ function ensureProductionBuild(root, build = runBuild) {
   const fingerprint = sourceFingerprint(root);
   if (current?.fingerprint === fingerprint) return current;
   console.log("Building TianForge for production (about a minute)…");
-  const slot = current?.slot === "a" ? "b" : "a";
+  const slot = SLOTS.find((candidate) => candidate !== current?.slot && !isInUse(root, `${BUILDS_DIR}/${candidate}`));
+  if (!slot) throw new Error("All builds are in use. Stop a TianForge or hub that still runs an older one.");
   const distDir = `${BUILDS_DIR}/${slot}`;
   fs.rmSync(path.join(root, distDir, "BUILD_ID"), { force: true });
   if (!build(root, distDir)) throw new Error("The production build failed. The previous build was left as it is.");
@@ -67,4 +92,4 @@ function ensureProductionBuild(root, build = runBuild) {
   return { slot, fingerprint, distDir };
 }
 
-module.exports = { buildEnvironment, currentBuild, ensureProductionBuild };
+module.exports = { buildEnvironment, currentBuild, ensureProductionBuild, useBuild };

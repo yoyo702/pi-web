@@ -4,7 +4,7 @@
 
 ```bash
 npm run dev   # port 30141
-PI_WEB_HUB_PASSWORD=… npm run dev:hub   # the hub, port 30140, own build folder .next-hub
+PI_WEB_HUB_PASSWORD=… npm run dev:hub   # the hub, port 30140, own build folder .next-hub; for use rather than development `tianforge hub` (production build, a fraction of the memory)
 ```
 
 Typecheck: `node_modules/.bin/tsc --noEmit`  
@@ -12,7 +12,7 @@ Lint: `npm run lint`
 **Never run `next build` during dev** — pollutes `.next/` and breaks `npm run dev`.
 
 Everyday use without code changes runs the production build (about 0.2–0.3 GB instead of 3.5 GB with the dev compiler): `tianforge install|status|logs|restart|stop|start|uninstall` (`bin/tianforge.js`, `server/service.cjs`) as a launchd agent, or `npm run start:https` in a terminal. Never restart or stop the user's service without asking: it ends their running agents and terminals.
-- `server/production-build.cjs` builds into `.next-prod/a` and `/b` in turn, so the served build stays intact and a failed build changes nothing. `current.json` names the one to serve; it is rebuilt when the source fingerprint changed (add new top-level build inputs to `SOURCES`). The build gets an allow-listed environment without keys.
+- `server/production-build.cjs` builds into `.next-prod/a`, `/b` and `/c` in turn, never into one a running TianForge or hub serves (`useBuild` marks it), so a served build stays intact and a failed build changes nothing. `current.json` names the one to serve; it is rebuilt when the source fingerprint changed (add new top-level build inputs to `SOURCES`). The build gets an allow-listed environment without keys.
 - `server/service-run.cjs` is what launchd runs. It never builds (a failing build would repeat without end) and reads the login shell's environment at every start, because launchd has neither the user's PATH nor the keys that models use; never write that environment to a file.
 - `server/production-launch.cjs` runs the server from a copy of Node called `TianForge` (`~/.pi-web/runtime`), since macOS names processes after the executable. It is copied again when Node changes.
 - `server/child-environment.cjs` keeps the production server's `NODE_ENV`, `NEXT_DEPLOYMENT_ID`, `__NEXT_*` and `PI_WEB_NEXT_DIST_DIR` out of the commands it starts (agents' `npm install` would skip devDependencies). It patches `ChildProcess.prototype.spawn`; `terminal-manager.cjs` asks it for node-pty. Synchronous spawns are not covered.

@@ -5,6 +5,8 @@ import type { HubMachine } from "@/lib/hub-shell";
 import type { MachineDialogView } from "./MachineDialog";
 
 const LOAD_TIMEOUT_MS = 15_000;
+/** From when a document has loaded until pi-web in it has reported. */
+const START_TIMEOUT_MS = 5_000;
 
 /** `loading`: loaded or loading, but pi-web has not reported there yet. */
 export type PageStatus = "loading" | "ready" | "failed" | "incompatible";
@@ -47,6 +49,19 @@ export function MachineFrame({ machine, visible, page, onFrame, onLoad, onTimeou
   const [attempt, setAttempt] = useState(0);
   const [retrying, setRetrying] = useState(false);
   const wasOffline = useRef(false);
+  /** Whether the current frame has loaded a document, be it an error page. */
+  const hasLoaded = useRef(false);
+  /** The machine came back while the frame was still loading. */
+  const isDoubtful = useRef(false);
+  const startTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  const loadAgain = useCallback(() => {
+    clearTimeout(startTimer.current);
+    hasLoaded.current = isDoubtful.current = false;
+    setAttempt((current) => current + 1);
+  }, []);
+  useEffect(() => () => clearTimeout(startTimer.current), []);
   const frameRef = useCallback((frame: HTMLIFrameElement | null) => onFrame(id, frame), [id, onFrame]);
 
   useEffect(() => { if (visible && connection !== "offline") setStarted(true); }, [connection, visible]);
@@ -55,9 +70,19 @@ export function MachineFrame({ machine, visible, page, onFrame, onLoad, onTimeou
     if (connection === "offline") wasOffline.current = true;
     if (connection !== "online" || !wasOffline.current) return;
     wasOffline.current = false;
-    // Its last document was an error page, or did not get as far as starting pi-web.
-    if (page === "loading" || page === "failed") setAttempt((current) => current + 1);
-  }, [connection, page]);
+    if (page !== "loading" && page !== "failed") return;
+    // Its last document was an error page, or did not get as far as starting pi-web. One that is still
+    // loading may arrive: starting over each time would keep a busy machine from ever sending it.
+    if (hasLoaded.current) loadAgain(); else isDoubtful.current = true;
+  }, [connection, loadAgain, page]);
+
+  const loaded = () => {
+    hasLoaded.current = true;
+    onLoad(id);
+    if (!isDoubtful.current) return;
+    isDoubtful.current = false;
+    startTimer.current = setTimeout(() => { if (pageRef.current === "loading" || pageRef.current === "failed") loadAgain(); }, START_TIMEOUT_MS);
+  };
 
   useEffect(() => {
     if (page !== "loading" || !visible) return;
@@ -67,7 +92,7 @@ export function MachineFrame({ machine, visible, page, onFrame, onLoad, onTimeou
 
   const retry = async () => {
     setRetrying(true);
-    if (connection !== "offline") setAttempt((current) => current + 1);
+    if (connection !== "offline") loadAgain();
     try { await onRetry(id); } finally { setRetrying(false); }
   };
 
@@ -76,7 +101,7 @@ export function MachineFrame({ machine, visible, page, onFrame, onLoad, onTimeou
     : problem?.code === "certificate_changed" || problem?.code === "certificate_unverified" ? { label: "Check certificate…", view: "certificate" as const } : null;
   return <div className="hub-page" style={visible ? undefined : { display: "none" }}>
     {!problem && page !== "ready" && <p className="hub-page-loading">Opening {name}…</p>}
-    {started && <iframe key={attempt} ref={frameRef} title={name} src={`${machineOrigin(machine)}/`} allow="clipboard-read; clipboard-write; fullscreen; autoplay" onLoad={() => onLoad(id)} />}
+    {started && <iframe key={attempt} ref={frameRef} title={name} src={`${machineOrigin(machine)}/`} allow="clipboard-read; clipboard-write; fullscreen; autoplay" onLoad={loaded} />}
     {!problem && page !== "ready" && onSwitch && <button type="button" className="hub-page-late" onClick={onSwitch}>Switch project…</button>}
     {problem && <div className="hub-page-cover">
       <section className="hub-card" role="alert">

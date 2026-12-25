@@ -6,17 +6,19 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { serverNodeArgs } = require("./node-options.cjs");
 const { ensureCertificate, lanAddresses, localPassword } = require("./https-setup.cjs");
+const { useBuild } = require("./production-build.cjs");
 
 const PRODUCT_NAME = "TianForge";
+const HUB_NAME = "TianForge Hub";
 const DEFAULT_PORT = "30141";
 const PRODUCTION_HEAP_MB = 4096;
 
-/** macOS names a process after its executable file, so the server runs from a copy of Node with the product's name. */
-function namedNode({ node = process.execPath, dir = path.join(os.homedir(), ".pi-web", "runtime"), platform = process.platform } = {}) {
+/** macOS names a process after its executable file, so a server runs from a copy of Node with the product's name. */
+function namedNode({ name = PRODUCT_NAME, node = process.execPath, dir = path.join(os.homedir(), ".pi-web", name === PRODUCT_NAME ? "runtime" : "runtime-hub"), platform = process.platform } = {}) {
   if (platform !== "darwin") return node;
   try {
     const source = fs.realpathSync(node);
-    const target = path.join(dir, "bin", PRODUCT_NAME);
+    const target = path.join(dir, "bin", name);
     if (source === target) return target;
     const lib = path.join(dir, "lib");
     const sourceLib = path.resolve(path.dirname(source), "..", "lib");
@@ -53,9 +55,22 @@ function launchProduction(root, distDir, { port = process.env.PORT || DEFAULT_PO
     cwd: root, stdio: "inherit",
     env: { ...process.env, PI_WEB_PASSWORD: password, PI_WEB_HTTPS_CERT: cert, PI_WEB_HTTPS_KEY: key, PI_WEB_NEXT_DIST_DIR: distDir },
   });
+  endWith(child, root, distDir);
+}
+
+/** Starts the hub (server/hub/hub-server.cjs) with its own arguments and settings, see docs/product/hub.md. */
+function launchHub(root, distDir, args) {
+  const child = spawn(namedNode({ name: HUB_NAME }), [path.join(root, "server", "hub", "hub-server.cjs"), "start", ...args], {
+    cwd: root, stdio: "inherit", env: { ...process.env, PI_WEB_NEXT_DIST_DIR: distDir },
+  });
+  endWith(child, root, distDir);
+}
+
+function endWith(child, root, distDir) {
+  useBuild(root, distDir);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { if (child.exitCode === null && child.signalCode === null) child.kill(signal); });
   child.on("error", (error) => { console.error(`TianForge could not start: ${error.message}`); process.exit(1); });
   child.on("exit", (code, signal) => process.exit(code ?? 128 + (os.constants.signals[signal] || 1)));
 }
 
-module.exports = { DEFAULT_PORT, PRODUCT_NAME, launchProduction, namedNode };
+module.exports = { DEFAULT_PORT, PRODUCT_NAME, launchHub, launchProduction, namedNode };

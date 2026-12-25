@@ -12,7 +12,7 @@ hub 是单独的进程（`pi-web hub`），自己不运行 Agent、终端或会�
 PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
 ```
 
-然后打开 <http://127.0.0.1:30140>，用这个密码登录。从源码运行开发模式时用 `npm run dev:hub`，密码同样通过 `PI_WEB_HUB_PASSWORD` 提供。
+然后打开 <http://127.0.0.1:30140>，用这个密码登录。从源码日常使用时运行 `tianforge hub`（或 `npm run service hub`），它使用正式构建，进程名是 `TianForge Hub`，代码有变化时先构建。修改 hub 代码时才用开发模式 `npm run dev:hub`，它要占用几 GB 内存，不要同时开多个。密码都通过 `PI_WEB_HUB_PASSWORD` 提供。
 
 | 选项或变量 | 作用 |
 | --- | --- |
@@ -79,6 +79,8 @@ PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
 | too old for this hub / do not work together | 版本不匹配 | 升级提示里说的一方 |
 | Port … on the hub is used by another program | 分给这台机器的端口被占用 | 在 hub 所在的机器上停掉占用它的程序，再点 Try again |
 | The page did not load within 15 seconds | hub 连得上机器，但浏览器打不开它的端口 | 确认浏览器能打开卡片里的地址。用 Tailscale Serve 时，多半是少了这个端口的条目 |
+
+机器恢复时，还在加载的页面会继续加载，不从头开始，否则很忙的机器可能一直打不开页面。如果加载结束 5 秒后 pi-web 仍没有启动，或页面停在错误页，hub 会自动重新加载一次。
 
 ## 授权与登录
 

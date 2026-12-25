@@ -19,6 +19,11 @@ export interface FakeMachine {
   links: Set<string>;
   issued: { grantId: string; secret: string }[];
   dropConnections(): void;
+  endStatusStreams(): void;
+  /** Every session gets 401. */
+  refuseSessions: boolean;
+  /** Answers for the hub link endpoints instead, when set. */
+  sessionAnswer: ((req: IncomingMessage, res: ServerResponse) => void) | null;
   accepted(method: string, url: string): number;
   setSummary(fields: { projects?: HubProjectStatus[]; other?: { working: number; approval: number } }): void;
   route(path: string, handler: (req: IncomingMessage, res: ServerResponse) => void): void;
@@ -99,10 +104,12 @@ setTimeout(() => { if (!fake.project) fake.open(JSON.parse(localStorage.getItem(
 export const project = (projectRoot: string, label: string, fields: Partial<HubProjectStatus> = {}): HubProjectStatus =>
   ({ projectRoot, cwd: projectRoot, label, state: "idle", working: 0, approval: 0, failed: 0, ...fields });
 
-/** Starts a fake machine that serves the page above, with `first` open at first. `port` starts one again that was closed. */
-export async function startMachine({ dark = false, first = null, ...options }: { certificate?: object | null; port?: number; dark?: boolean; first?: FakePage["project"] } = {}): Promise<FakeMachine> {
+/** Starts a fake machine that serves the page above, with `first` open at first. `port` starts one again that was closed. The page is only sent after `beforePage`. */
+export async function startMachine({ dark = false, first = null, beforePage, ...options }: { certificate?: object | null; port?: number; dark?: boolean; first?: FakePage["project"]; beforePage?: () => Promise<void> } = {}): Promise<FakeMachine> {
   const machine = await startFakeMachine(options);
-  machine.route("/", (req, res) => {
+  machine.route("/", async (req, res) => {
+    await beforePage?.();
+    if (res.destroyed) return;
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
     res.end(machinePage(String(req.headers["x-pi-web-hub-origin"]), dark, first));
   });

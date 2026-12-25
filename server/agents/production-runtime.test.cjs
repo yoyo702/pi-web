@@ -7,7 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { serverNodeArgs } = require("../node-options.cjs");
-const { buildEnvironment, currentBuild, ensureProductionBuild } = require("../production-build.cjs");
+const { buildEnvironment, currentBuild, ensureProductionBuild, useBuild } = require("../production-build.cjs");
 const { namedNode } = require("../production-launch.cjs");
 const { linkCommand, loginEnvironment, openWork, serviceDefinition, servicePaths, stableNode, trimLog } = require("../service.cjs");
 
@@ -78,9 +78,16 @@ test("a changed source is built beside the build in use, which a failure leaves 
   assert.throws(() => ensureProductionBuild(root, () => false), /build failed/);
   assert.equal(currentBuild(root).distDir, ".next-prod/a");
   assert.equal(ensureProductionBuild(root, build).distDir, ".next-prod/b");
+  // One is still served, and one was until its process was killed.
+  useBuild(root, ".next-prod/a");
+  fs.mkdirSync(path.join(root, ".next-prod", "c.users"));
+  fs.writeFileSync(path.join(root, ".next-prod", "c.users", "99999999"), "");
   fs.writeFileSync(page, "three");
-  assert.equal(ensureProductionBuild(root, build).distDir, ".next-prod/a");
-  assert.deepEqual(built, [".next-prod/a", ".next-prod/b", ".next-prod/a"]);
+  assert.equal(ensureProductionBuild(root, build).distDir, ".next-prod/c");
+  useBuild(root, ".next-prod/b");
+  fs.writeFileSync(page, "four");
+  assert.throws(() => ensureProductionBuild(root, build), /in use/);
+  assert.deepEqual(built, [".next-prod/a", ".next-prod/b", ".next-prod/c"]);
 });
 
 test("an installed package serves the build it came with", (t) => {
@@ -103,6 +110,7 @@ test("the server's process has the product's name", { skip: process.platform !==
   namedNode({ dir });
   assert.notEqual(fs.statSync(node).ino, ino);
   assert.equal(namedNode({ dir, platform: "linux" }), process.execPath);
+  assert.equal(path.basename(namedNode({ name: "TianForge Hub", dir: temporaryDirectory(t) })), "TianForge Hub");
 });
 
 test("launchd starts the service at login and after a crash only", { skip: process.platform !== "darwin" }, (t) => {
