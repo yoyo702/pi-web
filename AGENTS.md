@@ -17,6 +17,8 @@ Everyday use without code changes runs the production build (about 0.2–0.3 GB 
 - `server/production-launch.cjs` runs the server from a copy of Node called `TianForge` (`~/.pi-web/runtime`), since macOS names processes after the executable. It is copied again when Node changes.
 - `server/child-environment.cjs` keeps the production server's `NODE_ENV`, `NEXT_DEPLOYMENT_ID`, `__NEXT_*` and `PI_WEB_NEXT_DIST_DIR` out of the commands it starts (agents' `npm install` would skip devDependencies). It patches `ChildProcess.prototype.spawn`; `terminal-manager.cjs` asks it for node-pty. Synchronous spawns are not covered.
 
+**This repository is public.** Never commit real server addresses, host names, user names, home paths, tailnet names or deployment logs. They belong in `deploy/private/` (ignored by Git); use placeholders and documentation addresses (`192.0.2.x`, `example.com`) in docs and tests.
+
 In TypeScript/TSX, use the configured `@/` alias for repository-root imports, including `require("@/server/…")` for CJS modules. Avoid deep `../../..` paths across repository folders; native server CJS files keep Node-compatible relative imports.
 
 Pi runtime packages (`pi-agent-core`, `pi-ai`, `pi-coding-agent`, `pi-tui`) are pinned together at **0.87.1** in `package.json` and `package-lock.json`. Restart the server after dependency upgrades so existing in-process sessions do not retain the old SDK. This version adds built-in Opus 5.5 support; an intermediary's Claude Code version rejection can still occur independently of the installed Pi version.

@@ -1,18 +1,18 @@
 services:
   pi-web:
-    image: pi-web:20261124T145557Z-session-groups
+    image: ${PI_WEB_IMAGE:?set PI_WEB_IMAGE in .env, see README.md}
     container_name: pi-web
     restart: unless-stopped
     network_mode: host
     user: "1000:1000"
     env_file:
-      - /home/user/.config/pi-web/server.env
+      - ${PI_WEB_USER_HOME:?set PI_WEB_USER_HOME in .env, see README.md}/.config/pi-web/server.env
     environment:
-      HOME: /home/user
-      PI_WEB_ALLOWED_HOSTS: server.example.ts.net
+      HOME: ${PI_WEB_USER_HOME}
+      PI_WEB_ALLOWED_HOSTS: ${PI_WEB_ALLOWED_HOSTS:-*.ts.net}
       PI_WEB_TRUST_PROXY: "1"
     volumes:
-      - /home/user:/home/user
+      - ${PI_WEB_USER_HOME}:${PI_WEB_USER_HOME}
     tmpfs:
       - /opt/pi-web/.next/cache:uid=1000,gid=1000,mode=0755,size=256m
     command: ["node", "server/launch.cjs", "start", "-H", "127.0.0.1", "-p", "30141"]

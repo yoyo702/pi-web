@@ -152,7 +152,7 @@ sudo docker run --rm --entrypoint wget tailscale/tailscale:stable -q -O /dev/nul
 
 If not, the machine's firewall or forwarding rules stop Docker's own networks, and this recipe cannot work before that is solved. Do not use `network_mode: host` instead: it removes the separation.
 
-[README.md](README.md) records that on its machine the build could not reach Debian's servers through Docker's default network. If that happens here, build separately and leave out `--build` below:
+The build may not reach Debian's servers through Docker's default network. If that happens, build separately and leave out `--build` below:
 
 ```bash
 cd /opt/pi-web-hub

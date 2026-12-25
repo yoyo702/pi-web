@@ -52,6 +52,9 @@ next-env.d.ts
 # Local development TLS certificates
 .certs/
 
+# Notes about your own servers: addresses, user names, paths
+/deploy/private/
+
 # Local development records
 /dev-notes/
 /dev-tasks/
