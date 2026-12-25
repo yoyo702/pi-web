@@ -134,6 +134,21 @@ tailscale serve status
 
 モバイルでは PWA のインストール案内を常に表示します。Android は利用可能な場合にブラウザのインストール操作を表示し、iOS は「共有 → ホーム画面に追加」を案内します。Fullscreen API に対応するブラウザでは、別途ワンタップの全画面ボタンも表示します。インストールした TianForge のアイコンから起動するとアドレスバーは表示されません。
 
+コードを変更せずに普段使いする場合は、本番ビルドでの実行を推奨します。ポート、パスワード、証明書は `dev:https` と同じですが、コンパイラを含まないため、メモリ使用量は開発モードのごく一部です。
+
+macOS では、ログイン時からバックグラウンドで実行できます（プロセス名は `TianForge`）。
+
+```bash
+npm run service install    # 初回のみ。先にビルドします（約 1 分）
+tianforge status           # プロセス、メモリ、アドレス
+tianforge logs             # ログを表示し続ける
+tianforge restart          # コードの変更があれば先にビルド（その間も旧ビルドが動作）
+tianforge stop             # 次のログインまたは tianforge start まで停止
+tianforge uninstall        # 自動起動をやめる
+```
+
+`~/.local/bin` が `PATH` にない場合は、`tianforge <command>` の代わりに `npm run service <command>` を使ってください。現在のターミナルだけで実行するには `npm run start:https` を使います。ビルドは `.next-prod/` に置かれ、`.next/` には影響しません。
+
 開発モードでは、数日間の連続稼働と多数のホットリロードで Node のヒープを使い切らないよう、Turbopack のメモリ目標を既定で 1536 MB に制限します。調整する場合は起動前に `PI_WEB_TURBOPACK_MEMORY_MB`（最小 512）を設定してください（例: `PI_WEB_TURBOPACK_MEMORY_MB=2048 npm run dev`）。変更後は開発サーバーの再起動が必要です。
 
 よく使うチェック：

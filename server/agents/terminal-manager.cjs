@@ -22,6 +22,7 @@ const MAX_COMMAND_CHARS = 8_000;
 const STOP_SIGKILL_DELAY_MS = 3_000;
 const PROVIDERS = new Set(["shell", "codex", "claude"]);
 const ACTIVITIES = new Set(["working", "waiting", "approval"]);
+const { isServerOnly } = require("../child-environment.cjs");
 const HOOK_SCRIPT = path.join(__dirname, "..", "terminal-hook.cjs");
 const state = global.__piWebTerminalState || { sessions: new Map() };
 global.__piWebTerminalState = state;
@@ -38,7 +39,7 @@ function terminalEnvironment(source = process.env) {
   for (const [key, value] of Object.entries(source)) {
     // These values authenticate the web server itself and must never become
     // visible to a child shell or an external agent CLI.
-    if (key.startsWith("PI_WEB_")) continue;
+    if (key.startsWith("PI_WEB_") || isServerOnly(key)) continue;
     if (value !== undefined) env[key] = value;
   }
   if (!env.TERM) env.TERM = "xterm-256color";

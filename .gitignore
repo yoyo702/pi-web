@@ -23,6 +23,7 @@
 /.next-hub-e2e/
 /.next-hub-real/
 /.next-dev-tasks/
+/.next-prod/
 /out/
 
 # production

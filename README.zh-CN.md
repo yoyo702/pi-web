@@ -141,6 +141,21 @@ tailscale serve status
 
 移动端会始终显示 PWA 安装入口：Android 在浏览器提供安装事件时显示“Install app”，iOS 显示“分享 → 添加到主屏幕”的操作说明。浏览器支持 Fullscreen API 时还会另外显示一键全屏按钮；从安装后的 TianForge 图标启动不会显示浏览器地址栏。
 
+日常使用而不修改代码时，建议以正式模式运行。它与 `dev:https` 使用相同的端口、密码和证书，但不带编译器，占用的内存只是开发模式的一小部分。
+
+在 macOS 上可以让它登录后自动在后台运行，进程名是 `TianForge`：
+
+```bash
+npm run service install    # 首次安装；会先构建，约一分钟
+tianforge status           # 进程、内存、地址
+tianforge logs             # 实时日志
+tianforge restart          # 重启；代码有变化时先构建，期间旧版本继续运行
+tianforge stop             # 停止，直到下次登录或 tianforge start
+tianforge uninstall        # 不再自动启动
+```
+
+`~/.local/bin` 不在 `PATH` 中时，用 `npm run service <命令>` 代替 `tianforge <命令>`。只想在当前终端运行，用 `npm run start:https`。构建结果放在 `.next-prod/`，不影响 `.next/`。
+
 开发模式默认把 Turbopack 的内存目标限制为 1536 MB，避免服务连续运行多天、经历大量热更新后耗尽 Node 堆。内存充足或大型项目需要调整时，可在启动前设置 `PI_WEB_TURBOPACK_MEMORY_MB`（最小 512），例如 `PI_WEB_TURBOPACK_MEMORY_MB=2048 npm run dev`。修改后需要重启开发服务器。
 
 交互终端使用原生 `node-pty`。安装时 TianForge pi 会自动检查其 `spawn-helper` 的可执行权限，运行时也会再次自修复；如果包管理器完全阻止原生依赖安装，请在具备原生构建工具链的环境中批准脚本，或运行 `npm exec -- node-gyp rebuild --directory=node_modules/node-pty`。

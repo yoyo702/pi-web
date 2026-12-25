@@ -46,6 +46,8 @@
 
 `package.json` 的 dev/start、Dockerfile/Compose 和 Playwright 测试服务通过 `server/launch.cjs` 启动；HTTPS 与发布 CLI 使用同一份 `server/node-options.cjs` 参数规则。服务进程默认带 `--expose-gc --max-old-space-size=8192`，将老生代堆上限设为 8 GiB（实际总堆上限还包含年轻代等开销），只在达到压力阈值时请求回收。启动时不预分配 8 GiB，也不打开 Inspector/调试端口或生成堆快照。显式的 `NODE_OPTIONS` 堆设置优先；直接传给启动器的堆参数也会传到服务子进程，其优先级保持 Node 规则。其他 Node 参数不因此丢失。缺少 GC 支持时启动会提示，错误消息也说明需带参数重启；仍保留 90% 保护，不退回旧的 85% 硬阻塞。需要重启实际 Node 服务，网页刷新不能新增启动参数。
 
+`tianforge` 后台服务和 `npm run start:https` 以正式模式运行（`.next-prod/`，默认堆上限 4 GiB），不加载开发编译器。2026-12-25 在同一台 Mac 上用 `footprint` 测量：开发模式的常用服务约 3.5 GB（其中约 2.3 GB 是编译器的原生内存，不受 V8 堆上限约束，也不会被压力回收释放）；正式模式启动后约 0.2 GB，打开 30 MB 的合成会话并反复刷新、导出时最高约 0.76 GB，之后回落到 0.28 GB。同时运行多个开发模式实例会叠加，曾在内存已接近用满的机器上触发交换空间耗尽。
+
 机器总内存与 V8 堆上限独立：系统仍有空闲 RAM，Node.js 也可能撞到本进程的堆限制。GC 只能回收不再被引用的数据；SDK 保留的历史和仍被监听器引用的队列不会因模型压缩而自动释放。可以在启动时用 `NODE_OPTIONS=--max-old-space-size=8192 npm run dev` 显式调整上限（单位 MiB，需为其他进程、Buffer 和系统留空间）；默认启动已设为 8192；Docker 构建阶段的 4096 预算独立，未随运行时调整。直接绕过启动器执行 `server/pi-web-server.js` 时，需要自行传入堆参数和 `--expose-gc`。
 
 这些预算和采样不能保证整个进程永不 OOM。单次同步大分配可先于下一次采样耗尽堆，已运行任务、插件及 Next.js 开发编译器仍可能继续增长；当前准入保护覆盖 Pi runtime，不覆盖独立的 Claude/Codex 子进程。major GC 会产生短暂停顿，只在高占用下限频触发；它不能回收仍被引用的数据，也不会自动杀任务或重启服务。原生 OOM 堆栈不能单独证明某个 JS 模块是唯一来源。不要把单纯提高 `--max-old-space-size` 当作泄漏修复。

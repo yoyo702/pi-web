@@ -12,6 +12,7 @@ const fs = require("node:fs");
 const crypto = require("node:crypto");
 const path = require("node:path");
 if (process.argv[2] === "dev") require("./react-async-debugging.cjs").install();
+else require("./child-environment.cjs").install();
 const next = require("next");
 const auth = require("./auth.cjs");
 const { writeJson, isAuthPath, isPublicAsset, handleAuthRequest, handleClientError } = require("./auth-http.cjs");
