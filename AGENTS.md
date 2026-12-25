@@ -271,6 +271,7 @@ hooks/
   useDragDrop.ts      shared drag/drop state
   useIsMobile.ts      responsive breakpoint hook
   useHubEmbed.ts      whether this page is in the hub, and its bottom bar; useHubShortcuts passes Ctrl+Alt+1–9 on, also from xterm
+  useHubProjects.ts   AppShell's hub side: opens the project the hub asks for, reports the open one, counts unsaved file tabs for `can-unload`; useHubChoice says what the page must not restore by itself
   useHubState.ts      the hub page's /api/hub/events; useHubBack.ts its Back button on phones
   useMobileOverlayHistory.ts mobile back-button history for overlays; consume the temporary entry before session navigation to avoid a back/replace race
   usePanelResize.ts   drag-resizable panel widths + persistence

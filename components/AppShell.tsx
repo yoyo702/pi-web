@@ -13,9 +13,10 @@ import { SessionSidebar } from "./SessionSidebar";
 import { ProjectRail } from "./ProjectRail";
 import { ProjectBottomBar } from "./ProjectBottomBar";
 import { useBottomBar } from "@/hooks/useBottomBar";
-import { useHubEmbed, useHubShortcuts } from "@/hooks/useHubEmbed";
-import { onOpenProject, sendToHub, type OpenProjectMessage } from "@/lib/hub-embed";
-import { BOTTOM_BAR_MAX, bottomBarWorkspace } from "@/lib/bottom-bar";
+import { useHubEmbed } from "@/hooks/useHubEmbed";
+import { useHubChoice, useHubProjects } from "@/hooks/useHubProjects";
+import { sendToHub } from "@/lib/hub-embed";
+import { BOTTOM_BAR_MAX } from "@/lib/bottom-bar";
 import { useProjectGitStatus } from "@/hooks/useProjectGitStatus";
 import { ProjectChats } from "./ProjectChats";
 import { NewAgentDialog } from "./agents/NewAgentDialog";
@@ -71,7 +72,7 @@ import { claudeReopenSettings, codexReopenSettings } from "@/lib/chat-reopen";
 import { activityTotals } from "@/lib/activity-center";
 import { markNotificationsRead, notificationOpenWorkspace, notificationTarget, unreadNotificationsForTab } from "@/lib/activity-notifications";
 import { Activity, ArrowLeft, Bot, CheckSquare, Files, GitBranch, Maximize2, Minimize2, PanelLeftOpen, PanelRightClose, PanelRightOpen, PanelsTopLeft, Plus, TerminalSquare, X } from "lucide-react";
-import { projectLabel, upsertProjectWorkspace, type ProjectWorkspace } from "@/lib/project-workspaces";
+import { projectLabel, upsertProjectWorkspace, type ActivationResult, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { getProductStatus } from "@/lib/product-status";
 import { windowTitle } from "@/lib/window-title";
 import { confirmAction } from "@/lib/confirm-action";
@@ -109,10 +110,6 @@ function replaceProjectUrl(session?: SessionInfo) {
     window.history.replaceState(null, "", url);
   }
 }
-
-/** `superseded`: another selection came after it. `cancelled`: the user kept unsaved files. `message` is what the server said,
- * if it answered, and `folderMissing` that the folder is gone, not merely out of reach for now. */
-type ActivationResult = { ok: true } | { ok: false; reason: "superseded" | "cancelled" | "unavailable"; message?: string; folderMissing?: boolean };
 
 /** Runs `next` once a project record succeeded; stays synchronous unless a dialog made it a Promise. */
 function afterRecorded(recorded: boolean | Promise<boolean>, next: () => boolean): boolean | Promise<boolean> {
@@ -376,9 +373,8 @@ export function AppShell() {
   }, []);
 
   const { embedded: inHub, barProjects: hubBarProjects, barFull: hubBarFull } = useHubEmbed();
-  // A project the hub asks for replaces what this page would restore by itself.
-  const [chosenByHub, setChosenByHub] = useState(false);
-  const [hubRequestId, setHubRequestId] = useState<number | null>(null);
+  const hubChoice = useHubChoice();
+  const { chosenByHub, isOpening: isOpeningForHub } = hubChoice;
   const initialSessionId = chosenByHub ? null : initialNavigation.sessionId;
   // True once the initial ?session= URL param has been resolved (or confirmed absent)
   const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId);
@@ -739,44 +735,22 @@ export function AppShell() {
 
 
   useEffect(() => {
-    if (!projectWorkspacesHydrated || activeCwd || !activeProjectId || initialSessionId || hubRequestId !== null) return;
+    if (!projectWorkspacesHydrated || activeCwd || !activeProjectId || initialSessionId || isOpeningForHub) return;
     const workspace = projectWorkspaces.find((candidate) => candidate.id === activeProjectId);
     if (workspace) void activateProjectWorkspace(workspace);
-  }, [activeCwd, activeProjectId, activateProjectWorkspace, hubRequestId, initialSessionId, projectWorkspaces, projectWorkspacesHydrated]);
+  }, [activeCwd, activeProjectId, activateProjectWorkspace, initialSessionId, isOpeningForHub, projectWorkspaces, projectWorkspacesHydrated]);
 
-  const openProjectForHub = useCallback(async ({ requestId, projectRoot, cwd, label }: OpenProjectMessage) => {
-    setChosenByHub(true);
-    setHubRequestId(requestId);
-    setInitialSessionRestored(true);
-    const opened = () => sendToHub({ type: "open-result", requestId, ok: true });
-    const { workspace } = bottomBarWorkspace({ id: projectRoot, projectRoot, cwd, label }, projectWorkspaces);
-    let result = await activateProjectWorkspace(workspace, opened);
-    // A worktree that was removed: its conversations are listed under the project.
-    if (!result.ok && result.folderMissing && workspace.cwd !== projectRoot) {
-      result = await activateProjectWorkspace({ ...workspace, cwd: projectRoot, sessionId: null }, opened);
-    }
-    if (!result.ok) {
-      const reason = result.reason === "unavailable" ? result.message ?? "The project could not be opened. Check the connection to the machine and try again." : result.reason;
-      sendToHub({ type: "open-result", requestId, ok: false, reason });
-    }
-    setHubRequestId((current) => current === requestId ? null : current);
-  }, [activateProjectWorkspace, projectWorkspaces]);
-  useEffect(() => projectWorkspacesHydrated ? onOpenProject(openProjectForHub) : undefined, [openProjectForHub, projectWorkspacesHydrated]);
-  useHubShortcuts(inHub);
-
-  // The rail's entry changes project and folder together. Nothing is open before there is a folder.
-  const shownWorkspace = activeCwd ? projectWorkspaces.find((workspace) => workspace.id === activeProjectId) : undefined;
-  const { projectRoot: shownRoot = null, cwd: shownCwd = null, label: shownLabel = null } = shownWorkspace ?? {};
-  useEffect(() => {
-    if (inHub) sendToHub({ type: "active", projectRoot: shownRoot, cwd: shownCwd, label: shownLabel, dark: isDark });
-  }, [inHub, isDark, shownCwd, shownLabel, shownRoot]);
-  useEffect(() => {
-    if (!inHub) return;
-    // The hub drops pages that report nothing unsaved, and only a file shown right now reports for itself.
-    const onBeforeUnload = (event: Event) => { if (dirtyFileTabsRef.current.size > 0) event.preventDefault(); };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [inHub]);
+  const handleChosenByHub = useCallback(() => setInitialSessionRestored(true), []);
+  useHubProjects({
+    choice: hubChoice,
+    workspaces: projectWorkspacesHydrated ? projectWorkspaces : null,
+    // The rail's entry changes project and folder together. Nothing is open before there is a folder.
+    shown: (activeCwd && projectWorkspaces.find((workspace) => workspace.id === activeProjectId)) || null,
+    isDark,
+    activate: activateProjectWorkspace,
+    onChosen: handleChosenByHub,
+    unsavedFiles: dirtyFileTabsRef,
+  });
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
   useGlobalKeyboardShortcuts({
@@ -1753,7 +1727,7 @@ export function AppShell() {
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         initialSessionId={initialSessionId}
-        skipInitialProjectSelection={!projectWorkspacesHydrated || projectSelectionDismissed || hubRequestId !== null || initialNavigation.requestedCwd !== null || (!initialSessionId && activeProjectId !== null)}
+        skipInitialProjectSelection={!projectWorkspacesHydrated || projectSelectionDismissed || isOpeningForHub || initialNavigation.requestedCwd !== null || (!initialSessionId && activeProjectId !== null)}
         onInitialRestoreDone={handleInitialRestoreDone}
         onSessionsLoaded={handleSessionsLoaded}
         refreshKey={refreshKey}

@@ -11,6 +11,10 @@ export interface ProjectWorkspace {
   pinned?: boolean;
 }
 
+/** `superseded`: another selection came after it. `cancelled`: the user kept unsaved files. `message` is what the server said,
+ * if it answered, and `folderMissing` that the folder is gone, not merely out of reach for now. */
+export type ActivationResult = { ok: true } | { ok: false; reason: "superseded" | "cancelled" | "unavailable"; message?: string; folderMissing?: boolean };
+
 export interface RecentProject {
   path: string;
   label: string;
