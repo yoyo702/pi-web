@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type DragEvent } from "react";
 import { PanelBottom, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
 import { activityDefinition } from "./ActivityCenter";
@@ -57,6 +57,15 @@ export function BottomBarTabs({ tabs, activeKey, onSelect, onRemove, onMove }: P
     return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", closeOnEscape); window.removeEventListener("blur", close); };
   }, [menu]);
 
+  /** Where a tab dropped here would go. On entering too: Safari then sends no `dragover` before the pointer moves on. */
+  const followDrag = (key: string) => (event: DragEvent<HTMLElement>) => {
+    if (!draggedKey || !event.dataTransfer.types.includes(DRAG_TYPE)) return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    const position = event.clientX < rect.left + rect.width / 2 ? "before" : "after";
+    setDrop((current) => current?.key === key && current.position === position ? current : { key, position });
+  };
+
   return <>
     <nav className="project-bottom-bar" aria-label="Pinned projects">
       {tabs.map((tab, index) => {
@@ -74,14 +83,14 @@ export function BottomBarTabs({ tabs, activeKey, onSelect, onRemove, onMove }: P
           onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); onRemove(key); } }}
           onDragStart={(event) => { event.dataTransfer.setData(DRAG_TYPE, key); event.dataTransfer.effectAllowed = "move"; setDraggedKey(key); }}
           onDragEnd={() => { setDraggedKey(null); setDrop(null); }}
-          onDragOver={(event) => {
-            if (!draggedKey || !event.dataTransfer.types.includes(DRAG_TYPE)) return;
-            event.preventDefault();
-            const rect = event.currentTarget.getBoundingClientRect();
-            const position = event.clientX < rect.left + rect.width / 2 ? "before" : "after";
-            setDrop((current) => current?.key === key && current.position === position ? current : { key, position });
+          onDragEnter={followDrag(key)}
+          onDragOver={followDrag(key)}
+          onDragLeave={(event) => {
+            // By position: this also comes when the pointer goes to another part of the tab, and Safari does not say where to.
+            const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+            const isInside = event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom;
+            if (!isInside) setDrop((current) => current?.key === key ? null : current);
           }}
-          onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop((current) => current?.key === key ? null : current); }}
           onDrop={(event) => {
             event.preventDefault();
             const sourceKey = event.dataTransfer.getData(DRAG_TYPE);

@@ -140,6 +140,8 @@ export function HubShell() {
     if (!wantsFocus.current || !frame || isCovered || dialog || isSwitcherOpen) return;
     wantsFocus.current = false;
     frame.focus();
+    // Safari leaves the frame the active element when a button here is clicked, so that the line above changes nothing.
+    frame.contentWindow?.focus();
   }, [dialog, isCovered, isSwitcherOpen]);
 
   const backToPage = () => { wantsFocus.current = true; giveFocus(); };

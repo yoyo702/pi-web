@@ -266,8 +266,13 @@ test("passes on the bottom bar's shortcuts from a terminal and a text field, not
   await page.keyboard.press("Control+Alt+9");
   await expect.poll(() => received("shortcut")).toMatchObject([{ index: 1 }, { index: 8 }]);
   expect(await inFrame(`(() => {
-    const press = (init) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, altKey: true, code: "Digit1", key: "1", ...init }));
-    return [press({ isComposing: true }), press({ modifierAltGraph: true }), press({ metaKey: true })];
+    const press = (init, altGraph = false) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, altKey: true, code: "Digit1", key: "1", ...init });
+      // WebKit does not take it from the constructor.
+      if (altGraph) event.getModifierState = (key) => key === "AltGraph";
+      return document.activeElement.dispatchEvent(event);
+    };
+    return [press({ isComposing: true }), press({}, true), press({ metaKey: true })];
   })()`)).toEqual([true, true, true]);
   await page.keyboard.press("Control+,");
   await expect(frame.getByRole("dialog", { name: "Settings" })).toBeVisible();
@@ -671,7 +676,11 @@ test("a hidden page knows that nobody looks at it", async ({ page, isMobile }) =
   await expectLast("active", { projectRoot: at("alpha") });
   const question = frame.getByText("Question 20", { exact: true });
   await expect(frame.getByText("Question 59", { exact: true })).toBeInViewport();
-  await question.evaluate((element) => element.scrollIntoView({ block: "center", behavior: "instant" }));
+  // Messages that were never shown only have an estimated height, which WebKit does not correct on the way.
+  await expect(async () => {
+    await question.evaluate((element) => element.scrollIntoView({ block: "center", behavior: "instant" }));
+    await expect(question).toBeInViewport({ timeout: 300 });
+  }).toPass();
   await frame.getByPlaceholder("Message… Type / for commands, @ for files").fill("draft");
   await page.waitForTimeout(300);
   const top = () => question.evaluate((element) => Math.round(element.getBoundingClientRect().top));

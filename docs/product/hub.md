@@ -106,7 +106,7 @@ PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
 - hub 必须能主动连到每台机器，不支持 NAT 后面的机器反向连接。
 - 没有跨机器的通知、搜索和用量汇总。最多 32 台机器。
 - 项目不在机器自己的项目列表里时，它的失败不计入机器按钮的状态。
-- **Safari 尚未测试**，iPhone 上的返回手势、键盘和安全区也没有在真机上试过。
+- **Safari 只用 Playwright 的 WebKit 测过**，没有在真正的 Safari 里试过；iPhone 上的返回手势、键盘和安全区也没有在真机上试过。
 - 通过 HTTPS 登录后，cookie 只在 HTTPS 下发送。同一个主机名再用明文 HTTP 打开会登录不上，直到在 HTTPS 那边退出，或 24 小时后。
 - hub 自己使用浏览器不信任的证书时，每个机器端口都要单独接受一次，否则那台机器的页面打不开。建议用受信任的证书或 Tailscale Serve。
 
@@ -136,6 +136,8 @@ npm run test:e2e:hub-real
 
 `test:e2e:hub-real` 启动两个真实的 pi-web 和一个 hub，像用户一样添加和使用：切换、终端、上传下载、Git、确认弹窗、重启、断网、25 小时后、撤销授权、手机面板。它约需三分钟，每次重新编译（要能访问 Google Fonts），所以不在 `npm run test:e2e` 里。它只用临时的目录、端口和示例项目，不启动 Agent 或模型。Pi、Claude、Codex 聊天因此没有在真实链路里发过消息，由流式转发的单元测试覆盖。
 
+**正式构建。** 2026-12-25 用 `npm run build` 的产物跑过同样的真实链路，全部通过。日常的测试都用开发模式。
+
 **Safari。** 装好 Playwright 的 WebKit 后，一条命令就能跑外壳、嵌入页面和上面的真实链路：
 
 ```bash
@@ -143,7 +145,7 @@ npx playwright install webkit
 npm run test:e2e:webkit
 ```
 
-这还没有运行过。它不能完全代替 Safari，另外手工检查：
+2026-12-25 用 WebKit 26.0 全部通过。它不能完全代替 Safari，另外手工检查：
 
 1. 在 Safari 里通过 hub 丢弃一处 Git 改动并推送：确认框以机器名开头，取消时什么都不发生，确认后才执行。
 2. 切换两台机器后直接在终端里打字，再按 `Ctrl+Option+1`。

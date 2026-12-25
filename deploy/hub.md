@@ -2,7 +2,7 @@
 
 How to run the hub and reach it over Tailscale. What the hub is and how to use it: [docs/product/hub.md](../docs/product/hub.md) (Chinese). For the pi-web of a machine itself, see [README.md](README.md).
 
-**None of these steps has been carried out yet**, and the hub has so far only run in development mode. Do the checks of the recipe you choose.
+**None of these steps has been carried out yet.** The production build itself was tested on 2026-12-25 with two machines on one computer, over plain HTTP on loopback, without systemd, containers or Tailscale. Do the checks of the recipe you choose.
 
 ## Where to run it
 
@@ -225,7 +225,7 @@ For each machine, open its pi-web directly, create a link under Settings → Rem
 - **A machine behind Tailscale Serve**, such as the one in [README.md](README.md), or `dev1`'s own pi-web: open it at its `https://….ts.net` address. The link then has that address, and its certificate needs no confirmation.
 - If the hub reaches the machine at another address, replace what comes before `/hub-link` in the link. In recipe B, `127.0.0.1` is the hub's own container, not `dev1`.
 
-Then sign in to the hub in a browser, open each machine, type something in a terminal, and answer a confirmation, for example by discarding a change in Git Review. In Safari too, which has not been tested yet.
+Then sign in to the hub in a browser, open each machine, type something in a terminal, and answer a confirmation, for example by discarding a change in Git Review. In Safari too, which so far was only tested with Playwright's WebKit.
 
 ## Operation
 

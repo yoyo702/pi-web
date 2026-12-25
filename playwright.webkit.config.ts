@@ -11,6 +11,7 @@ export default defineConfig({
   testIgnore: [],
   testMatch: ["hub-shell.spec.ts", "hub-embed.spec.ts", "hub-real.spec.ts"],
   // The path in there is Chromium's.
-  use: { ...base.use, launchOptions: {} },
+  // Requests of a page with a service worker pass by `page.route` in this WebKit.
+  use: { ...base.use, launchOptions: {}, serviceWorkers: "block" },
   projects: [{ name: "webkit", use: { ...devices["Desktop Safari"] } }],
 });

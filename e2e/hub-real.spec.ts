@@ -34,7 +34,8 @@ const repositories = {} as Record<Name, ReturnType<typeof createRepository>[]>;
 
 // One story: the later tests use the machines and tabs of the first.
 test.describe.configure({ mode: "serial" });
-test.use({ viewport: { width: 1360, height: 860 } });
+// Nothing is mocked here, so also where playwright.webkit.config.ts turns them off.
+test.use({ viewport: { width: 1360, height: 860 }, serviceWorkers: "allow" });
 
 const at = (name: Name, label: string, ...path: string[]) => join(root, name, "projects", label, ...path);
 
@@ -357,6 +358,8 @@ test("one machine's page gets nothing from the other's port", async ({ page }) =
     return read;
   }, { host, cwd: at("dev2", "docs") });
   expect(outcome).toBe("failed");
+  // WebKit reports the refused request as an error of the page.
+  problems.splice(0, Infinity, ...problems.filter((problem) => !/access control checks/.test(problem)));
   expect(await terminals()).toBe(count);
   // What the port answers to such requests, with the user's sign-in.
   const origin = `http://127.0.0.1:${known.find(({ name }) => name === "dev1")!.port}`;
