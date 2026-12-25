@@ -11,19 +11,20 @@ if (!isNodeVersionSupported(process.versions.node)) {
 }
 
 const root = path.resolve(__dirname, "..");
-const HELP = `Usage: tianforge <command>
+const HELP = `Usage: tianforge <command>          this computer's TianForge
+       tianforge hub <command>      the hub: this and other computers in one page
 
   status      Whether it runs, its process, memory and address
   logs        Follow the log
   restart     Restart, after building changed code
   stop        Stop until the next login or start
   start       Start again
-  install     Start at login and in the background
+  install     Start at login and in the background; the hub also connects this computer
   uninstall   No longer start at login
-  run         Run in this terminal instead
-  hub         Run the hub for several machines in this terminal; -p port, -H host
+  run         Run in this terminal instead; the hub takes -p port and -H host
 
-restart, stop and uninstall ask before they end running work; --force does not ask.`;
+Stopping TianForge ends its agents and terminals, so it asks first; --force does not ask.
+Stopping the hub ends nothing.`;
 
 function assertPortFree(port) {
   return new Promise((resolve, reject) => {
@@ -33,20 +34,19 @@ function assertPortFree(port) {
   });
 }
 
-async function main([command = "help", ...args]) {
-  const { COMMANDS, runService } = require("../server/service.cjs");
-  if (COMMANDS.has(command)) return runService(command, args, root);
-  if (command === "hub") {
-    const { launchHub } = require("../server/production-launch.cjs");
-    const { ensureProductionBuild } = require("../server/production-build.cjs");
-    if (!process.env.PI_WEB_HUB_PASSWORD) throw new Error("PI_WEB_HUB_PASSWORD must be set to start the hub.");
-    return launchHub(root, ensureProductionBuild(root).distDir, args);
-  }
+async function main(words) {
+  const isHub = words[0] === "hub";
+  const [command = "help", ...args] = isHub ? words.slice(1) : words;
+  const { COMMANDS, hubPaths, runService, servicePaths } = require("../server/service.cjs");
+  const service = isHub ? hubPaths() : servicePaths();
+  if (COMMANDS.has(command)) return runService(command, args, root, service);
   if (command === "run") {
-    const { DEFAULT_PORT, launchProduction } = require("../server/production-launch.cjs");
+    const { launchHub, launchProduction } = require("../server/production-launch.cjs");
     const { ensureProductionBuild } = require("../server/production-build.cjs");
-    await assertPortFree(process.env.PORT || DEFAULT_PORT);
-    return launchProduction(root, ensureProductionBuild(root).distDir);
+    // The hub has its own message, as it can get another port.
+    if (!isHub) await assertPortFree(service.port);
+    const { distDir } = ensureProductionBuild(root);
+    return isHub ? launchHub(root, distDir, { port: service.port, args }) : launchProduction(root, distDir);
   }
   console.log(HELP);
   if (!["help", "--help", "-h"].includes(command)) process.exitCode = 1;

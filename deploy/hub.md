@@ -14,6 +14,8 @@ Whoever gets the hub's files, its password or the cookie of a signed-in browser 
 | [Its own tailnet name, in containers](#b-its-own-name-on-a-machine-with-agents) | The hub has to run on a machine with agents, such as `dev1`, **and that machine passes [the checks](#first-can-the-agents-become-root)** |
 | [The name of a machine with agents](#c-weaker-the-machines-own-name) | Only if you accept that its agents may be able to take over the hub |
 
+**For one person in their own network, running agents and the hub on the same Mac is fine**: `tianforge install`, then `tianforge hub install`, see [docs/product/hub.md](../docs/product/hub.md). The agents there can then reach every connected machine. The recipes below are for when they must not.
+
 For all of them:
 
 - Every machine needs a pi-web that supports the hub. **Updating it means restarting pi-web, which ends its running tasks and terminals.** Do that when their work is finished.

@@ -4,7 +4,7 @@
 
 ```bash
 npm run dev   # port 30141
-PI_WEB_HUB_PASSWORD=… npm run dev:hub   # the hub, port 30140, own build folder .next-hub; for use rather than development `tianforge hub` (production build, a fraction of the memory)
+PI_WEB_HUB_PASSWORD=… npm run dev:hub   # the hub, port 30140, own build folder .next-hub; for use rather than development `tianforge hub install` (production build as a background service, connects this computer; `hubPaths`/`connectThisComputer` in server/service.cjs)
 ```
 
 Typecheck: `node_modules/.bin/tsc --noEmit`  

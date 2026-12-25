@@ -9,7 +9,7 @@ const test = require("node:test");
 const { serverNodeArgs } = require("../node-options.cjs");
 const { buildEnvironment, currentBuild, ensureProductionBuild, useBuild } = require("../production-build.cjs");
 const { namedNode } = require("../production-launch.cjs");
-const { linkCommand, loginEnvironment, openWork, serviceDefinition, servicePaths, stableNode, trimLog } = require("../service.cjs");
+const { hubPaths, linkCommand, loginEnvironment, openWork, serviceDefinition, servicePaths, stableNode, trimLog } = require("../service.cjs");
 
 const modulePath = require.resolve("../child-environment.cjs");
 
@@ -119,12 +119,16 @@ test("launchd starts the service at login and after a crash only", { skip: proce
   fs.writeFileSync(file, serviceDefinition("/work/<root>", service, { node: "/opt/homebrew/bin/node", home: "/Users/a & b", userHome: "/Users/a & b" }));
   const definition = JSON.parse(spawnSync("plutil", ["-convert", "json", "-o", "-", file], { encoding: "utf8" }).stdout);
   assert.equal(definition.Label, "com.tianforge.server");
-  assert.deepEqual(definition.ProgramArguments, ["/opt/homebrew/bin/node", "/work/<root>/server/service-run.cjs"]);
+  assert.deepEqual(definition.ProgramArguments, ["/opt/homebrew/bin/node", "/work/<root>/server/service-run.cjs", "server"]);
   assert.equal(definition.RunAtLoad, true);
   assert.deepEqual(definition.KeepAlive, { SuccessfulExit: false });
   assert.deepEqual(definition.EnvironmentVariables, { PORT: "30141" });
   assert.equal(definition.StandardOutPath, "/Users/a & b/Library/Logs/TianForge/server.log");
   assert.equal(servicePaths("30744", "/h").label, "com.tianforge.server.30744");
+  const hub = hubPaths("30140", "/h");
+  assert.deepEqual([hub.label, hub.url, hub.log], ["com.tianforge.hub", "https://127.0.0.1:30140", "/h/Library/Logs/TianForge/hub.log"]);
+  fs.writeFileSync(file, serviceDefinition("/r", hub));
+  assert.equal(JSON.parse(spawnSync("plutil", ["-convert", "json", "-o", "-", file], { encoding: "utf8" }).stdout).ProgramArguments[2], "hub");
 });
 
 test("the service gets what the user's shell sets, whatever that prints", { skip: process.platform === "win32" }, (t) => {

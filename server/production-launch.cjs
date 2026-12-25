@@ -11,6 +11,7 @@ const { useBuild } = require("./production-build.cjs");
 const PRODUCT_NAME = "TianForge";
 const HUB_NAME = "TianForge Hub";
 const DEFAULT_PORT = "30141";
+const HUB_PORT = "30140";
 const PRODUCTION_HEAP_MB = 4096;
 
 /** macOS names a process after its executable file, so a server runs from a copy of Node with the product's name. */
@@ -44,13 +45,18 @@ function namedNode({ name = PRODUCT_NAME, node = process.execPath, dir = path.jo
   }
 }
 
+function prepareHttps(root, port) {
+  const ips = lanAddresses();
+  const certificate = ensureCertificate(root, ips);
+  console.log("Addresses:");
+  for (const ip of ["127.0.0.1", ...ips]) console.log(`  https://${ip}:${port}`);
+  return certificate;
+}
+
 /** Starts the HTTPS server from the build in `distDir` and ends with it. */
 function launchProduction(root, distDir, { port = process.env.PORT || DEFAULT_PORT } = {}) {
-  const ips = lanAddresses();
-  const { cert, key } = ensureCertificate(root, ips);
+  const { cert, key } = prepareHttps(root, port);
   const password = localPassword();
-  console.log("TianForge addresses:");
-  for (const ip of ["127.0.0.1", ...ips]) console.log(`  https://${ip}:${port}`);
   const child = spawn(namedNode(), [...serverNodeArgs(process.env, process.execArgv, PRODUCTION_HEAP_MB), path.join(root, "server", "pi-web-server.js"), "start", "-H", "0.0.0.0", "-p", port], {
     cwd: root, stdio: "inherit",
     env: { ...process.env, PI_WEB_PASSWORD: password, PI_WEB_HTTPS_CERT: cert, PI_WEB_HTTPS_KEY: key, PI_WEB_NEXT_DIST_DIR: distDir },
@@ -58,10 +64,20 @@ function launchProduction(root, distDir, { port = process.env.PORT || DEFAULT_PO
   endWith(child, root, distDir);
 }
 
-/** Starts the hub (server/hub/hub-server.cjs) with its own arguments and settings, see docs/product/hub.md. */
-function launchHub(root, distDir, args) {
-  const child = spawn(namedNode({ name: HUB_NAME }), [path.join(root, "server", "hub", "hub-server.cjs"), "start", ...args], {
-    cwd: root, stdio: "inherit", env: { ...process.env, PI_WEB_NEXT_DIST_DIR: distDir },
+/** mkcert's root certificate, which signs this computer's TianForge. Its server certificate is renewed with every new network address. */
+function localAuthority(home = os.homedir()) {
+  const directory = process.env.CAROOT || (process.platform === "darwin" ? path.join(home, "Library", "Application Support", "mkcert") : path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "mkcert"));
+  const file = path.join(directory, "rootCA.pem");
+  return fs.existsSync(file) ? file : null;
+}
+
+/** Starts the hub (server/hub/hub-server.cjs), reached like TianForge: from the local network, over HTTPS and with the same password unless it has its own. `args` can change port and host. */
+function launchHub(root, distDir, { port = HUB_PORT, args = [] } = {}) {
+  const { cert, key } = prepareHttps(root, port);
+  const authority = process.env.NODE_EXTRA_CA_CERTS || localAuthority();
+  const child = spawn(namedNode({ name: HUB_NAME }), [path.join(root, "server", "hub", "hub-server.cjs"), "start", "-H", "0.0.0.0", "-p", port, ...args], {
+    cwd: root, stdio: "inherit",
+    env: { ...process.env, PI_WEB_HUB_PASSWORD: process.env.PI_WEB_HUB_PASSWORD || localPassword(), PI_WEB_HTTPS_CERT: cert, PI_WEB_HTTPS_KEY: key, PI_WEB_NEXT_DIST_DIR: distDir, ...(authority && { NODE_EXTRA_CA_CERTS: authority }) },
   });
   endWith(child, root, distDir);
 }
@@ -73,4 +89,4 @@ function endWith(child, root, distDir) {
   child.on("exit", (code, signal) => process.exit(code ?? 128 + (os.constants.signals[signal] || 1)));
 }
 
-module.exports = { DEFAULT_PORT, PRODUCT_NAME, launchHub, launchProduction, namedNode };
+module.exports = { DEFAULT_PORT, HUB_NAME, HUB_PORT, PRODUCT_NAME, launchHub, launchProduction, namedNode };

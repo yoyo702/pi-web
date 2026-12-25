@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 "use strict";
-/** TianForge as a background service of this macOS user: a launchd agent that starts at login and after a crash. */
+/** TianForge and its hub as background services of this macOS user: launchd agents that start at login and after a crash. */
 const fs = require("node:fs");
 const https = require("node:https");
 const os = require("node:os");
@@ -8,8 +8,8 @@ const path = require("node:path");
 const readline = require("node:readline/promises");
 const { execFileSync, spawnSync } = require("node:child_process");
 const { currentBuild, ensureProductionBuild } = require("./production-build.cjs");
-const { DEFAULT_PORT, PRODUCT_NAME } = require("./production-launch.cjs");
-const { localPassword } = require("./https-setup.cjs");
+const { DEFAULT_PORT, HUB_NAME, HUB_PORT, PRODUCT_NAME } = require("./production-launch.cjs");
+const { lanAddresses, localPassword } = require("./https-setup.cjs");
 
 const COMMANDS = new Set(["install", "start", "status", "logs", "restart", "stop", "uninstall"]);
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
@@ -21,8 +21,16 @@ class ServiceError extends Error {}
 
 function servicePaths(port = process.env.PORT || DEFAULT_PORT, home = os.homedir()) {
   const suffix = port === DEFAULT_PORT ? "" : `.${port}`;
-  const label = `com.tianforge.server${suffix}`;
-  return { port, label, plist: path.join(home, "Library", "LaunchAgents", `${label}.plist`), log: path.join(home, "Library", "Logs", PRODUCT_NAME, `server${suffix}.log`) };
+  return describe({ name: PRODUCT_NAME, command: "tianforge", kind: "server", port, suffix }, home);
+}
+
+function hubPaths(port = process.env.PI_WEB_HUB_PORT || HUB_PORT, home = os.homedir()) {
+  return describe({ name: HUB_NAME, command: "tianforge hub", kind: "hub", port, suffix: port === HUB_PORT ? "" : `.${port}` }, home);
+}
+
+function describe({ kind, suffix, ...service }, home) {
+  const label = `com.tianforge.${kind}${suffix}`;
+  return { ...service, kind, label, url: `https://127.0.0.1:${service.port}`, plist: path.join(home, "Library", "LaunchAgents", `${label}.plist`), log: path.join(home, "Library", "Logs", PRODUCT_NAME, `${kind}${suffix}.log`) };
 }
 
 /** What a new terminal window would have. Read at every start and written nowhere, as it holds keys. */
@@ -54,12 +62,12 @@ function toPlist(value) {
   return `<dict>\n${Object.entries(value).map(([key, item]) => `<key>${escapeXml(key)}</key>${toPlist(item)}`).join("\n")}\n</dict>`;
 }
 
-function serviceDefinition(root, { label, port, log }, { node = stableNode(), home = os.homedir(), userHome = os.userInfo().homedir } = {}) {
+function serviceDefinition(root, { kind, label, port, log }, { node = stableNode(), home = os.homedir(), userHome = os.userInfo().homedir } = {}) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">${toPlist({
     Label: label,
-    ProgramArguments: [node, path.join(root, "server", "service-run.cjs")],
+    ProgramArguments: [node, path.join(root, "server", "service-run.cjs"), kind],
     WorkingDirectory: root,
-    EnvironmentVariables: { PORT: port, ...(home !== userHome && { HOME: home }) },
+    EnvironmentVariables: { [kind === "hub" ? "PI_WEB_HUB_PORT" : "PORT"]: port, ...(home !== userHome && { HOME: home }) },
     RunAtLoad: true,
     // After a crash or a forced quit, but not after it was asked to end.
     KeepAlive: { SuccessfulExit: false },
@@ -98,20 +106,19 @@ function servicePid(label) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Waits for the server to answer, and says why if it does not. */
-async function waitUntilReady({ port, log }, timeoutMs = 60_000) {
+async function waitUntilReady({ name, url, log }, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await request(port, "GET", "/api/auth/session").then(({ status }) => status === 200, () => false)) return;
+    if (await request(url, "GET", "/api/auth/session").then(({ status }) => status === 200, () => false)) return;
     await sleep(300);
   }
-  throw new ServiceError(`TianForge did not start within ${timeoutMs / 1000} seconds. See ${log}`);
+  throw new ServiceError(`${name} did not start within ${timeoutMs / 1000} seconds. See ${log}`);
 }
 
 /** Only to this computer, whose own certificate is not checked. */
-function request(port, method, route, { body, cookie } = {}) {
+function request(origin, method, route, { body, cookie } = {}) {
   return new Promise((resolve, reject) => {
-    const origin = `https://127.0.0.1:${port}`;
-    const call = https.request(origin + route, { method, rejectUnauthorized: false, timeout: 5000, headers: { Origin: origin, "Content-Type": "application/json", ...(cookie && { Cookie: cookie }) } }, (response) => {
+    const call = https.request(origin + route, { method, rejectUnauthorized: false, timeout: 15_000, headers: { Origin: origin, "Content-Type": "application/json", ...(cookie && { Cookie: cookie }) } }, (response) => {
       let text = "";
       response.setEncoding("utf8").on("data", (chunk) => { text += chunk; }).on("error", reject).on("end", () => resolve({ status: response.statusCode, text, cookie: response.headers["set-cookie"]?.[0].split(";")[0] }));
     });
@@ -128,21 +135,48 @@ function openWork(messages) {
   return [tasks && `${tasks} running agent ${tasks === 1 ? "task" : "tasks"}`, terminals && `${terminals} open ${terminals === 1 ? "terminal" : "terminals"}`].filter(Boolean).join(" and ");
 }
 
-async function findOpenWork(port) {
-  let cookie;
+/** Calls `use(call)`, whose `call(method, route, body)` is signed in, and signs out again. */
+async function signedIn(origin, password, use) {
+  const { cookie } = await request(origin, "POST", "/api/auth/login", { body: { password } });
+  if (!cookie) throw new ServiceError(`The password was not accepted at ${origin}.`);
   try {
-    ({ cookie } = await request(port, "POST", "/api/auth/login", { body: { password: localPassword() } }));
-    const { status, text } = await request(port, "GET", "/api/agent/running", { cookie });
-    if (status !== 200) throw new Error(`HTTP ${status}`);
-    return openWork(JSON.parse(text).messages);
-  } catch { return "work that could not be checked"; } finally {
-    if (cookie) await request(port, "POST", "/api/auth/logout", { cookie }).catch(() => {});
+    return await use(async (method, route, body) => {
+      const { status, text } = await request(origin, method, route, { body, cookie });
+      let answer = null;
+      try { answer = JSON.parse(text); } catch { /* not from this version */ }
+      if (status >= 300 || !answer) throw Object.assign(new ServiceError(answer?.error ?? `HTTP ${status}`), { status });
+      return answer;
+    });
+  } finally { await request(origin, "POST", "/api/auth/logout", { cookie }).catch(() => {}); }
+}
+
+async function findOpenWork(origin) {
+  try { return await signedIn(origin, localPassword(), async (call) => openWork((await call("GET", "/api/agent/running")).messages)); }
+  catch { return "work that could not be checked"; }
+}
+
+/** Adds this computer's TianForge to the hub unless it is there. Returns what to tell the user. */
+async function connectThisComputer(hub, server) {
+  const byHand = `To add it, open ${server.url}, Settings → Remote access → Connect to a hub.`;
+  if (!serverPid(server.port)) return `TianForge does not run on this computer yet. ${byHand}`;
+  try {
+    return await signedIn(hub.url, process.env.PI_WEB_HUB_PASSWORD || localPassword(), async (callHub) => {
+      const { machines } = await callHub("GET", "/api/hub/state");
+      if (machines.some(({ address }) => address === server.url)) return "This computer is connected.";
+      const { token } = await signedIn(server.url, localPassword(), (call) => call("POST", "/api/hub-link/create", {}));
+      await callHub("POST", "/api/hub/machines", { link: `${server.url}/hub-link#token=${token}` });
+      return "This computer is connected.";
+    });
+  } catch (error) {
+    const isOld = error.status === 404 || error.status === 405;
+    return isOld ? "This computer's TianForge is too old for a hub. Run `tianforge restart`, then `tianforge hub install` again." : `This computer was not added: ${error.message} ${byHand}`;
   }
 }
 
-async function confirmStop({ port }, force) {
-  if (force || !serverPid(port)) return;
-  const work = await findOpenWork(port);
+async function confirmStop({ kind, port, url }, force) {
+  // Work on the machines goes on without the hub.
+  if (kind === "hub" || force || !serverPid(port)) return;
+  const work = await findOpenWork(url);
   if (!work) return;
   if (!process.stdin.isTTY) throw new ServiceError(`This would end ${work}. Use --force to do it anyway.`);
   const prompt = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -151,11 +185,11 @@ async function confirmStop({ port }, force) {
   if (!/^y(es)?$/i.test(answer.trim())) throw new ServiceError("Nothing was changed.");
 }
 
-async function unload({ label, port }) {
+async function unload({ name, label, port }) {
   if (!isLoaded(label)) return;
   launchctl("bootout", target(label));
   for (let i = 0; i < 100 && (isLoaded(label) || serverPid(port)); i++) await sleep(250);
-  if (isLoaded(label)) throw new ServiceError("TianForge did not stop. Try again in a moment.");
+  if (isLoaded(label)) throw new ServiceError(`${name} did not stop. Try again in a moment.`);
 }
 
 async function load(service) {
@@ -171,7 +205,7 @@ async function load(service) {
 
 function assertPortIsOurs({ label, port }) {
   const running = serverProcess(port);
-  if (running && running.parent !== servicePid(label)) throw new ServiceError(`Port ${port} is used by another process (${running.name}, PID ${running.pid}). If it is TianForge or pi-web started in a terminal, stop it there with Ctrl+C first.`);
+  if (running && running.parent !== servicePid(label)) throw new ServiceError(`Port ${port} is used by another process (${running.name}, PID ${running.pid}). If it was started in a terminal, stop it there with Ctrl+C first.`);
 }
 
 function writeDefinition(root, service) {
@@ -195,21 +229,21 @@ function linkCommand(root, home = os.homedir(), searchPath = process.env.PATH ||
 }
 
 function printStatus(service) {
-  const { label, port, log, plist } = service;
+  const { name, label, port, url, log, plist } = service;
   const running = serverProcess(port);
   const isOurs = Boolean(running) && running.parent === servicePid(label);
-  console.log(`${PRODUCT_NAME}      ${isOurs ? "running" : running ? "not running as a service" : isLoaded(label) ? "not running, see the log" : "stopped"}`);
-  if (running) console.log(`Process        ${running.name}, PID ${running.pid}\nMemory         ${running.memoryMb} MB\nRunning for    ${running.elapsed}\nAddress        https://127.0.0.1:${port}`);
+  console.log(`${name.padEnd(15)}${isOurs ? "running" : running ? "not running as a service" : isLoaded(label) ? "not running, see the log" : "stopped"}`);
+  if (running) console.log(`Process        ${running.name}, PID ${running.pid}\nMemory         ${running.memoryMb} MB\nRunning for    ${running.elapsed}\nAddress        ${[url, ...lanAddresses().map((ip) => `https://${ip}:${port}`)].join("\n               ")}`);
   if (running && !isOurs) console.log("               started by hand, not by the service");
   console.log(`At login       ${fs.existsSync(plist) ? "starts by itself" : "does not start"}\nLog            ${log}`);
 }
 
-async function runService(command, args, root) {
+async function runService(command, args, root, service = servicePaths()) {
   if (process.platform !== "darwin") throw new ServiceError("The background service is only available on macOS. Use `npm run start:https`, or a systemd unit on Linux.");
-  const service = servicePaths();
+  const { name } = service;
   const force = args.includes("--force");
   const isInstalled = fs.existsSync(service.plist);
-  if (!isInstalled && ["start", "restart", "stop"].includes(command)) throw new ServiceError("The service is not installed. Run `tianforge install`.");
+  if (!isInstalled && ["start", "restart", "stop"].includes(command)) throw new ServiceError(`The service is not installed. Run \`${service.command} install\`.`);
   switch (command) {
     case "install":
     case "start":
@@ -226,18 +260,19 @@ async function runService(command, args, root) {
         console.log(link ? `The command tianforge is at ${link}` : "Use `npm run service <command>`: ~/.local/bin is not in your PATH, or has another tianforge.");
       }
       await load(service);
+      if (service.kind === "hub" && command === "install") console.log(await connectThisComputer(service, servicePaths()));
       break;
     }
     case "stop":
       await confirmStop(service, force);
       await unload(service);
-      console.log("TianForge is stopped until the next login or `tianforge start`.");
+      console.log(`${name} is stopped until the next login or \`${service.command} start\`.`);
       return;
     case "uninstall": {
       if (servicePid(service.label)) await confirmStop(service, force);
       await unload(service);
       fs.rmSync(service.plist, { force: true });
-      console.log("TianForge no longer starts at login. Your data was not changed.");
+      console.log(`${name} no longer starts at login. Your data was not changed.`);
       return;
     }
     case "logs":
@@ -255,4 +290,4 @@ function trimLog(log, limit = MAX_LOG_BYTES) {
   fs.truncateSync(log);
 }
 
-module.exports = { COMMANDS, ServiceError, linkCommand, loginEnvironment, openWork, runService, serviceDefinition, servicePaths, stableNode, trimLog };
+module.exports = { COMMANDS, ServiceError, hubPaths, linkCommand, loginEnvironment, openWork, runService, serviceDefinition, servicePaths, stableNode, trimLog };
