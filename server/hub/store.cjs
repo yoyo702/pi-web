@@ -16,6 +16,7 @@
  * `grantId` and `secret` give full control of a machine; they only appear in
  * snapshots, never in error messages or logs.
  */
+const catalog = require("./catalog.cjs");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -79,6 +80,7 @@ function validState(stored) {
   if (!Number.isInteger(stored.nextPort) || stored.nextPort < FIRST_MACHINE_PORT || stored.nextPort > MAX_PORT + 1) return false;
   if (!stored.machines.every(isMachine) || !stored.bar.every(isBarEntry)) return false;
   const ids = new Set(stored.machines.map((m) => m.id));
+  if (stored.catalog !== undefined && !catalog.valid(stored.catalog, ids)) return false;
   const addresses = new Set(stored.machines.map((m) => m.address));
   const ports = new Set(stored.machines.map((m) => m.port));
   if (ids.size !== stored.machines.length || addresses.size !== stored.machines.length || ports.size !== stored.machines.length) return false;
@@ -103,7 +105,7 @@ function parseState(file, content) {
   if (!validState(stored)) {
     throw new HubStoreError("hub_data_damaged", `The hub data file ${file} is damaged. It was left as it is; fix or move it, then start the hub again.`);
   }
-  return { nextPort: stored.nextPort, machines: stored.machines.map(copyMachine), bar: stored.bar.map(copyEntry) };
+  return { nextPort: stored.nextPort, machines: stored.machines.map(copyMachine), bar: stored.bar.map(copyEntry), catalog: stored.catalog };
 }
 
 function writeFile(dir, file, content) {
@@ -137,6 +139,7 @@ function checkPosition(position) {
 /** Throws `HubStoreError` `hub_data_damaged` / `hub_data_unavailable` for a file it cannot use. */
 function openStore(dir) {
   const file = path.join(dir, "hub.json");
+  const drafts = require("./drafts.cjs").createDrafts(dir, { readText, writeFile, HubStoreError });
   /** The file as this process knows it. */
   let saved = readText(file);
   let state = parseState(file, saved);
@@ -150,7 +153,7 @@ function openStore(dir) {
 
   /** Runs `change` on a copy; saves and notifies only when it changed something. A failed save keeps `state`. */
   function mutate(change) {
-    const draft = { nextPort: state.nextPort, machines: state.machines.map(copyMachine), bar: state.bar.map(copyEntry) };
+    const draft = { nextPort: state.nextPort, machines: state.machines.map(copyMachine), bar: state.bar.map(copyEntry), catalog: structuredClone(state.catalog) };
     const result = change(draft);
     if (JSON.stringify(draft) === JSON.stringify(state)) return result;
     if (readText(file) !== saved) {
@@ -210,11 +213,40 @@ function openStore(dir) {
     return { key: barKey(entry.machineId, entry.projectRoot), machineId: entry.machineId, projectRoot: entry.projectRoot, cwd: entry.cwd, label: cleanLine(entry.label, MAX_LABEL_LENGTH) || entry.projectRoot };
   }
 
+  function editCatalog(edit) {
+    return mutate(draft => {
+      const data = draft.catalog ??= catalog.empty();
+      edit(data,draft);
+      if (!catalog.valid(data,new Set(draft.machines.map(m => m.id)))) throw new HubStoreError("invalid_catalog", "Invalid project catalog.");
+      if (JSON.stringify(data) !== JSON.stringify(state.catalog)) data.revision++;
+      return structuredClone(data);
+    });
+  }
+
   return {
     /** Throws what `addMachine`, or `updateMachine` for machine `id`, would refuse this normalized address with. `adding`: how many machines are being added already. */
     checkAddress(address, options) { checkAddress(state, address, options); },
 
     snapshot() { return { machines: state.machines.map(copyMachine), bar: state.bar.map(copyEntry) }; },
+
+    draft: drafts.draft,
+    draftStats: drafts.stats,
+
+    catalog() { return structuredClone(state.catalog ?? catalog.empty()); },
+    syncProjects(id, projects, groups, favorites) {
+      return editCatalog((data,draft) => {
+        if (!find(draft,id)) throw missing();
+        if (projects) catalog.sync(data,id,projects);
+        catalog.migrate(data,id,groups,favorites);
+      });
+    },
+    changeCatalog(body) {
+      return editCatalog(data => {
+        const editing = (body.action === "save" || body.action === "delete") && body.id !== undefined;
+        if (body.base !== data.revision || (editing && !data.groups.some(g => g.id === body.id && g.revision === body.revision))) throw new HubStoreError("catalog_conflict", "Projects changed on another device. Check the latest list and retry.");
+        catalog.change(data,body,() => new HubStoreError("invalid_catalog", "Invalid project or group change."));
+      });
+    },
 
     addMachine(input) {
       return mutate((draft) => {
@@ -244,12 +276,15 @@ function openStore(dir) {
 
     /** Also removes the machine's bottom bar entries, in the same write. Its port is not handed out again. */
     removeMachine(id) {
-      return mutate((draft) => {
+      const removed = mutate((draft) => {
         if (!find(draft, id)) return false;
         draft.machines = draft.machines.filter((m) => m.id !== id);
         draft.bar = draft.bar.filter((e) => e.machineId !== id);
+        if (draft.catalog) catalog.remove(draft.catalog,id);
         return true;
       });
+      if (removed) drafts.remove(id);
+      return removed;
     },
 
     moveMachine(id, targetId, position) {

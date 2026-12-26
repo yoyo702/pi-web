@@ -1,8 +1,10 @@
 "use client";
 
+import { fetchJsonFor } from "@/lib/fetch-json";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { fetchJsonWithTimeout } from "@/lib/fetch-json";
+
 import { subscribePageResume } from "@/lib/page-resume";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { scheduleLabel, scheduleTime, type TaskSchedule, type TaskSchedulesSnapshot } from "@/lib/task-schedules";
@@ -68,6 +70,9 @@ function ScheduleEditor({ templates, job, initialTemplate, busy, onSave, onCance
 }
 
 export function TaskSchedulesDialog({ cwd, templates, initialTemplate, onClose, onOpenTerminal }: { cwd: string; templates: TaskTemplate[]; initialTemplate?: TaskTemplate; onClose: () => void; onOpenTerminal?: (terminal: TerminalSession, title?: string) => void }) {
+  const scope = useWorkspaceScope();
+  const { fetchJsonWithTimeout } = fetchJsonFor(scope);
+
   const [snapshot, setSnapshot] = useState<TaskSchedulesSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,7 +89,7 @@ export function TaskSchedulesDialog({ cwd, templates, initialTemplate, onClose, 
       const { response, body } = await fetchJsonWithTimeout<TaskSchedulesSnapshot & { error?: string }>(endpoint(), { signal: controller.signal, cache: "no-store" });
       if (!controller.signal.aborted) { if (!response.ok || !Array.isArray(body.jobs)) throw new Error(body.error || "Could not load schedules"); setSnapshot(body); }
     } catch (cause) { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Could not load schedules"); }
-  }, [endpoint]);
+  }, [endpoint, fetchJsonWithTimeout]);
   useEffect(() => { void load(); }, [load, revision]);
   useEffect(() => subscribePageResume(() => void load()), [load]);
   useEffect(() => () => { loadRef.current?.abort(); for (const controller of controllers.current) controller.abort(); }, []);

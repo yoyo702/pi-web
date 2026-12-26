@@ -1,5 +1,7 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { notificationOpenWorkspace } from "@/lib/activity-notifications";
@@ -15,17 +17,6 @@ const WINDOW_STORAGE_KEY = "pi-web:usage-window";
 const PROJECT_ROWS = 8;
 const SESSION_ROWS = 5;
 const COST_NOTE = "Cost as recorded by Pi; Claude and Codex session files record tokens only";
-
-function readCollapsed() {
-  try { return localStorage.getItem(COLLAPSED_STORAGE_KEY) !== "0"; } catch { return true; /* storage can be unavailable */ }
-}
-
-function readWindow(): UsageWindow {
-  try {
-    const stored = Number(localStorage.getItem(WINDOW_STORAGE_KEY));
-    return USAGE_WINDOWS.find((hours) => hours === stored) ?? 24;
-  } catch { return 24; /* storage can be unavailable */ }
-}
 
 /** Tokens per hour (24 hours) or per day, tallest bar = most tokens; run time and cost in each bar's label. */
 function UsageChart({ data, hours, now }: { data: UsageReport; hours: UsageWindow; now: number }) {
@@ -65,6 +56,10 @@ export function UsageOverview({ workspaces, onSelectWorkspace, onOpen }: {
   onSelectWorkspace: (workspace: ProjectWorkspace) => void;
   onOpen: (workspace: ProjectWorkspace, target: ActivityTarget) => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { readCollapsed, readWindow } = usageOverviewFor(scope);
+  const { fetch, workspaceStorage } = scope;
+
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [hours, setHours] = useState(readWindow);
   const [report, setReport] = useState<{ hours: UsageWindow; data: UsageReport; at: number } | null>(null);
@@ -81,9 +76,9 @@ export function UsageOverview({ workspaces, onSelectWorkspace, onOpen }: {
       })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [collapsed, hours]);
+  }, [collapsed, fetch, hours]);
 
-  const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* storage can be unavailable */ } };
+  const remember = (key: string, value: string) => { try { workspaceStorage.setItem(key, value); } catch { /* storage can be unavailable */ } };
   const toggle = () => { setCollapsed(!collapsed); remember(COLLAPSED_STORAGE_KEY, collapsed ? "0" : "1"); };
   const choose = (next: UsageWindow) => { setHours(next); remember(WINDOW_STORAGE_KEY, String(next)); };
   const data = !failed && report?.hours === hours ? report.data : null;
@@ -146,3 +141,19 @@ export function UsageOverview({ workspaces, onSelectWorkspace, onOpen }: {
     </>}
   </section>;
 }
+
+const usageOverviewFor = workspaceService(scope => {
+  const { workspaceStorage } = scope;
+  function readCollapsed() {
+    try { return workspaceStorage.getItem(COLLAPSED_STORAGE_KEY) !== "0"; } catch { return true; /* storage can be unavailable */ }
+  }
+
+  function readWindow(): UsageWindow {
+    try {
+      const stored = Number(workspaceStorage.getItem(WINDOW_STORAGE_KEY));
+      return USAGE_WINDOWS.find((hours) => hours === stored) ?? 24;
+    } catch { return 24; /* storage can be unavailable */ }
+  }
+
+  return { readCollapsed, readWindow };
+});

@@ -2905,8 +2905,7 @@ test("Claude drafts and image queues survive reload, and recovered queues wait f
   await expect(input).toHaveValue("draft after queue");
 });
 
-test("Claude reconciles missed completion and approvals on reconnect and ignores stale snapshots", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name.startsWith("mobile"), "desktop agent sidebar test");
+test("Claude reconciles missed completion and approvals on reconnect and ignores stale snapshots", async ({ page, isMobile }) => {
   const id = "72727272-7272-4272-8272-727272727272";
   await fakeCodexStreams(page);
   await mockClaudeWorkspace(page, [{ id, title: "Reconcile", cwd: "/tmp/pi-web-e2e", updatedAt: "2026-08-03T00:00:00Z" }]);
@@ -2921,8 +2920,9 @@ test("Claude reconciles missed completion and approvals on reconnect and ignores
     if (block) await new Promise<void>((resolve) => { hold = resolve; });
     await route.fulfill({ json: snapshot });
   });
+  await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
   await page.goto("/");
-  await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
+  await page.getByRole("navigation", { name: isMobile ? "Mobile navigation" : "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
   await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
   await page.getByText("Reconcile", { exact: true }).click();
   const chat = page.locator("section").filter({ hasText: "Claude Chat · Reconcile" });
@@ -2958,4 +2958,162 @@ test("unavailable draft storage reports the limitation and still opens the works
   await page.goto("/");
   await expect(page.locator(".center-workspace")).toBeVisible();
   await expect(page.getByRole("alert").filter({ hasText: "Unsent messages could not be saved" })).toBeVisible();
+});
+
+async function openAgentForSyncTest(page: Page, engine: string, busy: boolean, isMobile: boolean) {
+  const id = "88888888-8888-4888-8888-888888888888";
+  const cwd = "/tmp/pi-web-e2e";
+  const session = { id, cwd, title: "Side test", name: "Side test", firstMessage: "Hello", lastUserMessage: "Hello", updatedAt: "2026-08-03T00:00:00.000Z", size: 100, runtime: null };
+  await fakeCodexStreams(page);
+  await mockClaudeWorkspace(page, engine === "Claude" ? [session] : []);
+  await page.route("**/api/codex/models?*", route => route.fulfill({ json: { result: { data: [] } } }));
+  await page.route("**/api/codex/sessions?*", route => route.fulfill({ json: { sessions: engine === "Codex" ? [session] : [], nextCursor: null } }));
+  await page.route(`**/api/claude/chat/${id}?*`, route => route.fulfill({ json: {
+    session, history: [{ type: "user", uuid: "h-one", message: { role: "user", content: "Hello" } }], cursor: null, events: [], runtime: busy ? { running: true, runtimeId: "active" } : null, terminal: null,
+  } }));
+  await page.route(`**/api/codex/chat/${id}*`, route => route.fulfill({ json: {
+    thread: { thread: { id, status: { type: busy ? "active" : "idle" }, turns: [{ id: "t", status: busy ? "inProgress" : "completed", items: [{ id: "h-one", type: "userMessage", content: [{ type: "text", text: "Hello" }] }] }] } }, history: [], events: [],
+  } }));
+  await page.route("**/api/btw", route => route.fulfill({ json: { text: "Independent answer" } }));
+  const posts: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/(codex|claude)\/chat\//.test(request.url())) posts.push(new URL(request.url()).pathname);
+  });
+  await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
+  await page.goto("/");
+  await page.getByRole("navigation", { name: isMobile ? "Mobile navigation" : "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
+  await page.locator("button[aria-expanded]").filter({ hasText: engine }).last().click();
+  if (engine === "Codex") {
+    const manage = page.getByRole("button", { name: "Manage Side test" });
+    await manage.scrollIntoViewIfNeeded();
+    await expect(async () => {
+      const open = page.getByRole("menuitem", { name: "Open in Chat…" });
+      if (!await open.isVisible()) await manage.click();
+      await open.click({ timeout: 1000 });
+    }).toPass({ timeout: 5000 });
+    await page.getByRole("button", { name: "Resume in Chat" }).click();
+  } else await page.getByText("Side test", { exact: true }).click();
+  const chat = page.locator("section").filter({ hasText: engine + " Chat · Side test" });
+  return { chat, posts, id, session };
+}
+
+for (const engine of ["Codex", "Claude"]) {
+  test(engine + " idle chat catches up on pageshow and keeps the draft", async ({ page, isMobile }) => {
+    const { chat, posts, id, session } = await openAgentForSyncTest(page, engine, false, isMobile);
+    const input = chat.locator(".codex-aui-composer textarea");
+    await expect(input).toBeEnabled();
+    await input.fill("Still writing");
+    await page.setViewportSize({ width: 390, height: 780 });
+    const text = "Completed on the other device";
+    await page.route(`**/api/${engine.toLowerCase()}/chat/${id}*`, route => route.fulfill({ json: engine === "Codex"
+      ? { thread: { thread: { id, status: { type: "idle" }, turns: [{ id: "remote-turn", status: "completed", items: [
+        { id: "h-one", type: "userMessage", content: [{ type: "text", text: "Hello" }] },
+        { id: "answer", type: "agentMessage", text },
+      ] }] } }, events: [] }
+      : { session, history: [{ type: "assistant", uuid: "remote-turn", message: { role: "assistant", content: [{ type: "text", text }] } }], cursor: null, events: [], runtime: null }
+    }));
+    await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+    await expect(chat.getByText(text, { exact: true })).toBeVisible();
+    await expect(input).toHaveValue("Still writing");
+    await chat.getByRole("button", { name: "Sync details" }).click();
+    const detail = chat.getByRole("group", { name: "Conversation sync" });
+    await expect(detail).toContainText("remote-turn");
+    await expect(detail).toContainText("Last read");
+    await detail.getByRole("button", { name: "Refresh conversation" }).click();
+    await expect(chat.getByText(text, { exact: true })).toHaveCount(1);
+    expect(posts).toEqual([]);
+  });
+}
+
+for (const engine of ["Codex", "Claude"]) for (const busy of [false, true]) {
+  test(engine + " BTW answers in place without opening another chat · " + (busy ? "busy" : "idle"), async ({ page, isMobile }) => {
+    const { chat, posts } = await openAgentForSyncTest(page, engine, busy, isMobile);
+    await chat.getByRole("button", { name: "Add to chat" }).click();
+    await page.getByRole("button", { name: "Ask in side chat" }).click();
+    await page.getByLabel("Side question").fill("How does this work?");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Side answer" })).toContainText("Independent answer");
+    await page.getByRole("button", { name: "Quote in main draft" }).click();
+    const main = chat.locator(".codex-aui-composer textarea");
+    await expect(main).toHaveValue("> Independent answer\n\n");
+    await main.fill("");
+    await chat.getByLabel("Restore side chat").click();
+    await page.getByRole("dialog").getByLabel("Close").click();
+    if (!isMobile) await chat.locator(".markdown-user-message").first().hover();
+    await chat.getByRole("button", { name: "Quote message" }).first().click();
+    await page.getByRole("button", { name: "Ask in side chat" }).click();
+    await expect(page.getByLabel("Side question")).toHaveValue("> Hello\n\n");
+    await page.getByRole("dialog").getByLabel("Close").click();
+    await expect(chat.locator(".codex-aui-composer textarea")).toHaveValue("");
+    expect(posts).toEqual([]);
+  });
+}
+
+for (const engine of ["Claude", "Codex"]) test(engine + " repairs a missing chat position without losing a draft", async ({ page, isMobile }) => {
+  const { chat, id, posts, session } = await openAgentForSyncTest(page, engine, false, isMobile);
+  const input = chat.locator(".codex-aui-composer textarea");
+  await input.fill("Unsent draft");
+  const base = `**/api/${engine.toLowerCase()}/chat/${id}`;
+  const text = "Recovered message";
+  const runtime = { runtimeId: "sample", lastEventSeq: 4, running: false };
+  await page.route(base + "*", route => route.fulfill({ json: engine === "Codex"
+    ? { runtime, events: [], thread: { thread: { id, status: { type: "idle" }, turns: [{ id: "new", status: "completed", items: [{ id: "answer", type: "agentMessage", text }] }] } } }
+    : { runtime, events: [], session, cursor: null, history: [{ type: "assistant", uuid: "answer", message: { role: "assistant", content: [{ type: "text", text }] } }] } }));
+  await page.route(base + "/sync?*", route => route.fulfill({ json: { ...runtime, missingMessages: new URL(route.request().url()).searchParams.get("after") === "sample:0" ? 1 : 0 } }));
+  await chat.getByRole("button", { name: "Sync details" }).click();
+  const connect = () => emitCodexEvent(page, engine === "Codex" ? { method: "codex/connected", params: { runtimeId: "sample", syncPosition: true } } : { type: "pi/connected", runtimeId: "sample", syncPosition: true });
+  await connect();
+  const detail = chat.getByRole("group", { name: "Conversation sync" });
+  await expect(detail).toContainText("Missing messages 1");
+  await expect(chat.getByText(text, { exact: true })).toBeVisible();
+  await connect();
+  await expect(detail).toContainText("Synced");
+  await expect(detail).toContainText("sample:4");
+  await expect(input).toHaveValue("Unsent draft");
+  expect(posts).toEqual([]);
+});
+
+test("Codex resumes an active mobile stream from its cursor and reloads a replacement runtime", async ({ page, isMobile }) => {
+  const { chat, id, posts } = await openAgentForSyncTest(page, "Codex", true, isMobile);
+  await expect(chat.locator(".codex-aui-composer textarea")).toBeVisible();
+  const base = `**/api/codex/chat/${id}`;
+  let reads = 0;
+  await page.route(base + "*", route => {
+    reads++;
+    return route.fulfill({ json: { runtime: { runtimeId: "new", lastEventSeq: 1 }, events: [], thread: { thread: {
+      id, status: { type: "idle" }, turns: [{ id: "turn", status: "completed", items: [{ id: "restored", type: "agentMessage", text: "Replacement transcript" }] }],
+    } } } });
+  });
+  await page.route(base + "/sync?*", route => route.fulfill({ json: { runtimeId: "original", lastEventSeq: 1, missingMessages: 0 } }));
+  await emitCodexEvent(page, { method: "codex/connected", params: { runtimeId: "original", syncPosition: true } });
+  await emitCodexEvent(page, { method: "turn/started", params: { turn: { id: "turn" } }, piSeq: 1, piRuntime: "original" });
+  await expect(chat.locator(".codex-aui-activity")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  await expect.poll(() => page.evaluate(() => {
+    const streams = (window as unknown as { __codexStreams: Array<{ url: string }> }).__codexStreams;
+    return new URL(streams.at(-1)!.url, location.href).searchParams.get("after");
+  })).toBe("original:1");
+  expect(reads).toBe(0);
+  await emitCodexEvent(page, { method: "codex/connected", params: { runtimeId: "new", syncPosition: true } });
+  await expect(chat.getByText("Replacement transcript", { exact: true })).toBeVisible();
+  expect(posts).toEqual([]);
+});
+
+test("Claude restores an anchor beyond the first 300 messages and across history pages", async ({ page, isMobile }) => {
+  const { chat, id, session } = await openAgentForSyncTest(page, "Claude", false, isMobile);
+  await expect(chat.getByText("Hello", { exact: true })).toBeVisible();
+  await page.route(`**/api/claude/chat/${id}?*`, route => {
+    const older = new URL(route.request().url()).searchParams.has("before");
+    const history = Array.from({ length: older ? 4 : 301 }, (_, index) => {
+      const uuid = (older ? "early" : "recent") + index;
+      return { type: "user", uuid, message: { role: "user", content: uuid } };
+    });
+    return route.fulfill({ json: { session, history, cursor: older ? null : 4, events: [] } });
+  });
+  // The current (short) page must not overwrite the fixture on pagehide.
+  await page.addInitScript(id => sessionStorage.setItem("reading:claude:" + id, JSON.stringify({ id: "early2", top: 200, offset: 0 })), id);
+  await page.reload();
+  await expect(chat.getByText("early2", { exact: true })).toBeInViewport();
+  await expect(chat.getByText("recent300", { exact: true })).not.toBeInViewport();
+  await expect(chat.getByRole("button", { name: /Latest/ })).toBeVisible();
 });

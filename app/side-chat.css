@@ -1,0 +1,79 @@
+.btw-panel:not([hidden]) { display: contents; }
+.btw-restore {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  flex: none; height: 34px; margin-inline: 3px; padding-inline: 8px;
+  border-radius: 16px; background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent); font-size: 11px; font-weight: 600;
+}
+.message-quote { display: inline-grid; place-items: center; padding: 4px 6px; color: var(--text-dim); border-radius: 6px; cursor: pointer; }
+.message-quote:hover { background: var(--bg-hover); color: var(--text); }
+.btw-question {
+  margin: 5px 0 12px auto; width: fit-content; max-width: 94%; max-height: 24dvh; overflow: auto;
+  padding: 9px 12px; background: var(--bg-selected); white-space: pre-wrap; overflow-wrap: anywhere;
+  border-radius: 14px 14px 4px 14px; color: var(--text); line-height: 1.45;
+}
+.composer-actions-sheet:has(.btw-panel[hidden]) { width: min(390px, calc(100vw - 24px)); }
+.composer-actions-sheet .btw-answer { flex: 1 1 auto; max-height: 52dvh; }
+.composer-actions-sheet .btw-panel small { padding: 4px; font-size: 11px; }
+@media(max-width: 640px) {
+  .composer-actions-sheet:has(.btw-panel[hidden]) { width: 100%; }
+  .message-quote { width: 34px; height: 32px; }
+  .btw-restore { width: 38px; height: 38px; padding: 0; margin-inline: 0; font-size: 10px; gap: 0; }
+  .btw-restore svg { display: none; }
+  .pi-chat .pi-composer-input-row, .codex-aui-thread .codex-aui-composer .codex-aui-compose-row {
+    min-height: 44px; padding: 4px 7px 0 13px; align-items: center; gap: 4px;
+  }
+  .codex-aui-composer .codex-aui-send, .codex-aui-composer .codex-aui-send-secondary {
+    display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 44px;
+    height: 40px; padding: 0 5px; font-size: 12px; border-radius: 12px;
+  }
+  .codex-aui-send svg { display: none; }
+  .codex-aui-composer .codex-aui-send[data-mode=send] { min-width: 38px; width: 38px; height: 38px; border-radius: 50%; font-size: 0; gap: 0; }
+  .codex-aui-send[data-mode=send] svg { display: block; transform: rotate(-90deg); width: 18px; height: 18px; }
+  .codex-aui-composer .codex-aui-attach[aria-label="Input history"] { display: none; }
+}
+.composer-actions-sheet .btw-actions {
+  display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 8px;
+}
+.composer-actions-sheet .btw-actions button {
+  width: auto; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 9px;
+  font-size: 12px; color: var(--text-muted);
+}
+.composer-actions-sheet .btw-actions button:last-child {
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.btw-options, .btw-images { display: flex; gap: 6px; align-items: center; flex: none; }
+.composer-actions-sheet .btw-options input[hidden] { display: none; }
+.composer-actions-sheet .btw-options button, .composer-actions-sheet .btw-images button {
+  width: 40px; min-height: 40px; justify-content: center; padding: 0; border-radius: 10px; background-size: cover; background-position: center;
+}
+.composer-actions-sheet .btw-images button {
+  width: 54px; height: 54px; position: relative; margin: 6px 4px 2px;
+  background-color: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border);
+}
+.btw-images svg { position: absolute; top: -5px; right: -5px; background: #000a; color: white; border-radius: 50%; }
+.btw-model { flex: 1; min-width: 0; position: relative; }
+.btw-model select {
+  appearance: none; width: 100%; height: 40px; font-size: 16px; background: var(--bg-panel); color: var(--text);
+  border-radius: 10px; border: 1px solid var(--border); padding: 0 27px 0 10px; text-overflow: ellipsis;
+}
+.composer-actions-sheet .btw-model svg {
+  position: absolute; top: 50%; right: 8px; transform: translateY(-50%); width: 16px; color: var(--text-muted); pointer-events: none;
+}
+.saved-message { display: flex; }
+.composer-actions-sheet .saved-message button:first-child { flex: 1; min-width: 0; }
+.composer-actions-sheet .saved-message button:last-child { width: 44px; color: var(--text-muted); }
+.btw-history, .draft-sync { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.btw-history { overflow: auto; max-height: 32dvh; }
+.btw-history summary { padding: 10px 4px; cursor: pointer; }
+.btw-history details > div, .draft-sync pre { white-space: pre-wrap; color: var(--text); }
+.draft-sync { padding: 6px 10px; background: var(--bg-hover); border-radius: 9px; }
+.draft-sync pre { max-height: 14dvh; overflow: auto; }
+.draft-sync button { min-height: 38px; padding: 4px 8px; color: var(--accent); }
+@media (max-width: 640px) {
+  .pi-queue-compact span { height: 24px; font-size: 11px; }
+  .codex-aui-thread .codex-aui-composer :is(.codex-aui-send[data-mode=running], .codex-aui-send-secondary) {
+    width: 44px; padding: 0; font-size: 11px; border: 0; background: transparent; color: var(--accent);
+  }
+  .codex-aui-thread .codex-aui-composer .codex-aui-send-secondary { color: var(--text-muted); }
+}

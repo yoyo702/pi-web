@@ -57,4 +57,4 @@ function ensureCertificate(root, ips) {
   return { cert, key };
 }
 
-module.exports = { ensureCertificate, lanAddresses, localPassword };
+module.exports = { readStoredPassword, ensureCertificate, lanAddresses, localPassword };

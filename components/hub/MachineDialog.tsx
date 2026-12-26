@@ -1,12 +1,17 @@
 "use client";
 
+import { MachineMark } from "@/components/ChatSync";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { HubRequestError, hubRequest } from "@/lib/hub-client";
 import type { HubMachine } from "@/lib/hub-shell";
+import { SignedInDevices } from "@/components/SignedInDevices";
+import { PairingCode } from "./PairingCode";
+import { ScanMachine } from "./ScanMachine";
+import { MachineHealth } from "./MachineHealth";
 import { HubOverlay } from "./HubOverlay";
 
-export type MachineDialogView = { view: "add" | "manage" } | { view: "link" | "certificate"; machineId: string };
+export type MachineDialogView = { view: "add" | "manage" | "devices" } | { view: "link" | "certificate"; machineId: string };
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -38,6 +43,7 @@ interface Question { text: string; fingerprint: string | null; saved?: string | 
 /** Connects a machine with a one-time link: a new one, or `machine` again. The hub may first ask for something; the link stays valid for the second attempt. */
 export function MachineLinkForm({ machine, onDone, onCancel }: { machine?: HubMachine; onDone: (machine: HubMachine) => void; onCancel?: () => void }) {
   const [link, setLink] = useState("");
+  const [pending, setPending] = useState("");
   const [name, setName] = useState("");
   const [confirmed, setConfirmed] = useState<{ acceptPlainHttp?: true; fingerprint?: string }>({});
   const [question, setQuestion] = useState<Question | null>(null);
@@ -66,14 +72,25 @@ export function MachineLinkForm({ machine, onDone, onCancel }: { machine?: HubMa
     setBusy(true);
     try {
       const fields = { link: link.trim(), ...(name.trim() && { name: name.trim() }), ...agreed };
-      const answer = await hubRequest<{ machine: HubMachine }>(machine ? "PATCH" : "POST", machine ? `machines/${machine.id}` : "machines", fields);
-      if (isMounted.current) onDone(answer.machine);
+      const deadline = Date.now() + 300_000;
+      while (isMounted.current) {
+        try {
+          const answer = await hubRequest<{ machine: HubMachine }>(machine ? "PATCH" : "POST", machine ? `machines/${machine.id}` : "machines", fields);
+          if (isMounted.current) onDone(answer.machine);
+          break;
+        } catch (cause) {
+          if (!(cause instanceof HubRequestError) || cause.code !== "pairing_pending") throw cause;
+          if (Date.now() >= deadline) throw new Error("Pairing expired. Scan a new code.");
+          setPending(cause.message);
+          await new Promise(resolve => setTimeout(resolve, 1500));
+        }
+      }
     } catch (cause) {
       try {
         const asked = cause instanceof HubRequestError ? await questionFor(cause) : null;
         if (asked) setQuestion(asked); else setError(errorText(cause));
       } catch (other) { setError(errorText(other)); }
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setPending(""); }
   };
   const changeLink = (value: string) => {
     setLink(value);
@@ -86,6 +103,8 @@ export function MachineLinkForm({ machine, onDone, onCancel }: { machine?: HubMa
   return <form className="hub-form" onSubmit={(event) => void submit(event)}>
     <h2>{machine ? `Connect ${machine.name} again` : "Add a machine"}</h2>
     <p>On the machine, open pi-web and go to Settings → Remote access → Connect to a hub. Paste the link it creates here within five minutes.</p>
+    <ScanMachine disabled={busy} onLink={changeLink} />
+    {pending && <div className="hub-pair" role="status"><strong aria-label="Verification code">{pending}</strong><p>Match this code on the machine and approve there.</p></div>}
     <label>Hub link<input autoFocus required value={link} disabled={busy} onChange={(event) => changeLink(event.target.value)} placeholder="https://machine:30141/hub-link#token=…" autoComplete="off" spellCheck={false} /></label>
     {!machine && <label>Name<input value={name} disabled={busy} maxLength={60} onChange={(event) => setName(event.target.value)} placeholder="Optional: the machine's own name otherwise" autoComplete="off" /></label>}
     {question && <div className="hub-question" role="alert"><p>{question.text}</p>{question.saved !== undefined ? <Fingerprints saved={question.saved} presented={question.fingerprint} /> : question.fingerprint && <code>{question.fingerprint}</code>}</div>}
@@ -140,6 +159,9 @@ function CertificateCheck({ machine: { id, name }, onDone, onCancel }: { machine
 const CONNECTION_LABEL = { online: "Online", connecting: "Connecting…", offline: "Offline" };
 
 interface ManageProps {
+  sharedDrafts?: boolean;
+  unified?: boolean;
+  live?: boolean;
   machines: HubMachine[];
   onView: (view: MachineDialogView) => void;
   onRetry: (machineId: string) => Promise<void>;
@@ -147,8 +169,9 @@ interface ManageProps {
   onClose: () => void;
 }
 
-function ManageMachines({ machines, onView, onRetry, onRemove, onClose }: ManageProps) {
+function ManageMachines({ sharedDrafts, unified, live, machines, onView, onRetry, onRemove, onClose }: ManageProps) {
   const [error, setError] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
   const [busyId, setBusyId] = useState<string | null>(null);
   /** `id`: the machine whose buttons wait for it. */
   const run = async (id: string | null, action: () => Promise<unknown>) => {
@@ -166,13 +189,18 @@ function ManageMachines({ machines, onView, onRetry, onRemove, onClose }: Manage
     if (target) void run(machine.id, () => hubRequest("POST", "machines/order", { id: machine.id, targetId: target.id, position }));
   };
   return <div className="hub-form">
-    <h2>Machines</h2>
+    <div className="hub-machine-row"><h2>Machines</h2>
+      {unified && <button type="button" onClick={() => setRefresh(value => value + 1)}>Check status</button>}
+    </div>
+    {unified && <small>Hub v{process.env.NEXT_PUBLIC_APP_VERSION} · {live ? machines.filter(m => m.connection === "online").length + " / " + machines.length + " online" : "Reconnecting · last known status"}</small>}
+    <button type="button" className="hub-scan" onClick={() => onView({ view: "devices" })}>Hub devices & pairing</button>
     <ul className="hub-machines">
       {machines.map((machine, index) => {
         const { id, name, address, connection, code, reason } = machine;
         const busy = busyId === id;
         return <li key={id} aria-label={name}>
           <div className="hub-machine-row">
+            <MachineMark id={id} name={name} />
             {/* Its own text while editing; a rename from elsewhere starts it over. */}
             <input key={name} defaultValue={name} maxLength={60} aria-label={`Name of ${name}`} onBlur={(event) => rename(machine, event.currentTarget)}
               onKeyDown={(event) => {
@@ -183,6 +211,10 @@ function ManageMachines({ machines, onView, onRetry, onRemove, onClose }: Manage
             <button type="button" aria-label={`Move ${name} down`} title="Move down" disabled={index === machines.length - 1 || busy} onClick={() => move(machine, machines[index + 1], "after")}><ArrowDown size={13} /></button>
           </div>
           <small title={address}>{CONNECTION_LABEL[connection]} · {address}</small>
+          {unified && <MachineHealth sharedDrafts={sharedDrafts} machine={machine} live={!!live} refresh={refresh}/>}
+          {!unified && machine.catalogSync && <small>Project sync · {machine.catalogSync.state}
+            {machine.catalogSync.reason && ` (${machine.catalogSync.reason})`}
+            {machine.catalogSync.lastSuccess && ` · Last successful sync ${new Date(machine.catalogSync.lastSuccess).toLocaleString("en-GB")}`}</small>}
           {reason && <small>{reason}</small>}
           <div className="hub-machine-row">
             <button type="button" disabled={busy} onClick={() => void run(id, () => onRetry(id))}>Try again</button>
@@ -209,10 +241,22 @@ export function MachineDialog({ view, onConnected, ...props }: ManageProps & { v
   const isGone = "machineId" in view && !machine;
   useEffect(() => { if (isGone) onClose(); }, [isGone, onClose]);
   if (isGone) return null;
+  if (view.view === "devices") return <HubOverlay label="Hub devices" onClose={onClose}><HubDevices onClose={onClose} /></HubOverlay>;
   const label = view.view === "manage" ? "Machines" : view.view === "add" ? "Add a machine" : view.view === "link" ? `Connect ${machine!.name} again` : `Certificate of ${machine!.name}`;
   return <HubOverlay label={label} onClose={onClose}>
     {view.view === "manage" ? <ManageMachines {...props} />
       : view.view === "certificate" ? <CertificateCheck machine={machine!} onDone={onClose} onCancel={onClose} />
         : <MachineLinkForm machine={machine} onDone={onConnected} onCancel={onClose} />}
   </HubOverlay>;
+}
+
+function HubDevices({ onClose }: { onClose: () => void }) {
+  const [revision, setRevision] = useState(0);
+  const refresh = useCallback(() => setRevision(value => value + 1), []);
+  return <div className="hub-form">
+    <h2>Hub devices</h2>
+    <PairingCode onDone={refresh} />
+    <SignedInDevices hub key={revision} />
+    <div className="hub-card-actions"><button type="button" onClick={onClose}>Done</button></div>
+  </div>;
 }

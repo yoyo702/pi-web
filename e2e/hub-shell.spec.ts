@@ -183,6 +183,14 @@ test("an offline machine says why, keeps its page, and the others work on", asyn
   expect(await page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen])).toEqual(["dev2 · app. Offline", "true"]);
   await new Promise((done) => { hanging.close(done); });
 
+  await card(page).getByRole("button", { name: "Close" }).click();
+  await shows(page, "dev1", "app");
+  await tabs(page).nth(3).click();
+  await expect(page.getByRole("button", { name: "Details" })).toBeVisible();
+  await expect(card(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "Details" }).click();
+  await expect(card(page)).toBeVisible();
+
   // Still clickable, and the other machine is not affected.
   await tabs(page).nth(1).click();
   await shows(page, "dev1", "api");

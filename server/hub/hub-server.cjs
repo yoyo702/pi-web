@@ -123,22 +123,48 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
 
   const auth = require("../auth.cjs");
   const { writeJson, isPublicAsset, handleAuthRequest, handleClientError } = require("../auth-http.cjs");
+  const devicePairing = require("./device-pair.cjs").createDevicePairing();
   const authDevicesApi = require("../auth-devices-api.cjs");
   const { createHubApi } = require("./api.cjs");
-  const { createMachinePorts, createServer, listen } = require("./machine-ports.cjs");
+  const { createMachinePorts, createServer } = require("./machine-ports.cjs");
   const { createHubStatus } = require("./status.cjs");
   // Without this, app/hub/page.tsx is a 404.
   globalThis.__piWebHub = true;
+  globalThis.__piHubGateway = !globalThis.__hubTestListeners;
   if (!nextHandler) ({ nextHandler, nextUpgrade } = await loadNext({ dev, hostname, port }));
 
   const { isAllowedHost } = createAllowedHost(hostname);
   let api = null;
 
+  // Only registered nodes, with a literal API path. In particular this route
+  // can never serve a machine's page or Next assets at the Hub origin.
+  function gateway(req) {
+    const match = /^\/api\/hub\/nodes\/([a-zA-Z0-9_-]+)(\/api\/[a-zA-Z0-9_-]+(?:[/?].*)?)$/.exec(req.url);
+    if (!match) return null;
+    const raw = match[2].split("?", 1)[0];
+    if (/\\|#|\/\/|(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)|%2f|%5c/i.test(raw) || new URL(match[2], "http://node").pathname !== raw) return null;
+    const proxy = ports.gateway(match[1]);
+    if (!proxy) return null;
+    req.url = match[2];
+    return proxy;
+  }
+
   /** `Host` is checked first: a name that is not ours may be another site's, resolved to this address. */
   function handleRequest(req, res) {
     if (!isAllowedHost(req.headers.host)) return writeJson(res, 421, { error: "unrecognized Host header; set PI_WEB_ALLOWED_HOSTS to allow it" });
     if (!api) return writeJson(res, 503, { error: "The hub is starting." });
+    if (req.url.startsWith("/api/hub/nodes/")) {
+      if (auth.signInRequired(req)) return writeJson(res, 401, { error: "authentication required" });
+      if (!auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin request rejected" });
+      const proxy = gateway(req);
+      return proxy ? proxy.handle(req, res) : writeJson(res, 404, { error: "unknown machine or API" });
+    }
     const pathname = plainPath(req);
+    if (pathname === "/device-pair") return devicePairing.handle(req, res, new URL(req.url, tls ? "https://hub" : "http://hub"));
+    if (pathname === "/api/hub/pairing") {
+      const hosts = isLoopbackHost(hostname) ? [] : require("../https-setup.cjs").lanAddresses().map(ip => `${tls ? "https" : "http"}://${ip}:${hubPort}`);
+      return devicePairing.manage(req, res, { hosts });
+    }
     const isPage = pathname === "/" || pathname === "/hub";
     const isAsset = pathname !== null && isPublicAsset(pathname);
     const isOwnApi = pathname !== null && (authDevicesApi.isPath(pathname) || api.isPath(pathname));
@@ -174,11 +200,18 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
   }
 
-  /** WebSockets of the main port: only the page's hot reload in development. */
+  /** Terminal streams for the requested machine, and hot reload in development. */
   function handleUpgrade(req, socket, head) {
     // Without a listener a reset connection would end the hub.
     socket.on("error", () => socket.destroy());
     if (!isAllowedHost(req.headers.host)) return refuseUpgrade(socket, "421 Misdirected Request");
+    if (api && req.url.startsWith("/api/hub/nodes/")) {
+      if (auth.signInRequired(req)) return refuseUpgrade(socket, "401 Unauthorized");
+      if (!auth.isSameOrigin(req)) return refuseUpgrade(socket, "403 Forbidden");
+      const proxy = gateway(req);
+      if (!proxy || !/^\/api\/terminals\/[^/?]+\/stream(?:\?|$)/.test(req.url)) return refuseUpgrade(socket, "404 Not Found");
+      return proxy.upgrade(req, socket, head);
+    }
     if (!dev || plainPath(req) !== HOT_RELOAD_PATH) return refuseUpgrade(socket, "404 Not Found");
     if (auth.signInRequired(req)) return refuseUpgrade(socket, "401 Unauthorized");
     if (!auth.isSameOrigin(req)) return refuseUpgrade(socket, "403 Forbidden");
@@ -198,7 +231,7 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
     },
     upgrade: handleUpgrade,
   });
-  try { await listen(main.server, port, hostname); } catch (error) {
+  try { await main.bind(port, hostname); } catch (error) {
     throw new HubStartError(error.code === "EADDRINUSE" ? `Port ${port} is already in use.` : `The hub cannot listen on ${hostname}:${port} (${error.code || error.name}).`);
   }
   main.server.on("error", (error) => console.error("[pi-web hub] main port:", error.code || error.name));
@@ -207,8 +240,12 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
   // Only now: a second hub started by mistake must not touch the machines or the data.
   let status = null;
   // Before the status, which asks for upstreams when the store changes.
-  const ports = createMachinePorts({ store, hostname, tls, hubPort, isAllowedHost, onPortInUse: (id, inUse) => status.setPortInUse(id, inUse) });
-  status = createHubStatus({ store, upstreamFor: ({ id }) => ports.upstream(id) });
+  // Keep the separate origin and storage of each machine. Only the page and its
+  // build assets move here. Data, instance icons, streams and terminals stay remote.
+  const testPorts = globalThis.__hubTestListeners?.({ plainPath, writeJson, nextHandler, handleUpgrade, HOT_RELOAD_PATH,
+    hostname, tls, hubPort, isAllowedHost, onPortInUse: (id, inUse) => status.setPortInUse(id, inUse) });
+  const ports = createMachinePorts({ testPorts, store, tls, hubPort, isAllowedHost });
+  status = createHubStatus({ store, unified: globalThis.__piHubGateway, upstreamFor: ({ id }) => ports.upstream(id) });
   api = createHubApi({ store, status, ports });
 
   if (isOpen) console.warn("WARNING: the hub is reachable from the network over plain HTTP. Unless the network is encrypted, others can read the password and everything the machines send.");

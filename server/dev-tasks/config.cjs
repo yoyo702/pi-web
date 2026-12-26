@@ -74,7 +74,7 @@ function sameModelWarning(roles, main) {
   const a = pick("author"), b = pick("reviewer");
   if (!a || !b) return null;
   return a.provider === b.provider && a.model === b.model && a.thinkingLevel === b.thinkingLevel
-    ? "评审与作者使用相同模型和思考程度，评审可能缺少独立视角" : null;
+    ? "The author and reviewer share a model and reasoning level. Their assessments may be less independent." : null;
 }
 
 module.exports = { ROLES, THINKING_LEVELS, DEFAULT_BUDGET, normalizeRoles, normalizeBudget, readConfig, writeConfig, sameModelWarning };

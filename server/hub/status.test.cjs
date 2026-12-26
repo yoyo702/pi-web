@@ -83,8 +83,8 @@ async function setup(t, count = 1) {
       machine.id = store.addMachine({ name: `dev${machines.length}`, address: machine.address, ...machine.grant, fingerprint: null, plainHttpAccepted: false }).id;
       return machine;
     },
-    start() {
-      hub.status = createHubStatus({ store, upstreamFor, now: clock.now, timers: clock.timers });
+    start(unified = false) {
+      hub.status = createHubStatus({ store, unified, upstreamFor, now: clock.now, timers: clock.timers });
       t.after(() => { hub.status.stop(); for (const { upstream } of upstreams.values()) upstream.destroy(); });
       return hub.status;
     },
@@ -857,4 +857,31 @@ test("after stop nothing is left: no timer, no connection, no call", async (t) =
   assert.equal(hub.clock.size, 0);
   assert.equal(calls, 0);
   assert.equal(slow.requests.length, 0);
+});
+
+test("unified catalog retries only missing imports, then ignores activity-only changes", async t => {
+  const hub = await setup(t);
+  const [machine] = hub.machines;
+  let available = false;
+  machine.route("/api/project-groups", (_, res) => {
+    res.writeHead(available ? 200 : 503, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ groups: [] }));
+  });
+  machine.route("/api/favorites/projects", (_, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ projects: [] }));
+  });
+  const status = hub.start(true);
+  await until(() => hub.of(machine).catalogSync.state === "failed");
+  assert.equal(hub.of(machine).version, "1.0.0");
+  assert.equal(hub.of(machine).catalogSync.reason, "groups");
+  available = true;
+  status.retry(machine.id);
+  await until(() => hub.of(machine).catalogSync.state === "ready");
+  assert.equal(machine.accepted("GET", "/api/favorites/projects"), 1);
+  const snapshot = status.state().catalog;
+  hub.clock.advance(500);
+  await hub.beat(machine);
+  assert.equal(status.state().catalog, snapshot);
+  assert.equal(hub.of(machine).catalogSync.lastSuccess, 1_000_000);
 });

@@ -1,5 +1,6 @@
 "use client";
 
+import { workspaceService, standalone } from "@/lib/workspace-scope";
 import type { AgentMessage, SessionContext, SessionTreeNode } from "./types";
 
 export type CachedAgentPhase =
@@ -33,7 +34,6 @@ export interface SessionSnapshot {
 const DB_NAME = "pi-web-session-cache";
 const DB_VERSION = 1;
 const STORE_NAME = "snapshots";
-const memorySnapshots = new Map<string, SessionSnapshot>();
 
 function cacheLimit(): number {
   if (typeof window === "undefined") return 3;
@@ -76,84 +76,93 @@ function compactSnapshot(snapshot: SessionSnapshot): SessionSnapshot {
   };
 }
 
-function rememberInMemory(snapshot: SessionSnapshot): void {
-  snapshot = compactSnapshot(snapshot);
-  memorySnapshots.delete(snapshot.sessionId);
-  memorySnapshots.set(snapshot.sessionId, snapshot);
-  while (memorySnapshots.size > cacheLimit()) {
-    const oldest = memorySnapshots.keys().next().value as string | undefined;
-    if (!oldest) break;
-    memorySnapshots.delete(oldest);
+export const sessionSnapshotCacheFor = workspaceService(scope => {
+  const { workspaceKey } = scope;
+  const memorySnapshots = new Map<string, SessionSnapshot>();
+
+  function rememberInMemory(snapshot: SessionSnapshot): void {
+    snapshot = compactSnapshot(snapshot);
+    memorySnapshots.delete(snapshot.sessionId);
+    memorySnapshots.set(snapshot.sessionId, snapshot);
+    while (memorySnapshots.size > cacheLimit()) {
+      const oldest = memorySnapshots.keys().next().value as string | undefined;
+      if (!oldest) break;
+      memorySnapshots.delete(oldest);
+    }
   }
-}
 
-function openDatabase(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === "undefined") return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: "sessionId" });
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => resolve(null);
-  });
-}
+  function openDatabase(): Promise<IDBDatabase | null> {
+    if (typeof indexedDB === "undefined") return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const request = indexedDB.open(workspaceKey(DB_NAME), DB_VERSION);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME, { keyPath: "sessionId" });
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    });
+  }
 
-export function getMemorySessionSnapshot(sessionId: string): SessionSnapshot | null {
-  const snapshot = memorySnapshots.get(sessionId) ?? null;
-  if (!snapshot) return null;
-  rememberInMemory(snapshot);
-  return snapshot;
-}
+  function getMemorySessionSnapshot(sessionId: string): SessionSnapshot | null {
+    const snapshot = memorySnapshots.get(sessionId) ?? null;
+    if (!snapshot) return null;
+    rememberInMemory(snapshot);
+    return snapshot;
+  }
 
-export async function getPersistedSessionSnapshot(sessionId: string): Promise<SessionSnapshot | null> {
-  const memory = getMemorySessionSnapshot(sessionId);
-  if (memory) return memory;
-  const db = await openDatabase();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    const transaction = db.transaction(STORE_NAME, "readonly");
-    const request = transaction.objectStore(STORE_NAME).get(sessionId);
-    request.onsuccess = () => {
-      const snapshot = (request.result as SessionSnapshot | undefined) ?? null;
-      if (snapshot) rememberInMemory(snapshot);
-      resolve(snapshot);
-    };
-    request.onerror = () => resolve(null);
-    transaction.oncomplete = () => db.close();
-    transaction.onerror = () => db.close();
-  });
-}
+  async function getPersistedSessionSnapshot(sessionId: string): Promise<SessionSnapshot | null> {
+    const memory = getMemorySessionSnapshot(sessionId);
+    if (memory) return memory;
+    const db = await openDatabase();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      const transaction = db.transaction(STORE_NAME, "readonly");
+      const request = transaction.objectStore(STORE_NAME).get(sessionId);
+      request.onsuccess = () => {
+        const snapshot = (request.result as SessionSnapshot | undefined) ?? null;
+        if (snapshot) rememberInMemory(snapshot);
+        resolve(snapshot);
+      };
+      request.onerror = () => resolve(null);
+      transaction.oncomplete = () => db.close();
+      transaction.onerror = () => db.close();
+    });
+  }
 
-async function persistSessionSnapshot(snapshot: SessionSnapshot): Promise<void> {
-  const db = await openDatabase();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    const transaction = db.transaction(STORE_NAME, "readwrite");
-    const store = transaction.objectStore(STORE_NAME);
-    store.put(snapshot);
-    const all = store.getAll();
-    all.onsuccess = () => {
-      const snapshots = (all.result as SessionSnapshot[])
-        .sort((a, b) => b.updatedAt - a.updatedAt);
-      for (const stale of snapshots.slice(cacheLimit())) store.delete(stale.sessionId);
-    };
-    transaction.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    transaction.onerror = () => {
-      db.close();
-      resolve();
-    };
-  });
-}
+  async function persistSessionSnapshot(snapshot: SessionSnapshot): Promise<void> {
+    const db = await openDatabase();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      const transaction = db.transaction(STORE_NAME, "readwrite");
+      const store = transaction.objectStore(STORE_NAME);
+      store.put(snapshot);
+      const all = store.getAll();
+      all.onsuccess = () => {
+        const snapshots = (all.result as SessionSnapshot[])
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        for (const stale of snapshots.slice(cacheLimit())) store.delete(stale.sessionId);
+      };
+      transaction.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      transaction.onerror = () => {
+        db.close();
+        resolve();
+      };
+    });
+  }
 
-export function saveSessionSnapshot(snapshot: SessionSnapshot, options: { persist?: boolean } = {}): void {
-  snapshot = compactSnapshot(snapshot);
-  rememberInMemory(snapshot);
-  if (options.persist !== false) void persistSessionSnapshot(snapshot).catch(() => {});
-}
+  function saveSessionSnapshot(snapshot: SessionSnapshot, options: { persist?: boolean } = {}): void {
+    snapshot = compactSnapshot(snapshot);
+    rememberInMemory(snapshot);
+    if (options.persist !== false) void persistSessionSnapshot(snapshot).catch(() => {});
+  }
+
+  return { getMemorySessionSnapshot, getPersistedSessionSnapshot, saveSessionSnapshot };
+});
+
+export const { getMemorySessionSnapshot, getPersistedSessionSnapshot, saveSessionSnapshot } = sessionSnapshotCacheFor(standalone);

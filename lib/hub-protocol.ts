@@ -8,11 +8,13 @@ export const HUB_PROTOCOL = 1;
 /** Of texts shown to the user. */
 export const MAX_HUB_TEXT = 4000;
 
+export interface HubConversation { kind: "pi" | "claude" | "codex" | "terminal"; id: string; title: string }
+
 export type ToMachine =
-  | { type: "init"; machineId: string; visible: boolean; barProjects: string[]; barFull: boolean }
-  | { type: "open-project"; requestId: number; projectRoot: string; cwd: string; label: string }
+  | { type: "init"; machineId: string; visible: boolean; barProjects: string[]; barFull: boolean; machineName?: string }
+  | { type: "open-project"; requestId: number; projectRoot: string; cwd: string; label: string; conversation?: HubConversation }
   | { type: "visibility"; visible: boolean }
-  | { type: "bar"; barProjects: string[]; barFull: boolean }
+  | { type: "bar"; barProjects: string[]; barFull: boolean; machineName?: string }
   | { type: "confirm-result"; requestId: number; ok: boolean }
   | { type: "prompt-result"; requestId: number; value: string | null }
   | { type: "can-unload"; requestId: number }
@@ -43,11 +45,17 @@ const orNull = (check: Check): Check => (value) => value === null || check(value
 const optional = (check: Check): Check => (value) => value === undefined || check(value);
 const barProjects: Check = (value) => Array.isArray(value) && value.every(path);
 
+const conversation: Check = (value) => {
+  if (!value || typeof value !== "object") return false;
+  const { kind, id, title } = value as HubConversation;
+  return ["pi", "claude", "codex", "terminal"].includes(kind) && path(id) && id.length <= 4096 && text(title);
+};
+
 const TO_MACHINE: Shapes<ToMachine> = {
-  init: { machineId: string, visible: boolean, barProjects, barFull: boolean },
-  "open-project": { requestId, projectRoot: path, cwd: path, label: string },
+  init: { machineId: string, visible: boolean, barProjects, barFull: boolean, machineName: optional(text) },
+  "open-project": { requestId, projectRoot: path, cwd: path, label: string, conversation: optional(conversation) },
   visibility: { visible: boolean },
-  bar: { barProjects, barFull: boolean },
+  bar: { barProjects, barFull: boolean, machineName: optional(text) },
   "confirm-result": { requestId, ok: boolean },
   "prompt-result": { requestId, value: orNull(string) },
   "can-unload": { requestId },

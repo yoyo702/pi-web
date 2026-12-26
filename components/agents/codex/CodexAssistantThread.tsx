@@ -1,15 +1,21 @@
 "use client";
+import { readingAnchor, useReadingPosition } from "@/hooks/useReadingPosition";
+import { DraftSync } from "@/components/composer/DraftSync";
+import { draftStoreFor } from "@/lib/draft-store";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { chatQueueStoreFor } from "@/lib/chat-queue-store";
 /* eslint-disable @next/next/no-img-element -- local data-URL attachment previews do not benefit from Next Image */
 
 import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useAuiState, useExternalStoreRuntime, useMessagePartText, type AppendMessage, type ThreadMessage } from "@assistant-ui/react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ComposerActions, insertComposerText, btwQuestion, type BtwHandle } from "@/components/ComposerActions";
 import { createPortal } from "react-dom";
 import { TurnChanges } from "../../TurnChanges";
 import { agentTurnSummaries } from "@/lib/agents/turn-changes";
 import type { TurnFileChange } from "@/lib/turn-changes";
 import { agentsCallTitle, type CodexConversationItem } from "@/lib/agents/codex-conversation";
-import { claimChatQueueSend, EMPTY_CHAT_QUEUE, finishChatQueueSend, getChatQueue, moveChatQueue, pauseStaleChatQueue, subscribeChatQueues, updateChatQueue } from "@/lib/chat-queue-store";
-import { clearDraft, getDraft, setDraft, type ChatDraftImage } from "@/lib/draft-store";
+import { EMPTY_CHAT_QUEUE } from "@/lib/chat-queue-store";
+import { type ChatDraftImage } from "@/lib/draft-store";
 import type { AgentMessage, AssistantMessage, BashExecutionMessage, ToolResultMessage, UserMessage } from "@/lib/types";
 import { CODEX_CHAT_PERMISSION_OPTIONS, type PermissionOption } from "@/lib/chat-permissions";
 import { MarkdownBody } from "../../MarkdownBody";
@@ -19,15 +25,14 @@ import { ConfirmDialog } from "../ConfirmDialog";
 import { CodexAgentsCard } from "./CodexAgentsCard";
 import { CodexRequestCard, type CodexRequestAnswer, type CodexServerRequest } from "./CodexRequestCard";
 
-const messageDates = new Map<string, Date>();
 type ModelOption = { id: string; label: string; provider?: string; defaultReasoningEffort?: string; reasoningEfforts?: { id: string; description?: string }[]; defaultServiceTier?: string; serviceTiers?: { id: string; label: string; description?: string }[] };
-function dateFor(id: string) { let value = messageDates.get(id); if (!value) { value = new Date(); messageDates.set(id, value); } return value; }
+function dateFor(messageDates: Map<string, Date>, id: string) { let value = messageDates.get(id); if (!value) { value = new Date(); messageDates.set(id, value); } return value; }
 const ChatActionsContext = createContext<{ cwd?: string; expandDetails: boolean; detailOverrides: Record<string, boolean>; onToggleDetail: (id: string, current: boolean) => void; onRetry: (text: string) => void; onQuote: (text: string) => void; onEdit: (text: string) => void; onOpenFile?: (path: string) => void; forkTargets?: Map<string, string>; onForkFrom?: (itemId: string) => void; toolDetail?: (item: CodexConversationItem) => ReactNode }>({ expandDetails: false, detailOverrides: {}, onToggleDetail: () => undefined, onRetry: () => undefined, onQuote: () => undefined, onEdit: () => undefined });
 
 type ChangeSource = { provider: "codex" | "claude"; sessionId: string };
 const RecordedTurnsContext = createContext<(ChangeSource & { cwd: string; summaries: Map<string, TurnFileChange[]> }) | null>(null);
 
-function messagesFrom(items: CodexConversationItem[], summaries?: Map<string, TurnFileChange[]>): readonly ThreadMessage[] {
+function messagesFrom(messageDates: Map<string, Date>, items: CodexConversationItem[], summaries?: Map<string, TurnFileChange[]>): readonly ThreadMessage[] {
   const seenReasoning = new Set<string>();
   const deduplicated = [...items].reverse().filter((item) => {
     if (item.kind !== "reasoning") return true;
@@ -55,9 +60,9 @@ function messagesFrom(items: CodexConversationItem[], summaries?: Map<string, Tu
     return true;
   });
   return visibleItems.map((item) => {
-    if (item.kind === "message" && item.role === "user") return { id: item.id, createdAt: dateFor(item.id), role: "user" as const, content: [{ type: "text" as const, text: item.text }], attachments: [], metadata: { custom: { codexItem: item } } };
+    if (item.kind === "message" && item.role === "user") return { id: item.id, createdAt: dateFor(messageDates, item.id), role: "user" as const, content: [{ type: "text" as const, text: item.text }], attachments: [], metadata: { custom: { codexItem: item } } };
     const text = item.kind === "message" ? item.text : item.kind === "command" ? item.command : item.kind === "fileChange" ? item.files.join("\n") : item.kind === "reasoning" ? item.summary || item.content : item.kind === "plan" ? item.text : item.kind === "tool" ? item.title : item.kind === "toolCall" ? item.toolName : item.kind === "todo" ? item.steps.map((step) => step.text).join("\n") : item.kind === "agents" ? [agentsCallTitle(item), ...item.agents.map((agent) => agent.name ?? agent.id)].join("\n") : item.text;
-    return { id: item.id, createdAt: dateFor(item.id), role: "assistant" as const, content: [{ type: "text" as const, text }], status: { type: "complete" as const, reason: "stop" as const }, metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: { codexItem: item } } };
+    return { id: item.id, createdAt: dateFor(messageDates, item.id), role: "assistant" as const, content: [{ type: "text" as const, text }], status: { type: "complete" as const, reason: "stop" as const }, metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: { codexItem: item } } };
   });
 }
 function StyledText() {
@@ -124,7 +129,7 @@ function StyledMessage() {
   const custom = useAuiState((state) => state.message.metadata.custom) as { codexItem?: CodexConversationItem };
   const item = custom.codexItem;
   const files = item && source?.summaries.get(item.id);
-  return <MessagePrimitive.Root className="codex-aui-message"><MessagePrimitive.Parts components={{ Text: StyledText }} />{files && source && item && <TurnChanges files={files} provider={source.provider} sessionId={source.sessionId} replyEntryId={item.id} cwd={source.cwd} />}</MessagePrimitive.Root>;
+  return <MessagePrimitive.Root data-entry-id={item?.id} className="codex-aui-message"><MessagePrimitive.Parts components={{ Text: StyledText }} />{files && source && item && <TurnChanges files={files} provider={source.provider} sessionId={source.sessionId} replyEntryId={item.id} cwd={source.cwd} />}</MessagePrimitive.Root>;
 }
 function CodexThinking({ text, expanded, onToggle }: { text: string; expanded: boolean; onToggle: () => void }) {
   return <div className="codex-aui-pi-thinking"><button type="button" className="codex-aui-pi-thinking-title" aria-expanded={expanded} onClick={onToggle}><span>Thinking</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="2 3.5 5 6.5 8 3.5" /></svg></button>{expanded && <div className="codex-aui-pi-thinking-body"><MarkdownBody>{text}</MarkdownBody></div>}</div>;
@@ -145,6 +150,11 @@ const NO_FORK_TARGETS = new Map<string, string>();
 const INPUT_HISTORY_LIMIT = 50;
 export type { PermissionOption };
 function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashCommands, permissionOptions, sentHistory, modelLabel, modelValue, modelOptions, modelMenuRequest, customModel, livePermissions, reasoningEffort, serviceTier, approvalPolicy, approvalLabel, statusLabel, activityLabel, activityDetail, noticeLabel, contextLabel, expandDetails, forkDisabled, onModelToggle, onModelChange, onReasoningEffortChange, onServiceTierChange, onApprovalPolicyChange, onExpandDetails, onFork, onSend, onSteer, onQueue, onStop }: { draftKey: string; maxImageBytes: number; running: boolean; canSteer: boolean; slashCommands: SlashCommand[]; permissionOptions: PermissionOption[]; sentHistory: string[]; modelLabel: string; modelValue: string; modelOptions: ModelOption[]; modelMenuRequest: number; /** Adds a field for typing any model ID. */ customModel?: boolean; /** The permission mode can change during a turn. */ livePermissions?: boolean; reasoningEffort: string; serviceTier: string; approvalPolicy: string; approvalLabel: string; statusLabel: string; activityLabel?: string; activityDetail?: ReactNode; noticeLabel?: string; contextLabel?: string; expandDetails: boolean; forkDisabled: boolean; onModelToggle: () => void; onModelChange: (model: string) => void; onReasoningEffortChange: (effort: string) => void; onServiceTierChange: (tier: string) => void; onApprovalPolicyChange: (policy: string) => void; onExpandDetails: () => void; onFork?: () => void; onSend: (text: string, images?: ChatDraftImage[]) => Promise<boolean>; onSteer: (text: string, images: ChatDraftImage[]) => Promise<"steered" | "queue" | "failed">; onQueue: (message: { text: string; images: ChatDraftImage[] }) => void; onStop: () => Promise<void> }) {
+  const scope = useWorkspaceScope();
+  const { getDraft, setDraft, clearDraft, beginSend } = draftStoreFor(scope);
+
+  const { cwd } = useContext(ChatActionsContext);
+  const btwRef = useRef<BtwHandle>(null);
   const initialDraft = getDraft(draftKey);
   const [value, setValue] = useState(() => initialDraft?.value ?? "");
   const [images, setImages] = useState<ChatDraftImage[]>(() => initialDraft?.images ?? []);
@@ -168,35 +178,44 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
   const historyMenuRef = useRef<HTMLDivElement>(null);
   const historyButtonRef = useRef<HTMLButtonElement>(null);
   const configMenuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { const draft = getDraft(draftKey); setValue(draft?.value ?? ""); setImages(draft?.images ?? []); }, [draftKey]);
-  useEffect(() => { const receive = (event: Event) => { const detail = (event as CustomEvent<{ key: string; text: string; replace?: boolean }>).detail; if (detail?.key !== draftKey) return; setValue((current) => { const next = detail.replace ? detail.text : current ? `${current}\n\n> ${detail.text.replaceAll("\n", "\n> ")}\n` : `> ${detail.text.replaceAll("\n", "\n> ")}\n`; setDraft(draftKey, { value: next, images: getDraft(draftKey)?.images ?? [] }); return next; }); }; window.addEventListener("codex-draft-insert", receive); return () => window.removeEventListener("codex-draft-insert", receive); }, [draftKey]);
+  useEffect(() => { const draft = getDraft(draftKey); setValue(draft?.value ?? ""); setImages(draft?.images ?? []); }, [draftKey, getDraft]);
+  useEffect(() => { const receive = (event: Event) => { const detail = (event as CustomEvent<{ key: string; text: string; replace?: boolean }>).detail; if (detail?.key !== draftKey) return; setValue((current) => { const next = detail.replace ? detail.text : current ? `${current}\n\n> ${detail.text.replaceAll("\n", "\n> ")}\n` : `> ${detail.text.replaceAll("\n", "\n> ")}\n`; setDraft(draftKey, { value: next, images: getDraft(draftKey)?.images ?? [] }); return next; }); }; window.addEventListener("codex-draft-insert", receive); return () => window.removeEventListener("codex-draft-insert", receive); }, [draftKey, getDraft, setDraft]);
   useEffect(() => { if (!modelMenuOpen) return; const close = (event: MouseEvent) => { if (!modelMenuRef.current?.contains(event.target as Node)) setModelMenuOpen(false); }; const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setModelMenuOpen(false); }; document.addEventListener("mousedown", close); document.addEventListener("keydown", closeOnEscape); return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", closeOnEscape); }; }, [modelMenuOpen]);
   useEffect(() => { if (modelMenuRequest > 0) setModelMenuOpen(true); }, [modelMenuRequest]);
   useEffect(() => { if (!historyMenuOpen) return; const close = (event: MouseEvent) => { const target = event.target as Node; if (!historyMenuRef.current?.contains(target) && !historyButtonRef.current?.contains(target)) setHistoryMenuOpen(false); }; const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setHistoryMenuOpen(false); }; document.addEventListener("mousedown", close); document.addEventListener("keydown", closeOnEscape); return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", closeOnEscape); }; }, [historyMenuOpen]);
   useEffect(() => { if (!configMenuOpen) return; const close = (event: MouseEvent) => { if (!configMenuRef.current?.contains(event.target as Node)) setConfigMenuOpen(false); }; const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setConfigMenuOpen(false); }; document.addEventListener("mousedown", close); document.addEventListener("keydown", closeOnEscape); return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", closeOnEscape); }; }, [configMenuOpen]);
-  const updateDraft = useCallback((nextValue: string, nextImages: ChatDraftImage[]) => { setValue(nextValue); setImages(nextImages); setDraft(draftKey, { value: nextValue, images: nextImages }); }, [draftKey]);
+  const updateDraft = useCallback((nextValue: string, nextImages: ChatDraftImage[]) => { setValue(nextValue); setImages(nextImages); setDraft(draftKey, { value: nextValue, images: nextImages }); }, [draftKey, setDraft]);
   const updateValue = useCallback((next: string) => updateDraft(next, images), [images, updateDraft]);
   // While Codex runs, Send adds the message to the current turn (steer); "queue" (or a
   // slash command, or a turn that can no longer take input) waits for the next turn.
   // Without `canSteer` (Claude) every message sent during a turn is queued.
   const submit = useCallback(async (mode: "send" | "queue" = "send") => {
     const text = value.trim();
-    if (!text && !images.length) return;
-    if (running) {
-      // Clear first so typing during the request is kept; a failed steer puts the message back.
-      setValue(""); setImages([]); clearDraft(draftKey); setHistoryIndex(-1);
-      const result = mode === "queue" || !canSteer || text.startsWith("/") ? "queue" : await onSteer(text, images);
-      if (result === "queue") onQueue({ text, images });
-      if (result === "failed") { const current = getDraft(draftKey); updateDraft([value, current?.value].filter(Boolean).join("\n\n"), [...images, ...(current?.images ?? [])].slice(0, 5)); }
+    const question = btwQuestion(text);
+    if (question !== null) {
+      btwRef.current?.ask(question, images.length > 0);
+      updateDraft("", images);
       return;
     }
-    const sent = await onSend(text, images);
-    if (!sent) return;
-    setValue("");
-    setImages([]); clearDraft(draftKey);
-    setHistoryIndex(-1);
-  }, [canSteer, draftKey, images, onQueue, onSend, onSteer, running, updateDraft, value]);
-  const commandEntries = useMemo(() => slashEntries(slashCommands), [slashCommands]);
+    if (!text && !images.length) return;
+    const pending = beginSend(draftKey, { value, images });
+    setValue(""); setImages([]); clearDraft(draftKey); setHistoryIndex(-1);
+    let accepted = false;
+    try {
+      await pending.committed;
+      if (running) {
+        const result = mode === "queue" || !canSteer || text.startsWith("/") ? "queue" : await onSteer(text, images);
+        if (result === "queue") onQueue({ text, images });
+        accepted = result !== "failed";
+      } else accepted = await onSend(text, images);
+    } finally {
+      pending.finish(accepted);
+    }
+  }, [beginSend, canSteer, clearDraft, draftKey, images, onQueue, onSend, onSteer, running, updateDraft, value]);
+  const commandEntries = useMemo(() => [
+    ...slashEntries(slashCommands).filter(entry => entry.label !== "/btw"),
+    ...slashEntries([{ name: "btw", description: "Ask a separate question" }]),
+  ], [slashCommands]);
   const commandQuery = value.slice(1).toLowerCase();
   const matchingCommands = value.startsWith("/") && !value.includes(" ") ? commandEntries.filter((entry) => entry.names.some((name) => name.toLowerCase().startsWith(commandQuery))) : [];
   const commandsRef = useRef<HTMLDivElement>(null);
@@ -207,7 +226,8 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
     setSlashActiveIndex(0);
   }, [updateValue]);
   const applySlashCommand = useCallback((command: string) => {
-    updateValue(command);
+    if (command === "/btw") { btwRef.current?.ask(""); updateValue(""); }
+    else updateValue(command);
     setSlashMenuOpen(false);
   }, [updateValue]);
   // Sent messages for the history menu (the touch way to ↑): newest first, each once.
@@ -230,8 +250,9 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
     setSlashMenuOpen(false);
     requestAnimationFrame(() => { const textarea = textareaRef.current; if (!textarea) return; textarea.focus(); textarea.setSelectionRange(entry.text.length, entry.text.length); });
   }, [updateValue]);
-  const attachFiles = useCallback(async (files: FileList | null) => { if (!files) return; const blocks: string[] = []; const nextImages = [...images]; for (const file of Array.from(files)) { if (file.type.startsWith("image/")) { if (nextImages.length >= 5 || file.size > maxImageBytes) { blocks.push(`[Skipped ${file.name}: image limit exceeded]`); continue; } const url = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error); reader.readAsDataURL(file); }); nextImages.push({ mimeType: file.type, data: url.split(",", 2)[1] ?? "" }); continue; } if (file.size > 1024 * 1024) { blocks.push(`[Skipped ${file.name}: larger than 1 MiB]`); continue; } try { blocks.push(`<file name="${file.name}">\n${await file.text()}\n</file>`); } catch { blocks.push(`[Unable to read ${file.name}]`); } } updateDraft([value, ...blocks].filter(Boolean).join("\n\n"), nextImages); }, [images, maxImageBytes, updateDraft, value]);
+  const attachFiles = useCallback(async (files: FileList | File[] | null) => { if (!files) return; const blocks: string[] = []; const nextImages = [...images]; for (const file of Array.from(files)) { if (file.type.startsWith("image/")) { if (nextImages.length >= 5 || file.size > maxImageBytes) { blocks.push(`[Skipped ${file.name}: image limit exceeded]`); continue; } const url = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error); reader.readAsDataURL(file); }); nextImages.push({ mimeType: file.type, data: url.split(",", 2)[1] ?? "" }); continue; } if (file.size > 1024 * 1024) { blocks.push(`[Skipped ${file.name}: larger than 1 MiB]`); continue; } try { blocks.push(`<file name="${file.name}">\n${await file.text()}\n</file>`); } catch { blocks.push(`[Unable to read ${file.name}]`); } } updateDraft([value, ...blocks].filter(Boolean).join("\n\n"), nextImages); }, [images, maxImageBytes, updateDraft, value]);
   return <form className="codex-aui-composer" onSubmit={(event) => { event.preventDefault(); void submit(); }} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={(event) => { if (!event.dataTransfer.files.length) return; event.preventDefault(); void attachFiles(event.dataTransfer.files); }}>
+      <DraftSync key={draftKey} draftKey={draftKey} onValue={setValue} onRestore={draft => { setValue(draft.value); setImages(draft.images); }} />
     {activityLabel && <button type="button" className="codex-aui-activity" aria-expanded={activityOpen} title={activityOpen ? "Collapse" : activityLabel} onClick={() => { if (!window.getSelection()?.toString()) setActivityOpen((open) => !open); }}><span className="codex-aui-activity-pulse" /><span className="codex-aui-activity-text">{activityLabel}</span>{activityDetail && <span className="codex-aui-activity-detail">· {activityDetail}</span>}</button>}
     {noticeLabel && <div className="codex-aui-notice" role="status">{noticeLabel}</div>}
     {historyMenuOpen && historyEntries.length > 0 && <div className="codex-aui-commands codex-aui-history" ref={historyMenuRef} role="listbox" aria-label="Input history">{historyEntries.map((entry) => <button type="button" role="option" aria-selected={false} key={entry.index} title={entry.text} onClick={() => applyHistory(entry)}>{entry.text}</button>)}</div>}
@@ -240,12 +261,23 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
       {images.length > 0 && <div className="codex-aui-images">{images.map((image, index) => <span key={`${image.mimeType}-${index}`}><img src={`data:${image.mimeType};base64,${image.data}`} alt={`Attachment ${index + 1}`} /><button type="button" title="Remove image" onClick={() => updateDraft(value, images.filter((_, imageIndex) => imageIndex !== index))}>×</button></span>)}</div>}
       <div className="codex-aui-compose-row">
         <textarea ref={textareaRef} value={value} placeholder={running ? canSteer ? "Add to this turn, or queue for the next…" : "Queue a message for the next turn…" : slashCommands.length ? "Message… Type / for commands" : "Message…"} rows={1} onChange={(event) => { updateComposerValue(event.target.value); setHistoryMenuOpen(false); }} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void attachFiles(event.clipboardData.files); } }} onKeyDown={(event) => { if (historyMenuOpen) { setHistoryMenuOpen(false); if (event.key === "Escape") { event.preventDefault(); return; } } if (slashMenuOpen && matchingCommands.length > 0 && !event.nativeEvent.isComposing) { if (event.key === "Escape") { event.preventDefault(); setSlashMenuOpen(false); return; } if (event.key === "ArrowDown") { event.preventDefault(); setSlashActiveIndex((index) => (index + 1) % matchingCommands.length); return; } if (event.key === "ArrowUp") { event.preventDefault(); setSlashActiveIndex((index) => (index - 1 + matchingCommands.length) % matchingCommands.length); return; } if ((event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) && matchingCommands[slashActiveIndex]) { event.preventDefault(); applySlashCommand(matchingCommands[slashActiveIndex].insert); return; } } if (event.key === "Escape" && running && !event.nativeEvent.isComposing && !event.repeat) { event.preventDefault(); void onStop(); return; } if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); return; } /* Keeps stepping while the box still shows the recalled message; once edited, the arrows move the caret. */ const browsing = historyIndex >= 0 && value === sentHistory[sentHistory.length - 1 - historyIndex]; if (event.key === "ArrowUp" && (!value || browsing) && sentHistory.length) { event.preventDefault(); const nextIndex = Math.min((browsing ? historyIndex : -1) + 1, sentHistory.length - 1); setHistoryIndex(nextIndex); updateValue(sentHistory[sentHistory.length - 1 - nextIndex]); } else if (event.key === "ArrowDown" && browsing) { event.preventDefault(); const nextIndex = historyIndex - 1; setHistoryIndex(nextIndex); updateValue(nextIndex < 0 ? "" : sentHistory[sentHistory.length - 1 - nextIndex]); } }} />
-        <button type="submit" className="codex-aui-send" disabled={!value.trim() && !images.length}><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><line x1="2" y1="7" x2="11" y2="7" /><polyline points="7.5 3 12 7 7.5 11" /></svg>{running ? canSteer ? "Steer" : "Queue" : "Send"}</button>
-        {running && canSteer && <button type="button" className="codex-aui-send-secondary" title="Send after the current turn finishes" disabled={!value.trim() && !images.length} onClick={() => void submit("queue")}>Queue</button>}
+        <button type="submit" className="codex-aui-send" data-hint={running ? canSteer ? "Steer · Guide the current turn" : "Queue · Send after this turn finishes" : "Send message"} data-mode={running ? "running" : "send"} aria-label={running ? canSteer ? "Steer" : "Queue" : "Send"} disabled={!value.trim() && !images.length}><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><line x1="2" y1="7" x2="11" y2="7" /><polyline points="7.5 3 12 7 7.5 11" /></svg>{running ? canSteer ? "Steer" : "Queue" : "Send"}</button>
+        {running && canSteer && <button type="button" className="codex-aui-send-secondary" aria-label="Queue" data-hint="Queue · Send after this turn finishes" title="Send after the current turn finishes" disabled={!value.trim() && !images.length} onClick={() => void submit("queue")}>Queue</button>}
       </div>
     </div>
     <div className="codex-aui-compose-toolbar">
-      <label className="codex-aui-attach" title="Attach images, text, or code files"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9" r="1.5" /><path d="m21 15-5-5L5 20" /></svg><span>Attach</span><input type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,text/*,.md,.json,.js,.ts,.tsx,.jsx,.css,.html,.yaml,.yml" onChange={(event) => { void attachFiles(event.target.files); event.target.value = ""; }} /></label>
+      <ComposerActions key={draftKey} draftKey={draftKey} cwd={cwd} btwRef={btwRef}
+        onOpen={() => { setSlashMenuOpen(false); setHistoryMenuOpen(false); setConfigMenuOpen(false); setModelMenuOpen(false); }}
+        onImages={async files => {
+          if (images.length + files.length > 5 || files.some(file => file.size > maxImageBytes)) {
+            throw new Error(`Attach up to 5 images, each no larger than ${maxImageBytes / 1024 / 1024} MiB.`);
+          }
+          await attachFiles(files);
+        }}
+        commands={commandEntries.map(entry => ({ name: entry.label.slice(1), description: entry.description }))}
+        onInsert={(text, prepend) => updateDraft(insertComposerText(textareaRef.current, text, prepend), getDraft(draftKey)?.images ?? images)}
+        history={sentHistory}
+      />
       {historyEntries.length > 0 && <button type="button" ref={historyButtonRef} className="codex-aui-attach" title="Input history" aria-label="Input history" aria-haspopup="listbox" aria-expanded={historyMenuOpen} onClick={() => { setSlashMenuOpen(false); setHistoryMenuOpen((open) => !open); }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v5h5" /><path d="M12 7v5l3 2" /></svg></button>}
       <div className="codex-aui-model-control" ref={modelMenuRef}>
         <button type="button" className="codex-aui-toolbar-button" title={`Model: ${modelLabel}`} aria-haspopup="listbox" aria-expanded={modelMenuOpen} onClick={() => { onModelToggle(); setModelMenuOpen((open) => !open); }}><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /><line x1="9" y1="1" x2="9" y2="4" /><line x1="15" y1="1" x2="15" y2="4" /><line x1="9" y1="20" x2="9" y2="23" /><line x1="15" y1="20" x2="15" y2="23" /><line x1="20" y1="9" x2="23" y2="9" /><line x1="20" y1="14" x2="23" y2="14" /><line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" /></svg><span>{modelLabel}</span></button>
@@ -264,7 +296,7 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
       </div>
       {contextLabel && <span className="codex-aui-compose-state" title="Current context usage">{contextLabel}</span>}
       <button type="button" className="codex-aui-view-toggle codex-aui-details-toggle" aria-pressed={expandDetails} onClick={onExpandDetails}>Details</button>
-      {onFork && <details className="codex-aui-more"><summary>More</summary><div><button type="button" className="codex-aui-view-toggle" disabled={forkDisabled} onClick={onFork}>Fork chat</button></div></details>}
+      {onFork && <details className="codex-aui-more"><summary>More</summary><div><button type="button" className="codex-aui-view-toggle" disabled={forkDisabled} onClick={() => onFork()}>Fork chat</button></div></details>}
       {running && <button type="button" className="codex-aui-stop" onClick={() => void onStop()}><span aria-hidden="true">■</span> Stop</button>}
     </div>
     {pendingPermission && createPortal(<ConfirmDialog
@@ -277,25 +309,34 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
     />, document.body)}
   </form>;
 }
-export function CodexAssistantThread({ changeSource, aboveComposer, items, maxImageBytes = 5 * 1024 * 1024, running, loaded = true, approvals, requestCards, canSteer = true, slashCommands = CODEX_SLASH_COMMANDS, permissionOptions = CODEX_CHAT_PERMISSION_OPTIONS, cwd, draftKey, modelLabel, modelValue, modelOptions, modelMenuRequest, customModel, livePermissions, reasoningEffort, serviceTier, approvalPolicy, approvalLabel, statusLabel, activityLabel, activityDetail, noticeLabel, contextLabel, forkDisabled, turnOrder, forkPoints, toolDetail, onModelToggle, onModelChange, onReasoningEffortChange, onServiceTierChange, onApprovalPolicyChange, onFork, onForkFrom, onSend, onSteer, onStop, onApproval, onOpenFile }: { changeSource?: ChangeSource; aboveComposer?: ReactNode; items: CodexConversationItem[]; /** Largest image file the composer attaches. */ maxImageBytes?: number; running: boolean; /** Whether `running` is known yet; queued messages wait until it is. */ loaded?: boolean; approvals?: CodexServerRequest[]; /** Rendered after the messages, like `approvals`. */ requestCards?: ReactNode; canSteer?: boolean; slashCommands?: SlashCommand[]; permissionOptions?: PermissionOption[]; cwd?: string; draftKey: string; modelLabel: string; modelValue: string; modelOptions: ModelOption[]; modelMenuRequest: number; customModel?: boolean; livePermissions?: boolean; reasoningEffort: string; serviceTier: string; approvalPolicy: string; approvalLabel: string; statusLabel: string; /** What the running turn is doing; shortened until clicked. */ activityLabel?: string; /** Shown after it, never cut off (e.g. how long the turn has run). */ activityDetail?: ReactNode; noticeLabel?: string; contextLabel?: string; forkDisabled: boolean; /** The thread's turn ids in order; a user message that starts a later turn can be forked from. */ turnOrder?: string[]; /** Instead of `turnOrder`: the user messages that can be forked from, by item id, and their fork targets. */ forkPoints?: Map<string, string>; /** Shown under a tool call (Claude's sub-agent steps). */ toolDetail?: (item: CodexConversationItem) => ReactNode; onModelToggle: () => void; onModelChange: (model: string) => void; onReasoningEffortChange: (effort: string) => void; onServiceTierChange: (tier: string) => void; onApprovalPolicyChange: (policy: string) => void; onFork?: () => void; /** Forks the turns through `lastTurnId` (or a `forkPoints` target); `text` is the message forked from. */ onForkFrom?: (lastTurnId: string, text: string) => void; onSend: (text: string, images?: ChatDraftImage[]) => Promise<boolean>; onSteer: (text: string, images: ChatDraftImage[]) => Promise<"steered" | "queue" | "failed">; onStop: () => Promise<void>; onApproval?: (requestId: string, answer: CodexRequestAnswer) => void; onOpenFile?: (path: string) => void }) {
+export function CodexAssistantThread({ findingAnchor = false, changeSource, aboveComposer, items, maxImageBytes = 5 * 1024 * 1024, running, loaded = true, approvals, requestCards, canSteer = true, slashCommands = CODEX_SLASH_COMMANDS, permissionOptions = CODEX_CHAT_PERMISSION_OPTIONS, cwd, draftKey, modelLabel, modelValue, modelOptions, modelMenuRequest, customModel, livePermissions, reasoningEffort, serviceTier, approvalPolicy, approvalLabel, statusLabel, activityLabel, activityDetail, noticeLabel, contextLabel, forkDisabled, turnOrder, forkPoints, toolDetail, onModelToggle, onModelChange, onReasoningEffortChange, onServiceTierChange, onApprovalPolicyChange, onFork, onForkFrom, onSend, onSteer, onStop, onApproval, onOpenFile }: { findingAnchor?: boolean; changeSource?: ChangeSource; aboveComposer?: ReactNode; items: CodexConversationItem[]; /** Largest image file the composer attaches. */ maxImageBytes?: number; running: boolean; /** Whether `running` is known yet; queued messages wait until it is. */ loaded?: boolean; approvals?: CodexServerRequest[]; /** Rendered after the messages, like `approvals`. */ requestCards?: ReactNode; canSteer?: boolean; slashCommands?: SlashCommand[]; permissionOptions?: PermissionOption[]; cwd?: string; draftKey: string; modelLabel: string; modelValue: string; modelOptions: ModelOption[]; modelMenuRequest: number; customModel?: boolean; livePermissions?: boolean; reasoningEffort: string; serviceTier: string; approvalPolicy: string; approvalLabel: string; statusLabel: string; /** What the running turn is doing; shortened until clicked. */ activityLabel?: string; /** Shown after it, never cut off (e.g. how long the turn has run). */ activityDetail?: ReactNode; noticeLabel?: string; contextLabel?: string; forkDisabled: boolean; /** The thread's turn ids in order; a user message that starts a later turn can be forked from. */ turnOrder?: string[]; /** Instead of `turnOrder`: the user messages that can be forked from, by item id, and their fork targets. */ forkPoints?: Map<string, string>; /** Shown under a tool call (Claude's sub-agent steps). */ toolDetail?: (item: CodexConversationItem) => ReactNode; onModelToggle: () => void; onModelChange: (model: string) => void; onReasoningEffortChange: (effort: string) => void; onServiceTierChange: (tier: string) => void; onApprovalPolicyChange: (policy: string) => void; onFork?: () => void; /** Forks the turns through `lastTurnId` (or a `forkPoints` target); `text` is the message forked from. */ onForkFrom?: (lastTurnId: string, text: string) => void; onSend: (text: string, images?: ChatDraftImage[]) => Promise<boolean>; onSteer: (text: string, images: ChatDraftImage[]) => Promise<"steered" | "queue" | "failed">; onStop: () => Promise<void>; onApproval?: (requestId: string, answer: CodexRequestAnswer) => void; onOpenFile?: (path: string) => void }) {
+  const scope = useWorkspaceScope();
+  const { subscribeChatQueues, getChatQueue, moveChatQueue, pauseStaleChatQueue, claimChatQueueSend, finishChatQueueSend, updateChatQueue } = chatQueueStoreFor(scope);
+  const { workspaceStorage } = scope;
+
   const [visibleCount, setVisibleCount] = useState(300);
   const [expandDetails, setExpandDetails] = useState(false);
   const [detailOverrides, setDetailOverrides] = useState<Record<string, boolean>>({});
-  const visibleItems = useMemo(() => items.slice(-visibleCount), [items, visibleCount]);
+  const anchor = useMemo(() => readingAnchor(scope.workspaceTabStorage, draftKey), [scope, draftKey]);
+  const anchorIndex = useMemo(() => anchor && loaded ? items.findIndex(item => item.id === anchor) : -1, [anchor, loaded, items]);
+  const shown = Math.max(visibleCount, anchorIndex < 0 ? 0 : items.length - anchorIndex);
+  const visibleItems = useMemo(() => items.slice(-shown), [items, shown]);
   const changeProvider = changeSource?.provider, changeSessionId = changeSource?.sessionId;
   const recordedTurns = useMemo(() => changeProvider && changeSessionId && cwd && loaded ? { provider: changeProvider, sessionId: changeSessionId, cwd, summaries: agentTurnSummaries(items, cwd, running) } : null, [changeProvider, changeSessionId, cwd, loaded, items, running]);
-  const sourceMessages = useMemo(() => messagesFrom(visibleItems, recordedTurns?.summaries), [visibleItems, recordedTurns]);
+  const messageDates = useMemo(() => new Map<string, Date>(), []);
+  const sourceMessages = useMemo(() => messagesFrom(messageDates, visibleItems, recordedTurns?.summaries), [messageDates, visibleItems, recordedTurns]);
   const [messages, setMessages] = useState<readonly ThreadMessage[]>(sourceMessages);
   const queue = useSyncExternalStore(subscribeChatQueues, () => getChatQueue(draftKey), () => EMPTY_CHAT_QUEUE);
   useEffect(() => setMessages(sourceMessages), [sourceMessages]);
-  useEffect(() => { setExpandDetails(localStorage.getItem("pi-codex-expand-details") === "1"); }, []);
+  useEffect(() => { setExpandDetails(workspaceStorage.getItem("pi-codex-expand-details") === "1"); }, [workspaceStorage]);
   const onNew = useCallback(async (message: AppendMessage) => { const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim(); if (text) await onSend(text); }, [onSend]);
   const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, isRunning: running, onNew, setMessages });
   const viewportRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
+  useReadingPosition(viewportRef, draftKey, !findingAnchor && loaded && messages.length > 0 && (!anchor || anchorIndex < 0 || messages.some(message => message.id === anchor)), followRef, setShowJump);
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => { const viewport = viewportRef.current; if (!viewport) return; viewport.scrollTo({ top: viewport.scrollHeight, behavior }); followRef.current = true; setShowJump(false); }, []);
-  useEffect(() => { if (!followRef.current) { setShowJump(true); return; } const frame = requestAnimationFrame(() => scrollToBottom(items.length ? "smooth" : "auto")); return () => cancelAnimationFrame(frame); }, [approvals, items, requestCards, running, scrollToBottom]);
+  useEffect(() => { if (!followRef.current) { setShowJump(true); return; } const frame = requestAnimationFrame(() => { if (followRef.current && !findingAnchor) scrollToBottom(items.length ? "smooth" : "auto"); }); return () => cancelAnimationFrame(frame); }, [approvals, findingAnchor, items, requestCards, running, scrollToBottom]);
   // A new chat's key changes when it gets its thread/session id; bring along
   // what was queued while the first message was in flight.
   const previousKeyRef = useRef(draftKey);
@@ -303,7 +344,7 @@ export function CodexAssistantThread({ changeSource, aboveComposer, items, maxIm
     const previous = previousKeyRef.current;
     previousKeyRef.current = draftKey;
     if (previous !== draftKey) moveChatQueue(previous, draftKey);
-  }, [draftKey]);
+  }, [draftKey, moveChatQueue]);
   // A queue already there when the chat opens with no turn running waits for
   // Retry instead of sending stale messages. Checked once, when the chat has
   // loaded whether a turn runs (a chat that mounts again mid-turn is not
@@ -314,7 +355,7 @@ export function CodexAssistantThread({ changeSource, aboveComposer, items, maxIm
     if (staleCheckedRef.current || !loaded) return;
     staleCheckedRef.current = true;
     if (!running) pauseStaleChatQueue(draftKey);
-  }, [draftKey, loaded, running]);
+  }, [draftKey, loaded, pauseStaleChatQueue, running]);
   useEffect(() => {
     // Read the store, not the render snapshot: the effects above may have just changed it.
     const current = getChatQueue(draftKey);
@@ -326,7 +367,7 @@ export function CodexAssistantThread({ changeSource, aboveComposer, items, maxIm
       return sent ? { items: latest.items.slice(1), failed: false } : { ...latest, failed: true };
     });
     onSend(next.text, next.images).then(settle, () => settle(false));
-  }, [draftKey, loaded, onSend, queue, running]);
+  }, [claimChatQueueSend, draftKey, finishChatQueueSend, getChatQueue, loaded, onSend, queue, running]);
   // The first user message of each turn after the first maps to the turn before it.
   const forkTargets = useMemo(() => {
     if (!onForkFrom || running || forkDisabled) return NO_FORK_TARGETS;
@@ -351,7 +392,7 @@ export function CodexAssistantThread({ changeSource, aboveComposer, items, maxIm
     const item = current.find((candidate) => candidate.id === itemId);
     if (lastTurnId && item?.kind === "message") fork?.(lastTurnId, item.text);
   }, []);
-  const actions = useMemo(() => ({ cwd, expandDetails, detailOverrides, onToggleDetail: (id: string, current: boolean) => setDetailOverrides((overrides) => ({ ...overrides, [id]: !current })), onRetry: (text: string) => { if (running) updateChatQueue(draftKey, (current) => ({ ...current, items: [...current.items, { text, images: [] }] })); else void onSend(text); }, onQuote: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text } })), onEdit: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text, replace: true } })), onOpenFile, forkTargets, onForkFrom: onForkItem, toolDetail }), [cwd, detailOverrides, draftKey, expandDetails, forkTargets, onForkItem, onOpenFile, onSend, running, toolDetail]);
+  const actions = useMemo(() => ({ cwd, expandDetails, detailOverrides, onToggleDetail: (id: string, current: boolean) => setDetailOverrides((overrides) => ({ ...overrides, [id]: !current })), onRetry: (text: string) => { if (running) updateChatQueue(draftKey, (current) => ({ ...current, items: [...current.items, { text, images: [] }] })); else void onSend(text); }, onQuote: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text } })), onEdit: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text, replace: true } })), onOpenFile, forkTargets, onForkFrom: onForkItem, toolDetail }), [cwd, detailOverrides, draftKey, expandDetails, forkTargets, onForkItem, onOpenFile, onSend, running, toolDetail, updateChatQueue]);
   const sentHistory = useMemo(() => items.flatMap((item) => item.kind === "message" && item.role === "user" && !item.pending ? [item.text] : []), [items]);
-  return <RecordedTurnsContext.Provider value={recordedTurns}><ChatActionsContext.Provider value={actions}><AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root className="codex-aui-thread"><ThreadPrimitive.Viewport ref={viewportRef} className="codex-aui-viewport" onScroll={() => { const viewport = viewportRef.current; if (!viewport) return; const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96; followRef.current = nearBottom; setShowJump(!nearBottom); }}>{items.length > visibleCount && <button type="button" className="codex-aui-earlier" onClick={() => setVisibleCount((count) => count + 300)}>Show {Math.min(300, items.length - visibleCount)} earlier items</button>}<ThreadPrimitive.Messages>{() => <StyledMessage />}</ThreadPrimitive.Messages>{approvals?.map((approval, index) => <CodexRequestCard key={approval.id} request={approval} position={index + 1} total={approvals.length} onAnswer={onApproval} />)}{requestCards}</ThreadPrimitive.Viewport>{showJump && <button type="button" className="codex-aui-jump" onClick={() => scrollToBottom()}>↓ Latest</button>}{queue.items.length > 0 && <div className="codex-aui-queue" role={queue.failed ? "alert" : undefined}><div className="codex-aui-queue-head"><span>{queue.items.length} queued{queue.failed ? " · sending failed" : queue.paused ? " · paused" : " · sends after this reply"}</span>{(queue.failed || queue.paused) && <button type="button" onClick={() => updateChatQueue(draftKey, (current) => ({ ...current, failed: false, paused: false }))}>Retry</button>}<button type="button" onClick={() => updateChatQueue(draftKey, () => EMPTY_CHAT_QUEUE)}>Clear</button></div><ol className="codex-aui-queue-list" aria-label="Queued messages">{queue.items.map((item, index) => <li key={index} title={item.text}><span>{item.text || "Image"}{item.images.length > 0 && item.text ? ` · ${item.images.length} image${item.images.length === 1 ? "" : "s"}` : ""}</span><button type="button" aria-label={`Remove queued message ${index + 1}`} title="Remove" onClick={() => updateChatQueue(draftKey, (current) => ({ ...current, items: current.items.filter((queued) => queued !== item) }))}>×</button></li>)}</ol></div>}{aboveComposer}<DraftComposer draftKey={draftKey} maxImageBytes={maxImageBytes} running={running} canSteer={canSteer} slashCommands={slashCommands} permissionOptions={permissionOptions} sentHistory={sentHistory} modelLabel={modelLabel} modelValue={modelValue} modelOptions={modelOptions} modelMenuRequest={modelMenuRequest} customModel={customModel} livePermissions={livePermissions} reasoningEffort={reasoningEffort} serviceTier={serviceTier} approvalPolicy={approvalPolicy} approvalLabel={approvalLabel} statusLabel={statusLabel} activityLabel={activityLabel} activityDetail={activityDetail} noticeLabel={noticeLabel} contextLabel={contextLabel} expandDetails={expandDetails} forkDisabled={forkDisabled} onModelToggle={onModelToggle} onModelChange={onModelChange} onReasoningEffortChange={onReasoningEffortChange} onServiceTierChange={onServiceTierChange} onApprovalPolicyChange={onApprovalPolicyChange} onExpandDetails={() => { setDetailOverrides({}); setExpandDetails((value) => { const next = !value; localStorage.setItem("pi-codex-expand-details", next ? "1" : "0"); return next; }); }} onFork={onFork} onSend={onSend} onSteer={onSteer} onQueue={(message) => updateChatQueue(draftKey, (current) => ({ ...current, items: [...current.items, message] }))} onStop={onStop} /></ThreadPrimitive.Root></AssistantRuntimeProvider></ChatActionsContext.Provider></RecordedTurnsContext.Provider>;
+  return <RecordedTurnsContext.Provider value={recordedTurns}><ChatActionsContext.Provider value={actions}><AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root className="codex-aui-thread"><ThreadPrimitive.Viewport autoScroll={!anchor && !findingAnchor} scrollToBottomOnInitialize={!anchor} scrollToBottomOnThreadSwitch={!anchor} scrollToBottomOnRunStart={!showJump} ref={viewportRef} className="codex-aui-viewport" onScroll={() => { const viewport = viewportRef.current; if (!viewport) return; const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96; followRef.current = nearBottom; setShowJump(!nearBottom); }}>{items.length > shown && <button type="button" className="codex-aui-earlier" onClick={() => setVisibleCount((count) => Math.max(count, shown) + 300)}>Show {Math.min(300, items.length - shown)} earlier items</button>}<ThreadPrimitive.Messages>{() => <StyledMessage />}</ThreadPrimitive.Messages>{approvals?.map((approval, index) => <CodexRequestCard key={approval.id} request={approval} position={index + 1} total={approvals.length} onAnswer={onApproval} />)}{requestCards}</ThreadPrimitive.Viewport>{showJump && <button type="button" className="codex-aui-jump" onClick={() => scrollToBottom()}>↓ Latest</button>}{queue.items.length > 0 && <div className="codex-aui-queue" role={queue.failed ? "alert" : undefined}><div className="codex-aui-queue-head"><span>{queue.items.length} queued{queue.failed ? " · sending failed" : queue.paused ? " · paused" : " · sends after this reply"}</span>{(queue.failed || queue.paused) && <button type="button" onClick={() => updateChatQueue(draftKey, (current) => ({ ...current, failed: false, paused: false }))}>Retry</button>}<button type="button" onClick={() => updateChatQueue(draftKey, () => EMPTY_CHAT_QUEUE)}>Clear</button></div><ol className="codex-aui-queue-list" aria-label="Queued messages">{queue.items.map((item, index) => <li key={index} title={item.text}><span>{item.text || "Image"}{item.images.length > 0 && item.text ? ` · ${item.images.length} image${item.images.length === 1 ? "" : "s"}` : ""}</span><button type="button" aria-label={`Remove queued message ${index + 1}`} title="Remove" onClick={() => updateChatQueue(draftKey, (current) => ({ ...current, items: current.items.filter((queued) => queued !== item) }))}>×</button></li>)}</ol></div>}{aboveComposer}<DraftComposer draftKey={draftKey} maxImageBytes={maxImageBytes} running={running} canSteer={canSteer} slashCommands={slashCommands} permissionOptions={permissionOptions} sentHistory={sentHistory} modelLabel={modelLabel} modelValue={modelValue} modelOptions={modelOptions} modelMenuRequest={modelMenuRequest} customModel={customModel} livePermissions={livePermissions} reasoningEffort={reasoningEffort} serviceTier={serviceTier} approvalPolicy={approvalPolicy} approvalLabel={approvalLabel} statusLabel={statusLabel} activityLabel={activityLabel} activityDetail={activityDetail} noticeLabel={noticeLabel} contextLabel={contextLabel} expandDetails={expandDetails} forkDisabled={forkDisabled} onModelToggle={onModelToggle} onModelChange={onModelChange} onReasoningEffortChange={onReasoningEffortChange} onServiceTierChange={onServiceTierChange} onApprovalPolicyChange={onApprovalPolicyChange} onExpandDetails={() => { setDetailOverrides({}); setExpandDetails((value) => { const next = !value; workspaceStorage.setItem("pi-codex-expand-details", next ? "1" : "0"); return next; }); }} onFork={onFork} onSend={onSend} onSteer={onSteer} onQueue={(message) => updateChatQueue(draftKey, (current) => ({ ...current, items: [...current.items, message] }))} onStop={onStop} /></ThreadPrimitive.Root></AssistantRuntimeProvider></ChatActionsContext.Provider></RecordedTurnsContext.Provider>;
 }

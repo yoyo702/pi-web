@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import type { TerminalPermissionMode } from "@/lib/agents/terminal";
@@ -53,6 +54,9 @@ export function TaskTemplateDialog({ cwd, template, initial, onClose, onSaved }:
   onClose: () => void;
   onSaved?: (template: TaskTemplate) => void;
 }) {
+  const nodeScope = useWorkspaceScope();
+  const { fetch } = nodeScope;
+
   const start = template ?? initial ?? {};
   const [name, setName] = useState(start.name ?? "");
   const [provider, setProvider] = useState<"codex" | "claude">(start.provider ?? "codex");

@@ -17,11 +17,13 @@ console.log(`\n[${new Date().toISOString()}] ${service.name} is starting`);
 const environment = loginEnvironment();
 // The hub runs neither, and only needs the tools for its certificate.
 Object.assign(process.env, isHub ? { PATH: environment.PATH ?? process.env.PATH } : environment);
-const build = currentBuild(root);
-if (!build || !fs.existsSync(path.join(root, build.distDir))) {
+const dev = process.argv[3] === "--dev";
+const build = dev ? null : currentBuild(root);
+if (!dev && (!build || !fs.existsSync(path.join(root, build.distDir)))) {
   console.error(`There is no production build. Run \`${service.command} restart\`.`);
   // Success, so that launchd does not try again.
   process.exit(0);
 }
-if (isHub) launchHub(root, build.distDir, { port: service.port });
-else launchProduction(root, build.distDir);
+const distDir = dev ? (isHub ? ".next-hub" : ".next") : build.distDir;
+const launch = isHub ? launchHub : launchProduction;
+launch(root, distDir, { port: service.port, dev });

@@ -56,3 +56,21 @@ export function withoutNonConversationEntries<T extends TreeNode<T>>(roots: T[])
   }
   return result;
 }
+
+/** Only count a continuation of the selected branch. Siblings are incomparable. */
+export function messagesToTip(entries: Array<{ id: string; parentId?: string | null; type: string; message?: { role?: string } }>,
+  leaf: string | null, latest: string | null): number | undefined {
+  if (latest === leaf) return 0;
+  if (!leaf || !latest) return;
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  let count = 0;
+  let current: string | undefined = latest;
+  for (let i = 0; i < entries.length && current; i++) {
+    const entry = byId.get(current);
+    if (!entry) return;
+    if (entry.type === "message" && (entry.message?.role === "user" || entry.message?.role === "assistant") &&
+        !isModelContextOnlyMessage(entry.message)) count++;
+    current = entry.parentId ?? undefined;
+    if (current === leaf && byId.has(leaf)) return count;
+  }
+}

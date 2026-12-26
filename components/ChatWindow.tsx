@@ -1,5 +1,6 @@
 "use client";
 
+import { RefreshCw } from "lucide-react";
 import type { ContextUsage } from "@/lib/context-usage";
 import { formatRunDuration } from "@/lib/run-duration";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
@@ -17,6 +18,8 @@ import { PiSubAgents } from "./PiSubAgents";
 import { currentPiSubAgentModels } from "@/lib/sub-agent-model";
 import { TurnChanges } from "./TurnChanges";
 import { collectTurnChanges } from "@/lib/turn-changes";
+import { useHubEmbed } from "@/hooks/useHubEmbed";
+import { DeliveryStatus } from "@/components/ChatSync";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
@@ -121,25 +124,26 @@ const CHAT_COLUMN_PADDING = 16;
 const CHAT_INPUT_RIGHT_PADDING = CHAT_COLUMN_PADDING + CHAT_MINIMAP_WIDTH;
 const COMPOSITION_END_ENTER_GRACE_MS = 150;
 
-function hasFinalAssistantAnswer(message: AgentMessage): boolean {
-  if (message.role !== "assistant") return false;
-  // A failed turn carries its error on `errorMessage` (usually with empty
-  // content). Treat it as the final answer so the error surfaces instead of
-  // being folded away into an empty/collapsed group.
-  if ((message as AssistantMessage).errorMessage) return true;
-  return splitFinalAssistantBlocks(message as AssistantMessage).answerBlocks.some((block) => (
-    block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
-  ));
-}
-
-function findFinalAssistantIndex(messages: AgentMessage[], userIdx: number, endIdx: number): number {
-  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
-    if (hasFinalAssistantAnswer(messages[candidateIdx])) return candidateIdx;
+// Extensions can continue after a completed answer without a new user prompt.
+// Each answer closes its own process group. Keep intermediate retry errors
+// folded, but always surface a terminal failure, even with empty content.
+export function turnAnswerIndices(messages: AgentMessage[], userIdx: number, endIdx: number): number[] {
+  const answers: number[] = [];
+  let lastAssistant = -1;
+  let lastError = -1;
+  for (let idx = userIdx + 1; idx < endIdx; idx++) {
+    const message = messages[idx];
+    if (message.role !== "assistant") continue;
+    lastAssistant = idx;
+    if (message.errorMessage) lastError = idx;
+    if (message.stopReason === "toolUse") continue;
+    if (finalAssistantParts(message).answerMessage?.content.some((block) =>
+      block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
+    )) answers.push(idx);
   }
-  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
-    if (messages[candidateIdx]?.role === "assistant") return candidateIdx;
-  }
-  return -1;
+  if (lastError > (answers.at(-1) ?? -1)) answers.push(lastError);
+  if (!answers.length && lastAssistant !== -1) answers.push(lastAssistant);
+  return answers;
 }
 
 // Stable per-message React key across "load earlier" prepends.
@@ -246,7 +250,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, children }: { messag
   if (toolCallCount > 0) parts.push(`${toolCallCount} ${toolCallCount === 1 ? "tool call" : "tool calls"}`);
 
   return (
-    <div style={{ marginBottom: 14 }}>
+    <div className="pi-process" style={{ marginBottom: 14 }}>
       <button
         type="button"
         aria-expanded={expanded}
@@ -313,8 +317,9 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
     chatInputRef?.current?.insertIfEmpty(content);
   }, [chatInputRef]);
 
+  const { machineName } = useHubEmbed();
   const {
-    loading, error, messages, entryIds, streamState,
+    data, activeLeafId, syncCheck, delivery, loading, error, messages, entryIds, streamState,
     hasOlderMessages, loadingOlderMessages, loadOlderFailed, setLoadOlderFailed,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
@@ -328,7 +333,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
     lastUserMsgRef,
     handleSend, handleAbort, handleFork, handleForkCurrent, handleNavigate, handleModelChange,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
-    handleRecallQueue, showLatestMessages, refreshSession,
+    handleRecallQueue, showLatestMessages, refreshSession, readingHistory, scrollToBottom,
     handleBuiltinSlashCommand,
     handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands, loadOlderMessages,
   } = useAgentSession({
@@ -632,11 +637,11 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
       draftKey={session?.id ?? (newSessionCwd ? `new:${newSessionCwd}` : undefined)}
       cwd={session?.cwd ?? newSessionCwd}
     />
-    <div role="group" aria-label="Message destination" style={{ padding: "0 16px 4px", textAlign: "center" }}>
+    {!isMobile && <div role="group" aria-label="Message destination" style={{ padding: "0 16px 4px", textAlign: "center" }}>
       <button type="button" onClick={onRevealSession} disabled={!session || !onRevealSession} aria-label="Locate current session in list" title={session ? `Locate in session list: ${getSessionDisplayTitle(session)} · ${session.id}\n${messageCwd ?? ""}` : "New Pi session"} style={{ display: "block", maxWidth: "100%", margin: "0 auto", padding: 0, border: 0, background: "none", color: "var(--text-dim)", fontSize: 10, lineHeight: "14px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", cursor: session ? "pointer" : "default" }}>
         {session ? `${getSessionDisplayTitle(session)} · #${session.id.slice(0, 8)}` : "New Pi session"}
       </button>
-    </div>
+    </div>}
     </>
   );
 
@@ -754,18 +759,10 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
       let endIdx = userIdx + 1;
       while (endIdx < messages.length && !isGroupAnchor(messages[endIdx])) endIdx += 1;
 
-      const finalAssistantIdx = findFinalAssistantIndex(messages, userIdx, endIdx);
-
-      if (finalAssistantIdx === -1) {
-        for (let renderIdx = userIdx; renderIdx < endIdx; renderIdx++) {
-          rendered.push(renderMessage(renderIdx));
-        }
-        idx = endIdx;
-        continue;
-      }
-
       const isLiveTail = (sessionBusy || streamState.isStreaming) && endIdx === messages.length && userIdx === lastAnchorIdx;
-      if (isLiveTail) {
+      const answers = isLiveTail ? [] : turnAnswerIndices(messages, userIdx, endIdx);
+      const lastAnswerIdx = answers.at(-1);
+      if (lastAnswerIdx === undefined) {
         for (let renderIdx = userIdx; renderIdx < endIdx; renderIdx++) {
           rendered.push(renderMessage(renderIdx));
         }
@@ -775,50 +772,54 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
 
       rendered.push(renderMessage(userIdx));
 
-      const processIndices: number[] = [];
-      for (let processIdx = userIdx + 1; processIdx < finalAssistantIdx; processIdx++) {
-        processIndices.push(processIdx);
-      }
-      const visibleProcessIndices = processIndices.filter((processIdx) => hasDisplayableProcessMessage(messages[processIdx]));
-      const finalAssistant = messages[finalAssistantIdx] as AssistantMessage;
-      const finalSplit = finalAssistantParts(finalAssistant);
-      const finalProcessMessage = finalSplit.processMessage;
-      const finalAnswerMessage = finalSplit.answerMessage;
+      let processStart = userIdx + 1;
+      for (const finalAssistantIdx of answers) {
+        const processIndices: number[] = [];
+        for (let processIdx = processStart; processIdx < finalAssistantIdx; processIdx++) {
+          processIndices.push(processIdx);
+        }
+        const visibleProcessIndices = processIndices.filter((processIdx) => hasDisplayableProcessMessage(messages[processIdx]));
+        const finalAssistant = messages[finalAssistantIdx] as AssistantMessage;
+        const finalSplit = finalAssistantParts(finalAssistant);
+        const finalProcessMessage = finalSplit.processMessage;
+        const finalAnswerMessage = finalSplit.answerMessage;
 
-      const processCount = visibleProcessIndices.length + (finalProcessMessage ? 1 : 0);
-      if (processCount > 0) {
-        const processRefIdx = visibleProcessIndices
-          .map((processIdx) => visibleRefIndexByMessage.get(processIdx))
-          .find((value): value is number => typeof value === "number")
-          ?? (finalAnswerMessage ? undefined : visibleRefIndexByMessage.get(finalAssistantIdx));
-        const processGroup = (
-          <ProcessDetailsGroup
-            messageCount={processCount}
-            toolCallCount={countToolCalls(messages, visibleProcessIndices) + countToolCallBlocks(finalSplit.processBlocks)}
-          >
-            {visibleProcessIndices.map((processIdx) => renderMessage(processIdx, { attachRef: false, keyPrefix: "process" }))}
-            {finalProcessMessage && renderMessage(finalAssistantIdx, { attachRef: false, keyPrefix: "process-final", messageOverride: finalProcessMessage, showTimestamp: false })}
-          </ProcessDetailsGroup>
-        );
-        rendered.push(
-          <div
-            key={`process-group-${stableMessageKey(userIdx, entryIds)}-${stableMessageKey(finalAssistantIdx, entryIds)}`}
-            ref={processRefIdx === undefined ? undefined : (el) => { messageRefs.current[processRefIdx] = el; }}
-          >
-            {processGroup}
-          </div>,
-        );
-      }
+        const processCount = visibleProcessIndices.length + (finalProcessMessage ? 1 : 0);
+        if (processCount > 0) {
+          const processRefIdx = visibleProcessIndices
+            .map((processIdx) => visibleRefIndexByMessage.get(processIdx))
+            .find((value): value is number => typeof value === "number")
+            ?? (finalAnswerMessage ? undefined : visibleRefIndexByMessage.get(finalAssistantIdx));
+          const processGroup = (
+            <ProcessDetailsGroup
+              messageCount={processCount}
+              toolCallCount={countToolCalls(messages, visibleProcessIndices) + countToolCallBlocks(finalSplit.processBlocks)}
+            >
+              {visibleProcessIndices.map((processIdx) => renderMessage(processIdx, { attachRef: false, keyPrefix: "process" }))}
+              {finalProcessMessage && renderMessage(finalAssistantIdx, { attachRef: false, keyPrefix: "process-final", messageOverride: finalProcessMessage, showTimestamp: false })}
+            </ProcessDetailsGroup>
+          );
+          rendered.push(
+            <div
+              key={`process-group-${stableMessageKey(userIdx, entryIds)}-${stableMessageKey(finalAssistantIdx, entryIds)}`}
+              ref={processRefIdx === undefined ? undefined : (el) => { messageRefs.current[processRefIdx] = el; }}
+            >
+              {processGroup}
+            </div>,
+          );
+        }
 
-      if (finalAnswerMessage) {
-        rendered.push(renderMessage(finalAssistantIdx, { messageOverride: finalAnswerMessage }));
+        if (finalAnswerMessage) {
+          rendered.push(renderMessage(finalAssistantIdx, { messageOverride: finalAnswerMessage }));
+        }
+        processStart = finalAssistantIdx + 1;
       }
-      for (let renderIdx = finalAssistantIdx + 1; renderIdx < endIdx; renderIdx++) {
+      for (let renderIdx = lastAnswerIdx + 1; renderIdx < endIdx; renderIdx++) {
         rendered.push(renderMessage(renderIdx));
       }
-      const replyEntryId = entryIds[finalAssistantIdx];
+      const replyEntryId = entryIds[lastAnswerIdx];
       if (messages[userIdx].role === "user" && session?.id && replyEntryId && messageCwd) {
-        const files = collectTurnChanges(messages.slice(userIdx, finalAssistantIdx + 1), messageCwd);
+        const files = collectTurnChanges(messages.slice(userIdx, lastAnswerIdx + 1), messageCwd);
         if (files.length) rendered.push(<TurnChanges key={`changes-${replyEntryId}`} files={files} sessionId={session.id} replyEntryId={replyEntryId} cwd={messageCwd} />);
       }
       idx = endIdx;
@@ -878,6 +879,13 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
     );
   }
 
+  const differentTip = data?.latestLeafId !== undefined && activeLeafId !== data.latestLeafId;
+  const running = sessionBusy || isCompacting || streamState.isStreaming;
+  const syncLabel = syncCheck.status === "failed" ? "Check failed"
+    : syncCheck.status === "checking" ? "Checking…"
+    : running ? "Running · Last read"
+    : data?.latestLeafId === undefined ? "Loaded"
+    : differentTip ? "History" : "Synced";
   const keepHistory = error && messages.length > 0 && !/HTTP (401|403|404)/.test(error);
   if (error && !keepHistory) {
     return (
@@ -893,16 +901,40 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
     );
   }
 
+  const compactRefresh = isMobile && !differentTip && syncCheck.status !== "failed";
+  const syncMarker = data && !keepHistory && (
+    <div aria-label="Session sync" role="group" data-status={differentTip ? "history" : running && syncCheck.status === "verified" ? "running" : syncCheck.status} className="pi-sync-marker flex shrink-0 items-center justify-between gap-1 border-b border-border px-3 text-xs text-text-muted">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+        {machineName && <strong className="max-w-24 truncate" title={machineName}>{machineName}</strong>}
+        <span style={differentTip || syncCheck.status === "failed" ? { color: "var(--accent)" } : undefined}>{syncLabel}</span>
+        <span className="font-mono" title="Current entry ID">{activeLeafId ?? "—"}</span>
+        {differentTip && data.leafId === activeLeafId && data.messagesToTip !== undefined && <span>{data.messagesToTip} newer messages</span>}
+        {differentTip && <span>Latest <span className="font-mono">{data.latestLeafId ?? "—"}</span></span>}
+        <DeliveryStatus value={delivery} />
+        {syncCheck.at && <time className="tabular-nums" title="Last checked">{new Date(syncCheck.at).toLocaleTimeString("en-GB", { hourCycle: "h23" })}</time>}
+      </span>
+      <button type="button" className="min-h-8 shrink-0 px-1 text-text disabled:opacity-50"
+        data-hint={differentTip ? "Return to the latest message" : "Refresh session · Check this machine for new messages"}
+        aria-label={compactRefresh ? "Refresh session" : undefined}
+        title={compactRefresh ? "Refresh session" : undefined}
+        disabled={syncCheck.status === "checking" || bashRunning}
+        onClick={() => void showLatestMessages()}>
+        {differentTip ? "Show latest" : compactRefresh ? <RefreshCw aria-hidden="true" size={14} /> : "Resync"}
+      </button>
+    </div>
+  );
+
   return (
     <div
-      className="relative flex h-full flex-col overflow-hidden"
+      className="pi-chat relative flex h-full flex-col overflow-hidden"
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {!isMobile && syncMarker}
       {keepHistory && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-xs">
-        <span role="alert" className="min-w-0 flex-1 break-words">同步失败，正在显示上次加载的消息。{error}</span>
+        <span role="alert" className="min-w-0 flex-1 break-words">Sync failed. Showing the last loaded messages. {error}</span>
         <button type="button" className="rounded-md bg-blue-600 px-3 py-2 text-white" onClick={refreshSession}>Refresh session</button>
         <CopyTextButton text={error} label="Copy error" />
       </div>}
@@ -989,6 +1021,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
             <NoticeShelf notices={notices} onDismiss={dismissNotice} onClear={clearNotices} />
             <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
             {active && devTaskCwd && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
+            <DeliveryStatus value={delivery} />
             {chatInputElement}
           </div>
         </div>
@@ -1050,6 +1083,13 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
             </div>
           </div>
         </div>
+        {isMobile && readingHistory && !agentRunning && (
+          <button type="button" onClick={() => scrollToBottom("instant")}
+            className="absolute right-3 bottom-3 min-h-10 rounded-full border border-border px-3 text-xs text-text shadow-sm"
+            style={{ background: "var(--bg)" }}>
+            ↓ Jump to bottom
+          </button>
+        )}
         {isMobile ? null : (
           <ChatMinimap
             messages={messages}
@@ -1074,7 +1114,11 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
             <PiSubAgents key={sessionIdRef.current} sessionId={sessionIdRef.current} agents={subAgents} onChange={setSubAgents} />
             {subAgentModels.length > 0 && <section className="pi-subagent-models" aria-label="Pi sub-agent models"><strong>Sub-agents</strong><SubAgentModels rows={subAgentModels} /></section>}
             <PiReplyNotice sessionId={sessionIdRef.current} messages={messages} busy={agentRunning || isCompacting || bashRunning} onView={() => void showLatestMessages()} />
-            {active && devTaskCwd && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
+            <div className={isMobile ? "pi-mobile-actions" : undefined}>
+              {active && devTaskCwd && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
+              {isMobile && syncMarker}
+              {!syncMarker && <DeliveryStatus value={delivery} />}
+            </div>
           </div>
         </div>
         {chatInputElement}

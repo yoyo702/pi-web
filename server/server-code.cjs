@@ -13,6 +13,16 @@ const fs = require("node:fs");
 const path = require("node:path");
 const workspaceStatus = require("./workspace-status.cjs");
 
+const { isDeepStrictEqual } = require("node:util");
+const runtimeKeys = ["name", "version", "type", "main", "exports", "imports", "dependencies", "optionalDependencies", "peerDependencies", "overrides"];
+function sameRuntimePackage(file, loaded) {
+  if (!loaded || typeof loaded !== "object") return false;
+  try {
+    const current = JSON.parse(fs.readFileSync(file, "utf8"));
+    return runtimeKeys.every(key => isDeepStrictEqual(current[key], loaded[key]));
+  } catch { return false; }
+}
+
 const SCAN_MS = 5_000;
 
 /**
@@ -35,10 +45,13 @@ function createServerCodeWatch({ root, cache = require.cache, now = Date.now, st
       }
       firstScan = false;
       const changed = [];
-      for (const [file, { at }] of loaded) {
+      for (const [file, { at, module }] of loaded) {
         let modified;
         try { modified = fs.statSync(file).mtimeMs; } catch { modified = Infinity; }
-        if (modified > at) changed.push(path.relative(root, file));
+        if (modified <= at) continue;
+        const relative = path.relative(root, file);
+        if (relative === "package.json" && sameRuntimePackage(file, module.exports)) continue;
+        changed.push(relative);
       }
       return changed.sort();
     },

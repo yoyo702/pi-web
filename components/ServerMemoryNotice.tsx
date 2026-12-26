@@ -1,13 +1,17 @@
 "use client";
 
+import { fetchJsonFor } from "@/lib/fetch-json";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { readServerMemory, SERVER_MEMORY_EVENT, type ServerMemoryStatus } from "@/lib/server-memory";
 import { CopyTextButton } from "./CopyTextButton";
 import { ServerMemoryDiagnostics } from "./ServerMemoryDiagnostics";
-import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 
 export function ServerMemoryNotice() {
+  const scope = useWorkspaceScope();
+  const { fetchJsonWithTimeout } = fetchJsonFor(scope);
+
   const pushed = useWorkspaceStatusSelector((snapshot) => snapshot.serverMemory);
   const [local, setLocal] = useState<ServerMemoryStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -22,7 +26,7 @@ export function ServerMemoryNotice() {
     const memory = readServerMemory(body.memory);
     if (memory && !signal?.aborted) setLocal(memory);
     if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
-  }, []);
+  }, [fetchJsonWithTimeout]);
   useEffect(() => {
     const controller = new AbortController();
     const onRefusal = (event: Event) => {

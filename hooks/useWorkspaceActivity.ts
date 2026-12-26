@@ -1,6 +1,7 @@
 "use client";
 
-import { readSessionList } from "@/lib/session-network";
+import { sessionNetworkFor } from "@/lib/session-network";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { useArchivedProjects } from "@/hooks/useArchivedProjects";
@@ -32,6 +33,9 @@ export interface WorkspaceActivityResult {
  * the activity center, so both show the same items.
  */
 export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceActivityResult {
+  const scope = useWorkspaceScope();
+  const { readSessionList } = sessionNetworkFor(scope);
+
   const terminalsStatus = useWorkspaceStatusSelector((snapshot) => snapshot.terminals);
   const runningSessionIdsStatus = useWorkspaceStatusSelector((snapshot) => snapshot.runningSessionIds);
   const codexRuntimesStatus = useWorkspaceStatusSelector((snapshot) => snapshot.codexRuntimes);
@@ -99,7 +103,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
     };
     void compute();
     return () => { cancelled = true; if (expiryTimer) clearTimeout(expiryTimer); };
-  }, [terminalsStatus, runningSessionIdsStatus, codexRuntimesStatus, claudeRuntimesStatus, notifications, workspaces, archivedRoots, tick]);
+  }, [terminalsStatus, runningSessionIdsStatus, codexRuntimesStatus, claudeRuntimesStatus, notifications, workspaces, archivedRoots, tick, readSessionList]);
 
   const refreshSessionLabels = useCallback(() => {
     if (Date.now() - sessionRootsFetchedAtRef.current < SESSION_LOOKUP_THROTTLE_MS) return;
@@ -116,7 +120,7 @@ export function useWorkspaceActivity(workspaces: ProjectWorkspace[]): WorkspaceA
         setTick((current) => current + 1);
       })
       .catch(() => { /* keep the cached labels */ });
-  }, []);
+  }, [readSessionList]);
 
   return { activityById, closedProjects, runningByCwd, refreshSessionLabels };
 }

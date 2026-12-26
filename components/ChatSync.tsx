@@ -1,0 +1,101 @@
+"use client";
+
+import { useChatPosition } from "@/hooks/useChatPosition";
+import { comparePosition } from "@/lib/chat-position";
+import { nodeCapabilitiesFor } from "@/lib/node-capabilities";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { useEffect, useRef, useState } from "react";
+import "@/app/chat-sync.css";
+import { RefreshCw } from "lucide-react";
+import { useHubEmbed } from "@/hooks/useHubEmbed";
+
+export function MachineMark({ name, id }: { name: string; id?: string }) {
+  let hash = 0;
+  for (const char of id || name) hash = (31 * hash + char.charCodeAt(0)) >>> 0;
+  return <i aria-hidden="true" className="machine-mark" style={{ backgroundColor: `hsl(${(hash * 17) % 360} 67% 56%)` }} />;
+}
+
+export type Delivery = "Sending…" | "Accepted" | "Unconfirmed" | "Not sent" | "";
+export function useDelivery() {
+  const [delivery, setDelivery] = useState<Delivery>("");
+  useEffect(() => {
+    if (delivery !== "Accepted") return;
+    const timer = setTimeout(() => setDelivery(""), 3500);
+    return () => clearTimeout(timer);
+  }, [delivery]);
+  return [delivery, setDelivery] as const;
+}
+
+export function DeliveryStatus({ value }: { value: Delivery }) {
+  if (!value) return null;
+  return <span className="chat-delivery" data-warning={value === "Unconfirmed" || value === "Not sent"} role="status"
+    title={value === "Accepted" ? "Request accepted by this machine" : value === "Unconfirmed" ? "Check the conversation before resending" : undefined}>{value}</span>;
+}
+
+export function ChatSync({ recover, positionUrl, connection, revision, readCursor, checked, refresh, delivery, disabled }: {
+  recover?: () => void; positionUrl?: string; connection: string; revision?: string; readCursor: () => string; checked: number; refresh?: () => void; delivery: Delivery; disabled?: boolean;
+}) {
+  const scope = useWorkspaceScope();
+  const { nodeCapabilities } = nodeCapabilitiesFor(scope);
+
+  const { machineName } = useHubEmbed();
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const [cursor, setCursor] = useState("");
+  const [node, setNode] = useState<Awaited<ReturnType<typeof nodeCapabilities>>>({});
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", escape);
+    void nodeCapabilities().then(setNode);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [nodeCapabilities, open]);
+  useEffect(() => {
+    if (!open) return;
+    const update = () => setCursor(readCursor());
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [open, readCursor]);
+  const { sample, check } = useChatPosition(connection === "connected" ? positionUrl : undefined, open, readCursor, disabled ? undefined : recover ?? refresh);
+  const local = open && cursor ? cursor : readCursor();
+  const server = sample?.server;
+  const progress = server ? comparePosition(server, local) : "unknown";
+  const gap = progress === "behind" || progress === "expired" || progress === "replaced";
+  const status = checked < 0 ? "Check failed" : connection === "connected" ? "Connected" : connection;
+  return <div ref={root} className="chat-sync">
+    <DeliveryStatus value={delivery} />
+    <button type="button" className="chat-sync-toggle" data-hint="Check connection and last synced message" aria-label="Sync details" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {machineName && <MachineMark id={scope.workspaceMachine()} name={machineName} />}
+      {checked < 0 || connection === "failed" ? "!" : gap ? "Catching up…" : revision ? "#" + revision.slice(-6) : status}
+    </button>
+    {open && <div className="chat-sync-detail" role="group" aria-label="Conversation sync">
+      <span>{machineName && <strong>{machineName} · </strong>}{status}</span>
+      {revision && <span>Last record <code>{revision}</code></span>}
+      {local && <div className="chat-position">
+        <span>This device <code>{local}</code></span>
+        <span>Server <code>{server?.runtimeId && server.lastEventSeq !== undefined ? server.runtimeId + ":" + server.lastEventSeq : "—"}</code></span>
+        {connection === "connected" && <strong>{!positionUrl ? "Live comparison unavailable" : !sample ? "Checking…" : !server ? "Check failed"
+          : progress === "replaced" ? "Runtime changed" : progress === "expired" ? "Replay expired" : progress === "synced" ? "Synced"
+          : progress === "newer" ? "New events since check" : progress === "behind" ? "Catching up…" : "Position unknown"}</strong>}
+        {progress === "behind" && sample?.cursor === local && server?.missingMessages !== undefined &&
+          <span>Missing messages <b>{server.missingMessages}</b></span>}
+        {sample && server && <span>Checked {new Date(sample.at).toLocaleTimeString("en-GB", { hourCycle: "h23" })} <b>{sample.ms} ms</b></span>}
+      </div>}
+      {checked > 0 && <span>Last read {new Date(checked).toLocaleTimeString("en-GB", { hourCycle: "h23" })}</span>}
+      {node.apiVersion !== undefined && <span>Node API v{node.apiVersion}</span>}
+      {node.btw === false && <span>Update this machine to enable /btw.</span>}
+      {positionUrl && connection === "connected" && <button type="button" onClick={check}>Check position</button>}
+      {refresh && <button type="button" disabled={disabled} onClick={refresh}><RefreshCw size={13} /> Refresh conversation</button>}
+    </div>}
+  </div>;
+}

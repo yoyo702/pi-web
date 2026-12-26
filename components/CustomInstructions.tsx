@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useState } from "react";
 import { Check, FileText, RotateCw, Save } from "lucide-react";
 import { INSTRUCTION_ENGINES, type InstructionEngine, type InstructionScope, type InstructionsSnapshot } from "@/lib/instruction-types";
@@ -15,6 +16,9 @@ export function CustomInstructions({ cwd, sessionId, onDirtyChange, onSavingChan
   onDirtyChange: (dirty: boolean) => void;
   onSavingChange: (saving: boolean) => void;
 }) {
+  const nodeScope = useWorkspaceScope();
+  const { fetch } = nodeScope;
+
   // Keep the editor attached to its displayed project if another tab changes
   // the active workspace while an instruction draft is open.
   const [projectCwd] = useState(cwd);
@@ -67,7 +71,7 @@ export function CustomInstructions({ cwd, sessionId, onDirtyChange, onSavingChan
       } finally { if (!controller.signal.aborted) setLoading(false); }
     })();
     return () => controller.abort();
-  }, [engine, projectCwd, targetSessionId, reloadKey]);
+  }, [engine, projectCwd, targetSessionId, reloadKey, fetch]);
 
   const reload = async () => { if (!dirty || await confirmAction(DISCARD)) setReloadKey((key) => key + 1); };
   const save = async () => {

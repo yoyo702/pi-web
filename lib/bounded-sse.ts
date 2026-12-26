@@ -3,6 +3,8 @@ export const SSE_QUEUE_BYTES = 1024 * 1024;
 export const SSE_PENDING_BYTES = 256 * 1024;
 const MAX_PENDING_KEYS = 32;
 const encoder = new TextEncoder();
+const comment = encoder.encode(":\n\n");
+const pulse = encoder.encode("event: heartbeat\ndata: {}\n\n");
 const defaultRefresh = encoder.encode('data: {"type":"session_refresh"}\n\n');
 
 export function createBoundedSseWriter(controller: ReadableStreamDefaultController<Uint8Array>, onOverflow: () => void, refreshEvent?: { type: string }) {
@@ -65,7 +67,10 @@ export function createBoundedSseWriter(controller: ReadableStreamDefaultControll
       }
     },
     discardProgress() { pending.clear(); pendingBytes = 0; needsRefresh = false; },
-    heartbeat() { if (!closed && (controller.desiredSize ?? 0) >= 3) controller.enqueue(encoder.encode(":\n\n")); },
+    heartbeat(visible = false) {
+      const frame = visible ? pulse : comment;
+      if (!closed && (controller.desiredSize ?? 0) >= frame.byteLength) controller.enqueue(frame);
+    },
     close() { closed = true; pending.clear(); pendingBytes = 0; needsRefresh = false; },
     get pendingBytes() { return pendingBytes; },
     get pendingCount() { return pending.size; },

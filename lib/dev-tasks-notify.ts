@@ -1,3 +1,4 @@
+import { taskStatusMessage } from "./task-status-message";
 // Notifies devices (server/notifications.cjs → web push) when a dev task needs the user.
 // Newly entered states only; one notice per (task, spec | "task", state).
 type Event = "approval" | "failed" | "completed";
@@ -25,16 +26,16 @@ const active = () => (globalThis.__devTasksNotified ??= new Map());
 function notifications(): Log { return require("@/server/notifications.cjs") as Log; }
 
 const FAILED_REASONS: Record<string, string> = {
-  blocked: "受阻，需要你处理", conflict: "合并冲突，需要你处理", review_failed: "审查未通过，需要你处理", interrupted: "被中断，需要你处理",
+  blocked: " is blocked and needs attention", conflict: " has a merge conflict", review_failed: " failed review and needs attention", interrupted: " was interrupted and needs attention",
 };
 
 function specNotices(spec: SpecLike, handsOff: boolean): Notice | null {
-  const label = `子 Spec ${spec.id}${spec.title ? `「${spec.title}」` : ""}`;
+  const label = `Spec ${spec.id}${spec.title ? ` “${spec.title}”` : ""}`;
   // Hands-off: the server approves a passed one-way door itself, so nobody is waited for.
-  if (spec.status === "awaiting_approval") return handsOff ? null : { event: "approval", detail: `${label} 是单向门，等你审批` };
+  if (spec.status === "awaiting_approval") return handsOff ? null : { event: "approval", detail: `${label} needs one-way approval` };
   const reason = FAILED_REASONS[spec.status ?? ""];
   if (!reason) return null;
-  const why = spec.status === "blocked" && spec.blockedReason ? `：${spec.blockedReason}` : "";
+  const why = spec.status === "blocked" && spec.blockedReason ? ` · ${taskStatusMessage(spec.blockedReason)}` : "";
   return { event: "failed", detail: `${label}${reason}${why}` };
 }
 
@@ -48,20 +49,20 @@ function statesOf(task: TaskLike): Map<string, Notice> {
     if (notice) states.set(`${prefix}${spec.id}|${spec.status}`, notice);
     // A revision removed a spec that had already merged: its code stays on the target until the user reverts it.
     if (spec.status === "dropped" && spec.merge && !reverted.has(spec.id ?? "")) {
-      states.set(`${prefix}${spec.id}|dropped`, { event: "approval", detail: `子 Spec ${spec.id}${spec.title ? `「${spec.title}」` : ""} 已被需求修订删除，但已经合并：等你决定是否整体撤回` });
+      states.set(`${prefix}${spec.id}|dropped`, { event: "approval", detail: `Spec ${spec.id}${spec.title ? ` “${spec.title}”` : ""} was removed after merge. Decide whether to revert the task.` });
     }
   }
-  if (task.paused?.reason === "budget") states.set(`${prefix}task|budget`, { event: "approval", detail: "任务预算已用完，已暂停，等你决定是否追加预算" });
+  if (task.paused?.reason === "budget") states.set(`${prefix}task|budget`, { event: "approval", detail: "Budget exhausted. Increase the budget to resume." });
   // A task with a final review asks for the user's completion only once the review passed.
   if (task.status === "review" && finalPassed(task) && task.autonomy !== "hands-off") states.set(`${prefix}task|review`, { event: "completed", detail: completedDetail(task) });
-  if (task.status === "blocked") states.set(`${prefix}task|blocked`, { event: "failed", detail: `任务受阻，需要你处理：${task.finalReview?.blockedReason ?? "整体审查未通过"}` });
+  if (task.status === "blocked") states.set(`${prefix}task|blocked`, { event: "failed", detail: `Final review blocked the task${task.finalReview?.blockedReason ? ` — ${taskStatusMessage(task.finalReview.blockedReason)}` : ""}` });
   return states;
 }
 
 /** A review the user accepted over a failing verdict is not one that passed. */
 function completedDetail(task: TaskLike): string {
-  if (!task.finalReview) return "所有子 Spec 已完成，等你确认任务完成";
-  return task.finalReview.acceptedHead ? "整体审查已由你接受，等你确认任务完成" : "整体审查已通过，等你确认任务完成";
+  if (!task.finalReview) return "All specs complete. Confirm completion.";
+  return task.finalReview.acceptedHead ? "Final review accepted. Confirm completion." : "Final review passed. Confirm completion.";
 }
 
 /** No final review record (older tasks, tasks without a target), or the current cycle's latest round passed. */
@@ -88,7 +89,7 @@ function emit(prefix: string, before: Map<string, Notice> | null, after: Map<str
 function deliver(targetId: string | undefined, title: string | undefined, cwd: string | undefined, notice: Notice) {
   if (!targetId) return;
   // source: a dev-task notice must not clear a chat's pending reply hint (it would release held wakes).
-  notifications().add({ kind: "pi", event: notice.event, targetId, cwd: cwd ?? "", title: (title || "开发任务").slice(0, 120), detail: notice.detail.slice(0, 300), source: "dev-task" });
+  notifications().add({ kind: "pi", event: notice.event, targetId, cwd: cwd ?? "", title: (title || "Development task").slice(0, 120), detail: notice.detail.slice(0, 300), source: "dev-task" });
 }
 
 /** Call after a task changed; `before` is the record before the change (null when unknown). Never throws. */
@@ -105,7 +106,7 @@ export function notifyDraftChange(before: DraftLike | null, after: DraftLike | n
     if (after?.mainSession?.engine !== "pi") return;
     if (!after?.id || after.state !== "awaiting_confirmation") { if (after?.id) emit(`${after.id}|`, null, new Map(), () => {}); return; }
     const key = `${after.id}|draft|awaiting_confirmation`;
-    const states = new Map<string, Notice>([[key, { event: "approval", detail: "方案已评审完成，等你确认后开工" }]]);
+    const states = new Map<string, Notice>([[key, { event: "approval", detail: "Plan reviewed. Confirm to begin." }]]);
     const prior = before ? (before.state === "awaiting_confirmation" ? states : new Map<string, Notice>()) : null;
     emit(`${after.id}|`, prior, states, (notice) => deliver(after.mainSession?.id, after.title, options.cwd, notice));
   } catch { /* a notification must never break the caller */ }

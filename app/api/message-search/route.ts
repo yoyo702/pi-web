@@ -1,3 +1,4 @@
+import { sentHistoryResponse } from "@/lib/sent-history-api";
 import { join } from "path";
 import { NextResponse } from "next/server";
 import { errorResponse } from "@/lib/http-error";
@@ -10,7 +11,9 @@ import { projectRootsOf, sessionRoots } from "@/lib/session-records";
 // → MessageSearchResponse: Pi, Claude and Codex sessions whose messages contain `q`, newest first; archived ones left out.
 export async function GET(req: Request) {
   try {
-    const query = new URL(req.url).searchParams.get("q") ?? "";
+    const params = new URL(req.url).searchParams;
+    if (params.get("sent") === "1") return sentHistoryResponse(req);
+    const query = params.get("q") ?? "";
     if (!messageQueryReady(query)) return NextResponse.json({ error: `q must be 3 to ${MESSAGE_QUERY_MAX} characters (2 for non-ASCII)` }, { status: 400 });
     // PI_WEB_MESSAGE_SEARCH_ROOT (e2e) holds pi/, claude/ and codex/ in place of the real folders.
     const root = process.env.PI_WEB_MESSAGE_SEARCH_ROOT;

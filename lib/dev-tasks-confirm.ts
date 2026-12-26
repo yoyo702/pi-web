@@ -44,12 +44,12 @@ const clip = (value: string, limit: number) => (value.length > limit ? `${value.
  */
 export function rulingOptions(dispute: Dispute): RulingOption[] {
   const reply = dispute.lastReply;
-  const handle: RulingOption = { key: "handle", label: "实施时按评审意见处理", text: clip(`实施时按评审意见处理：${dispute.text}`, 1900), recommended: !reply };
-  const asIs: RulingOption = { key: "as-is", label: "按方案现状实施，接受这个风险", text: clip(`按方案现状实施，接受这个风险：${dispute.text}`, 1900), recommended: false };
+  const handle: RulingOption = { key: "handle", label: "Apply the review feedback during implementation", text: clip(`Apply the review feedback during implementation — ${dispute.text}`, 1900), recommended: !reply };
+  const asIs: RulingOption = { key: "as-is", label: "Keep the plan and accept the risk", text: clip(`Keep the plan and accept the risk — ${dispute.text}`, 1900), recommended: false };
   if (!reply) return [handle, asIs];
   const adopt: RulingOption = reply.action === "changed"
-    ? { key: "adopt", label: "采纳作者的修改", text: clip(`采纳作者的修改：${reply.note}`, 1900), recommended: true }
-    : { key: "adopt", label: "采纳作者的反驳，按方案现状实施", text: clip(`采纳作者的反驳，按方案现状实施：${reply.note}`, 1900), recommended: true };
+    ? { key: "adopt", label: "Accept the author’s changes", text: clip(`Accept the author’s changes — ${reply.note}`, 1900), recommended: true }
+    : { key: "adopt", label: "Accept the rebuttal and keep the plan", text: clip(`Accept the rebuttal and keep the plan — ${reply.note}`, 1900), recommended: true };
   return reply.action === "changed" ? [adopt, handle, asIs] : [adopt, handle];
 }
 export const recommendedRuling = (dispute: Dispute) => (rulingOptions(dispute).find((option) => option.recommended) ?? rulingOptions(dispute)[0]).text;
@@ -61,14 +61,14 @@ export const finalDoor = (spec: PlanSpec, choices: ConfirmChoices): DevTaskDoor 
 /** Why "确认方案" is disabled; empty when the confirmation can be submitted. */
 export function confirmBlockers(detail: Pick<DraftDetail, "plan" | "errors" | "disputes">, choices: ConfirmChoices): string[] {
   const blockers: string[] = [];
-  if (!detail.plan) blockers.push("方案文件不存在或无法读取");
-  if (detail.errors.length) blockers.push("方案校验未通过");
+  if (!detail.plan) blockers.push("Plan file missing or unreadable");
+  if (detail.errors.length) blockers.push("Plan validation failed");
   for (const spec of detail.plan?.specs ?? []) {
-    if (finalDoor(spec, choices) === "one-way" && !isApproved(spec, choices)) blockers.push(`“${spec.title}”是单向门，需要你先确认它的验收标准`);
+    if (finalDoor(spec, choices) === "one-way" && !isApproved(spec, choices)) blockers.push(`“${spec.title}” is one-way. Confirm its acceptance criteria first.`);
   }
   // Only when the person cleared the recommended text: an untouched dispute carries the recommendation.
   const missing = detail.disputes.filter((item) => !rulingOf(item, choices).trim()).length;
-  if (missing) blockers.push(`还有 ${missing} 个分歧的裁决被清空了：选一个处理方式，或写上你的裁决`);
+  if (missing) blockers.push(`There are ${missing} unresolved disputes. Choose a resolution or enter your own.`);
   return blockers;
 }
 

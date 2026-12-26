@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Sparkles, X } from "lucide-react";
@@ -56,6 +57,9 @@ export function SkillPicker({ cwd, selectedSkill, onSelect, onOpen }: {
   onSelect: (name: string) => void;
   onOpen: () => void;
 }) {
+  const nodeScope = useWorkspaceScope();
+  const { fetch } = nodeScope;
+
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<ScopeTab>("all");
@@ -98,7 +102,7 @@ export function SkillPicker({ cwd, selectedSkill, onSelect, onOpen }: {
       }
     })();
     return () => { current = false; clearTimeout(timeout); controller.abort(); };
-  }, [open, cwd, attempt]);
+  }, [open, cwd, attempt, fetch]);
 
   useEffect(() => {
     if (!open) return;

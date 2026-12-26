@@ -10,11 +10,11 @@ export async function POST(req: Request) {
     const { provider } = await req.json();
     const providers = readModelsJson().providers as Record<string, Parameters<typeof fetchClaudeCatalog>[0]>;
     if (typeof provider !== "string" || !providers || !Object.hasOwn(providers, provider) || providers[provider]?.api !== "anthropic-messages") {
-      return Response.json({ error: "请先保存 Claude 供应商配置" }, { status: 400 });
+      return Response.json({ error: "Save the Claude provider settings first" }, { status: 400 });
     }
     const models = await fetchClaudeCatalog(providers[provider], AbortSignal.any([req.signal, AbortSignal.timeout(12000)]));
     return Response.json({ models }, { headers: { "Cache-Control": "no-store" } });
   } catch {
-    return Response.json({ error: "无法获取模型列表，请检查地址、密钥和 /v1/models 支持情况。" }, { status: 502 });
+    return Response.json({ error: "Could not fetch models. Check the URL, key and support for /v1/models." }, { status: 502 });
   }
 }

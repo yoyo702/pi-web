@@ -1,9 +1,11 @@
 "use client";
 
+import { gitRepositorySelectionFor } from "@/lib/git-repository-selection";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { GitBranch, RefreshCw } from "lucide-react";
 import { GIT_OVERVIEW_MAX_PROJECTS, gitOverviewBadges, sortGitOverview, type GitOverviewEntry, type GitOverviewTone } from "@/lib/git-overview-summary";
-import { selectGitRepository } from "@/lib/git-repository-selection";
+
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 
 const TONE_COLOR: Record<GitOverviewTone, string> = { danger: "var(--status-failed)", warning: "var(--status-git-changes)", accent: "var(--accent)", dim: "var(--text-dim)" };
@@ -15,6 +17,10 @@ const TONE_COLOR: Record<GitOverviewTone, string> = { danger: "var(--status-fail
  * folder that is not a repository shows the repositories inside it.
  */
 export function GitOverview({ workspaces, onOpenGit }: { workspaces: ProjectWorkspace[]; onOpenGit: (workspace: ProjectWorkspace) => void }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+  const { selectGitRepository } = gitRepositorySelectionFor(scope);
+
   const [entries, setEntries] = useState<Map<string, GitOverviewEntry> | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -43,7 +49,7 @@ export function GitOverview({ workspaces, onOpenGit }: { workspaces: ProjectWork
     } finally {
       if (!signal.aborted) setLoading(false);
     }
-  }, [cwdKey]);
+  }, [cwdKey, fetch]);
 
   useEffect(() => {
     void load();

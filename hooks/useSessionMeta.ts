@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "@/lib/clipboard";
 import type { SessionStatsInfo } from "@/lib/pi-types";
@@ -24,6 +25,9 @@ export function useSessionMeta({ sessionId, onAutoNameStart, onAutoNamed }: {
   /** Called with the generated title for the session that was named. */
   onAutoNamed: (sessionId: string, title: string) => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   // Session stats (tokens + cost) — populated by ChatWindow, displayed in top bar
   const [sessionStats, setSessionStats] = useState<SessionStatsInfo | null>(null);
   // Context usage — populated by ChatWindow, displayed in top bar
@@ -86,7 +90,7 @@ export function useSessionMeta({ sessionId, onAutoNameStart, onAutoNamed }: {
       setAutoNameStatus({ kind: "error", message });
       autoNameTimerRef.current = setTimeout(() => setAutoNameStatus({ kind: "idle" }), 5000);
     }
-  }, [autoNameStatus.kind, sessionId]);
+  }, [autoNameStatus.kind, fetch, sessionId]);
 
   useEffect(() => {
     if (autoNameTimerRef.current) clearTimeout(autoNameTimerRef.current);

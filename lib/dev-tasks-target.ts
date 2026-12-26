@@ -20,6 +20,6 @@ export function classifyTargetFailure(error: unknown): "none" | "error" {
 export function targetFailureMessage(error: unknown): string {
   const failure = (error && typeof error === "object" ? error : {}) as GitFailure;
   const detail = [failure.stderr, failure.message].find((value) => typeof value === "string" && value.trim()) as string | undefined;
-  const text = failure.code === "ENOENT" ? "找不到 git 命令" : failure.killed || failure.signal ? "git 没有在 10 秒内结束" : (detail ?? String(error)).trim();
-  return `无法读取当前分支，不能锁定合并目标：${text.slice(0, 500)}`;
+  const text = failure.code === "ENOENT" ? "Git executable not found" : failure.killed || failure.signal ? "git  did not finish within 10 seconds" : (detail ?? String(error)).trim();
+  return `Could not read the current branch or lock a merge target. ${text.slice(0, 500)}`;
 }

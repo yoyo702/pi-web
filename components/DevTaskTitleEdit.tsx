@@ -36,18 +36,18 @@ export function DevTaskTitleEdit({ title, onSave, render }: Props) {
   if (!editing) {
     return <span className={styles.view}>
       {render ? render(title) : <strong>{title}</strong>}
-      <button type="button" className={styles.icon} aria-label="改任务名" title="改任务名" onClick={start}><Pencil size={12} /></button>
+      <button type="button" className={styles.icon} aria-label="Rename task" title="Rename task" onClick={start}><Pencil size={12} /></button>
     </span>;
   }
   return <span className={styles.edit}>
-    <input ref={input} value={value} maxLength={120} disabled={busy} aria-label="任务名" aria-invalid={error ? true : undefined}
+    <input ref={input} value={value} maxLength={120} disabled={busy} aria-label="Task name" aria-invalid={error ? true : undefined}
       onChange={(event) => setValue(event.target.value)}
       onKeyDown={(event) => {
         if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void save(); }
         else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancel(); }
       }} />
-    <button type="button" className={styles.icon} aria-label="保存任务名" disabled={busy} onClick={() => void save()}><Check size={13} /></button>
-    <button type="button" className={styles.icon} aria-label="取消改名" disabled={busy} onClick={cancel}><X size={13} /></button>
+    <button type="button" className={styles.icon} aria-label="Save task name" disabled={busy} onClick={() => void save()}><Check size={13} /></button>
+    <button type="button" className={styles.icon} aria-label="Cancel rename" disabled={busy} onClick={cancel}><X size={13} /></button>
     {error && <span role="alert" className={styles.error}>{error}</span>}
   </span>;
 }

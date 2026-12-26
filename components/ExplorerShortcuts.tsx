@@ -1,5 +1,7 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { useState } from "react";
 import { ChevronRight, Star } from "lucide-react";
 import { getFileIcon } from "./FileIcons";
@@ -16,20 +18,15 @@ const COLLAPSED_STORAGE_KEY = "pi-web:explorer-shortcuts-collapsed:v1";
 
 type Section = "starred" | "recent";
 
-function loadCollapsed(): Record<Section, boolean> {
-  try {
-    const stored = JSON.parse(localStorage.getItem(COLLAPSED_STORAGE_KEY) || "null") as Partial<Record<Section, unknown>> | null;
-    return { starred: stored?.starred === true, recent: stored?.recent === true };
-  } catch {
-    return { starred: false, recent: false };
-  }
-}
-
 /**
  * Starred and recently opened files of the Explorer's folder, above its tree.
  * Stars live in the server's archive (every device); recent files in this browser.
  */
 export function ExplorerShortcuts({ cwd, onOpenFile }: { cwd: string; onOpenFile: (filePath: string, fileName: string) => void }) {
+  const scope = useWorkspaceScope();
+  const { loadCollapsed } = explorerShortcutsFor(scope);
+  const { workspaceStorage } = scope;
+
   const actions = useWorkspaceActions();
   const inFolder = (path: string) => path.startsWith(`${cwd}/`);
   const starred = useFavoriteFiles().filter((file) => inFolder(file.path));
@@ -39,7 +36,7 @@ export function ExplorerShortcuts({ cwd, onOpenFile }: { cwd: string; onOpenFile
 
   const toggleSection = (section: Section) => setCollapsed((current) => {
     const next = { ...current, [section]: !current[section] };
-    try { localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(next)); } catch { /* storage may be unavailable */ }
+    try { workspaceStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(next)); } catch { /* storage may be unavailable */ }
     return next;
   });
 
@@ -83,3 +80,17 @@ const listStyle: React.CSSProperties = { listStyle: "none", margin: 0, padding: 
 const headerStyle: React.CSSProperties = { width: "100%", height: 22, display: "flex", alignItems: "center", gap: 4, padding: "0 4px", border: 0, background: "transparent", color: "var(--text-dim)", cursor: "pointer", font: "600 10px/1 inherit", textTransform: "uppercase", letterSpacing: "0.04em" };
 const rowStyle: React.CSSProperties = { minWidth: 0, flex: 1, height: 24, display: "flex", alignItems: "center", gap: 6, padding: "0 7px 0 16px", border: 0, borderRadius: 4, background: "transparent", color: "var(--text)", cursor: "pointer", font: "11px/1.2 inherit", textAlign: "left" };
 const iconButtonStyle: React.CSSProperties = { width: 22, height: 22, flexShrink: 0, display: "grid", placeItems: "center", padding: 0, border: 0, borderRadius: 4, background: "transparent", cursor: "pointer" };
+
+const explorerShortcutsFor = workspaceService(scope => {
+  const { workspaceStorage } = scope;
+  function loadCollapsed(): Record<Section, boolean> {
+    try {
+      const stored = JSON.parse(workspaceStorage.getItem(COLLAPSED_STORAGE_KEY) || "null") as Partial<Record<Section, unknown>> | null;
+      return { starred: stored?.starred === true, recent: stored?.recent === true };
+    } catch {
+      return { starred: false, recent: false };
+    }
+  }
+
+  return { loadCollapsed };
+});

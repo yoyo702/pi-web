@@ -1,7 +1,9 @@
 "use client";
 
+import { agentClientFor } from "@/lib/agent-client";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { sendAgentCommand } from "@/lib/agent-client";
+
 import { useIsMobile } from "@/hooks/useIsMobile";
 import type { PluginPackageInfo, PluginsResponse } from "@/lib/api-types";
 import { confirmAction } from "@/lib/confirm-action";
@@ -570,6 +572,10 @@ export function PluginsConfig({
   closeLabel?: string;
   embedded?: boolean;
 }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+  const { sendAgentCommand } = agentClientFor(scope);
+
   const isMobile = useIsMobile();
   const [data, setData] = useState<PluginsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -609,7 +615,7 @@ export function PluginsConfig({
     } finally {
       setLoading(false);
     }
-  }, [cwd]);
+  }, [cwd, fetch]);
 
   useEffect(() => {
     void loadPlugins();
@@ -647,7 +653,7 @@ export function PluginsConfig({
     } finally {
       setBusyKey(null);
     }
-  }, [cwd]);
+  }, [cwd, fetch]);
 
   const installPlugin = useCallback(async () => {
     const source = installSource.trim();
@@ -675,7 +681,7 @@ export function PluginsConfig({
     } finally {
       setBusyKey(null);
     }
-  }, [cwd, installScope, installSource]);
+  }, [cwd, fetch, installScope, installSource]);
 
   const reloadSession = useCallback(async () => {
     if (!sessionId) return;
@@ -692,7 +698,7 @@ export function PluginsConfig({
     } finally {
       setBusyKey(null);
     }
-  }, [loadPlugins, onReloaded, sessionId]);
+  }, [loadPlugins, onReloaded, sendAgentCommand, sessionId]);
 
   const addBusy = busyKey?.startsWith("install:") ?? false;
 
@@ -755,7 +761,7 @@ export function PluginsConfig({
               {shortenPath(cwd)}
             </code>
           </div>
-          {!embedded && <button
+          {!embedded && <button aria-label="Close plugins"
             onClick={onClose}
             style={{
               background: "none",

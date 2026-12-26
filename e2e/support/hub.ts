@@ -119,7 +119,7 @@ export async function startMachine({ dark = false, first = null, beforePage, ...
 export const HUB_PASSWORD = "hub-password";
 
 /** A real hub in development mode with its own build folder and data, and these machines connected. Not started yet, so that `stop()` is at hand whatever happens then. */
-export function createHub(port: number, firstMachinePort: number, machines: { name: string; address: string }[], dist = process.env.PI_WEB_E2E_HUB_DIST ?? ".next-hub-e2e") {
+export function createHub(port: number, firstMachinePort: number, machines: { name: string; address: string }[], dist = process.env.PI_WEB_E2E_HUB_DIST ?? ".next-hub-e2e", machineUI: "hub" | "remote" | "frames" = "remote") {
   const dir = mkdtempSync(join(tmpdir(), "pi-web-e2e-hub-"));
   chmodSync(dir, 0o700);
   writeFileSync(join(dir, "hub.json"), JSON.stringify({
@@ -127,7 +127,7 @@ export function createHub(port: number, firstMachinePort: number, machines: { na
     machines: machines.map(({ name, address }, index) => ({ id: name, name, address, port: firstMachinePort + index, grantId: "grant-1", secret: "secret-1", fingerprint: null, plainHttpAccepted: false })),
     bar: [],
   }), { mode: 0o600 });
-  const server = createServer({ script: "server/hub/hub-server.cjs", port, home: dir, env: { PI_WEB_HUB_DIR: dir, PI_WEB_HUB_PASSWORD: HUB_PASSWORD, PI_WEB_NEXT_DIST_DIR: dist } });
+  const server = createServer({ script: "server/hub/hub-server.cjs", port, home: dir, env: { PI_WEB_HUB_MACHINE_UI: machineUI, PI_WEB_HUB_DIR: dir, PI_WEB_HUB_PASSWORD: HUB_PASSWORD, PI_WEB_NEXT_DIST_DIR: dist } });
   const { url } = server;
   return {
     url,

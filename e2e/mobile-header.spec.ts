@@ -21,6 +21,13 @@ for (const width of [320, 412]) test(`mobile header keeps projects, tabs and ses
   const { agentPosts } = await mockRunningSession(page, undefined, { busy: false, tree });
   const header = page.getByRole("banner", { name: "Mobile workspace header" });
   await expect(header).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Mobile navigation" });
+  await expect(nav).toHaveText("");
+  for (const name of ["Workspace", "Agents", "Files", "Git"]) {
+    const item = nav.getByRole("button", { name, exact: true });
+    await expect(item.locator("svg")).toBeVisible();
+    expect((await item.boundingBox())!.height).toBe(44);
+  }
   const notice = page.getByTestId("server-restart-notice");
   await expect(notice).toBeVisible();
   const headerBox = (await header.boundingBox())!;
@@ -82,4 +89,32 @@ for (const width of [320, 412]) test(`mobile header keeps projects, tabs and ses
   await expect(header).toBeHidden();
   await expect(page.getByRole("button", { name: "Show file panel", exact: true })).toBeVisible();
   expect(agentPosts.filter((body) => body.type === "prompt")).toHaveLength(0);
+});
+
+test("mobile installation help leaves the composer usable and drawer modules have their own space", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "phone layout");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await mockRunningSession(page, undefined, { busy: false });
+  const tip = page.getByRole("complementary", { name: "Install TianForge on this phone" });
+  const input = page.getByPlaceholder("Message… Type / for commands, @ for files");
+  await tip.getByRole("button", { name: "Install TianForge", exact: true }).tap();
+  await expect(tip.locator("p")).toBeVisible();
+  await input.tap();
+  await input.fill("preserve this draft");
+  await page.getByRole("button", { name: "Send", exact: true }).tap({ trial: true });
+  await tip.getByRole("button", { name: "Dismiss install tip" }).tap();
+  await page.getByRole("button", { name: "Show sidebar", exact: true }).tap();
+  const modules = page.getByRole("navigation", { name: "Sidebar modules" });
+  const search = page.getByRole("searchbox", { name: "Search Pi sessions" });
+  await expect(search).toBeVisible();
+  const files = page.getByRole("button", { name: "Refresh explorer" });
+  await expect(files).not.toBeVisible();
+  await modules.getByRole("button", { name: "Files" }).tap();
+  await expect(files).toBeVisible();
+  await expect(search).not.toBeVisible();
+  await modules.getByRole("button", { name: "Pi", exact: true }).tap();
+  await expect(search).toBeVisible();
+  await page.getByRole("navigation", { name: "Mobile navigation" }).getByRole("button", { name: "Workspace" }).tap();
+  await expect(input).toHaveValue("preserve this draft");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });

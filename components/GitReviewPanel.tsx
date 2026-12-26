@@ -1,5 +1,7 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { confirmAction, promptAction } from "@/lib/confirm-action";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -99,7 +101,7 @@ function statusLetter(file: GitFileStatus, scope: GitDiffScope): string {
 function formatDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString();
+  return date.toLocaleString("en-GB");
 }
 
 function formatRelative(iso: string): string {
@@ -114,19 +116,22 @@ function formatRelative(iso: string): string {
   if (hr < 24) return `${hr}h ago`;
   const day = Math.round(hr / 24);
   if (day < 30) return `${day}d ago`;
-  return date.toLocaleDateString();
+  return date.toLocaleDateString("en-GB");
 }
 
 // A draggable split: tracks one pane's size (px) with min/max clamping and
 // localStorage persistence. axis "x" resizes width (col-resize), "y" height.
 function useSplit(storageKey: string, defaultSize: number, min: number, max: number, axis: "x" | "y" = "x") {
+  const scope = useWorkspaceScope();
+  const { workspaceStorage } = scope;
+
   const [size, setSize] = useState(defaultSize);
   const sizeRef = useRef(defaultSize);
   sizeRef.current = size;
   useEffect(() => {
-    const v = Number(localStorage.getItem(storageKey));
+    const v = Number(workspaceStorage.getItem(storageKey));
     if (Number.isFinite(v) && v > 0) setSize(Math.min(max, Math.max(min, v)));
-  }, [storageKey, min, max]);
+  }, [storageKey, min, max, workspaceStorage]);
   const onDragStart = useCallback((event: React.MouseEvent) => {
     event.preventDefault();
     const origin = axis === "x" ? event.clientX : event.clientY;
@@ -150,7 +155,7 @@ function useSplit(storageKey: string, defaultSize: number, min: number, max: num
       window.removeEventListener("blur", finish);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
-      try { localStorage.setItem(storageKey, String(Math.round(latest))); } catch {}
+      try { workspaceStorage.setItem(storageKey, String(Math.round(latest))); } catch {}
     };
     document.body.style.cursor = axis === "x" ? "col-resize" : "row-resize";
     document.body.style.userSelect = "none";
@@ -158,11 +163,15 @@ function useSplit(storageKey: string, defaultSize: number, min: number, max: num
     document.addEventListener("mouseup", finish);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("blur", finish);
-  }, [storageKey, min, max, axis]);
+  }, [axis, max, min, workspaceStorage, storageKey]);
   return { size, onDragStart };
 }
 
 export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: string | null; refreshKey?: number; onRepoChanged?: () => void }) {
+  const scope = useWorkspaceScope();
+  const { fetch, workspaceStorage } = scope;
+  const { loadGitFileDiff } = gitReviewPanelFor(scope);
+
   const [tab, setTab] = useState<PanelTab>("changes");
   const changesSplit = useSplit("pi-git-changes-split", 240, 150, 520);
   const isMobile = useIsMobile();
@@ -211,7 +220,7 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
         if (!response.ok) throw new Error(data.error ?? `Failed to discover Git repositories (${response.status})`);
         const next = data.repositories ?? [];
         let storedPath: string | null = null;
-        try { storedPath = localStorage.getItem(selectedRepositoryStorageKey(cwd)); } catch { /* storage can be unavailable */ }
+        try { storedPath = workspaceStorage.getItem(selectedRepositoryStorageKey(cwd)); } catch { /* storage can be unavailable */ }
         const selectedPath = next.some((repository) => repository.path === storedPath) ? storedPath : next[0]?.path ?? null;
         setRepositories(next);
         setSelectedRepositoryPath(selectedPath);
@@ -222,7 +231,7 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
       })
       .finally(() => { if (!controller.signal.aborted) setRepositoriesLoading(false); });
     return () => controller.abort();
-  }, [cwd]);
+  }, [cwd, fetch, workspaceStorage]);
 
   // The Git overview picks a repository inside this project.
   useEffect(() => {
@@ -240,8 +249,8 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
 
   useEffect(() => {
     if (!cwd || !selectedRepositoryPath) return;
-    try { localStorage.setItem(selectedRepositoryStorageKey(cwd), selectedRepositoryPath); } catch { /* storage can be unavailable */ }
-  }, [cwd, selectedRepositoryPath]);
+    try { workspaceStorage.setItem(selectedRepositoryStorageKey(cwd), selectedRepositoryPath); } catch { /* storage can be unavailable */ }
+  }, [cwd, selectedRepositoryPath, workspaceStorage]);
 
   useEffect(() => {
     setAmend(false);
@@ -249,21 +258,21 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
     const key = commitDraftStorageKey(repositoryCwd);
     let draft = "";
     if (key) {
-      try { draft = localStorage.getItem(key) ?? ""; } catch { /* storage can be unavailable */ }
+      try { draft = workspaceStorage.getItem(key) ?? ""; } catch { /* storage can be unavailable */ }
     }
     setCommitMessage(draft);
-  }, [repositoryCwd]);
+  }, [repositoryCwd, workspaceStorage]);
 
   useEffect(() => {
     // Skip the render where the repository changed but the previous repository's message is still in state.
     const key = draftRepository === repositoryCwd ? commitDraftStorageKey(repositoryCwd) : null;
     if (!key) return;
     try {
-      if (commitMessage) localStorage.setItem(key, commitMessage);
-      else localStorage.removeItem(key);
+      if (commitMessage) workspaceStorage.setItem(key, commitMessage);
+      else workspaceStorage.removeItem(key);
       setCommitDraftSaved(true);
     } catch { setCommitDraftSaved(false); }
-  }, [commitMessage, draftRepository, repositoryCwd]);
+  }, [commitMessage, draftRepository, repositoryCwd, workspaceStorage]);
 
   useEffect(() => {
     setAmendTarget(null);
@@ -278,7 +287,7 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
       })
       .catch(() => { /* the label simply stays without the commit summary */ });
     return () => controller.abort();
-  }, [amend, repositoryCwd, status]);
+  }, [amend, fetch, repositoryCwd, status]);
 
   const loadStatus = useCallback(async () => {
     if (!repositoryCwd) {
@@ -300,7 +309,7 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
     } finally {
       setLoading(false);
     }
-  }, [repositoryCwd]);
+  }, [fetch, repositoryCwd]);
 
   useEffect(() => { void loadStatus(); }, [loadStatus, refreshKey, nonce]);
 
@@ -333,7 +342,7 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
       })
       .finally(() => { if (!controller.signal.aborted) setLoadingDiff(false); });
     return () => controller.abort();
-  }, [repositoryCwd, selected, refreshKey, nonce, diffNonce]);
+  }, [repositoryCwd, selected, refreshKey, nonce, diffNonce, loadGitFileDiff]);
 
   const grouped = useMemo(() => new Map(GROUPS.map((group) => [
     group.key,
@@ -365,7 +374,7 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
       setBusy(false);
       setDiffNonce((value) => value + 1);
     }
-  }, [repositoryCwd, onRepoChanged]);
+  }, [repositoryCwd, fetch, onRepoChanged]);
 
   const stage = useCallback((paths: string[]) => { if (paths.length) void runWrite("/api/git/stage", { paths }); }, [runWrite]);
   const unstage = useCallback((paths: string[]) => { if (paths.length) void runWrite("/api/git/unstage", { paths }); }, [runWrite]);
@@ -408,7 +417,7 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
     } finally {
       setGeneratingCommitMessage(false);
     }
-  }, [repositoryCwd, generatingCommitMessage]);
+  }, [repositoryCwd, generatingCommitMessage, fetch]);
   const syncRemote = useCallback(async (action: "fetch" | "pull" | "push" | "publish") => {
     if (action !== "fetch" && action !== "publish" && !status?.upstream) return;
     const target = status?.upstream ?? "the default remote";
@@ -695,6 +704,9 @@ export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: st
 }
 
 function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { cwd: string; refreshToken: number; onChanged: () => void; hasUncommittedChanges: boolean }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const [data, setData] = useState<GitBranchesResponse | null>(null);
   const [, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -721,7 +733,7 @@ function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { c
     } finally {
       setLoading(false);
     }
-  }, [cwd]);
+  }, [cwd, fetch]);
 
   useEffect(() => { void load(); }, [load, refreshToken]);
 
@@ -749,7 +761,7 @@ function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { c
       busyRef.current = false;
       setBusy(false);
     }
-  }, [cwd, onChanged]);
+  }, [cwd, fetch, onChanged]);
 
   const submitCreate = useCallback(async () => {
     const name = newName.trim();
@@ -834,6 +846,9 @@ function BranchView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { c
   );
 }
 function StashView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { cwd: string; refreshToken: number; onChanged: () => void; hasUncommittedChanges: boolean }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const [stashes, setStashes] = useState<GitStashEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -854,7 +869,7 @@ function StashView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { cw
     } finally {
       setLoading(false);
     }
-  }, [cwd]);
+  }, [cwd, fetch]);
   useEffect(() => { void load(); }, [load, refreshToken]);
   const mutate = useCallback(async (action: "save" | "apply" | "pop" | "drop", index?: number, message?: string) => {
     setBusy(true);
@@ -876,7 +891,7 @@ function StashView({ cwd, refreshToken, onChanged, hasUncommittedChanges }: { cw
     } finally {
       setBusy(false);
     }
-  }, [cwd, load, onChanged]);
+  }, [cwd, fetch, load, onChanged]);
   const save = useCallback(async () => {
     const message = await promptAction("Optional stash message (leave blank for Git's default):");
     if (message === null || busyRef.current) return;
@@ -1021,6 +1036,9 @@ function segPath(s: GraphSeg): string {
 }
 
 function HistoryView({ cwd, refreshToken, onChanged }: { cwd: string; refreshToken: number; onChanged: () => void }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const split = useSplit("pi-git-history-split", 300, 180, 620);
   const isMobile = useIsMobile();
   const [log, setLog] = useState<GitLogResponse | null>(null);
@@ -1082,7 +1100,7 @@ function HistoryView({ cwd, refreshToken, onChanged }: { cwd: string; refreshTok
         else setLoading(false);
       }
     }
-  }, [cwd, isMobile]);
+  }, [cwd, fetch, isMobile]);
 
   const initialLoadRef = useRef(load);
   initialLoadRef.current = load;
@@ -1173,6 +1191,9 @@ function HistoryView({ cwd, refreshToken, onChanged }: { cwd: string; refreshTok
 }
 
 function CommitDetailView({ cwd, hash, onChanged }: { cwd: string; hash: string; onChanged: () => void }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const split = useSplit("pi-git-commit-files-h", 160, 60, 460, "y");
   const [detail, setDetail] = useState<GitCommitDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1203,7 +1224,7 @@ function CommitDetailView({ cwd, hash, onChanged }: { cwd: string; hash: string;
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [cwd, hash]);
+  }, [cwd, fetch, hash]);
 
   const revert = useCallback(async () => {
     if (!await confirmAction(`Revert "${detail?.subject ?? hash}"? This creates a new commit that undoes it.`) || revertingRef.current) return;
@@ -1223,7 +1244,7 @@ function CommitDetailView({ cwd, hash, onChanged }: { cwd: string; hash: string;
     } finally {
       setReverting(false);
     }
-  }, [cwd, detail?.subject, hash, onChanged]);
+  }, [cwd, detail?.subject, fetch, hash, onChanged]);
 
   if (error) return <EmptyState title="Unable to load commit" detail={error} />;
   if (!detail || loading) return <EmptyState title="Loading commit…" />;
@@ -1299,17 +1320,10 @@ function CommitFileRow({ file, selected, onSelect }: { file: GitCommitFile; sele
   );
 }
 
-/** Fetches one file's diff. An error response (e.g. an HTML page from a
- * proxy or an auth redirect) may not be JSON at all; fall back to the status
- * text instead of surfacing a raw parse error like "Unexpected token '<'". */
-async function loadGitFileDiff(url: string, signal: AbortSignal): Promise<GitFileDiffResponse> {
-  const res = await fetch(url, { signal });
-  const next = await res.json().catch(() => ({})) as GitFileDiffResponse & { error?: string };
-  if (!res.ok) throw new Error(next.error ?? `Failed to load diff (${res.status})`);
-  return next;
-}
-
 function CommitFileDiff({ cwd, hash, path }: { cwd: string; hash: string; path: string }) {
+  const scope = useWorkspaceScope();
+  const { loadGitFileDiff } = gitReviewPanelFor(scope);
+
   const [diff, setDiff] = useState<GitFileDiffResponse | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1330,7 +1344,7 @@ function CommitFileDiff({ cwd, hash, path }: { cwd: string; hash: string; path: 
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [cwd, hash, path, nonce]);
+  }, [cwd, hash, path, nonce, loadGitFileDiff]);
 
   if (loading) return <EmptyState title="Loading diff…" />;
   if (diff?.supported && diff.patch) return <DiffView patch={diff.patch} />;
@@ -1355,3 +1369,18 @@ const syncButtonStyle: React.CSSProperties = { height: 24, padding: "0 6px", bor
 const fileButtonStyle: React.CSSProperties = { width: "100%", display: "flex", alignItems: "center", gap: 6, border: "none", borderRadius: 4, padding: "5px 8px", cursor: "pointer", color: "var(--text)", textAlign: "left", fontSize: 12, minWidth: 0 };
 const writeButtonStyle: React.CSSProperties = { width: 20, height: 20, padding: 0, border: "none", borderRadius: 4, background: "transparent", color: "var(--text-muted)", cursor: "pointer", fontSize: 14, lineHeight: 1, flexShrink: 0 };
 const stashButtonStyle: React.CSSProperties = { border: "1px solid var(--border)", borderRadius: 4, padding: "2px 5px", background: "transparent", color: "var(--text-muted)", cursor: "pointer", fontSize: 10.5, flexShrink: 0 };
+
+const gitReviewPanelFor = workspaceService(scope => {
+  const { fetch } = scope;
+  /** Fetches one file's diff. An error response (e.g. an HTML page from a
+   * proxy or an auth redirect) may not be JSON at all; fall back to the status
+   * text instead of surfacing a raw parse error like "Unexpected token '<'". */
+  async function loadGitFileDiff(url: string, signal: AbortSignal): Promise<GitFileDiffResponse> {
+    const res = await fetch(url, { signal });
+    const next = await res.json().catch(() => ({})) as GitFileDiffResponse & { error?: string };
+    if (!res.ok) throw new Error(next.error ?? `Failed to load diff (${res.status})`);
+    return next;
+  }
+
+  return { loadGitFileDiff };
+});

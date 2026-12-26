@@ -1,0 +1,58 @@
+#!/usr/bin/env node
+/* eslint-disable @typescript-eslint/no-require-imports */
+"use strict";
+const fs = require("node:fs");
+const readline = require("node:readline/promises");
+const { hubPaths, runService, serviceMode, servicePaths } = require("./server/service.cjs");
+
+const names = { dev: "开发", prod: "生产" };
+
+async function chooseServices(services, ask) {
+  const plan = [];
+  console.log("\nTianForge · HTTPS 后台服务（登录时自动启动）");
+  console.log("1 开发（前端热更新）   2 生产（按需构建）   3 停止服务   0 保持不变   q 退出");
+  for (const service of services) {
+    const installed = fs.existsSync(service.plist);
+    const current = installed ? names[serviceMode(service)] : "未安装";
+    for (;;) {
+      const choice = (await ask(`${service.name} · ${service.port} · 当前配置 ${current} [0] > `)).trim().toLowerCase();
+      if (choice === "q") return [];
+      if (!choice || choice === "0") break;
+      if (choice === "3") {
+        if (installed) plan.push({ service, command: "stop" });
+        else console.log(`${service.name} 未安装后台服务，已跳过。`);
+        break;
+      }
+      if (choice === "1" || choice === "2") {
+        plan.push({ service: { ...service, mode: choice === "1" ? "dev" : "prod" }, command: installed ? "restart" : "install" });
+        break;
+      }
+      console.log("请输入 1、2、3、0 或 q。");
+    }
+  }
+  if (!plan.length) return [];
+  for (const { service, command } of plan) {
+    if (command === "stop") console.log(`停止 ${service.name}（保留登录自启）`);
+    else console.log(`${command === "install" ? "安装并启动" : "重新启动"} ${service.name} · ${names[service.mode]}模式`);
+  }
+  if (plan.some(({ service, command }) => service.kind === "server" && command !== "install")) {
+    console.log("停止或重启 TianForge 会结束正在运行的 Agent 和终端。");
+  }
+  return /^y(es)?$/i.test((await ask("确认执行？[y/N] ")).trim()) ? plan : [];
+}
+
+async function main() {
+  if (!process.stdin.isTTY || process.platform !== "darwin") throw new Error("请在 Mac 的交互式终端中运行 ./start");
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  let plan;
+  try {
+    plan = await chooseServices([servicePaths(), hubPaths()], (question) => rl.question(question));
+  } finally {
+    rl.close();
+  }
+  if (!plan.length) console.log("未更改服务。");
+  for (const { service, command } of plan) await runService(command, [], __dirname, service);
+}
+
+if (require.main === module) main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+module.exports = { chooseServices };

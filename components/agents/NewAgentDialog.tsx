@@ -1,10 +1,14 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useState } from "react";
 import type { TerminalLaunchMode, TerminalPermissionMode, TerminalProvider, TerminalSession } from "@/lib/agents/terminal";
 import { permissionOptions, TaskTemplateDialog } from "./TaskTemplateDialog";
 
 export function NewAgentDialog({ cwd, provider: initialProvider, onClose, onCreated }: { cwd: string; provider: TerminalProvider; onClose: () => void; onCreated: (terminal: TerminalSession) => void }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const [provider, setProvider] = useState<TerminalProvider>(initialProvider);
   const [permissionMode, setPermissionMode] = useState<TerminalPermissionMode>("confirm");
   const [launchMode, setLaunchMode] = useState<TerminalLaunchMode>("new");
@@ -22,7 +26,7 @@ export function NewAgentDialog({ cwd, provider: initialProvider, onClose, onCrea
       .then((data) => { if (!cancelled && data?.terminals) setExisting(data.terminals); })
       .catch(() => { /* creation remains available even if listing fails */ });
     return () => { cancelled = true; };
-  }, [cwd]);
+  }, [cwd, fetch]);
 
   useEffect(() => {
     if (busy || savingTemplate) return;

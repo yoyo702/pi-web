@@ -1,5 +1,7 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BellRing } from "lucide-react";
 import { currentPushEnvironment, base64UrlToBytes, PUSH_SUPPORT_HINT, pushSupport, sameApplicationServerKey, type PushSupport } from "@/lib/push-support";
@@ -12,15 +14,6 @@ type PushStatus = { publicKey: string; subscribed: boolean; events: PushEvent[] 
 const ALL_EVENTS: PushEvent[] = ["approval", "failed", "completed"];
 const EVENT_LABEL: Record<PushEvent, string> = { approval: "Needs input", failed: "Failed", completed: "Finished" };
 const knownEvents = (events: unknown): PushEvent[] => Array.isArray(events) ? ALL_EVENTS.filter((event) => events.includes(event)) : [];
-
-async function postJson<T>(url: string, body: unknown): Promise<T | null> {
-  const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({})) as { error?: string };
-    throw new Error(data.error || `HTTP ${response.status}`);
-  }
-  return response.status === 204 ? null : await response.json() as T;
-}
 
 async function registration(): Promise<ServiceWorkerRegistration> {
   // Registered by MobileFullscreenPrompt on load; register here too in case that failed or has not run yet.
@@ -37,6 +30,9 @@ async function registration(): Promise<ServiceWorkerRegistration> {
  * the hub, whose frames cannot ask for the permission.
  */
 export function PushNotificationsToggle() {
+  const scope = useWorkspaceScope();
+  const { postJson } = pushNotificationsToggleFor(scope);
+
   const { embedded } = useHubEmbed();
   const [state, setState] = useState<PushState>({ support: null, subscribed: false, permission: null, events: ALL_EVENTS });
   const [busy, setBusy] = useState(false);
@@ -59,7 +55,7 @@ export function PushNotificationsToggle() {
       }
     } catch { /* shown as off */ }
     setState({ support, subscribed, permission, events });
-  }, []);
+  }, [postJson]);
 
   useEffect(() => { if (!embedded) void refresh(); }, [embedded, refresh]);
 
@@ -147,3 +143,17 @@ export function PushNotificationsToggle() {
     </fieldset>}
   </section>;
 }
+
+const pushNotificationsToggleFor = workspaceService(scope => {
+  const { fetch } = scope;
+  async function postJson<T>(url: string, body: unknown): Promise<T | null> {
+    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({})) as { error?: string };
+      throw new Error(data.error || `HTTP ${response.status}`);
+    }
+    return response.status === 204 ? null : await response.json() as T;
+  }
+
+  return { postJson };
+});

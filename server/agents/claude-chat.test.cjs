@@ -698,3 +698,11 @@ test("a sub-agent's steps stream live under its tool call and load from its own 
   assert.equal((await request("GET", `/api/claude/chat/${ID}/agents/bogus?cwd=${encodeURIComponent(cwd)}`)).status, 400);
   assert.equal((await request("GET", `/api/claude/chat/${ID}/agents/toolu_missing?cwd=${encodeURIComponent(cwd)}`)).status, 404);
 });
+
+test("Claude sync returns a position without creating a process or exposing records", async t => {
+  const { cwd, launches } = useFakeClaude(t);
+  const state = chat.open(ID, cwd);
+  const url = `/api/claude/chat/${ID}/sync?${new URLSearchParams({ cwd, after: state.runtimeId + ":0" })}`;
+  assert.deepEqual((await request("GET", url)).body, { runtimeId: state.runtimeId, lastEventSeq: 0, missingMessages: 0 });
+  assert.deepEqual(launches(), []);
+});

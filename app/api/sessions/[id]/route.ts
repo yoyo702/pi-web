@@ -15,7 +15,7 @@ import {
   readSessionHeader,
 } from "@/lib/session-reader";
 import { sessionPathKey } from "@/lib/session-path";
-import { followSessionLeaf, withoutNonConversationEntries } from "@/lib/session-tree";
+import { messagesToTip, followSessionLeaf, withoutNonConversationEntries } from "@/lib/session-tree";
 import { getRpcSession, stopRpcSession } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
 import { invalidateSessionFileCache, openSessionForRead } from "@/lib/session-file-cache";
@@ -155,6 +155,8 @@ export async function GET(
         console.error(`Failed to read live state of session ${id}:`, error);
         return null;
       }) : undefined;
+    // An append during parsing must not stamp older messages with a newer revision.
+    const revision = statSync(filePath);
     const sm = openSessionForRead(filePath);
     const entries = sm.getEntries() as Array<{ id: string }> as never;
     const latestLeafId = sm.getLeafId();
@@ -173,8 +175,7 @@ export async function GET(
       : fullContext;
 
     const header = sm.getHeader();
-    let modified = header?.timestamp ?? new Date().toISOString();
-    try { modified = statSync(filePath).mtime.toISOString(); } catch { /* use header timestamp */ }
+    const modified = revision.mtime.toISOString();
     const parentSessionId = header?.parentSession
       ? await resolveSessionIdByPath(header.parentSession)
       : undefined;
@@ -201,6 +202,9 @@ export async function GET(
       sessionId: id,
       filePath,
       modified,
+      size: revision.size,
+      latestLeafId,
+      messagesToTip: messagesToTip(entries, leafId, latestLeafId),
       info,
       leafId,
       tree,
@@ -262,7 +266,7 @@ export async function DELETE(
     // dev-tasks records pay only a few stat() calls.
     const owner = typeof header?.cwd === "string" ? devTasks().mainSessionTask(header.cwd, id) : null;
     if (owner) {
-      return NextResponse.json({ error: `这个聊天是任务「${owner.title}」的主聊天，任务进行中不能删除：请先取消或完成任务。`, code: "dev_task_main_session", taskId: owner.id }, { status: 409 });
+      return NextResponse.json({ error: `This is the main chat for “${owner.title}”. Cancel or complete the task before deleting this chat.`, code: "dev_task_main_session", taskId: owner.id }, { status: 409 });
     }
 
     // Re-attach direct children (forks in the same directory) to this

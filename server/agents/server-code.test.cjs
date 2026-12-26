@@ -39,3 +39,19 @@ test("names server files changed or deleted after they were loaded", (t) => {
   cache[api] = {};
   assert.deepEqual(watch.scan(), ["server/gone.cjs"]);
 });
+
+test("development-only package edits do not mask a subsequent runtime change", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-package-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "package.json");
+  const original = { version: "1.0.0", dependencies: { a: "1" }, devDependencies: { b: "2" } };
+  const watch = createServerCodeWatch({ root, cache: { [file]: { exports: original } }, startedAt: 0 });
+  fs.writeFileSync(file, JSON.stringify({ ...original, devDependencies: {}, scripts: { lint: "lint" } }));
+  assert.deepEqual(watch.scan(), []);
+  fs.writeFileSync(file, JSON.stringify({ ...original, dependencies: { a: "2" } }));
+  assert.deepEqual(watch.scan(), ["package.json"]);
+  fs.writeFileSync(file, JSON.stringify(original));
+  assert.deepEqual(watch.scan(), []);
+  fs.rmSync(file);
+  assert.deepEqual(watch.scan(), ["package.json"]);
+});

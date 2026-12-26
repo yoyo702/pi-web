@@ -1,7 +1,17 @@
 "use client";
 
+import { archivedProjectsFor } from "@/hooks/useArchivedProjects";
+import { sessionNetworkFor } from "@/lib/session-network";
+import { workspaceStatusFor } from "@/hooks/useWorkspaceStatus";
+import { recentFilesFor } from "@/hooks/useRecentFiles";
+import { draftStoreFor } from "@/lib/draft-store";
+import { hubEmbedFor } from "@/lib/hub-embed";
+import { activityNotificationsFor } from "@/lib/activity-notifications";
+import { favoriteFilesFor } from "@/hooks/useFavoriteFiles";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { startVisiblePoll } from "@/lib/visible-poll";
-import { readSessionList, readSessionListWithin } from "@/lib/session-network";
+
 import { useState, useCallback, useReducer, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { NetworkNotice } from "./NetworkNotice";
 import { observeRequests } from "@/lib/network-metrics";
@@ -15,7 +25,7 @@ import { ProjectBottomBar } from "./ProjectBottomBar";
 import { useBottomBar } from "@/hooks/useBottomBar";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { useHubChoice, useHubProjects } from "@/hooks/useHubProjects";
-import { sendToHub } from "@/lib/hub-embed";
+
 import { BOTTOM_BAR_MAX } from "@/lib/bottom-bar";
 import { useProjectGitStatus } from "@/hooks/useProjectGitStatus";
 import { ProjectChats } from "./ProjectChats";
@@ -46,7 +56,7 @@ import { useTheme } from "@/hooks/useTheme";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { getFileDirectory, getFileName } from "@/lib/file-paths";
 import { randomId } from "@/lib/random-id";
-import { getDraft, setDraft } from "@/lib/draft-store";
+
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import { getInitialNavigation } from "@/lib/initial-navigation";
 import type { SessionInfo, SessionTreeNode } from "@/lib/types";
@@ -58,11 +68,10 @@ import { usePanelResize } from "@/hooks/usePanelResize";
 import { useSessionMeta } from "@/hooks/useSessionMeta";
 import { useMobileOverlayHistory } from "@/hooks/useMobileOverlayHistory";
 import { useProjectWorkspaces } from "@/hooks/useProjectWorkspaces";
-import { archiveProjectWorkspace, restoreArchivedProject, useArchivedProjects } from "@/hooks/useArchivedProjects";
+import { useArchivedProjects } from "@/hooks/useArchivedProjects";
 import { useWorkspaceActivity } from "@/hooks/useWorkspaceActivity";
-import { toggleFavoriteFile } from "@/hooks/useFavoriteFiles";
-import { recordRecentFile } from "@/hooks/useRecentFiles";
-import { useWorkspaceStatusSelector, workspaceStatusStore } from "@/hooks/useWorkspaceStatus";
+
+import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { useChatStorage } from "@/hooks/useChatStorage";
 import { ServerRestartNotice } from "./ServerRestartNotice";
 import { ServerMemoryNotice } from "./ServerMemoryNotice";
@@ -70,8 +79,8 @@ import { PendingRepliesNotice } from "./ReplyReminder";
 import { busyChatForTab, type BusyChat } from "@/lib/chat-tab-close";
 import { claudeReopenSettings, codexReopenSettings } from "@/lib/chat-reopen";
 import { activityTotals } from "@/lib/activity-center";
-import { markNotificationsRead, notificationOpenWorkspace, notificationTarget, unreadNotificationsForTab } from "@/lib/activity-notifications";
-import { Activity, ArrowLeft, Bot, CheckSquare, Files, GitBranch, Maximize2, Minimize2, PanelLeftOpen, PanelRightClose, PanelRightOpen, PanelsTopLeft, Plus, TerminalSquare, X } from "lucide-react";
+import { notificationOpenWorkspace, notificationTarget, unreadNotificationsForTab } from "@/lib/activity-notifications";
+import { Activity, ArrowLeft, Bot, CheckSquare, ChevronDown, Files, GitBranch, Maximize2, Minimize2, PanelLeftOpen, PanelRightClose, PanelRightOpen, PanelsTopLeft, Plus, TerminalSquare, X } from "lucide-react";
 import { projectLabel, upsertProjectWorkspace, type ActivationResult, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { getProductStatus } from "@/lib/product-status";
 import { windowTitle } from "@/lib/window-title";
@@ -91,32 +100,24 @@ function definedOnly<T extends Record<string, unknown>>(values: T): Partial<T> {
   return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)) as Partial<T>;
 }
 
-/** Current SessionInfo for a session (the list is cached server-side); `cached` on any failure. */
-async function fetchFreshSessionInfo(cached: SessionInfo): Promise<SessionInfo> {
-  try {
-    // Bounded: a slow cold scan must not leave the click doing nothing.
-    const data = await readSessionListWithin(2_000);
-    return data.sessions?.find((session) => session.id === cached.id) ?? cached;
-  } catch {
-    return cached;
-  }
-}
-
-// Project selection only changes client state. Avoid a route fetch whose
-// response can otherwise replace the URL of a more recent selection.
-function replaceProjectUrl(session?: SessionInfo) {
-  const url = session ? `/?session=${encodeURIComponent(session.id)}` : "/";
-  if (location.pathname + location.search + location.hash !== url) {
-    window.history.replaceState(null, "", url);
-  }
-}
-
 /** Runs `next` once a project record succeeded; stays synchronous unless a dialog made it a Promise. */
 function afterRecorded(recorded: boolean | Promise<boolean>, next: () => boolean): boolean | Promise<boolean> {
   return typeof recorded === "boolean" ? recorded && next() : recorded.then((ok) => ok && next());
 }
 
 export function AppShell() {
+  const scope = useWorkspaceScope();
+  const { fetch, workspaceStorage, workspaceMachine, workspaceApi } = scope;
+  const { restoreArchivedProject, archiveProjectWorkspace } = archivedProjectsFor(scope);
+  const { replaceProjectUrl, fetchFreshSessionInfo } = appShellFor(scope);
+  const { readSessionList, readSessionListWithin } = sessionNetworkFor(scope);
+  const { workspaceStatusStore } = workspaceStatusFor(scope);
+  const { recordRecentFile } = recentFilesFor(scope);
+  const { getDraft, setDraft } = draftStoreFor(scope);
+  const { sendToHub } = hubEmbedFor(scope);
+  const { markNotificationsRead } = activityNotificationsFor(scope);
+  const { toggleFavoriteFile } = favoriteFilesFor(scope);
+
   useEffect(observeRequests, []);
   const chatStorage = useChatStorage();
   const router = useRouter();
@@ -211,7 +212,7 @@ export function AppShell() {
     } finally {
       setSystemPromptLoading(false);
     }
-  }, []);
+  }, [fetch]);
 
   // Single active panel — only one dropdown open at a time
   const [activeTopPanel, setActiveTopPanel] = useState<"branches" | "system" | "session" | null>(null);
@@ -281,30 +282,30 @@ export function AppShell() {
 
   useEffect(() => {
     splitRestoreAttemptRef.current = null;
-    dispatchCenter({ type: "hydrate", state: activeCwd ? loadCenterState(localStorage, activeCwd) : initialCenterState() });
+    dispatchCenter({ type: "hydrate", state: activeCwd ? loadCenterState(workspaceStorage, activeCwd) : initialCenterState() });
     setCenterHydratedCwd(activeCwd);
-  }, [activeCwd]);
+  }, [activeCwd, workspaceStorage]);
   const centerHydratedCwdRef = useRef(centerHydratedCwd);
   useEffect(() => { centerHydratedCwdRef.current = centerHydratedCwd; }, [centerHydratedCwd]);
   useEffect(() => {
-    if (activeCwd && centerHydratedCwd === activeCwd) saveCenterState(localStorage, activeCwd, center);
-  }, [activeCwd, center, centerHydratedCwd]);
+    if (activeCwd && centerHydratedCwd === activeCwd) saveCenterState(workspaceStorage, activeCwd, center);
+  }, [activeCwd, center, centerHydratedCwd, workspaceStorage]);
   // Layout effects so a project switch never paints the previous project's tabs.
   useLayoutEffect(() => {
-    dispatchSide({ type: "hydrate", state: activeProjectId ? loadSideState(localStorage, activeProjectId, sideCacheRef.current) : initialSideState() });
+    dispatchSide({ type: "hydrate", state: activeProjectId ? loadSideState(workspaceStorage, activeProjectId, sideCacheRef.current) : initialSideState() });
     setSideHydratedProject(activeProjectId);
-  }, [activeProjectId]);
+  }, [activeProjectId, workspaceStorage]);
   useLayoutEffect(() => {
-    if (activeProjectId && sideHydratedProject === activeProjectId) saveSideState(localStorage, activeProjectId, side, sideCacheRef.current);
-  }, [activeProjectId, side, sideHydratedProject]);
+    if (activeProjectId && sideHydratedProject === activeProjectId) saveSideState(workspaceStorage, activeProjectId, side, sideCacheRef.current);
+  }, [activeProjectId, side, sideHydratedProject, workspaceStorage]);
   // Project switches save synchronously before the scope changes.
   const panelSnapshotRef = useRef({ activeCwd, activeProjectId, center, side, centerHydratedCwd, sideHydratedProject });
   panelSnapshotRef.current = { activeCwd, activeProjectId, center, side, centerHydratedCwd, sideHydratedProject };
   const persistCurrentProjectPanels = useCallback(() => {
     const current = panelSnapshotRef.current;
-    if (current.activeCwd && current.centerHydratedCwd === current.activeCwd) saveCenterState(localStorage, current.activeCwd, current.center);
-    if (current.activeProjectId && current.sideHydratedProject === current.activeProjectId) saveSideState(localStorage, current.activeProjectId, current.side, sideCacheRef.current);
-  }, []);
+    if (current.activeCwd && current.centerHydratedCwd === current.activeCwd) saveCenterState(workspaceStorage, current.activeCwd, current.center);
+    if (current.activeProjectId && current.sideHydratedProject === current.activeProjectId) saveSideState(workspaceStorage, current.activeProjectId, current.side, sideCacheRef.current);
+  }, [workspaceStorage]);
   const [activeTerminalPaneId, setActiveTerminalPaneId] = useState<string | null>(null);
   const { terminals: terminalList, loaded: terminalsLoaded, update: updateTerminals } = useWorkspaceTerminals(activeCwd ?? "");
   const terminals = useMemo(() => Object.fromEntries(terminalList.map((terminal) => [terminal.id, terminal])), [terminalList]);
@@ -372,7 +373,7 @@ export function AppShell() {
     chatInputRef.current?.insertText(buildFileLineMentionText(relativePath, startLine, endLine));
   }, []);
 
-  const { embedded: inHub, barProjects: hubBarProjects, barFull: hubBarFull } = useHubEmbed();
+  const { embedded: inHub, machineName, barProjects: hubBarProjects, barFull: hubBarFull } = useHubEmbed();
   const hubChoice = useHubChoice();
   const { chosenByHub, isOpening: isOpeningForHub } = hubChoice;
   const initialSessionId = chosenByHub ? null : initialNavigation.sessionId;
@@ -418,8 +419,7 @@ export function AppShell() {
       return confirmLeavingProject(switchToken).then((ok) => ok && switchToken === projectSwitchTokenRef.current && commit());
     }
     return commit();
-  }, [confirmLeavingProject, setActiveProjectId, setProjectWorkspaces]);
-
+  }, [confirmLeavingProject, restoreArchivedProject, setActiveProjectId, setProjectWorkspaces]);
 
   useEffect(() => {
     const requestedCwd = initialNavigation.requestedCwd;
@@ -457,7 +457,7 @@ export function AppShell() {
       });
 
     return () => controller.abort();
-  }, [chosenByHub, initialNavigation]);
+  }, [chosenByHub, fetch, initialNavigation]);
 
   const handleCwdChange = useCallback((cwd: string | null, projectRoot?: string | null) => {
     // Skip if cwd is null (initial mount) or during the initial URL restore.
@@ -502,7 +502,7 @@ export function AppShell() {
       setBranchActiveLeafId(null);
       setSystemPrompt(null);
       setActiveTopPanel(null);
-      router.replace("/", { scroll: false });
+      if (!workspaceMachine()) router.replace("/", { scroll: false });
     };
     const recorded = recordProjectWorkspace(cwd, newProject, selectedProject === newProject ? selectedSession?.id : undefined);
     if (typeof recorded === "boolean") {
@@ -510,7 +510,7 @@ export function AppShell() {
     } else {
       void recorded.then((ok) => { if (ok) apply(); });
     }
-  }, [recordProjectWorkspace, router, selectedSession]);
+  }, [recordProjectWorkspace, router, selectedSession, workspaceMachine]);
 
   // A switch already validated its destination before mounting any views.
   // Consume that grant once. Sidebar/worktree changes still need their own.
@@ -531,7 +531,7 @@ export function AppShell() {
       setModelsRefreshKey((key) => key + 1);
     }).catch(() => {});
     return () => controller.abort();
-  }, [activeCwd]);
+  }, [activeCwd, fetch]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false): boolean | Promise<boolean> => {
     // On cancel, abort the whole selection — no session/tab/cwd change. The
@@ -558,11 +558,11 @@ export function AppShell() {
       // and calling replace in production Next.js triggers a Suspense remount loop
       if (!isRestore) {
         consumeMobileOverlayForNavigation();
-        router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+        if (!workspaceMachine()) router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
       }
       return true;
     });
-  }, [recordProjectWorkspace, router, isMobile, activateWorkspaceTab, consumeMobileOverlayForNavigation]);
+  }, [recordProjectWorkspace, activateWorkspaceTab, isMobile, consumeMobileOverlayForNavigation, workspaceMachine, router]);
 
   const handleNewSession = useCallback((_sessionId: string, cwd: string): boolean | Promise<boolean> => {
     return afterRecorded(recordProjectWorkspace(cwd, activeProjectId ?? cwd, null), () => {
@@ -577,10 +577,10 @@ export function AppShell() {
       setActiveTopPanel(null);
       if (isMobile) setSidebarOpen(false);
       consumeMobileOverlayForNavigation();
-      router.replace("/", { scroll: false });
+      if (!workspaceMachine()) router.replace("/", { scroll: false });
       return true;
     });
-  }, [activeProjectId, recordProjectWorkspace, router, isMobile, activateWorkspaceTab, consumeMobileOverlayForNavigation]);
+  }, [recordProjectWorkspace, activeProjectId, activateWorkspaceTab, isMobile, consumeMobileOverlayForNavigation, workspaceMachine, router]);
 
   const activateProjectWorkspace = useCallback(async (workspace: ProjectWorkspace, onActivated?: (activation: { token: number; cwd: string }) => void, mayDiscard = false): Promise<ActivationResult> => {
     // Activation is the trust boundary. Always ask the current server to
@@ -676,7 +676,7 @@ export function AppShell() {
       replaceProjectUrl(session);
     } catch { /* keep the project open with a fresh Pi tab */ }
     return { ok: true };
-  }, [confirmLeavingProject, persistCurrentProjectPanels, recordProjectWorkspace, rememberRecentProject, setActiveProjectId, setProjectWorkspaces, activateWorkspaceTab]);
+  }, [confirmLeavingProject, persistCurrentProjectPanels, rememberRecentProject, setActiveProjectId, setProjectWorkspaces, restoreArchivedProject, activateWorkspaceTab, replaceProjectUrl, fetch, readSessionList, recordProjectWorkspace]);
 
   const handleAddProjectWorkspace = useCallback(async (path: string) => {
     const workspace: ProjectWorkspace = { id: path, projectRoot: path, cwd: path, label: projectLabel(path), sessionId: null, lastActive: Date.now() };
@@ -701,10 +701,10 @@ export function AppShell() {
       setSelectedSession(null);
       setNewSessionCwd(null);
       setSessionKey((key) => key + 1);
-      router.replace("/", { scroll: false });
+      if (!workspaceMachine()) router.replace("/", { scroll: false });
     }
     return true;
-  }, [activeProjectId, activateProjectWorkspace, persistCurrentProjectPanels, projectWorkspaces, router, setActiveProjectId, setProjectWorkspaces]);
+  }, [activeProjectId, persistCurrentProjectPanels, projectWorkspaces, setProjectWorkspaces, activateProjectWorkspace, setActiveProjectId, workspaceMachine, router]);
   /** False when the project stays open: the user kept unsaved files, or chose another project meanwhile. */
   const handleCloseProjectWorkspace = useCallback((workspace: ProjectWorkspace): boolean | Promise<boolean> => {
     // Closing the active project clears or hands off its entire side-panel
@@ -721,7 +721,7 @@ export function AppShell() {
     afterRecorded(handleCloseProjectWorkspace(workspace), () => {
       void archiveProjectWorkspace(workspace);
       return true;
-    }), [handleCloseProjectWorkspace]);
+    }), [archiveProjectWorkspace, handleCloseProjectWorkspace]);
 
   // The archive is shared by every device; drop projects archived elsewhere
   // from this browser's rail (the open one stays until the user leaves it).
@@ -733,24 +733,11 @@ export function AppShell() {
       : current);
   }, [activeProjectId, archivedProjects, setProjectWorkspaces]);
 
-
   useEffect(() => {
     if (!projectWorkspacesHydrated || activeCwd || !activeProjectId || initialSessionId || isOpeningForHub) return;
     const workspace = projectWorkspaces.find((candidate) => candidate.id === activeProjectId);
     if (workspace) void activateProjectWorkspace(workspace);
   }, [activeCwd, activeProjectId, activateProjectWorkspace, initialSessionId, isOpeningForHub, projectWorkspaces, projectWorkspacesHydrated]);
-
-  const handleChosenByHub = useCallback(() => setInitialSessionRestored(true), []);
-  useHubProjects({
-    choice: hubChoice,
-    workspaces: projectWorkspacesHydrated ? projectWorkspaces : null,
-    // The rail's entry changes project and folder together. Nothing is open before there is a folder.
-    shown: (activeCwd && projectWorkspaces.find((workspace) => workspace.id === activeProjectId)) || null,
-    isDark,
-    activate: activateProjectWorkspace,
-    onChosen: handleChosenByHub,
-    unsavedFiles: dirtyFileTabsRef,
-  });
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
   useGlobalKeyboardShortcuts({
@@ -773,7 +760,7 @@ export function AppShell() {
         setSelectedSession((prev) => (prev && prev.id === sessionId && !prev.projectRoot ? full : prev));
       })
       .catch(() => {});
-  }, []);
+  }, [fetch]);
 
   // Called by ChatWindow when a new session gets its real id from pi
   const handleSessionCreated = useCallback((session: SessionInfo) => {
@@ -782,10 +769,10 @@ export function AppShell() {
       setSelectedSession(session);
       setRefreshKey((k) => k + 1);
       hydrateSelectedSession(session.id);
-      router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+      if (!workspaceMachine()) router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
       return true;
     });
-  }, [activeProjectId, recordProjectWorkspace, router, hydrateSelectedSession]);
+  }, [recordProjectWorkspace, activeProjectId, hydrateSelectedSession, workspaceMachine, router]);
 
   const handleAgentEnd = useCallback(() => {
     setRefreshKey((k) => k + 1);
@@ -834,7 +821,7 @@ export function AppShell() {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", refreshExternal);
     };
-  }, []);
+  }, [workspaceStatusStore]);
 
   const handleSessionForked = useCallback((newSessionId: string) => {
     setRefreshKey((k) => k + 1);
@@ -845,8 +832,8 @@ export function AppShell() {
       id: newSessionId,
     }));
     hydrateSelectedSession(newSessionId);
-    router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false });
-  }, [router, hydrateSelectedSession]);
+    if (!workspaceMachine()) router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false });
+  }, [hydrateSelectedSession, workspaceMachine, router]);
 
   const handleInitialRestoreDone = useCallback(() => {
     setInitialSessionRestored(true);
@@ -863,9 +850,9 @@ export function AppShell() {
       setBranchActiveLeafId(null);
       setSystemPrompt(null);
       setActiveTopPanel(null);
-      router.replace("/", { scroll: false });
+      if (!workspaceMachine()) router.replace("/", { scroll: false });
     }
-  }, [selectedSession, router]);
+  }, [selectedSession?.id, selectedSession?.cwd, workspaceMachine, router]);
 
   const handleOpenFile = useCallback(async (filePath: string, fileName: string, sourceSessionId?: string | null) => {
     if (activeFileTabId && activeFileTabId !== fileTabId(filePath) && dirtyFileTabsRef.current.has(activeFileTabId) && !await confirmDiscardFileTab(activeFileTabId)) return;
@@ -874,7 +861,7 @@ export function AppShell() {
     if (activeProjectId && [activeProjectId, activeCwd].some((root) => root && filePath.startsWith(`${root}/`))) recordRecentFile(filePath, activeProjectId);
     // On mobile the file panel is full-screen; close the drawer so it shows.
     if (isMobile) setSidebarOpen(false);
-  }, [activeCwd, activeFileTabId, activeProjectId, confirmDiscardFileTab, isMobile]);
+  }, [activeCwd, activeFileTabId, activeProjectId, confirmDiscardFileTab, isMobile, recordRecentFile]);
 
   const handleRevealFileInExplorer = useCallback((filePath: string) => {
     setExplorerRevealRequest((current) => ({ path: filePath, key: (current?.key ?? 0) + 1 }));
@@ -1151,7 +1138,7 @@ export function AppShell() {
       finish();
     } catch (cause) { setTerminalCloseError(cause instanceof Error ? cause.message : fallbackError); }
     finally { setTerminalCloseBusy(false); }
-  }, [advanceCloseQueue, pendingChatClose, pendingTerminalClose, removeWorkspaceTab, updateTerminals]);
+  }, [advanceCloseQueue, fetch, pendingChatClose, pendingTerminalClose, removeWorkspaceTab, updateTerminals]);
 
   // Cancel stops the bulk-close queue outright (see the dialogs below). Only
   // one of the two pending slots is ever set, so clearing both is safe.
@@ -1227,11 +1214,11 @@ export function AppShell() {
    * Resolves to null on success, else a message for the user (nothing was inserted anywhere).
    */
   const insertPiDraft = useCallback(async (prompt: string, sessionId?: string): Promise<string | null> => {
-    if (!chatStorage.ready) return "聊天草稿尚未就绪，请稍后再试；内容未发送。";
+    if (!chatStorage.ready) return "Chat drafts are still loading. Nothing was sent. Try again shortly.";
     // On phones the right panel covers the chat.
     const reveal = () => { if (isMobile) setRightPanelOpen(false); };
     if (!sessionId || selectedSession?.id === sessionId) {
-      if (!chatInputRef.current) return "没有可用的 Pi 输入框。请打开 Pi 聊天后再试；内容未发送。";
+      if (!chatInputRef.current) return "Open a Pi chat and try again. Nothing was sent.";
       // An empty prompt only brings the chat forward (e.g. the plan was confirmed and the chat continues by itself).
       if (prompt) chatInputRef.current.prependText(prompt);
       activateWorkspaceTab("pi");
@@ -1243,18 +1230,18 @@ export function AppShell() {
       const body = await readSessionListWithin(10_000);
       record = body.sessions.find((item) => item.id === sessionId);
     } catch { /* reported below */ }
-    if (!record) return `无法打开任务的主聊天（Pi 会话 ${sessionId}），它可能已被删除；接续提示没有插入其他聊天。`;
+    if (!record) return `Could not open the main chat (Pi session ${sessionId}). It may have been deleted. No prompt was inserted into another chat.`;
     const name = record.name || record.firstMessage || sessionId;
     const previous = getDraft(sessionId);
     // ChatInput restores this draft when the session's composer mounts.
     setDraft(sessionId, { value: [prompt, previous?.value].filter((text) => text?.trim()).join("\n\n"), images: previous?.images ?? [] });
     if (!await handleSelectSession(record)) {
       setDraft(sessionId, previous ?? { value: "", images: [] });
-      return `没有切换到任务的主聊天“${name}”；接续提示没有插入。`;
+      return `Could not switch to the main chat “${name}”. No prompt was inserted.`;
     }
     reveal();
     return null;
-  }, [activateWorkspaceTab, chatStorage.ready, handleSelectSession, isMobile, selectedSession?.id, setRightPanelOpen]);
+  }, [activateWorkspaceTab, chatStorage.ready, getDraft, handleSelectSession, isMobile, readSessionListWithin, selectedSession?.id, setDraft, setRightPanelOpen]);
 
   const handleOpenGitReview = useCallback(() => {
     if (rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID) {
@@ -1309,59 +1296,63 @@ export function AppShell() {
       setTerminalRestoreErrors((current) => ({ ...current, [tab.id]: message }));
       return null;
     } finally { terminalRestoreInFlightRef.current.delete(tab.id); setTerminalRestartingId((current) => current === tab.id ? null : current); }
-  }, [updateTerminals, setTerminalSplit]);
+  }, [fetch, updateTerminals, setTerminalSplit]);
 
   const handleOpenCodexChat = useCallback((terminal: TerminalSession) => {
     dispatchCenter({ type: "open", tab: { id: codexChatTabId(terminal.id), label: "Codex Chat", kind: "codex-chat", terminalId: terminal.id, sourceSessionId: terminal.sourceSessionId, cwd: terminal.cwd, model: terminal.model } });
   }, []);
 
   const handleOpenCodexSessionChat = useCallback((target: CodexChatTarget) => {
+    if (isMobile) setSidebarOpen(false);
     const settings = { sessionName: target.sessionName || undefined, cwd: target.cwd, ...definedOnly({ model: target.model, reasoningEffort: target.reasoningEffort, serviceTier: target.serviceTier, approvalPolicy: target.approvalPolicy }) };
     // An empty name falls back to the panel's own title and the thread's name;
     // an open tab keeps its label then (e.g. the first message of a new chat).
     const fields = { label: target.sessionName || "Codex Chat", ...settings };
     dispatchCenter({ type: "open", tab: { id: codexChatTabId(target.sessionId), kind: "codex-chat", sourceSessionId: target.sessionId, ...fields }, mergeExisting: target.sessionName ? fields : settings });
-  }, []);
+  }, [isMobile]);
 
   const handleNewCodexChat = useCallback((cwd: string) => {
+    if (isMobile) setSidebarOpen(false);
     dispatchCenter({ type: "open", tab: { id: codexChatTabId(`new-${randomId()}`), label: "New Codex chat", kind: "codex-chat", cwd, newChat: true, approvalPolicy: "untrusted" } });
-  }, []);
+  }, [isMobile]);
 
   const handleCodexChatCreated = useCallback((tabId: string, cwd: string, threadId: string, title: string) => {
     const update = (tab: CenterTab): CenterTab => tab.id === tabId && tab.kind === "codex-chat" ? { ...tab, sourceSessionId: threadId, newChat: false, label: title || tab.label } : tab;
     dispatchCenter({ type: "update", update });
     // The project was switched while Codex started the chat: fix its saved tab, or going back would start a second chat.
     if (cwd !== centerHydratedCwdRef.current) {
-      const saved = loadCenterState(localStorage, cwd);
-      saveCenterState(localStorage, cwd, { ...saved, tabs: saved.tabs.map(update) });
+      const saved = loadCenterState(workspaceStorage, cwd);
+      saveCenterState(workspaceStorage, cwd, { ...saved, tabs: saved.tabs.map(update) });
     }
-  }, []);
+  }, [workspaceStorage]);
 
   const handleOpenClaudeSessionChat = useCallback((target: ClaudeChatTarget) => {
+    if (isMobile) setSidebarOpen(false);
     const settings = { sessionName: target.sessionName || undefined, cwd: target.cwd, ...definedOnly({ model: target.model, permissionMode: target.permissionMode }) };
     const fields = { label: target.sessionName || "Claude Chat", ...settings };
     dispatchCenter({ type: "open", tab: { id: claudeChatTabId(target.sessionId), kind: "claude-chat", sourceSessionId: target.sessionId, ...fields }, mergeExisting: target.sessionName ? fields : settings });
-  }, []);
+  }, [isMobile]);
 
   const handleNewClaudeChat = useCallback((cwd: string) => {
+    if (isMobile) setSidebarOpen(false);
     dispatchCenter({ type: "open", tab: { id: claudeChatTabId(`new-${randomId()}`), label: "New Claude chat", kind: "claude-chat", cwd, newChat: true, permissionMode: "default" } });
-  }, []);
+  }, [isMobile]);
 
   const handleForkClaudeChat = useCallback((target: ClaudeForkTarget) => {
     const id = claudeChatTabId(`new-${randomId()}`);
     if (target.draft) setDraft(`claude:${id}`, { value: target.draft, images: [] });
     const label = `${target.sessionName || "Claude Chat"} (fork)`;
     dispatchCenter({ type: "open", tab: { id, label, sessionName: label, kind: "claude-chat", cwd: target.cwd, newChat: true, forkOf: { sessionId: target.sessionId, ...definedOnly({ at: target.at }) }, permissionMode: target.permissionMode ?? "default", ...definedOnly({ model: target.model }) } });
-  }, []);
+  }, [setDraft]);
 
   const handleClaudeChatCreated = useCallback((tabId: string, cwd: string, sessionId: string, title: string) => {
     const update = (tab: CenterTab): CenterTab => tab.id === tabId && tab.kind === "claude-chat" ? { ...tab, sourceSessionId: sessionId, newChat: false, forkOf: undefined, label: title || tab.label } : tab;
     dispatchCenter({ type: "update", update });
     if (cwd !== centerHydratedCwdRef.current) {
-      const saved = loadCenterState(localStorage, cwd);
-      saveCenterState(localStorage, cwd, { ...saved, tabs: saved.tabs.map(update) });
+      const saved = loadCenterState(workspaceStorage, cwd);
+      saveCenterState(workspaceStorage, cwd, { ...saved, tabs: saved.tabs.map(update) });
     }
-  }, []);
+  }, [workspaceStorage]);
 
   const handleClaudeTabConfiguration = useCallback((tabId: string, configuration: { model?: string; permissionMode?: ClaudePermissionMode }) => {
     dispatchCenter({ type: "update", update: (tab) => tab.id === tabId && tab.kind === "claude-chat" ? { ...tab, ...configuration } : tab });
@@ -1413,7 +1404,7 @@ export function AppShell() {
   const handleToggleBottomBar = useCallback((workspace: ProjectWorkspace) => {
     if (inHub) sendToHub({ type: "toggle-bar", projectRoot: workspace.projectRoot, cwd: workspace.cwd, label: workspace.label });
     else if (bottomBarIds.has(workspace.id)) removeFromBottomBar(workspace.id); else addToBottomBar(workspace);
-  }, [bottomBarIds, addToBottomBar, inHub, removeFromBottomBar]);
+  }, [inHub, sendToHub, bottomBarIds, removeFromBottomBar, addToBottomBar]);
   const { refreshSessionLabels } = workspaceActivity;
   const openActivityCenter = useCallback(() => {
     refreshSessionLabels();
@@ -1435,6 +1426,25 @@ export function AppShell() {
   // the item is clicked (in parallel with any project activation) and open with
   // that, falling back to the cached record.
   const activityFreshSessionRef = useRef<{ seq: number; session: Promise<SessionInfo> } | null>(null);
+  const openHubConversation = useCallback(({ kind, id, title }: import("@/lib/hub-protocol").HubConversation, projectRoot: string, { token, cwd }: { token: number; cwd: string }) => {
+    const item = notificationTarget({ kind, targetId: id, title, projectRoot, cwd });
+    const seq = ++activityOpenSeqRef.current;
+    activityFreshSessionRef.current = item.kind === "pi" ? { seq, session: fetchFreshSessionInfo(item.session) } : null;
+    setActivityOpenIntent({ seq, item, token, cwd });
+  }, [fetchFreshSessionInfo]);
+  const handleChosenByHub = useCallback(() => setInitialSessionRestored(true), []);
+  useHubProjects({
+    choice: hubChoice,
+    workspaces: projectWorkspacesHydrated ? projectWorkspaces : null,
+    // The rail's entry changes project and folder together. Nothing is open before there is a folder.
+    shown: (activeCwd && projectWorkspaces.find((workspace) => workspace.id === activeProjectId)) || null,
+    isDark,
+    activate: activateProjectWorkspace,
+    onConversation: openHubConversation,
+    onChosen: handleChosenByHub,
+    unsavedFiles: dirtyFileTabsRef,
+  });
+
   const handleOpenActivityItem = useCallback((workspace: ProjectWorkspace, item: ActivityTarget) => {
     const seq = ++activityOpenSeqRef.current;
     activityFreshSessionRef.current = item.kind === "pi" ? { seq, session: fetchFreshSessionInfo(item.session) } : null;
@@ -1459,7 +1469,7 @@ export function AppShell() {
       setActivityOpenIntent((current) => current?.seq === seq ? null : current);
       if (activityOpenSeqRef.current === seq) openActivityCenter();
     });
-  }, [activateProjectWorkspace, activeCwd, activeProjectId, openActivityCenter]);
+  }, [activateProjectWorkspace, activeCwd, activeProjectId, fetchFreshSessionInfo, openActivityCenter]);
 
   // A file picked in the quick switcher, or Git Review picked in the activity
   // center, for another project opens once that project is active and its
@@ -1576,7 +1586,7 @@ export function AppShell() {
     const requested = new URLSearchParams(window.location.search).get("notification");
     if (requested) {
       setPendingNotificationId(requested);
-      router.replace("/", { scroll: false });
+      if (!workspaceMachine()) router.replace("/", { scroll: false });
     }
     if (!("serviceWorker" in navigator)) return;
     const onMessage = (event: MessageEvent) => {
@@ -1601,7 +1611,7 @@ export function AppShell() {
     if (!notification) { openActivityCenter(); return; }
     // A closed project is reopened (activation adds it back to the rail).
     handleOpenActivityItem(notificationOpenWorkspace(notification, projectWorkspaces).workspace, notificationTarget(notification));
-  }, [activeCwd, activeProjectId, closeActivityCenter, handleOpenActivityItem, notificationLog, openActivityCenter, pendingNotificationId, projectWorkspaces, projectWorkspacesHydrated]);
+  }, [activeCwd, activeProjectId, closeActivityCenter, handleOpenActivityItem, markNotificationsRead, notificationLog, openActivityCenter, pendingNotificationId, projectWorkspaces, projectWorkspacesHydrated]);
 
   // Notifications about the tab being looked at are read: when they arrive
   // while the window has focus, and when the tab or the window gets it (on a
@@ -1623,7 +1633,7 @@ export function AppShell() {
   const viewedPiSessionId = selectedSession?.id ?? null;
   useEffect(() => {
     if (viewedTab && notificationLog) void markNotificationsRead({ ids: unreadNotificationsForTab(notificationLog, viewedTab, viewedPiSessionId) });
-  }, [notificationLog, viewedPiSessionId, viewedTab]);
+  }, [markNotificationsRead, notificationLog, viewedPiSessionId, viewedTab]);
 
   // The context value is ref-backed so its identity never changes. Consumers
   // derive callbacks from it (e.g. ChatWindow's onOpenFile) and MessageView's
@@ -1683,11 +1693,11 @@ export function AppShell() {
   const handleViewFullHistory = useCallback(() => {
     if (!selectedSession) return;
     window.open(
-      `/api/sessions/${encodeURIComponent(selectedSession.id)}/export?inline=1`,
+      workspaceApi(`/api/sessions/${encodeURIComponent(selectedSession.id)}/export?inline=1`),
       "_blank",
       "noopener,noreferrer",
     );
-  }, [selectedSession]);
+  }, [selectedSession, workspaceApi]);
 
   // Show chat area if a session is selected, or if we have a cwd to start a new session in
   const effectiveNewSessionCwd = newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
@@ -1750,6 +1760,7 @@ export function AppShell() {
         agentRevealRequest={agentRevealRequest}
         onAgentRevealHandled={clearAgentRevealRequest}
         requestedModule={isMobile ? mobileSidebarModule : undefined}
+        onMobileModule={isMobile ? setMobileSidebarModule : undefined}
         explorerRevealKey={isMobile ? mobileExplorerRevealKey : undefined}
         explorerRevealRequest={explorerRevealRequest}
         cwdResetKey={sidebarCwdResetKey}
@@ -1836,7 +1847,7 @@ export function AppShell() {
         }
       }
     `}</style>
-    <div style={{ height: "100dvh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+    <div style={{ height: inHub ? "100%" : "100dvh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
     <ServerRestartNotice />
     <ServerMemoryNotice />
     <PendingRepliesNotice currentSessionId={viewedTab?.kind === "pi" ? viewedPiSessionId : null} workspaces={projectWorkspaces} onOpen={handleOpenActivityItem} onViewAll={openActivityCenter} />
@@ -1950,6 +1961,10 @@ export function AppShell() {
           zIndex: 200,
         }}
       >
+        {isMobile && sidebarOpen && machineName && <button type="button" className="sidebar-machine-name"
+          aria-label="Switch project or machine" onClick={() => { setSidebarOpen(false); sendToHub({ type: "open-switcher" }); }}>
+          <span>{machineName}</span><ChevronDown size={15} />
+        </button>}
         {sidebarContent}
       </div>
 
@@ -2012,6 +2027,7 @@ export function AppShell() {
           handleSidebarToggle={handleSidebarToggle}
           sidebarOpen={sidebarOpen}
           showChat={showChat}
+          onRevealSession={handleRevealPiSession}
           handleViewFullHistory={handleViewFullHistory}
           selectedSession={selectedSession}
           isMobile={isMobile}
@@ -2178,7 +2194,7 @@ export function AppShell() {
             <button type="button" onClick={() => setRightPanelMenuOpen((value) => !value)} title="Open workspace tool" aria-label="Open workspace tool" aria-expanded={rightPanelMenuOpen} style={rightPanelHeaderButtonStyle}><Plus size={17} /></button>
             {rightPanelMenuOpen && <div role="menu" aria-label="Workspace tools" style={rightPanelToolMenuStyle}>
               <button type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); openGitReview(); }} style={rightPanelToolItemStyle}><GitBranch size={15} />Git Review</button>
-              <button type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); openDevTasks({}); }} style={rightPanelToolItemStyle}><CheckSquare size={15} />任务</button>
+              <button type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); openDevTasks({}); }} style={rightPanelToolItemStyle}><CheckSquare size={15} />Tasks</button>
               <button type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); setRightPanelOpen(false); setSidebarOpen(true); if (isMobile) setMobileSidebarModule("explorer"); }} style={rightPanelToolItemStyle}><Files size={15} />Workspace Files</button>
               {(["shell", "codex", "claude"] as TerminalProvider[]).map((provider) => <button key={provider} type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); setNewTerminalProvider(provider); }} style={rightPanelToolItemStyle}><TerminalSquare size={15} />{provider === "shell" ? "Terminal" : provider === "codex" ? "Codex" : "Claude"}</button>)}
             </div>}
@@ -2244,10 +2260,10 @@ export function AppShell() {
     </div>
     {!isMobile && !inHub && <ProjectBottomBar entries={bottomBar.entries} workspaces={projectWorkspaces} activeId={activeProjectId} statusById={projectGitStatus} activityById={workspaceActivity.activityById} onSelect={handleSelectBottomBar} onRemove={removeFromBottomBar} onMove={bottomBar.move} />}
     {isMobile && !rightPanelFullscreen && <nav className="mobile-main-nav" aria-label="Mobile navigation">
-      <button type="button" aria-pressed={!sidebarOpen && !rightPanelOpen} onClick={() => { setSidebarOpen(false); setRightPanelOpen(false); }}><PanelsTopLeft size={18} /><small>Workspace</small></button>
-      <button type="button" aria-pressed={sidebarOpen && mobileSidebarModule === "agents"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("agents"); setRightPanelOpen(false); setSidebarOpen(true); }}><Bot size={18} /><small>Agents</small></button>
-      <button type="button" aria-pressed={sidebarOpen && mobileSidebarModule === "explorer"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("explorer"); setMobileExplorerRevealKey((key) => key + 1); setRightPanelOpen(false); setSidebarOpen(true); }}><Files size={18} /><small>Files</small></button>
-      <button type="button" disabled={!activeCwd} aria-pressed={rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID} onClick={() => { setSidebarOpen(false); if (!(rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID)) { prepareMobileOverlayHistory(); handleOpenGitReview(); } else setRightPanelOpen(false); }}><GitBranch size={18} /><small>Git</small></button>
+      <button type="button" aria-label="Workspace" title="Workspace" data-hint="Workspace · Return to the current chat" aria-pressed={!sidebarOpen && !rightPanelOpen} onClick={() => { setSidebarOpen(false); setRightPanelOpen(false); }}><PanelsTopLeft size={20} aria-hidden="true" /></button>
+      <button type="button" aria-label="Agents" title="Agents" data-hint="Agents · Open the agent list" aria-pressed={sidebarOpen && mobileSidebarModule === "agents"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("agents"); setRightPanelOpen(false); setSidebarOpen(true); }}><Bot size={20} aria-hidden="true" /></button>
+      <button type="button" aria-label="Files" title="Files" data-hint="Files · Browse project files" aria-pressed={sidebarOpen && mobileSidebarModule === "explorer"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("explorer"); setMobileExplorerRevealKey((key) => key + 1); setRightPanelOpen(false); setSidebarOpen(true); }}><Files size={20} aria-hidden="true" /></button>
+      <button type="button" aria-label="Git" title="Git" data-hint="Git · Review project changes" disabled={!activeCwd} aria-pressed={rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID} onClick={() => { setSidebarOpen(false); if (!(rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID)) { prepareMobileOverlayHistory(); handleOpenGitReview(); } else setRightPanelOpen(false); }}><GitBranch size={20} aria-hidden="true" /></button>
     </nav>}
     {!isMobile && !rightPanelOpen && <button
       onClick={() => setRightPanelOpen(true)}
@@ -2309,3 +2325,30 @@ function chatCloseText(label: string, chat: BusyChat): { title: string; descript
 }
 
 const terminalCloseButtonStyle: React.CSSProperties = { padding: "7px 10px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg-hover)", color: "var(--text)", cursor: "pointer", font: "12px/1.3 inherit" };
+
+const appShellFor = workspaceService(scope => {
+  const { readSessionListWithin } = sessionNetworkFor(scope);
+  const { workspaceMachine } = scope;
+  /** Current SessionInfo for a session (the list is cached server-side); `cached` on any failure. */
+  async function fetchFreshSessionInfo(cached: SessionInfo): Promise<SessionInfo> {
+    try {
+      // Bounded: a slow cold scan must not leave the click doing nothing.
+      const data = await readSessionListWithin(2_000);
+      return data.sessions?.find((session) => session.id === cached.id) ?? cached;
+    } catch {
+      return cached;
+    }
+  }
+
+  // Project selection only changes client state. Avoid a route fetch whose
+  // response can otherwise replace the URL of a more recent selection.
+  function replaceProjectUrl(session?: SessionInfo) {
+    if (workspaceMachine()) return;
+    const url = session ? `/?session=${encodeURIComponent(session.id)}` : "/";
+    if (location.pathname + location.search + location.hash !== url) {
+      window.history.replaceState(null, "", url);
+    }
+  }
+
+  return { replaceProjectUrl, fetchFreshSessionInfo };
+});

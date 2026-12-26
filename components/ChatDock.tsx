@@ -56,7 +56,7 @@ export function ChatDock({ engine, cwd, sessionId, isMobile, items = CHAT_DOCK_I
   const open = openId ? list.find((item) => item.id === openId) ?? null : null;
 
   return <div className={styles.root} data-testid="chat-dock" data-engine={engine} data-chat-dock-bounds="">
-    <div className={styles.row} role="toolbar" aria-label="聊天工具栏" aria-orientation="horizontal">
+    <div className={styles.row} role="toolbar" aria-label="Chat tools" aria-orientation="horizontal">
       {list.map((item, index) => <Fragment key={item.id}>
         {index > 0 && item.group !== list[index - 1].group && <span className={styles.separator} aria-hidden="true" />}
         <DockIcon item={item} ctx={ctx} open={openId === item.id} menuId={menuId} tabbable={roving === item.id}
@@ -68,7 +68,7 @@ export function ChatDock({ engine, cwd, sessionId, isMobile, items = CHAT_DOCK_I
     </div>
     {note && <div className={styles.note} role="alert" data-testid="chat-dock-note">
       <span>{note}</span>
-      <button type="button" className={styles.dismiss} aria-label="关闭提示" title="关闭" onClick={() => setNote(null)}><X size={12} aria-hidden="true" /></button>
+      <button type="button" className={styles.dismiss} aria-label="Dismiss notice" title="Close" onClick={() => setNote(null)}><X size={12} aria-hidden="true" /></button>
     </div>}
     {open && <DockPopover key={open.id} id={menuId} item={open} ctx={ctx} anchor={buttons.current.get(open.id) ?? null} close={close} />}
     {tip && tip !== openId && <DockTooltip label={list.find((item) => item.id === tip)?.label ?? ""} anchor={buttons.current.get(tip) ?? null} />}
@@ -91,10 +91,10 @@ function DockIcon({ item, ctx, open, menuId, tabbable, onFocusIcon, onNavigate, 
       if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); onOpen(); }
       else if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { event.preventDefault(); onNavigate(event.key); }
     }}
-    onPointerEnter={() => onTip(true)} onPointerLeave={() => onTip(false)} onFocus={() => { onFocusIcon(); onTip(true); }} onBlur={() => onTip(false)}>
+    onPointerEnter={event => { if (event.pointerType === "mouse") onTip(true); }} onPointerLeave={() => onTip(false)} onFocus={() => { onFocusIcon(); onTip(true); }} onBlur={() => onTip(false)}>
     {item.icon}
     {count > 0 && <span className={styles.badge} aria-hidden="true">{count > 99 ? "99+" : count}</span>}
-    {count > 0 && <span id={badgeId} hidden>{`${count} 件事等你处理`}</span>}
+    {count > 0 && <span id={badgeId} hidden>{`${count} items need your attention`}</span>}
   </button>;
 }
 
@@ -106,11 +106,12 @@ function usePlaceAbove(ref: RefObject<HTMLElement | null>, anchor: HTMLElement |
     const place = () => {
       const rect = anchor.getBoundingClientRect();
       // Left-aligned to the icon, kept inside the chat column (the sidebar and rail sit beside it) and the viewport.
-      const column = anchor.closest("[data-chat-dock-bounds]")?.getBoundingClientRect();
+      const column = (anchor.closest(".pi-mobile-actions") ?? anchor.closest("[data-chat-dock-bounds]"))?.getBoundingClientRect();
       const bounds = {
         left: Math.max(EDGE, column?.left ?? 0),
         right: Math.min(document.documentElement.clientWidth - EDGE, column?.right ?? Infinity),
       };
+      element.style.setProperty("--dock-available-width", `${bounds.right - bounds.left}px`);
       element.style.left = `${dockMenuLeft(rect, element.offsetWidth, bounds)}px`;
       element.style.bottom = `${window.innerHeight - rect.top + GAP}px`;
       element.style.maxHeight = `${Math.max(120, rect.top - GAP - EDGE)}px`;

@@ -1,16 +1,22 @@
 "use client";
+
+import { fetchJsonFor } from "@/lib/fetch-json";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useState } from "react";
 import { FolderOpen, History } from "lucide-react";
 import { parseRecentProjects, RECENT_PROJECTS_STORAGE_KEY, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { GroupDialog } from "./SessionGroups";
-import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 
 export function RecentProjects({ workspaces, archivedPaths, onOpen, onSelect, onClose }: {
   workspaces: ProjectWorkspace[]; archivedPaths: ReadonlySet<string>; onOpen(path: string): void | Promise<void>;
   onSelect(workspace: ProjectWorkspace): void; onClose(): void;
 }) {
+  const scope = useWorkspaceScope();
+  const { workspaceStorage } = scope;
+  const { fetchJsonWithTimeout } = fetchJsonFor(scope);
+
   const [recent] = useState(() => {
-    try { return parseRecentProjects(localStorage.getItem(RECENT_PROJECTS_STORAGE_KEY)); } catch { return []; }
+    try { return parseRecentProjects(workspaceStorage.getItem(RECENT_PROJECTS_STORAGE_KEY)); } catch { return []; }
   });
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string | null>(null);

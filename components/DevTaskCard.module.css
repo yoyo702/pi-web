@@ -107,6 +107,8 @@ p.dim { margin: 5px 0 0; font-size: 11px; }
   /* Controls wrap below the title; the "等你处理" actions wrap below their text. */
   .heading { flex-wrap: wrap; }
   .headingActions { flex-shrink: 1; justify-content: flex-start; }
+  .controls { flex: 1 1 auto; }
+  .menuWrap { margin-left: auto; }
   .wait { flex-wrap: wrap; }
   .waitText { flex: 1 1 100%; white-space: normal; }
 }

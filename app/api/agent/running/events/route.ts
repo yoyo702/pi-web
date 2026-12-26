@@ -82,11 +82,11 @@ export async function GET(req: Request) {
       // Heartbeat to keep the connection alive through proxies/timeouts.
       const heartbeat = setInterval(() => {
         try {
-          writer?.heartbeat();
+          writer?.heartbeat(true);
         } catch {
           // controller already closed
         }
-      }, 30_000);
+      }, 15_000);
 
       const cleanup = () => {
         if (closed) return;

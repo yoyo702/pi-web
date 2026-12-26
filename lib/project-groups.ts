@@ -1,5 +1,3 @@
-import type { ProjectWorkspace } from "./project-workspaces";
-
 export interface ProjectGroup {
   id: string;
   name: string;
@@ -13,9 +11,9 @@ export const UNGROUPED_PROJECTS = "ungrouped";
 export function sortProjectGroups(groups: readonly ProjectGroup[]): ProjectGroup[] {
   return [...groups].sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.name.localeCompare(b.name));
 }
-export function groupedProjects(workspaces: readonly ProjectWorkspace[], groups: readonly ProjectGroup[]) {
+export function groupedProjects<T extends { projectRoot: string }>(workspaces: readonly T[], groups: readonly ProjectGroup[]) {
   const assigned = new Set<string>();
-  const sections: Array<{ id: string; name: string; group?: ProjectGroup; projects: ProjectWorkspace[] }> = sortProjectGroups(groups).map((group) => {
+  const sections: Array<{ id: string; name: string; group?: ProjectGroup; projects: T[] }> = sortProjectGroups(groups).map((group) => {
     const members = new Set(group.projectRoots);
     const projects = workspaces.filter((workspace) => members.has(workspace.projectRoot) && !assigned.has(workspace.projectRoot));
     projects.forEach((workspace) => assigned.add(workspace.projectRoot));

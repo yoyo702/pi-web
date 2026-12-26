@@ -8,6 +8,7 @@ const notifications = require("../notifications.cjs");
 const { attachProjectRoot } = require("./project-root.cjs");
 const { createSubAgents } = require("./codex-subagents.cjs");
 const { appendEvent } = require("./event-replay.cjs");
+const { chatPosition } = require("./chat-position.cjs");
 const sessions = new Map();
 const modelCatalogCache = global.__piWebCodexModelCatalogCache || new Map();
 global.__piWebCodexModelCatalogCache = modelCatalogCache;
@@ -378,6 +379,12 @@ async function listModels(cwd) {
   modelCatalogCache.set(cwd, { promise, expiresAt: 0 });
   return promise;
 }
-module.exports = { configure, withRemovalLock, isRemoving, start, create, stop, stopAndWait, shutdownRuntimes, prompt, steer, readThread, command, respond, fork, interrupt, subscribe, isClaimed, isAttached, snapshot, runtimeForSession, listRuntimes, listModels, handleProtocolMessage, failState };
+function position(id, after, authorize) {
+  const state = sessions.get(id);
+  if (state) authorize(state.cwd);
+  return chatPosition(state, after);
+}
+
+module.exports = { position, configure, withRemovalLock, isRemoving, start, create, stop, stopAndWait, shutdownRuntimes, prompt, steer, readThread, command, respond, fork, interrupt, subscribe, isClaimed, isAttached, snapshot, runtimeForSession, listRuntimes, listModels, handleProtocolMessage, failState };
 
 workspaceStatus.registerProvider("codex_runtimes", () => ({ runtimes: listRuntimes() }));

@@ -60,7 +60,7 @@ PI_WEB_ALLOWED_HOSTS='pi.example.com,*.ts.net' pi-web --hostname 0.0.0.0
 
 ### 用一个 hub 管理多台机器
 
-hub 把多台机器放进同一个网页：一个地址、一次登录，底部栏里同时放着各台机器的项目，并显示哪些在运行、哪些在等你处理。
+Hub 统一提供工作区界面，每台机器独立运行 Agent、终端和文件服务。电脑点底栏放大镜，手机点顶部项目按钮，即可跨机器筛选项目、最近会话和待审批项目。详见[使用说明](docs/product/hub.md)。
 
 **每台要跑 Agent 的机器都装 TianForge，hub 只装一台。** 只是想在别的电脑或手机上使用，什么都不用装，用浏览器打开 hub 即可。
 
@@ -82,17 +82,24 @@ npm run service hub install    # 只在一台机器上：安装 hub，并自动�
 
 密码与 TianForge 相同，存放在 `~/.pi-web/dev-password`。两者都在登录 Mac 后自动运行，平时不用手动启动。
 
-添加另一台机器，每台只做一次：
+在 Mac 上从源码目录运行 `./start`，依次为 TianForge 和 Hub 选择后台模式。输入 `1` 开启开发模式，`2` 切换到生产模式，`3` 停止后台服务（保留配置，下次登录自动启动），直接回车保持该服务不变，`q` 退出。最后输入 `y` 才会执行。选择开发或生产模式的服务会重新启动，尚未安装的服务会安装并启动。通过 Hub 调试聊天界面时，依次输入 `0`、`1`、`y`，只切换 Hub 到开发模式。直接打开单机页面时，依次输入 `1`、`0`、`y`。
 
-1. 在那台机器上装好 TianForge，打开它的 Settings → Remote access → Connect to a hub，复制链接。
-2. 在 hub 左下角点机器按钮 → Add machine…，粘贴链接。提示确认证书时点确认。
+两种模式沿用 HTTPS、端口、密码和登录自启设置。`status` 显示已配置的模式，`restart` 保留该模式。开发模式支持前端热更新，修改原生服务代码后仍需重启相应服务。重启 TianForge 会结束运行中的 Agent 和终端，请从 Mac 系统终端执行。
+
+**手机扫码登录**　已登录 Hub 的浏览器打开 Manage machines… → Hub devices & pairing → Pair a device。手机相机扫码后在原设备核对六位数字并批准。登录有效期为 24 小时，可在同一页面单独注销。
+
+**添加另一台机器**　每台只需配对一次。
+
+1. 在目标机器的 HTTPS 服务启动后执行 `tianforge pair`，或到 Settings → Remote access 选择可达地址并点 Pair with QR code。
+2. 在 Hub 点 Add machine… → Scan QR code，拍摄二维码或粘贴配对链接。核实地址和证书后连接。
+3. 在目标机器核对六位数字并批准。扫码邀请五分钟内有效，只能使用一次。旧版直接链接仍可用，持有链接即可授权。
 
 管理 hub 的命令，重启或停止它不影响各台机器上的任务：
 
 ```bash
 tianforge hub status       # 是否在运行、内存、地址
 tianforge hub logs         # 实时日志
-tianforge hub restart      # 重启；代码有变化时先构建
+tianforge hub restart      # 按当前模式重启，生产模式按需构建
 tianforge hub stop         # 停止，直到下次登录或 tianforge hub start
 tianforge hub uninstall    # 不再自动启动
 ```
@@ -178,7 +185,7 @@ tailscale serve status
 npm run service install    # 首次安装；会先构建，约一分钟
 tianforge status           # 进程、内存、地址
 tianforge logs             # 实时日志
-tianforge restart          # 重启；代码有变化时先构建，期间旧版本继续运行
+tianforge restart          # 按当前模式重启，生产模式按需构建，期间旧版本继续运行
 tianforge stop             # 停止，直到下次登录或 tianforge start
 tianforge uninstall        # 不再自动启动
 ```

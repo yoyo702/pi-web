@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import type { GitAiReviewResponse, GitPrecheckFinding, GitPrecheckResponse } from "@/lib/git-types";
@@ -30,6 +31,9 @@ export function PrecommitChecks({ cwd, repoRoot, stagedCount, statusVersion, onO
   statusVersion: unknown;
   onOpenFile: (repoRelativePath: string) => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { workspaceStorage, fetch } = scope;
+
   const [open, setOpen] = useState(false);
   const [precheck, setPrecheck] = useState<GitPrecheckResponse | null>(null);
   const [precheckError, setPrecheckError] = useState<string | null>(null);
@@ -43,8 +47,8 @@ export function PrecommitChecks({ cwd, repoRoot, stagedCount, statusVersion, onO
   const reminders = useMemo(() => JSON.parse(remindersJson) as ReturnType<typeof openWorkReminders>, [remindersJson]);
 
   useEffect(() => {
-    try { setOpen(localStorage.getItem(OPEN_STORAGE_KEY) === "1"); } catch { /* storage can be unavailable */ }
-  }, []);
+    try { setOpen(workspaceStorage.getItem(OPEN_STORAGE_KEY) === "1"); } catch { /* storage can be unavailable */ }
+  }, [workspaceStorage]);
 
   useEffect(() => {
     reviewRequest.current += 1;
@@ -76,12 +80,12 @@ export function PrecommitChecks({ cwd, repoRoot, stagedCount, statusVersion, onO
         setPrecheckError(cause instanceof Error ? cause.message : String(cause));
       });
     return () => controller.abort();
-  }, [cwd, stagedCount, statusVersion]);
+  }, [cwd, fetch, stagedCount, statusVersion]);
 
   function toggle() {
     const next = !open;
     setOpen(next);
-    try { localStorage.setItem(OPEN_STORAGE_KEY, next ? "1" : "0"); } catch { /* storage can be unavailable */ }
+    try { workspaceStorage.setItem(OPEN_STORAGE_KEY, next ? "1" : "0"); } catch { /* storage can be unavailable */ }
   }
 
   async function runReview() {

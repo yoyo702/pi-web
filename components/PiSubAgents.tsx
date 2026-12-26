@@ -1,21 +1,16 @@
 "use client";
+
+import { sessionReadFor } from "@/lib/session-read";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { useEffect, useRef, useState } from "react";
 import { SubAgentModel } from "./SubAgentModel";
 import { CopyTextButton } from "./CopyTextButton";
-import { readSessionJson } from "@/lib/session-read";
+
 import { mergePiSubagentResult, normalizePiSubagents, type PiSubagent, type PiSubagentResult } from "@/lib/pi-subagent-types";
 
 const status = { running: "Running", completed: "Done", failed: "Failed", cancelled: "Stopped", timed_out: "Timed out", interrupted: "Interrupted" };
 const CLOSED_KEY = "pi-web:closed-subagents-v1";
-function readClosed(): string[] {
-  try {
-    if (typeof window === "undefined") return [];
-    const raw = localStorage.getItem(CLOSED_KEY);
-    if (!raw || raw.length > 16000) return [];
-    const value: unknown = JSON.parse(raw);
-    return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && /^[a-f0-9-]{36}$/.test(id)).slice(-200) : [];
-  } catch { return []; }
-}
 function duration(start: number, end: number) {
   const elapsed = Math.max(0, end - start);
   if (elapsed < 1000) return `${Math.round(elapsed)}ms`;
@@ -23,6 +18,11 @@ function duration(start: number, end: number) {
   return seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
 }
 export function PiSubAgents({ sessionId, agents, onChange }: { sessionId: string | null; agents: PiSubagent[]; onChange(agents: PiSubagent[]): void }) {
+  const scope = useWorkspaceScope();
+  const { readClosed } = piSubAgentsFor(scope);
+  const { workspaceKey, workspaceStorage, fetch } = scope;
+  const { readSessionJson } = sessionReadFor(scope);
+
   const [expanded, setExpanded] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [selected, setSelected] = useState<PiSubagentResult | null>(null);
@@ -39,7 +39,7 @@ export function PiSubAgents({ sessionId, agents, onChange }: { sessionId: string
   const selectedId = selected && !closed.includes(selected.id) ? selected.id : null;
   useEffect(() => {
     const sync = (event: StorageEvent) => {
-      if (event.key !== CLOSED_KEY && event.key !== null) return;
+      if (event.key !== workspaceKey(CLOSED_KEY) && event.key !== null) return;
       const ids = readClosed();
       setClosed(ids);
       setSelected((previous) => previous && ids.includes(previous.id) ? null : previous);
@@ -51,7 +51,7 @@ export function PiSubAgents({ sessionId, agents, onChange }: { sessionId: string
       window.removeEventListener("storage", sync);
       if (requestRef.current) { requestRef.current.dismissed = true; requestRef.current.controller.abort(); }
     };
-  }, []);
+  }, [readClosed, workspaceKey]);
   useEffect(() => {
     if (!running || (!expanded && !selectedId)) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -78,12 +78,12 @@ export function PiSubAgents({ sessionId, agents, onChange }: { sessionId: string
         .catch(() => { if (!controller.signal.aborted) setError("Unable to refresh task details. Open Details to retry."); });
     }, 150);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [sessionId, selectedId, selectedStatus, selectedVersion, liveStatus, liveVersion]);
+  }, [sessionId, selectedId, selectedStatus, selectedVersion, liveStatus, liveVersion, readSessionJson]);
   if (!sessionId || !agents.length) return null;
   const endpoint = `/api/sessions/${encodeURIComponent(sessionId)}/subagents`;
   const saveClosed = (ids: string[]) => {
     setClosed(ids);
-    try { localStorage.setItem(CLOSED_KEY, JSON.stringify(ids)); } catch { /* The preference still works when storage is unavailable. */ }
+    try { workspaceStorage.setItem(CLOSED_KEY, JSON.stringify(ids)); } catch { /* The preference still works when storage is unavailable. */ }
   };
   const closeFinished = (ids: string[]) => {
     saveClosed([...new Set([...readClosed(), ...closed, ...ids])].slice(-200));
@@ -175,3 +175,18 @@ export function PiSubAgents({ sessionId, agents, onChange }: { sessionId: string
     </section>}
   </>;
 }
+
+const piSubAgentsFor = workspaceService(scope => {
+  const { workspaceStorage } = scope;
+  function readClosed(): string[] {
+    try {
+      if (typeof window === "undefined") return [];
+      const raw = workspaceStorage.getItem(CLOSED_KEY);
+      if (!raw || raw.length > 16000) return [];
+      const value: unknown = JSON.parse(raw);
+      return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && /^[a-f0-9-]{36}$/.test(id)).slice(-200) : [];
+    } catch { return []; }
+  }
+
+  return { readClosed };
+});

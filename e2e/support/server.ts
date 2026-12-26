@@ -26,7 +26,7 @@ export function createServer({ script, port, home, env }: { script: string; port
     url: `http://127.0.0.1:${port}`,
     output: () => output,
     async start() {
-      child = spawn(process.execPath, ["--require", resolve("e2e/support/shift-clock.cjs"), resolve(script), "dev", "-H", "127.0.0.1", "-p", String(port)], {
+      child = spawn(process.execPath, ["--require", resolve("e2e/support/shift-clock.cjs"), ...(script === "server/hub/hub-server.cjs" ? ["--require", resolve("server/hub/fixtures/listeners.cjs")] : []), resolve(script), "dev", "-H", "127.0.0.1", "-p", String(port)], {
         env: {
           HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, SHELL: "/bin/sh", LANG: "en_US.UTF-8",
           NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_DISABLE_AGENTATION: "1", PI_OFFLINE: "1", PI_WEB_E2E: "1", ...env,

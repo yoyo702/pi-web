@@ -1,5 +1,7 @@
 "use client";
 
+import { sessionGroupsFor } from "@/hooks/useSessionGroups";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, CirclePlay, Folder, FolderPlus, MessageCircle, Pencil, Plus, X } from "lucide-react";
@@ -7,7 +9,7 @@ import type { SessionInfo } from "@/lib/types";
 import { SESSION_GROUP_NAME_MAX, sessionForkSubtree, sessionGroupActivity, sessionGroupFor, sessionProjectLabel, type SessionGroup } from "@/lib/session-groups";
 import { getProductStatus } from "@/lib/product-status";
 import { getSessionDisplayTitle, sortSessionsByRecent } from "@/lib/session-list";
-import { changeSessionGroups } from "@/hooks/useSessionGroups";
+
 import { useDialogEscape } from "./agents/use-dialog-escape";
 import { useSessionListCollapse } from "@/hooks/useSessionListCollapse";
 
@@ -51,6 +53,9 @@ function ProjectIdentity({ path }: { path: string }) {
 export function SessionGroupEditor({ group, projectRoot, sessions, groups, initialSessionIds = [], onClose, onSaved }: {
   group?: SessionGroup; projectRoot: string; sessions: SessionInfo[]; groups: SessionGroup[]; initialSessionIds?: string[]; onClose: () => void; onSaved?: () => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { changeSessionGroups } = sessionGroupsFor(scope);
+
   const candidates = sortSessionsByRecent(sessions.filter((session) => (session.projectRoot ?? session.cwd) === projectRoot));
   const [name, setName] = useState(group?.name ?? "");
   const [selected, setSelected] = useState(() => new Set((group?.sessionIds ?? initialSessionIds).filter((id) => candidates.some((session) => session.id === id))));
@@ -108,6 +113,9 @@ export function SessionGroupEditor({ group, projectRoot, sessions, groups, initi
 }
 
 export function SessionGroupAction({ session, sessions, groups }: { session: SessionInfo; sessions: SessionInfo[]; groups: SessionGroup[] }) {
+  const scope = useWorkspaceScope();
+  const { changeSessionGroups } = sessionGroupsFor(scope);
+
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [target, setTarget] = useState("");

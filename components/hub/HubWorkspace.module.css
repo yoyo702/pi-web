@@ -1,0 +1,11 @@
+/* The Hub already reserves the device insets, keyboard and desktop bar.
+   Keep fixed drawers and mobile navigation inside that same rectangle. */
+.workspace {
+  position: absolute;
+  inset: 0;
+  contain: layout;
+  overflow: hidden;
+  --safe-area-bottom: 0px;
+}
+.body { display: flex; min-height: 0; flex: 1; }
+.body > :global(.hub-pages) { min-width: 0; }

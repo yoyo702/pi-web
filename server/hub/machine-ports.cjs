@@ -1,18 +1,9 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 "use strict";
 
-/**
- * What the hub holds open for each machine of the store: its upstream, its
- * proxy and the port browsers use it on. Follows the store by itself.
- *
- * A machine whose address, grant or certificate changes gets a new upstream,
- * and destroying the old one ends its session and every connection through it.
- * The listener stays: it always uses the machine's current proxy.
- *
- * A machine has at most one listener or attempt to listen, `listening`, which
- * everyone shares. As ports are never reused, a listener that is being closed
- * cannot be in the way of another machine's.
- */
+// Production uses one Hub listener. Per-node records own only their
+// upstream and API proxy. Port-based integrations run in the test fixture.
+const { networkInterfaces } = require("node:os");
 const http = require("node:http");
 const https = require("node:https");
 const { createUpstream, CONNECTION_FIELDS } = require("./upstream.cjs");
@@ -31,11 +22,47 @@ function createServer(tls, { request, upgrade }) {
   for (const event of tls ? ["connection", "secureConnection"] : ["connection"]) {
     server.on(event, (socket) => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
   }
+  const extra = [];
+  let ended = false;
   const end = () => {
+    ended = true;
+    for (const listener of extra) listener.end();
     server.close();
     for (const socket of sockets) socket.destroy();
   };
-  return { server, end };
+  async function bind(port, hostname) {
+    let reserved;
+    try { return await listen(server, port, hostname); } catch (error) {
+      // Tailscale Serve on macOS may already own this port on the tailnet IP.
+      // Keep the original conflict handling unless a Tailscale interface is present.
+      if (error.code !== "EADDRINUSE" || !tls || hostname !== "0.0.0.0" || !(reserved = tailscaleAddress())) throw error;
+    }
+    const addresses = new Set(Object.values(networkInterfaces()).flat().filter(item =>
+      item && item.family === "IPv4" && !item.internal && item.address !== reserved
+    ).map(item => item.address));
+    try {
+      for (const address of addresses) {
+        if (ended) throw new Error("closed");
+        const listener = createServer(tls, { request, upgrade });
+        extra.push(listener);
+        await listen(listener.server, port, address);
+        listener.server.on("error", error => server.emit("error", error));
+      }
+      if (ended) throw new Error("closed");
+      await listen(server, port, "127.0.0.1");
+    } catch (error) { end(); throw error; }
+  }
+  return { server, end, bind };
+}
+
+function tailscaleAddress() {
+  if (process.platform !== "darwin") return null;
+  for (const entries of Object.values(networkInterfaces())) {
+    if (!entries?.some(item => item.address.startsWith("fd7a:115c:a1e0:"))) continue;
+    const ip = entries.find(item => /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(item.address));
+    if (ip) return ip.address;
+  }
+  return null;
 }
 
 /** Resolves once it listens, rejects when it cannot or is closed before. */
@@ -48,7 +75,7 @@ function listen(server, port, hostname) {
 }
 
 /** `onPortInUse(machineId, inUse)` hears the outcome of every attempt to listen. */
-function createMachinePorts({ store, hostname, tls, hubPort, isAllowedHost, onPortInUse }) {
+function createMachinePorts({ store, tls, hubPort, isAllowedHost, testPorts }) {
   /** By id: `record` from the store, `upstream`, `proxy`, `listening`, `end`, `removed`. */
   const machines = new Map();
 
@@ -57,41 +84,15 @@ function createMachinePorts({ store, hostname, tls, hubPort, isAllowedHost, onPo
     // A new object: the old upstream must not get to see the new grant.
     m.record = record;
     m.upstream = createUpstream(record);
-    m.proxy = createMachineProxy({ machine: record, upstream: m.upstream, hubPort, protocol: tls ? "https" : "http", isAllowedHost });
-  }
-
-  async function open(m) {
-    const { server, end } = createServer(tls, {
-      request: (req, res) => m.proxy.handle(req, res),
-      upgrade: (req, socket, head) => m.proxy.upgrade(req, socket, head),
-    });
-    m.end = end;
-    // While a host name is looked up, closing the server does not keep it from listening afterwards.
-    server.on("listening", () => { if (m.removed) end(); });
-    const { id, port } = m.record;
-    try {
-      await listen(server, port, hostname);
-      server.on("error", (error) => console.error(`[pi-web hub] port ${port}:`, error.code || error.name));
-      if (!m.removed) onPortInUse(id, false);
-    } catch (error) {
-      m.listening = null;
-      if (m.removed) return;
-      console.warn(`[pi-web hub] port ${port} cannot be used (${error.code || error.name})`);
-      onPortInUse(id, true);
-    }
-  }
-
-  /** Starts listening unless it does already. Resolves with the attempt's end, whatever the outcome. */
-  function ensureListening(m) {
-    m.listening ||= open(m);
-    return m.listening;
+    m.gateway = createMachineProxy({ machine: record, upstream: m.upstream, hubPort, protocol: tls ? "https" : "http", isAllowedHost, gateway: true });
+    testPorts?.connect(m, record);
   }
 
   function remove(m) {
     m.removed = true;
     machines.delete(m.record.id);
     m.upstream.destroy();
-    m.end();
+    m.end?.();
   }
 
   function sync() {
@@ -103,7 +104,7 @@ function createMachinePorts({ store, hostname, tls, hubPort, isAllowedHost, onPo
         const added = { listening: null, end: null, removed: false };
         connect(added, record);
         machines.set(record.id, added);
-        void ensureListening(added);
+        void testPorts?.ensureListening(added);
       } else if (CONNECTION_FIELDS.some((field) => m.record[field] !== record[field])) connect(m, record);
       else m.record.name = record.name;
     }
@@ -115,6 +116,7 @@ function createMachinePorts({ store, hostname, tls, hubPort, isAllowedHost, onPo
   return {
     /** The current upstream of a machine; undefined once it is removed. */
     upstream: (id) => machines.get(id)?.upstream,
+    gateway: (id) => machines.get(id)?.gateway,
 
     /** Resolves when it is known whether the machine's port listens. */
     ready: async (id) => { await machines.get(id)?.listening; },
@@ -124,7 +126,7 @@ function createMachinePorts({ store, hostname, tls, hubPort, isAllowedHost, onPo
       const m = machines.get(id);
       if (!m) return;
       if (m.upstream.refused) connect(m, { ...m.record });
-      await ensureListening(m);
+      await testPorts?.ensureListening(m);
     },
 
     close() {

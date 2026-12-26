@@ -177,7 +177,7 @@ export function sideReducer(state: SideState, action: SideAction): SideState {
       const target = action.taskId
         ? { taskId: action.taskId, ...(action.specId ? { specId: action.specId } : {}), ...(action.section ? { section: action.section } : {}) }
         : action.draftId ? { draftId: action.draftId } : {};
-      const tab = { id: DEV_TASKS_TAB_ID, label: "任务", kind: "dev-tasks" as const, ...target };
+      const tab = { id: DEV_TASKS_TAB_ID, label: "Tasks", kind: "dev-tasks" as const, ...target };
       const existing = state.tabs.find((item) => item.id === DEV_TASKS_TAB_ID);
       const tabs = !existing
         ? [...state.tabs, tab]

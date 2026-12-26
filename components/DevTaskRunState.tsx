@@ -22,6 +22,6 @@ export default function DevTaskRunState({ task, drafts, busy, onNudge }: { task:
     <span className={styles.dot} aria-hidden="true" />
     <strong>{state.headline}</strong>
     <span className={styles.parts}>{state.parts.join(" · ")}</span>
-    {state.stalled && onNudge && <button type="button" className={styles.nudge} disabled={busy} onClick={onNudge} title="唤醒主聊天按任务当前状态继续推进（和子 Agent 结束时的自动唤醒一样）">继续推进</button>}
+    {state.stalled && onNudge && <button type="button" className={styles.nudge} disabled={busy} onClick={onNudge} title="Wake the main chat to continue from the current task state, just as when a subagent finishes">Continue task</button>}
   </div>;
 }

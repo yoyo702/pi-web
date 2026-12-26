@@ -1,16 +1,24 @@
 "use client";
 
+import { hubEmbedFor } from "@/lib/hub-embed";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useSyncExternalStore } from "react";
 import { bottomBarShortcut } from "@/lib/bottom-bar";
-import { hubEmbedSnapshot, NOT_EMBEDDED, sendToHub, subscribeHubEmbed } from "@/lib/hub-embed";
+import { NOT_EMBEDDED } from "@/lib/hub-embed";
 
 /** Whether this page is shown by the hub, and the hub's bottom bar. The server renders the ordinary page. */
 export function useHubEmbed() {
+  const scope = useWorkspaceScope();
+  const { subscribeHubEmbed, hubEmbedSnapshot } = hubEmbedFor(scope);
+
   return useSyncExternalStore(subscribeHubEmbed, hubEmbedSnapshot, () => NOT_EMBEDDED);
 }
 
 /** Passes on the bottom bar's shortcuts: in the hub the bar is the hub's, which does not see this frame's keys. */
 export function useHubShortcuts(enabled: boolean) {
+  const scope = useWorkspaceScope();
+  const { sendToHub } = hubEmbedFor(scope);
+
   useEffect(() => {
     if (!enabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -30,5 +38,5 @@ export function useHubShortcuts(enabled: boolean) {
       window.removeEventListener("keydown", inTerminal, true);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [enabled]);
+  }, [enabled, sendToHub]);
 }

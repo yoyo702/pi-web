@@ -227,10 +227,18 @@ test("no runtime starts while the session is being archived or deleted", async (
 
 // --- HTTP bridge ------------------------------------------------------------
 
+// Several tests replace a setupApi stub a second time. Restore in reverse
+// order so a later test always sees the real runtime.
+const cleanups = new WeakMap();
 function stub(t, target, name, value) {
+  if (!cleanups.has(t)) {
+    const stack = [];
+    cleanups.set(t, stack);
+    t.after(() => { for (const restore of stack.reverse()) restore(); });
+  }
   const original = target[name];
+  cleanups.get(t).push(() => { target[name] = original; });
   target[name] = value;
-  t.after(() => { target[name] = original; });
 }
 async function request(method, pathname, body, headers = {}) {
   const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
@@ -446,4 +454,24 @@ test("an invalid session id is a 400, and Codex error text shown to the browser 
   stub(t, appServer, "prompt", async () => { throw Object.assign(new Error("failed to read /Users/me/.codex/sessions/x.jsonl: denied in item/tool/call"), { code: "rpc_error" }); });
   const response = await request("POST", `/api/codex/chat/${ID}`, { text: "hi" });
   assert.equal(response.body.error, "failed to read <path>: denied in item/tool/call");
+});
+
+test("checking Codex progress cannot start a runtime or take a terminal writer", async t => {
+  const calls = setupApi(t, { resumeTerminal: true });
+  const response = await request("GET", `/api/codex/chat/${ID}/sync?after=old:7`);
+  assert.deepEqual(response.body, { runtimeId: null });
+  assert.deepEqual(calls, []);
+});
+
+test("Codex position uses the authorized runtime without a catalog or history read", async t => {
+  const { dir } = useFakeRuntime(t);
+  const state = appServer.start({ threadId: ID, cwd: dir });
+  await state.ready;
+  stub(t, catalog, "requireSession", () => assert.fail("no catalog scan"));
+  let authorized;
+  stub(t, terminalApi, "authorizedCwd", cwd => { authorized = cwd; return cwd; });
+  const after = state.runtimeId + ":" + (state.nextEventSeq - 1);
+  const response = await request("GET", `/api/codex/chat/${ID}/sync?after=${after}`);
+  assert.equal(authorized, dir);
+  assert.deepEqual(response.body, { runtimeId: state.runtimeId, lastEventSeq: state.nextEventSeq - 1, missingMessages: 0 });
 });

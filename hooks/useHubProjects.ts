@@ -1,9 +1,11 @@
 "use client";
 
+import { hubEmbedFor } from "@/lib/hub-embed";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useState, type RefObject } from "react";
 import { useHubEmbed, useHubShortcuts } from "@/hooks/useHubEmbed";
 import { bottomBarWorkspace } from "@/lib/bottom-bar";
-import { onOpenProject, sendToHub, type OpenProjectMessage } from "@/lib/hub-embed";
+import { type OpenProjectMessage } from "@/lib/hub-embed";
 import type { ActivationResult, ProjectWorkspace } from "@/lib/project-workspaces";
 
 /** What the hub has asked this page to open. Apart from `useHubProjects`, as it also decides what the page restores by itself, before anything can be opened. */
@@ -23,25 +25,32 @@ interface Options {
   /** Null while nothing is open. */
   shown: ProjectWorkspace | null;
   isDark: boolean;
-  activate: (workspace: ProjectWorkspace, onActivated: () => void) => Promise<ActivationResult>;
+  activate: (workspace: ProjectWorkspace, onActivated: (activation: { token: number; cwd: string }) => void) => Promise<ActivationResult>;
   /** The hub's project takes the place of the conversation in the page's address. */
   onChosen: () => void;
+  onConversation: (conversation: NonNullable<OpenProjectMessage["conversation"]>, projectRoot: string, activation: { token: number; cwd: string }) => void;
   /** Ids of file tabs with unsaved changes, also those not shown. */
   unsavedFiles: RefObject<Set<string>>;
 }
 
 /** The project side of a page in the hub's frame: opens what the hub asks for and tells it what is open. Does nothing outside the hub. */
-export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDark, activate, onChosen, unsavedFiles }: Options) {
+export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDark, activate, onChosen, onConversation, unsavedFiles }: Options) {
+  const scope = useWorkspaceScope();
+  const { sendToHub, onOpenProject } = hubEmbedFor(scope);
+
   const { embedded } = useHubEmbed();
 
-  const open = useCallback(async ({ requestId, projectRoot, cwd, label }: OpenProjectMessage) => {
+  const open = useCallback(async ({ requestId, projectRoot, cwd, label, conversation }: OpenProjectMessage) => {
     begin(requestId);
     onChosen();
-    const opened = () => sendToHub({ type: "open-result", requestId, ok: true });
+    const opened = (activation: { token: number; cwd: string }) => {
+      if (conversation) onConversation(conversation, projectRoot, activation);
+      sendToHub({ type: "open-result", requestId, ok: true });
+    };
     const { workspace } = bottomBarWorkspace({ id: projectRoot, projectRoot, cwd, label }, workspaces ?? []);
-    let result = await activate(workspace, opened);
+    let result = await activate(conversation ? { ...workspace, cwd, sessionId: null } : workspace, opened);
     // A worktree that was removed: its conversations are listed under the project.
-    if (!result.ok && result.folderMissing && workspace.cwd !== projectRoot) {
+    if (!conversation && !result.ok && result.folderMissing && workspace.cwd !== projectRoot) {
       result = await activate({ ...workspace, cwd: projectRoot, sessionId: null }, opened);
     }
     if (!result.ok) {
@@ -49,16 +58,16 @@ export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDa
       sendToHub({ type: "open-result", requestId, ok: false, reason });
     }
     end(requestId);
-  }, [activate, begin, end, onChosen, workspaces]);
+  }, [activate, begin, end, onChosen, onConversation, sendToHub, workspaces]);
   const isLoaded = workspaces !== null;
-  useEffect(() => isLoaded ? onOpenProject(open) : undefined, [isLoaded, open]);
+  useEffect(() => isLoaded ? onOpenProject(open) : undefined, [isLoaded, onOpenProject, open]);
 
   useHubShortcuts(embedded);
 
   const { projectRoot = null, cwd = null, label = null } = shown ?? {};
   useEffect(() => {
     if (embedded) sendToHub({ type: "active", projectRoot, cwd, label, dark: isDark });
-  }, [cwd, embedded, isDark, label, projectRoot]);
+  }, [cwd, embedded, isDark, label, projectRoot, sendToHub]);
 
   useEffect(() => {
     if (!embedded) return;

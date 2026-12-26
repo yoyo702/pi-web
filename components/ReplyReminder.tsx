@@ -1,9 +1,11 @@
 "use client";
 
+import { activityNotificationsFor } from "@/lib/activity-notifications";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useState, type ReactNode } from "react";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { latestPiNotice, piReplyRequest } from "@/lib/pi-notification";
-import { markNotificationsRead, notificationOpenWorkspace, notificationTarget } from "@/lib/activity-notifications";
+import { notificationOpenWorkspace, notificationTarget } from "@/lib/activity-notifications";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
 import { ReplyQuestion } from "./ReplyQuestion";
@@ -17,6 +19,9 @@ function Reminder({ title, question, children }: { title: string; question: stri
 
 /** Persists above the composer even when the conversation is scrolled away from its latest reply. */
 export function PiReplyNotice({ sessionId, messages, busy, onView }: { sessionId: string | null; messages: unknown[]; busy: boolean; onView: () => void }) {
+  const scope = useWorkspaceScope();
+  const { markNotificationsRead } = activityNotificationsFor(scope);
+
   const latest = useWorkspaceStatusSelector((snapshot) => latestPiNotice(snapshot.notifications, sessionId));
   const [dismissed, setDismissed] = useState<string | null>(null);
   // The local fallback also helps old conversations with no reply metadata.
@@ -39,6 +44,9 @@ export function PendingRepliesNotice({ currentSessionId, workspaces, onOpen, onV
   onOpen: (workspace: ProjectWorkspace, target: ActivityTarget) => void;
   onViewAll: () => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { markNotificationsRead } = activityNotificationsFor(scope);
+
   const notifications = useWorkspaceStatusSelector((snapshot) => snapshot.notifications);
   const running = useWorkspaceStatusSelector((snapshot) => snapshot.runningSessionIds);
   const pending = (notifications ?? []).filter((entry) => entry.kind === "pi" && entry.replyPending && entry.targetId !== currentSessionId && !running?.includes(entry.targetId));

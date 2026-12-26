@@ -3,7 +3,9 @@ import { headers } from "next/headers";
 import { Noto_Sans_Mono } from "next/font/google";
 import { getInstanceBranding } from "@/lib/instance-branding";
 import "./globals.css";
+import "./composer-actions.css";
 import { AgentationDevTools } from "@/components/AgentationDevTools";
+import { ControlHints } from "@/components/ControlHints";
 import { AuthExpiryGuard } from "@/components/AuthExpiryGuard";
 import { MobileDevToolsGuard } from "@/components/MobileDevToolsGuard";
 import { MobileFullscreenPrompt } from "@/components/MobileFullscreenPrompt";
@@ -68,6 +70,7 @@ export default function RootLayout({
       </head>
       <body translate="no" className="notranslate" style={{ height: "100dvh", display: "flex", flexDirection: "column" }}>
         {children}
+        <ControlHints />
         <AuthExpiryGuard />
         <MobileFullscreenPrompt />
         <MobileDevToolsGuard />

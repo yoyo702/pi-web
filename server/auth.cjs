@@ -508,6 +508,10 @@ module.exports = {
   clearFailures,
   verifyPassword,
   createSession,
+  sessionValidity(req) {
+    const token = sessionToken(req);
+    return () => !configured() || Boolean(getSession(token));
+  },
   createPairingToken,
   redeemPairingToken,
   getSessionFromRequest,

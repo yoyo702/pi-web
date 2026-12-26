@@ -1,7 +1,9 @@
 "use client";
 
+import { fetchJsonFor } from "@/lib/fetch-json";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useState } from "react";
-import { fetchJsonWithTimeout } from "@/lib/fetch-json";
+
 import { contextUsageExplanation, compactionTriggerExplanation } from "@/lib/context-usage";
 import type { SessionUsageDetails as UsageDetails } from "@/lib/session-usage";
 
@@ -13,6 +15,9 @@ function Metrics({ rows }: { rows: { label: string; value: string; title?: strin
 }
 
 export function SessionUsageDetails({ sessionId, leafId, revision }: { sessionId: string; leafId: string | null; revision: string }) {
+  const nodeScope = useWorkspaceScope();
+  const { fetchJsonWithTimeout } = fetchJsonFor(nodeScope);
+
   const scope = `${sessionId}:${leafId ?? "tip"}`;
   const [snapshot, setSnapshot] = useState<{ scope: string; details?: UsageDetails; error?: string } | null>(null);
   const [retry, setRetry] = useState(0);
@@ -25,7 +30,7 @@ export function SessionUsageDetails({ sessionId, leafId, revision }: { sessionId
       setSnapshot({ scope, details: body });
     }).catch((cause) => { if (!controller.signal.aborted) setSnapshot({ scope, error: cause instanceof Error ? cause.message : "Could not load context usage" }); });
     return () => controller.abort();
-  }, [sessionId, leafId, scope, revision, retry]);
+  }, [sessionId, leafId, scope, revision, retry, fetchJsonWithTimeout]);
   const current = snapshot?.scope === scope ? snapshot : null;
   const details = current?.details;
   const ctx = details?.context;

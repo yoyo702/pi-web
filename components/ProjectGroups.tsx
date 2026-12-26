@@ -1,14 +1,20 @@
 "use client";
+import { projectGroupsFor } from "@/hooks/useProjectGroups";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useId, useState } from "react";
 import { ArrowDown, ArrowUp, Folder, Plus } from "lucide-react";
 import { PROJECT_GROUP_NAME_MAX, sortProjectGroups, type ProjectGroup } from "@/lib/project-groups";
 import { projectLabel, type ProjectWorkspace } from "@/lib/project-workspaces";
-import { changeProjectGroups } from "@/hooks/useProjectGroups";
+
 import { GroupDialog } from "./SessionGroups";
 
-export function ProjectGroupEditor({ group, groups, workspaces, initialRoot, onClose }: {
-  group?: ProjectGroup; groups: ProjectGroup[]; workspaces: ProjectWorkspace[]; initialRoot?: string; onClose(): void;
+export function ProjectGroupEditor({ changeProjectGroups: changeOverride, displayPath = value => value, group, groups, workspaces, initialRoot, onClose }: {
+  displayPath?: (key: string) => string; changeProjectGroups?: (body: Record<string, unknown>) => Promise<void>; group?: ProjectGroup; groups: ProjectGroup[]; workspaces: ProjectWorkspace[]; initialRoot?: string; onClose(): void;
 }) {
+  const scope = useWorkspaceScope();
+  const { changeProjectGroups: changeLocalGroups } = projectGroupsFor(scope);
+  const changeProjectGroups = changeOverride ?? changeLocalGroups;
+
   const [name, setName] = useState(group?.name ?? "");
   const [selected, setSelected] = useState(() => new Set(group?.projectRoots ?? (initialRoot ? [initialRoot] : [])));
   const [query, setQuery] = useState("");
@@ -28,7 +34,7 @@ export function ProjectGroupEditor({ group, groups, workspaces, initialRoot, onC
   }
   const candidates = new Map(workspaces.map((workspace) => [workspace.projectRoot, { path: workspace.projectRoot, label: workspace.label, open: true }]));
   for (const item of groups) for (const path of item.projectRoots) if (!candidates.has(path)) candidates.set(path, { path, label: projectLabel(path), open: false });
-  const visible = [...candidates.values()].filter((item) => `${item.label}\n${item.path}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const visible = [...candidates.values()].filter((item) => `${item.label}\n${displayPath(item.path)}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   async function save(remove = false) {
     setBusy(true); setError(null);
     try {
@@ -55,7 +61,7 @@ export function ProjectGroupEditor({ group, groups, workspaces, initialRoot, onC
           const descriptionId = `${membershipId}-${index}`;
           return <label key={item.path} className="project-group-candidate">
             <input type="checkbox" disabled={busy} aria-label={item.label} aria-describedby={descriptionId} checked={selected.has(item.path)} onChange={() => setSelected((current) => { const next = new Set(current); if (next.has(item.path)) next.delete(item.path); else next.add(item.path); return next; })} />
-            <span><strong>{item.label}{!item.open && <small> · Closed</small>}</strong><small title={item.path}>{item.path}</small>
+            <span><strong>{item.label}{!item.open && <small> · Closed</small>}</strong><small title={displayPath(item.path)}>{displayPath(item.path)}</small>
               <span id={descriptionId} className="project-group-membership">
                 <span className={`project-group-membership-badge${previous ? " is-grouped" : ""}`} title={previous?.name ?? "Ungrouped"}>Current group: {previous?.name ?? "Ungrouped"}</span>
                 {willMove && <small className="project-group-pending-move">Will move to {name.trim() || "new group"} on save</small>}
@@ -72,7 +78,11 @@ export function ProjectGroupEditor({ group, groups, workspaces, initialRoot, onC
   </GroupDialog>;
 }
 
-export function ProjectGroupPicker({ workspace, groups, onClose, onNew }: { workspace: ProjectWorkspace; groups: ProjectGroup[]; onClose(): void; onNew(): void }) {
+export function ProjectGroupPicker({ changeProjectGroups: changeOverride, workspace, groups, onClose, onNew }: { changeProjectGroups?: (body: Record<string, unknown>) => Promise<void>; workspace: ProjectWorkspace; groups: ProjectGroup[]; onClose(): void; onNew(): void }) {
+  const scope = useWorkspaceScope();
+  const { changeProjectGroups: changeLocalGroups } = projectGroupsFor(scope);
+  const changeProjectGroups = changeOverride ?? changeLocalGroups;
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const current = groups.find((group) => group.projectRoots.includes(workspace.projectRoot));

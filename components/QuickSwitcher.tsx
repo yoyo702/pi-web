@@ -1,5 +1,9 @@
 "use client";
 
+import { archivedProjectsFor } from "@/hooks/useArchivedProjects";
+import { favoriteConversationsFor } from "@/hooks/useFavoriteConversations";
+import { recentListFor } from "@/lib/recent-conversations";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { SessionInfo } from "@/lib/types";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
@@ -7,10 +11,10 @@ import type { ActivityTarget } from "@/lib/rail-activity";
 import { notificationOpenWorkspace } from "@/lib/activity-notifications";
 import { ArrowUpRight, Search, Settings, Star, Zap } from "lucide-react";
 import { findQuickActions, type QuickAction, type QuickActionId } from "@/lib/quick-actions";
-import { loadRecentConversations, matchConversations, resolveFavorites, sessionFileConversation, type ConversationKind, type RecentConversation } from "@/lib/recent-conversations";
+import { matchConversations, resolveFavorites, sessionFileConversation, type ConversationKind, type RecentConversation } from "@/lib/recent-conversations";
 import { messageQueryReady, type MessageSearchResponse, type MessageSearchResult } from "@/lib/message-search-summary";
-import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
-import { favoriteConversationList, isFavoriteConversation, loadFavoriteConversations, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
+
+import { isFavoriteConversation, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
 import { FAVORITE_COLOR } from "./FavoriteButton";
 import { getFileIcon } from "./FileIcons";
 import { useFavoriteFiles } from "@/hooks/useFavoriteFiles";
@@ -77,6 +81,12 @@ function fileWorkspace(path: string, projectRoot: string, projects: ProjectWorks
 }
 
 export function QuickSwitcher({ open, onClose, onRunAction, projects, activeProjectId, onSelectProject, tabs, onSelectTab, activeCwd, onSelectSession, onOpenConversation, onOpenFile }: QuickSwitcherProps) {
+  const scope = useWorkspaceScope();
+  const { loadArchivedProjects, archivedProjectPaths } = archivedProjectsFor(scope);
+  const { loadFavoriteConversations, favoriteConversationList } = favoriteConversationsFor(scope);
+  const { loadRecentConversations } = recentListFor(scope);
+  const { fetch } = scope;
+
   const [query, setQuery] = useState("");
   const favoriteFiles = useFavoriteFiles();
   const recentFiles = useRecentFiles();
@@ -108,7 +118,7 @@ export function QuickSwitcher({ open, onClose, onRunAction, projects, activeProj
       controller.abort();
       previouslyFocused?.focus();
     };
-  }, [open]);
+  }, [archivedProjectPaths, favoriteConversationList, loadArchivedProjects, loadFavoriteConversations, loadRecentConversations, open]);
 
   // The rail projects' files matching the query, the active project first
   // (capped, so a long rail doesn't start a search per project per keystroke).
@@ -137,7 +147,7 @@ export function QuickSwitcher({ open, onClose, onRunAction, projects, activeProj
       clearTimeout(timer);
       controller.abort();
     };
-  }, [activeProjectId, fileQuery, projects]);
+  }, [activeProjectId, fetch, fileQuery, projects]);
 
   // Sessions of every CLI whose messages contain the query (not only titles);
   // null `found` means the search failed.
@@ -157,7 +167,7 @@ export function QuickSwitcher({ open, onClose, onRunAction, projects, activeProj
       clearTimeout(timer);
       controller.abort();
     };
-  }, [messageQuery]);
+  }, [fetch, messageQuery]);
 
   // Keeps Tab/Shift+Tab cycling inside the dialog instead of escaping to the page behind it.
   const trapTabFocus = (event: React.KeyboardEvent) => {

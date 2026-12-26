@@ -1,0 +1,15 @@
+.hub-switcher-header .hub-views { flex:1; min-width:0; }
+.hub-switcher-header .hub-views button { flex: 1; padding-inline: 3px; min-width: 44px; min-height: 44px; }
+.hub-switcher-list .hub-conversation-row { display:flex; align-items:center; border-bottom:1px solid var(--border); }
+.hub-conversation-row > button:first-child { min-width:0; flex:1; }
+.hub-conversation-row button.hub-save { width:44px; justify-content:center; flex:none; }
+.hub-switcher-list .hub-task-controls { display:flex; gap:3px; flex-wrap:wrap; padding:0 4px; }
+.hub-switcher-list .hub-task-controls button { width:auto; min-width:44px; min-height:44px; justify-content:center; font-size:12px; padding-inline:6px; gap:5px; }
+.hub-task-controls button[aria-pressed=true] { color:var(--accent); background:var(--bg-selected); }
+.hub-task-controls button:last-child { margin-left:auto; }
+.hub-switcher-list .hub-task-machine { font-size:12px; min-height:44px; gap:4px; overflow-wrap:anywhere; }
+.hub-match { font-size:13px; margin-top:3px; }
+.hub-reading { padding-inline:8px; overflow-wrap:anywhere; }
+.hub-reading article { margin-block:14px; font-size:14px; }
+.hub-reading strong, .hub-reading small { font-size:12px; color:var(--text-muted); }
+.hub-reading article p { white-space:pre-wrap; margin-top:4px; line-height:1.55; }

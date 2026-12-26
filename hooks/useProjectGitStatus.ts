@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useMemo, useState } from "react";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import { GIT_OVERVIEW_MAX_PROJECTS, type GitOverviewEntry } from "@/lib/git-overview-summary";
@@ -11,6 +12,9 @@ export interface ProjectGitStatus {
 
 /** Branch and uncommitted-file count per open project, shared by the project rail and the bottom bar. */
 export function useProjectGitStatus(workspaces: ProjectWorkspace[], refreshKey?: number): Record<string, ProjectGitStatus> {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const [statusById, setStatusById] = useState<Record<string, ProjectGitStatus>>({});
   // Activating a tab updates lastActive and sessionId. Neither changes the
   // repositories, so leave the existing batch and its requests alone.
@@ -73,6 +77,6 @@ export function useProjectGitStatus(workspaces: ProjectWorkspace[], refreshKey?:
       clearTimeout(timer);
       controller.abort();
     };
-  }, [targets, refreshKey]);
+  }, [targets, refreshKey, fetch]);
   return statusById;
 }

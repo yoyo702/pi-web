@@ -8,12 +8,13 @@ const terminals = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
 const externalClaude = require("./claude-external.cjs");
 const { readBody } = require("../http-body.cjs");
+const { chatPosition } = require("./chat-position.cjs");
 const { streamEvents } = require("./event-stream.cjs");
 
 // Five images at the limit, plus the text.
 const MAX_IMAGE_BASE64 = 5_000_000;
 const MAX_BODY_BYTES = 26 * 1024 * 1024;
-function isPath(pathname) { return pathname === "/api/claude/chat" || pathname === "/api/claude/chat/commands" || /^\/api\/claude\/chat\/[0-9a-f-]+(?:\/(?:events|send|interrupt|respond|permission-mode|claim|agents\/[\w-]+))?$/i.test(pathname); }
+function isPath(pathname) { return pathname === "/api/claude/chat" || pathname === "/api/claude/chat/commands" || /^\/api\/claude\/chat\/[0-9a-f-]+(?:\/(?:sync|events|send|interrupt|respond|permission-mode|claim|agents\/[\w-]+))?$/i.test(pathname); }
 function requestError(message, code = "invalid_request") { return Object.assign(new Error(message), { code }); }
 async function read(req) {
   let text;
@@ -113,8 +114,13 @@ async function handle(req, res, url) {
     }
     const [, , , , id, action, toolUseId] = url.pathname.split("/");
     if (req.method === "GET") {
-      if (action && action !== "events" && action !== "agents") return send(res, 405, { error: "method not allowed" });
+      if (action && action !== "sync" && action !== "events" && action !== "agents") return send(res, 405, { error: "method not allowed" });
       const cwd = requireCwd(url.searchParams.get("cwd"));
+      if (action === "sync") {
+        const state = chat.get(id);
+        if (state && state.cwd !== cwd) throw requestError("Workspace does not match", "invalid_cwd");
+        return send(res, 200, chatPosition(state, url.searchParams.get("after")));
+      }
       const session = sessionFor(id, cwd);
       // A sub-agent's saved steps, by the Agent tool call that started it.
       if (action === "agents") return send(res, 200, session.created ? { records: [], truncated: false } : catalog.agentTranscript(id, cwd, toolUseId));
@@ -138,7 +144,7 @@ async function handle(req, res, url) {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
       streamEvents(req, res, (listener) => chat.subscribe(state, listener, afterSeq(req, url, state)), {
         runtimeId: state.runtimeId,
-        connected: { type: "pi/connected", sessionId: id, runtimeId: state.runtimeId },
+        connected: { type: "pi/connected", syncPosition: true, sessionId: id, runtimeId: state.runtimeId },
         reset: { type: "pi/reset" },
       });
       return;

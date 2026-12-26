@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AssistantMessage } from "@/lib/types";
@@ -17,6 +18,9 @@ export function FailedRequestButton({ sessionId, message }: { sessionId?: string
 }
 
 function RequestDetails({ sessionId, message, onClose }: { sessionId: string; message: AssistantMessage; onClose: () => void }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const dialog = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const [result, setResult] = useState<{ diagnostic: RequestDiagnostic | null } | null>(null);
@@ -46,7 +50,7 @@ function RequestDetails({ sessionId, message, onClose }: { sessionId: string; me
       } finally { clearTimeout(timer); }
     })();
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [sessionId, message.timestamp, message.provider, message.model, attempt]);
+  }, [sessionId, message.timestamp, message.provider, message.model, attempt, fetch]);
   const diagnostic = result?.diagnostic;
   const text = diagnostic ? JSON.stringify(diagnostic.payload, null, 2) : "";
   return createPortal(<div className="failed-request-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -71,7 +75,7 @@ function RequestDetails({ sessionId, message, onClose }: { sessionId: string; me
       {error && <div role="alert"><p>{error}</p><button type="button" className="copy-text-button" onClick={() => setAttempt((value) => value + 1)}>Retry</button></div>}
       {result && !diagnostic && <p>No saved request is available for this message. Requests made before capture was enabled, outside this web app, or removed by the storage limit cannot be restored exactly. New failed requests will be saved here.</p>}
       {diagnostic && <>
-        <div className="failed-request-meta">Captured {new Date(diagnostic.capturedAt).toLocaleString()}</div>
+        <div className="failed-request-meta">Captured {new Date(diagnostic.capturedAt).toLocaleString("en-GB")}</div>
         <p>Provider request body after extension changes, including instructions, conversation context and tools when present. Credentials and image/file bytes are omitted.</p>
         {diagnostic.truncated && <p role="status">This request exceeded the diagnostic size limit. Some content is truncated.</p>}
         <pre tabIndex={0} aria-label="Request body" className="failed-request-body">{text}</pre>

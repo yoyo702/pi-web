@@ -13,7 +13,7 @@ export interface ImplementationTarget {
 /** One sentence for the model / user when the pipeline is not available; null when it is. */
 export function targetNotice(target: ImplementationTarget): string | null {
   if (target.mode === "pipeline") return null;
-  if (target.mode === "detached") return `${target.reason}：确认方案前请先切换到目标分支，否则无法确认。`;
-  const repositories = target.repositories?.length ? `这个目录里有 Git 仓库：${target.repositories.join("、")}。` : "";
-  return `${target.reason}，所以任务确认后由主 Agent 在主工作区自己实施：没有子 Agent、worktree、代码审查合并和并行。${repositories}想用子 Agent 流水线，需要把仓库本身作为项目打开后重新发起任务（确认后不能更改）。`;
+  if (target.mode === "detached") return `${target.reason}. Switch to the target branch before confirming the plan.`;
+  const repositories = target.repositories?.length ? `Git repositories in this directory include ${target.repositories.join(", ")}. ` : "";
+  return `${target.reason}. After confirmation the main agent works in the main workspace without subagents, worktrees, reviewed merges or parallel work. ${repositories}Open the repository itself as a project and start a new task to use the subagent pipeline. This choice is fixed at confirmation.`;
 }

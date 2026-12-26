@@ -7,5 +7,9 @@ export default async function HubPage() {
   // Rendered per request: both processes serve the same build.
   await headers();
   if (!(globalThis as { __piWebHub?: boolean }).__piWebHub) notFound();
+  if (process.env.NODE_ENV === "development" && (globalThis as { __piHubGateway?: boolean }).__piHubGateway === false) {
+    const { LegacyHub } = await import("@/components/hub/fixtures/LegacyHub");
+    return <LegacyHub />;
+  }
   return <HubShell />;
 }

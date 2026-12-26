@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { watchStream } from "@/lib/stream-health";
+import { subscribePageResume } from "@/lib/page-resume";
 import { hubRequest } from "@/lib/hub-client";
 import { settleState, type HubState } from "@/lib/hub-shell";
 
@@ -18,16 +20,27 @@ export function useHubState(): { hub: HubState | null; live: boolean } {
     let source: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let stopWatch: (() => void) | undefined;
     let delay = RECONNECT_MIN_MS;
     const cancelReconnect = () => { if (reconnectTimer) clearTimeout(reconnectTimer); reconnectTimer = null; };
     const cancelGrace = () => { if (graceTimer) clearTimeout(graceTimer); graceTimer = null; };
 
     const open = () => {
       cancelReconnect();
+      stopWatch?.();
       source?.close();
       const current = new EventSource("/api/hub/events");
       source = current;
+      stopWatch = watchStream(current, () => {
+        if (source !== current) return;
+        setLive(false);
+        open();
+      }, true);
+      const draftsChanged = () => window.dispatchEvent(new Event("hub-drafts-changed"));
+      current.addEventListener("drafts", draftsChanged);
+      current.addEventListener("open", draftsChanged);
       current.onmessage = (event) => {
+        if (source !== current) return;
         let data: { type?: string; state?: HubState };
         try { data = JSON.parse(event.data); } catch { return; }
         const { type, state } = data;
@@ -38,9 +51,11 @@ export function useHubState(): { hub: HubState | null; live: boolean } {
         setHub((previous) => settleState(previous, state));
       };
       current.onerror = () => {
+        if (source !== current) return;
         graceTimer ??= setTimeout(() => setLive(false), GRACE_MS);
         // Network errors are retried by EventSource itself; a refusal closes it for good.
-        if (current.readyState !== EventSource.CLOSED || source !== current) return;
+        if (current.readyState !== EventSource.CLOSED) return;
+        stopWatch?.();
         // EventSource does not say why it was refused. When the sign-in has expired, this request shows AuthExpiryGuard's notice.
         void hubRequest("GET", "state").catch(() => {});
         reconnectTimer = setTimeout(open, delay);
@@ -48,19 +63,18 @@ export function useHubState(): { hub: HubState | null; live: boolean } {
       };
     };
     open();
-    // As lib/page-resume.ts, but not on focus: this window gets that with every click that comes from a machine's page.
-    const resume = () => { if (document.visibilityState === "visible") { delay = RECONNECT_MIN_MS; open(); } };
-    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) resume(); };
-    document.addEventListener("visibilitychange", resume);
-    window.addEventListener("online", resume);
-    window.addEventListener("pageshow", onPageShow);
+    // Focus fires on transitions between the hub and its machine frames.
+    const stopResume = subscribePageResume(() => {
+      delay = RECONNECT_MIN_MS;
+      open();
+    }, document, window, false);
     return () => {
-      document.removeEventListener("visibilitychange", resume);
-      window.removeEventListener("online", resume);
-      window.removeEventListener("pageshow", onPageShow);
+      stopResume();
       cancelReconnect();
       cancelGrace();
+      stopWatch?.();
       source?.close();
+      source = null;
     };
   }, []);
 

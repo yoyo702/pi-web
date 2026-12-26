@@ -1,3 +1,4 @@
+import { taskStatusMessage } from "./task-status-message";
 // Shared types for the dev-tasks core (server/dev-tasks/*.cjs), the /api/development-tasks
 // responses and the Pi chat prompts. Keep field names identical to the core's normalize functions.
 // v1 task types are copied here so lib/development-tasks.ts can be deleted.
@@ -11,7 +12,7 @@ export type DevTaskRole = typeof DEV_TASK_ROLES[number];
 export interface DevTaskRoleModel { provider: string; model: string; thinkingLevel: DevTaskThinkingLevel }
 export type DevTaskRoles = Record<DevTaskRole, DevTaskRoleModel | null>;
 export const DEV_TASK_THINKING_LEVELS: readonly DevTaskThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-export const DEV_TASK_ROLE_LABELS: Record<DevTaskRole, string> = { author: "方案编写", reviewer: "方案评审", implementer: "实施", codeReviewer: "代码审查", finalReviewer: "整体审查" };
+export const DEV_TASK_ROLE_LABELS: Record<DevTaskRole, string> = { author: "Plan author", reviewer: "Plan review", implementer: "Implementation", codeReviewer: "Code review", finalReviewer: "Final review" };
 
 /**
  * Same rule as server/dev-tasks/config.cjs `sameModelWarning`: a `null` role resolves to `main`
@@ -22,7 +23,7 @@ export function devTaskSameModelWarning(roles: Partial<DevTaskRoles> | null | un
   const a = pick("author"), b = pick("reviewer");
   if (!a || !b) return null;
   return a.provider === b.provider && a.model === b.model && a.thinkingLevel === b.thinkingLevel
-    ? "评审与作者使用相同模型和思考程度，评审可能缺少独立视角" : null;
+    ? "The author and reviewer share a model and reasoning level. Their assessments may be less independent." : null;
 }
 
 /** A task budget (config.cjs normalizeBudget): a positive limit, or null for none. */
@@ -45,15 +46,15 @@ export const DEV_TASK_SPEC_STATUSES = [
 ] as const;
 export type DevTaskSpecStatus = typeof DEV_TASK_SPEC_STATUSES[number];
 export const DEV_TASK_SPEC_STATUS_LABELS: Record<DevTaskSpecStatus, string> = {
-  pending: "待开始", preparing: "准备中", ready: "已就绪", writing_tests: "待写测试", test_review: "测试审查", implementing: "实施中",
-  reviewing: "审查中", fixing: "修复中", ready_to_merge: "待合并", awaiting_approval: "等你审", merging: "合并中", merged: "已合并",
-  conflict: "冲突", blocked: "受阻", interrupted: "已中断", review_failed: "审查未通过", rejected: "已驳回", in_progress: "进行中", completed: "已完成",
-  dropped: "已移除", cancelled: "已取消",
+  pending: "Pending", preparing: "Preparing", ready: "Ready", writing_tests: "Awaiting tests", test_review: "Test review", implementing: "Implementing",
+  reviewing: "Reviewing", fixing: "Fixing", ready_to_merge: "Ready to merge", awaiting_approval: "Awaiting review", merging: "Merging", merged: "Merged",
+  conflict: "Conflict", blocked: "Blocked", interrupted: "Interrupted", review_failed: "Review failed", rejected: "Rejected", in_progress: "In progress", completed: "Completed",
+  dropped: "Removed", cancelled: "Cancelled",
 };
 /** The status label, with the fix round while fixing (修复中（第 n 轮）). */
 export function devTaskSpecStatusLabel(spec: Pick<TaskSpec, "status" | "fixRounds">): string {
   const label = DEV_TASK_SPEC_STATUS_LABELS[spec.status] ?? DEV_TASK_SPEC_STATUS_LABELS.pending;
-  return spec.status === "fixing" && spec.fixRounds ? `${label}（第 ${spec.fixRounds} 轮）` : label;
+  return spec.status === "fixing" && spec.fixRounds ? `${label} (round ${spec.fixRounds})` : label;
 }
 /** Semantic product status of a spec status (lib/product-status.ts ids). */
 export function devTaskSpecProductStatus(status: DevTaskSpecStatus): ProductStatusId {
@@ -68,7 +69,7 @@ export function devTaskReviewAxes(spec: Pick<TaskSpec, "reviews">): string | nul
   const latest = spec.reviews?.at(-1);
   if (!latest) return null;
   const mark = (axis: string) => axis === "pass" ? "✓" : axis === "fail" ? "✗" : "?";
-  return `Spec${mark(latest.specAxis)} 规范${mark(latest.standardsAxis)}`;
+  return `Spec${mark(latest.specAxis)} Standards${mark(latest.standardsAxis)}`;
 }
 /** Spec statuses that wait for the user (shown as needing attention). */
 export const DEV_TASK_SPEC_ATTENTION: ReadonlySet<DevTaskSpecStatus> = new Set(["awaiting_approval", "conflict", "blocked", "interrupted", "review_failed", "rejected"]);
@@ -393,7 +394,7 @@ export interface DevTaskList {
 export const DEV_TASK_STAGES = ["aligning", "reviewing", "confirming", "implementation", "review", "merge", "docs", "done"] as const;
 export type DevTaskStage = typeof DEV_TASK_STAGES[number];
 export const DEV_TASK_STAGE_LABELS: Record<DevTaskStage, string> = {
-  aligning: "对齐", reviewing: "方案评审", confirming: "确认", implementation: "实施", review: "审查", merge: "合并", docs: "文档", done: "完成",
+  aligning: "Alignment", reviewing: "Plan review", confirming: "Confirmation", implementation: "Implementation", review: "Review", merge: "Merge", docs: "Docs", done: "Done",
 };
 
 // ---- Flow: the stages as the user walks through them, each with the role (model) that does the work ----
@@ -408,16 +409,16 @@ export interface DevTaskFlowNode {
   state: "done" | "now" | "todo";
 }
 const FLOW: ReadonlyArray<Omit<DevTaskFlowNode, "state">> = [
-  { id: "align", label: "对齐", role: null, who: "你 + 主聊天" },
-  { id: "plan", label: "方案", role: "author", who: null },
-  { id: "plan-review", label: "方案评审", role: "reviewer", who: null },
-  { id: "confirm", label: "确认", role: null, who: "你" },
-  { id: "implement", label: "实施", role: "implementer", who: null },
-  { id: "code-review", label: "代码审查", role: "codeReviewer", who: null },
-  { id: "merge", label: "合并", role: null, who: "自动" },
-  { id: "docs", label: "文档", role: null, who: "同实施 / 审查" },
-  { id: "final-review", label: "整体审查", role: "finalReviewer", who: null },
-  { id: "done", label: "完成", role: null, who: "你" },
+  { id: "align", label: "Alignment", role: null, who: "You + main chat" },
+  { id: "plan", label: "Plan", role: "author", who: null },
+  { id: "plan-review", label: "Plan review", role: "reviewer", who: null },
+  { id: "confirm", label: "Confirmation", role: null, who: "You" },
+  { id: "implement", label: "Implementation", role: "implementer", who: null },
+  { id: "code-review", label: "Code review", role: "codeReviewer", who: null },
+  { id: "merge", label: "Merge", role: null, who: "Automatic" },
+  { id: "docs", label: "Docs", role: null, who: "Same as implementation / review" },
+  { id: "final-review", label: "Final review", role: "finalReviewer", who: null },
+  { id: "done", label: "Done", role: null, who: "You" },
 ];
 const IMPLEMENT_STATUSES = new Set<string>(["pending", "preparing", "ready", "writing_tests", "test_review", "implementing", "fixing", "rejected", "interrupted", "blocked", "in_progress"]);
 const REVIEW_STATUSES = new Set<string>(["reviewing", "review_failed"]);
@@ -462,7 +463,7 @@ function pipelineNodes(open: Array<{ status: string }>): DevTaskFlowNodeId[] {
 /** The model chip text for a role: its own model, or the main chat's model (with its name when known). */
 export function devTaskRoleChipText(value: DevTaskRoleModel | null | undefined, mainName: string | null, nameOf: (value: DevTaskRoleModel) => string): string {
   if (value) return `${nameOf(value)} · ${value.thinkingLevel}`;
-  return mainName ? `跟随主聊天（${mainName}）` : "跟随主聊天";
+  return mainName ? `Main chat (${mainName})` : "Use main chat";
 }
 
 type CompleteTask = Pick<TaskV2Record, "status" | "specs"> & Partial<Pick<TaskV2Record, "finalReview" | "revert">>;
@@ -473,7 +474,7 @@ export function devTaskFinalCycle(task: Partial<Pick<TaskV2, "finalReview">>): T
   const review = task.finalReview;
   return review ? review.rounds.filter((item) => item.round >= (review.cycleStart ?? 1)) : [];
 }
-const FINAL_VERDICT_LABELS: Record<TaskFinalVerdict, string> = { can_complete: "可完成", cannot_complete: "不可完成", fix_then_complete: "修复后可完成" };
+const FINAL_VERDICT_LABELS: Record<TaskFinalVerdict, string> = { can_complete: "Ready to complete", cannot_complete: "Cannot complete", fix_then_complete: "Fix before completion" };
 export function devTaskFinalVerdictLabel(verdict: TaskFinalVerdict): string {
   return FINAL_VERDICT_LABELS[verdict] ?? verdict;
 }
@@ -490,15 +491,15 @@ export function devTaskCompleteState(task: CompleteTask): { show: boolean; enabl
   if (task.status !== "review" && !(review && task.status === "blocked")) return off;
   const no = (reason: string) => ({ show: true, enabled: false, reason });
   // completeTask refuses a partially reverted task first.
-  if (task.revert?.partial) return no("任务部分撤回：先处理未撤回的子 Spec，再确认完成");
+  if (task.revert?.partial) return no("Partial revert. Resolve the remaining specs before confirming completion");
   if (!review) return { show: true, enabled: true, reason: null };
-  if (review.blockedReason) return no(`任务受阻：整体审查未通过（${review.blockedReason}）。可在任务标签中按现状接受，或改需求`);
-  if (review.job?.status === "running") return no("整体审查进行中，等它结束");
+  if (review.blockedReason) return no(`Task blocked by final review (${taskStatusMessage(review.blockedReason)}). Accept as is in Tasks or revise requirements.`);
+  if (review.job?.status === "running") return no("Wait for final review to finish");
   if (review.acceptedBy === "user") return { show: true, enabled: true, reason: null };
   const latest = devTaskFinalCycle(task).at(-1);
-  if (!latest) return no("尚未整体审查：主 Agent 需要先完成整体审查");
-  if (latest.verdict !== "can_complete") return no(`整体审查未通过（第 ${latest.round} 轮：${devTaskFinalVerdictLabel(latest.verdict)}），等修复后重新审查`);
-  return task.status === "review" ? { show: true, enabled: true, reason: null } : no("任务尚未进入待验收");
+  if (!latest) return no("The main agent must complete final review first");
+  if (latest.verdict !== "can_complete") return no(`Final review failed (round ${latest.round} — ${devTaskFinalVerdictLabel(latest.verdict)}). Fix the issues and run review again.`);
+  return task.status === "review" ? { show: true, enabled: true, reason: null } : no("Task is not ready for acceptance");
 }
 /** The user may confirm completion (devTaskCompleteState().enabled). Mirrors tasks.cjs completeTask + finalReviewGate. */
 export function devTaskCompletable(task: CompleteTask): boolean {
@@ -507,8 +508,8 @@ export function devTaskCompletable(task: CompleteTask): boolean {
 /** A completion refused because the target branch moved after the review/acceptance: the hint shown under the server's message. */
 export function devTaskCompleteErrorHint(message: string): string | null {
   // After an acceptance the server refuses new reviews (acceptedHead set): only a new acceptance helps.
-  if (/你接受整体审查结果之后目标分支有新提交/.test(message)) return "需要重新接受：目标分支在你接受之后有了新提交";
-  return /目标分支有新提交/.test(message) ? "需要重新审查：让主 Agent 重新整体审查当前的目标分支，通过后再确认完成" : null;
+  if (/你接受整体审查结果之后目标分支有新提交/.test(message)) return "Accept again. The target branch changed after acceptance.";
+  return /目标分支有新提交/.test(message) ? "Ask the main agent to review the current target branch again before confirming completion." : null;
 }
 /**
  * Which acceptance the tab offers (tasks.cjs acceptFinalReview): "accept" (按现状接受) while the final review
@@ -540,67 +541,67 @@ export function devTaskFinalReviewStatus(task: Pick<TaskV2, "specs"> & Partial<P
   const merged = task.specs.every((spec) => spec.status === "dropped" || spec.status === "merged");
   if (!merged && !cycle.length && !review.job && !review.acceptedHead) return null;
   const latest = cycle.at(-1);
-  const round = latest ? `第 ${latest.round} 轮（本周期第 ${cycle.length} 次）` : null;
+  const round = latest ? `Round ${latest.round} (cycle attempt ${cycle.length})` : null;
   const issues = latest ? latest.counts.critical + latest.counts.important + latest.counts.minor : 0;
-  if (review.acceptedBy === "user") return { label: "已由你接受", status: "completed", round, issues };
-  if (review.job?.status === "running") return { label: "审查中", status: "running", round, issues };
-  if (!latest) return { label: "待审", status: "idle", round, issues };
-  if (latest.verdict === "can_complete") return { label: "通过", status: "completed", round, issues };
-  return { label: `不通过（${issues} 个问题）`, status: "failed", round, issues };
+  if (review.acceptedBy === "user") return { label: "Accepted by you", status: "completed", round, issues };
+  if (review.job?.status === "running") return { label: "Reviewing", status: "running", round, issues };
+  if (!latest) return { label: "Pending review", status: "idle", round, issues };
+  if (latest.verdict === "can_complete") return { label: "Passed", status: "completed", round, issues };
+  return { label: `Failed (${issues} ${issues === 1 ? "issue" : "issues"})`, status: "failed", round, issues };
 }
 
-const SPEC_KIND_BADGES: Partial<Record<TaskSpecKind, string>> = { docs: "文档", fix: "修复" };
+const SPEC_KIND_BADGES: Partial<Record<TaskSpecKind, string>> = { docs: "Docs", fix: "Fix" };
 /** The spec table badge: 文档 (the docs sub-spec), 修复 (a final-review fix spec); none for code specs. */
 export function devTaskSpecKindBadge(spec: Pick<TaskSpec, "kind">): string | null {
   return (spec.kind && SPEC_KIND_BADGES[spec.kind]) ?? null;
 }
 /** The dependency line of a spec; the docs spec depends on every code spec. */
 export function devTaskSpecDependencyText(spec: Pick<TaskSpec, "dependsOn"> & Partial<Pick<TaskSpec, "kind">>): string | null {
-  if (spec.kind === "docs") return `依赖全部代码子 Spec（${spec.dependsOn.join("、") || "无"}）`;
-  return spec.dependsOn.length ? `依赖 ${spec.dependsOn.join("、")}` : null;
+  if (spec.kind === "docs") return `Depends on all code specs (${spec.dependsOn.join(", ") || "None"})`;
+  return spec.dependsOn.length ? `Dependencies ${spec.dependsOn.join(", ")}` : null;
 }
 
 /** The suggestion shown next to a role that follows the main chat (never chosen automatically). */
 export function devTaskRoleHint(role: DevTaskRole): string | null {
-  return role === "finalReviewer" ? "建议最强模型" : null;
+  return role === "finalReviewer" ? "Strongest model recommended" : null;
 }
 /** One read-only line per role (older records without a role follow the main chat). */
 export function devTaskRoleLines(roles: Partial<DevTaskRoles> | null | undefined): string[] {
   return DEV_TASK_ROLES.map((role) => {
     const value = roles?.[role];
     const hint = devTaskRoleHint(role);
-    return `${DEV_TASK_ROLE_LABELS[role]}：${value ? `${value.provider}/${value.model} · ${value.thinkingLevel}` : `主聊天模型${hint ? `（${hint}）` : ""}`}`;
+    return `${DEV_TASK_ROLE_LABELS[role]} · ${value ? `${value.provider}/${value.model} · ${value.thinkingLevel}` : `Main chat model${hint ? ` (${hint})` : ""}`}`;
   });
 }
 
 /** The rulings read warning with how to recover; null when rulings.json was read. */
 export function devTaskRulingsWarningText(task: Pick<TaskV2, "id"> & Partial<Pick<TaskV2, "rulingsWarning">>): string | null {
   if (!task.rulingsWarning) return null;
-  return `裁定清单读取异常（${task.rulingsWarning}），暂时显示为空。删除或修复 dev-tasks/${task.id}/rulings.json 后恢复；文件无法读取时不能记录新的裁定。`;
+  return `Cannot read decisions (${task.rulingsWarning}). Showing an empty list. Remove or repair dev-tasks/${task.id}/rulings.json to restore access and record new decisions.`;
 }
 export function devTaskSummaryText(task: Partial<Pick<TaskV2, "summaryWritten">>): string {
-  return task.summaryWritten ? "总结：已写" : "总结：未写";
+  return task.summaryWritten ? "Summary written" : "Summary missing";
 }
 const DECISION_LABELS: Partial<Record<TaskDecisionKind, { user?: string; agent?: string }>> = {
-  ruling: { user: "你的裁决", agent: "主 Agent 裁定" }, accept: { user: "你接受整体审查" }, "fix-spec": { agent: "Agent 追加修复子 Spec" },
+  ruling: { user: "Your decision", agent: "Main agent decision" }, accept: { user: "You accepted the final review" }, "fix-spec": { agent: "Agent added a fix spec" },
 };
 /**
  * Who made a decision, for the decision record. The user's confirm-time dispute rulings read 你的裁决,
  * never mixed up with the main agent's rulings list (主 Agent 裁定清单).
  */
 export function devTaskDecisionLabel(decision: Pick<TaskDecision, "kind" | "by">): string {
-  return DECISION_LABELS[decision.kind]?.[decision.by] ?? (decision.by === "user" ? "你" : "Agent");
+  return DECISION_LABELS[decision.kind]?.[decision.by] ?? (decision.by === "user" ? "You" : "Agent");
 }
 export const DEV_TASK_ACCEPT_REASON_LIMIT = 500;
 /** accept-final-review needs a reason of 1–500 characters (route.ts / tasks.cjs acceptFinalReview). */
 export function devTaskAcceptReasonError(reason: string): string | null {
-  if (!reason.trim()) return "接受整体审查结果需要填写原因";
-  return reason.length > DEV_TASK_ACCEPT_REASON_LIMIT ? `原因最多 ${DEV_TASK_ACCEPT_REASON_LIMIT} 字` : null;
+  if (!reason.trim()) return "Enter a reason for accepting the final review";
+  return reason.length > DEV_TASK_ACCEPT_REASON_LIMIT ? `Reason limited to ${DEV_TASK_ACCEPT_REASON_LIMIT} characters` : null;
 }
 /** Markers for the collapsed (mobile) card summary: pause, then the final review and summary state once it shows. */
 export function devTaskSummaryMarkers(task: Pick<TaskV2, "paused" | "specs"> & Partial<Pick<TaskV2, "finalReview" | "summaryWritten">>): string[] {
   const final = devTaskFinalReviewStatus(task);
-  return [devTaskPauseMarker(task), final ? `整体审查${final.label}` : null, final ? devTaskSummaryText(task) : null].filter((item): item is string => Boolean(item));
+  return [devTaskPauseMarker(task), final ? `Final review · ${final.label}` : null, final ? devTaskSummaryText(task) : null].filter((item): item is string => Boolean(item));
 }
 
 /** Stage of a draft (from its state) or of a v2 task (its stored stage). Confirmed/abandoned drafts have none. */
@@ -666,11 +667,11 @@ export function devTaskDockState({ task, draft, drafts, writing }: {
     const stage = stageOf(record);
     const badge = task ? devTaskWaitItems(task, drafts).length : draft?.state === "awaiting_confirmation" ? 1 : 0;
     return {
-      newEnabled: false, newReason: `这个聊天已有进行中的任务「${record.title}」`,
+      newEnabled: false, newReason: `This chat already has an active task “${record.title}”`,
       header: { title: record.title, stage: stage ? DEV_TASK_STAGE_LABELS[stage] : null }, badge,
     };
   }
-  if (writing) return { newEnabled: false, newReason: "正在准备任务工具…", badge: 0 };
+  if (writing) return { newEnabled: false, newReason: "Preparing task tools…", badge: 0 };
   return { newEnabled: true, newReason: null, badge: 0 };
 }
 
@@ -752,7 +753,7 @@ export function devTaskContinuePrompt(task: { id: string; title: string; targetB
 
 // ---- Task controls (phase 3): pure helpers shared by the composer card and the side tab ----
 export const DEV_TASK_STATUS_LABELS: Record<DevTaskV2Status, string> = {
-  planned: "待开始", in_progress: "开发中", blocked: "受阻", review: "待验收", completed: "已完成", cancelled: "已取消", reverted: "已撤回",
+  planned: "Pending", in_progress: "In development", blocked: "Blocked", review: "Awaiting acceptance", completed: "Completed", cancelled: "Cancelled", reverted: "Reverted",
 };
 /** Semantic product status of a task status (lib/product-status.ts ids). */
 export function devTaskStatusProductStatus(status: DevTaskV2Status): ProductStatusId {
@@ -775,9 +776,9 @@ type BudgetTask = Pick<TaskV2, "budget" | "usage">;
 /** `已用 n 次 / 上限 m`, plus the cost when anything was spent or a cost limit is set; null limits read 不限. */
 export function devTaskBudgetText(task: BudgetTask): string {
   const { budget, usage } = task;
-  const calls = `已用 ${usage.calls} 次 / 上限 ${budget.maxCalls === null ? "不限" : budget.maxCalls}`;
+  const calls = `Used ${usage.calls} calls / limit ${budget.maxCalls === null ? "Unlimited" : budget.maxCalls}`;
   if (!(usage.cost > 0) && budget.maxCost === null) return calls;
-  return `${calls} · 花费 ${devTaskFormatCost(usage.cost)}${budget.maxCost === null ? "" : ` / 上限 ${devTaskFormatCost(budget.maxCost)}`}`;
+  return `${calls} · Cost ${devTaskFormatCost(usage.cost)}${budget.maxCost === null ? "" : ` / Limit ${devTaskFormatCost(budget.maxCost)}`}`;
 }
 /** Which limits the usage has reached (tasks.cjs budgetReasons). */
 export function devTaskBudgetExceeded(task: BudgetTask): { calls: boolean; cost: boolean } {
@@ -797,17 +798,17 @@ export function devTaskParseBudget(calls: string, cost: string): { budget: DevTa
   let maxCalls: number | null = null, maxCost: number | null = null;
   if (calls.trim()) {
     maxCalls = positiveInteger(calls);
-    if (maxCalls === null) return { error: `调用上限必须是 1–${MAX_BUDGET_CALLS} 的整数，留空表示不限` };
+    if (maxCalls === null) return { error: `Call limit must be an integer from 1–${MAX_BUDGET_CALLS} . Leave blank for unlimited.` };
   }
   if (cost.trim()) {
     const value = /^\d+(\.\d+)?$/.test(cost.trim()) ? Number(cost) : NaN;
-    if (!Number.isFinite(value) || value <= 0) return { error: "费用上限必须是大于 0 的金额（美元），留空表示不限" };
+    if (!Number.isFinite(value) || value <= 0) return { error: "Cost limit must be positive (USD). Leave blank for unlimited." };
     maxCost = value;
   }
   return { budget: { maxCalls, maxCost } };
 }
 
-const PAUSE_MARKERS: Record<TaskPause["reason"], string> = { user: "已暂停", budget: "预算用完", revision: "修订中" };
+const PAUSE_MARKERS: Record<TaskPause["reason"], string> = { user: "Paused", budget: "Budget exhausted", revision: "Revising" };
 /** The short marker the collapsed card summary shows while the task is paused; null when it is not. */
 export function devTaskPauseMarker(task: Pick<TaskV2, "paused">): string | null {
   return task.paused ? PAUSE_MARKERS[task.paused.reason] ?? null : null;
@@ -816,10 +817,10 @@ export function devTaskPauseMarker(task: Pick<TaskV2, "paused">): string | null 
 /** Why auto-advance waits (lib/dev-tasks-wake.ts wakeStatusOf): computed on read, never stored. */
 export interface DevTaskWakeStatus { state: "held" | "waiting_reply" | "parked" | "failed_cap"; since: string }
 const WAKE_STATUS_TEXT: Record<DevTaskWakeStatus["state"], string> = {
-  held: "自动推进已暂停：你停止了运行 — 点任意卡片操作或发送消息后继续",
-  waiting_reply: "自动推进已暂停：等你回复 — 在主聊天回复或关闭回复提醒后继续",
-  parked: "自动推进已暂停：重试已达上限 — 点任意卡片操作或发送消息后继续",
-  failed_cap: "自动推进已暂停：子 Agent 连续失败已达上限 — 点任意卡片操作后继续",
+  held: "Auto-advance paused because you stopped the run — Act on the card or send a message to resume",
+  waiting_reply: "Auto-advance is waiting for your reply — Reply in the main chat or dismiss the reminder to resume",
+  parked: "Auto-advance paused after too many retries — Act on the card or send a message to resume",
+  failed_cap: "Auto-advance paused after repeated subagent failures — Act on the card to resume",
 };
 /** The small line under a task's controls; null when nothing holds auto-advance. */
 export function devTaskWakeStatusText(task: Pick<TaskV2, "wakeStatus">): string | null {
@@ -885,8 +886,8 @@ export function devTaskListApply<L extends Pick<DevTaskList, "tasks" | "drafts">
 
 /** The outcome of a cancel (`jobs` from the PATCH response). */
 export function devTaskCancelText(jobs: { cancelled: string[]; left: string[] } | undefined): string {
-  if (!jobs) return "任务已取消。";
-  return `任务已取消。${jobs.cancelled.length ? `已停止 ${jobs.cancelled.length} 个子 Agent。` : ""}${jobs.left.length ? `${jobs.left.length} 个子 Agent 未能停止（主聊天未运行或未及时结束：${jobs.left.join("、")}），会在下次读取时记为中断。` : ""}`;
+  if (!jobs) return "Task cancelled.";
+  return `Task cancelled. ${jobs.cancelled.length ? `Stopped ${jobs.cancelled.length} subagents. ` : ""}${jobs.left.length ? `${jobs.left.length} ${jobs.left.length === 1 ? "subagent" : "subagents"} could not stop (main chat offline or timeout — ${jobs.left.join(", ")}). They will be marked interrupted on the next read.` : ""}`.trim();
 }
 
 /** One "等你处理" item of a pipeline task. */
@@ -915,39 +916,39 @@ export function devTaskWaitItems(task: TaskV2Record, drafts?: Pick<DraftRecord, 
     if (task.paused?.reason === "budget") {
       const over = devTaskBudgetExceeded(task);
       const parts = [
-        over.calls ? `模型调用 ${task.usage.calls}/${task.budget.maxCalls} 次` : null,
-        over.cost ? `花费 ${devTaskFormatCost(task.usage.cost)}/${devTaskFormatCost(task.budget.maxCost ?? 0)}` : null,
+        over.calls ? `Model calls ${task.usage.calls}/${task.budget.maxCalls}` : null,
+        over.cost ? `Cost ${devTaskFormatCost(task.usage.cost)}/${devTaskFormatCost(task.budget.maxCost ?? 0)}` : null,
       ].filter(Boolean);
-      items.push({ key: "budget", kind: "budget", text: `预算已用完${parts.length ? `：${parts.join("，")}` : ""}` });
+      items.push({ key: "budget", kind: "budget", text: `Budget exhausted${parts.length ? ` · ${parts.join(", ")}` : ""}` });
     }
     if (task.paused?.reason === "revision") {
       const draftId = task.paused.draftId;
       const draft = draftId ? drafts?.find((item) => item.id === draftId) : undefined;
       if (drafts && (!draft || draft.state === "confirmed" || draft.state === "abandoned")) {
-        items.push({ key: "revision", kind: "revision-gone", text: "需求修订草稿已不存在：可以按原需求继续任务" });
+        items.push({ key: "revision", kind: "revision-gone", text: "Revision draft missing. Continue with the previous requirements." });
       } else {
         items.push({ key: "revision", kind: "revision", draftId, text: draft?.state === "awaiting_confirmation"
-          ? "需求修订方案待你确认：确认或放弃修订后任务继续"
-          : "需求修订中：确认或放弃修订草稿前，任务暂停" });
+          ? "Confirm or discard the revision to continue."
+          : "Task paused until you confirm or discard the revision." });
       }
     }
-    if (task.finalReview?.blockedReason) items.push({ key: "final-review", kind: "final-review", text: `整体审查未通过，任务受阻：${task.finalReview.blockedReason}` });
-    if (task.targetBranch && !task.checks) items.push({ key: "checks", kind: "checks", text: "缺少检查命令：请在任务标签中补充" });
+    if (task.finalReview?.blockedReason) items.push({ key: "final-review", kind: "final-review", text: `Final review failed. Task blocked — ${taskStatusMessage(task.finalReview.blockedReason)}` });
+    if (task.targetBranch && !task.checks) items.push({ key: "checks", kind: "checks", text: "Add missing check commands in Tasks" });
     task.specs.forEach((spec, index) => {
       const name = `${index + 1}. ${spec.title}`;
-      if (spec.status === "awaiting_approval") items.push({ key: `spec:${spec.id}`, kind: "approve", specId: spec.id, text: `${name}：单向门待审` });
+      if (spec.status === "awaiting_approval") items.push({ key: `spec:${spec.id}`, kind: "approve", specId: spec.id, text: `${name} needs one-way approval` });
       else if (HANDLE_SPEC.has(spec.status)) {
-        const reason = spec.blockedReason ? `：${spec.blockedReason}` : "";
-        items.push({ key: `spec:${spec.id}`, kind: "spec", specId: spec.id, prompt: devTaskSpecPrompt(task, spec), text: `${name}：${devTaskSpecStatusLabel(spec)}${reason}` });
+        const reason = spec.blockedReason ? ` · ${taskStatusMessage(spec.blockedReason)}` : "";
+        items.push({ key: `spec:${spec.id}`, kind: "spec", specId: spec.id, prompt: devTaskSpecPrompt(task, spec), text: `${name} · ${devTaskSpecStatusLabel(spec)}${reason}` });
       }
     });
   }
   const left = devTaskUnreverted(task);
   if (task.revert?.partial && left.length) {
-    items.push({ key: "partial-revert", kind: "partial-revert", text: `部分撤回：剩余未撤回的提交 ${left.map((spec) => `${spec.id}（${shortSha(spec.merge!.commitSha)}）`).join("、")}` });
+    items.push({ key: "partial-revert", kind: "partial-revert", text: `Partial revert. Remaining commits ${left.map((spec) => `${spec.id} (${shortSha(spec.merge!.commitSha)})`).join(", ")}` });
   } else {
     const dropped = left.filter((spec) => spec.status === "dropped");
-    if (dropped.length) items.push({ key: "dropped-merged", kind: "dropped-merged", text: `已合并的子 Spec 已被删除：需要撤回吗？（${dropped.map((spec) => spec.id).join("、")}）` });
+    if (dropped.length) items.push({ key: "dropped-merged", kind: "dropped-merged", text: `Merged specs removed. Revert them? (${dropped.map((spec) => spec.id).join(", ")})` });
   }
   return items;
 }
@@ -995,9 +996,9 @@ export function devTaskRevisionPrompt(task: { id: string; title: string }, draft
 
 /** What 单向门 / 双向门 mean, shown when the person clicks the explanation next to a door (components/DoorHelp.tsx). */
 export const DOOR_HELP = {
-  summary: "什么是单向门 / 双向门？",
-  intro: "这是一个决策分类（来自亚马逊的决策方法）：做错了回不了头的是单向门，出了问题还能退回来的是双向门。每个子 Spec 都会标一个门类。",
-  oneWay: "单向门：走过去就难以回头的改动，比如对外接口和配置格式、数据迁移、删除数据或文件、发布。出错代价大，所以确认方案时要你确认一次它的验收标准，代码审查通过后还要你点“通过”才会合并。",
-  twoWay: "双向门：出了问题可以退回来的改动，比如内部实现、能回退的重构。代码审查两个轴都通过就直接合并，不再等你。",
-  rules: "作者会给每个子 Spec 标门类，你可以在确认方案和任务页里改；执行中 AI 只能把双向门升为单向门，不能自己降级。整个任务的最终完成永远算单向门。打开“无人介入”后，单向门也由系统按你的预授权自动通过。",
+  summary: "What are one-way and two-way doors?",
+  intro: "Each spec is classified by how easily a change can be undone. This distinction comes from Amazon’s decision process.",
+  oneWay: "One-way changes are hard to undo. Examples include public APIs, configuration formats, data migrations, deletions and releases. Confirm acceptance criteria when approving the plan and approve the change after code review before it can merge.",
+  twoWay: "Two-way changes can be reversed, such as internal changes and reversible refactors. They merge automatically when both review checks pass.",
+  rules: "The author sets a door for each spec. You can change it at confirmation or in Tasks. Agents may only raise a door to one-way. Final completion is always one-way. Hands-off mode preauthorizes automatic approval of one-way changes.",
 } as const;

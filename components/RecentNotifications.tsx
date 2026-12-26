@@ -1,11 +1,13 @@
 "use client";
 
+import { activityNotificationsFor } from "@/lib/activity-notifications";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useState } from "react";
 import { Bot, TerminalSquare } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
 import { ReplyQuestion } from "./ReplyQuestion";
 import { useWorkspaceStatus } from "@/hooks/useWorkspaceStatus";
-import { markNotificationsRead, notificationAge, notificationEventLabel, notificationKindLabel, notificationOpenWorkspace, notificationTarget } from "@/lib/activity-notifications";
+import { notificationAge, notificationEventLabel, notificationKindLabel, notificationOpenWorkspace, notificationTarget } from "@/lib/activity-notifications";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
 import type { ActivityNotification } from "@/lib/workspace-status-store";
@@ -22,6 +24,9 @@ export function RecentNotifications({ workspaces, onOpen }: {
   /** Opens the entry's session, terminal or Codex chat in its workspace, reopening a closed project first. */
   onOpen: (workspace: ProjectWorkspace, target: ActivityTarget) => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { markNotificationsRead } = activityNotificationsFor(scope);
+
   const { notifications, unreadNotifications } = useWorkspaceStatus();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

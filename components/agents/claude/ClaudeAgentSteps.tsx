@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { claudeConversationItems, type ClaudeRecord } from "@/lib/agents/claude-conversation";
 import type { AssistantMessage, BashExecutionMessage, ToolResultMessage } from "@/lib/types";
@@ -25,6 +26,9 @@ export const isAgentTool = (name: string) => name === "Agent" || name === "Task"
  * tell whether it still runs.
  */
 export function ClaudeAgentSteps({ toolUseId, done, requestedModel }: { toolUseId: string; done: boolean; requestedModel?: unknown }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const { sessionId, cwd, live, progress, onOpenFile } = useContext(ClaudeAgentContext);
   const [open, setOpen] = useState(false);
   const isCoarsePointer = useCoarsePointer();
@@ -53,7 +57,7 @@ export function ClaudeAgentSteps({ toolUseId, done, requestedModel }: { toolUseI
       })
       .catch(() => { if (!abort.signal.aborted) setError("Unable to load the agent's steps"); });
     return () => abort.abort();
-  }, [cwd, open, running, sessionId, toolUseId, toolUses]);
+  }, [cwd, fetch, open, running, sessionId, toolUseId, toolUses]);
 
   const items = useMemo(() => {
     if (!open) return [];

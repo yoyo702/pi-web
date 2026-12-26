@@ -232,3 +232,41 @@ test("without a password Devices signs out hubs only", async (t) => {
   assert.equal((await call("POST", "/api/auth/devices/revoke", { body: { id: "browser" } })).status, 409);
   assert.equal((await call("POST", "/api/auth/devices/revoke", { body: { id: "hub:unknown" } })).status, 404);
 });
+
+test("machine QR stays separate from bearer links and only approves its first hub", async t => {
+  const { call, browser, addHub } = await useMachine(t);
+  const path = "/api/hub-link/pair";
+  const manage = body => call("POST", path, { token: browser, body });
+  const hub = await addHub();
+  assert.equal((await call("POST", path, { token: hub.token, body: { action: "create" } })).status, 403);
+  const { token, owner } = (await manage({ action: "create" })).body;
+  const claim = proof => call("POST", "/api/hub-link/redeem", { body: { token, proof, hubName: "studio" } });
+  assert.equal((await claim()).status, 401);
+  const proof = "a".repeat(43);
+  const result = await claim(proof);
+  assert.equal(result.status, 202);
+  const { code, name } = (await manage({ action: "status", token, owner })).body;
+  assert.equal(name, "studio");
+  assert.equal(result.body.pending, code);
+  assert.equal((await manage({ action: "approve", token, owner, code })).status, 200);
+  assert.equal((await claim("b".repeat(43))).status, 401);
+  assert.ok((await claim(proof)).body.grantId);
+  assert.equal((await claim(proof)).status, 401);
+});
+
+test("cancelled, expired and repeatedly misused codes cannot issue credentials", () => {
+  let now = 0;
+  const pairs = require("../confirmed-pairing.cjs").createPairings(() => now);
+  const create = () => pairs.control({ action: "create" });
+  const claim = ({ token }, proof = "c".repeat(32)) => pairs.claim(token, proof, "test", "local", () => assert.fail());
+  const expired = create();
+  now += 300000;
+  assert.equal(claim(expired), null);
+  const cancelled = create();
+  pairs.control({ ...cancelled, action: "cancel" });
+  assert.equal(claim(cancelled), null);
+  const failed = create();
+  assert.ok(claim(failed).pending);
+  for (let i = 0; i < 5; i++) assert.equal(claim(failed, "x".repeat(32)), null);
+  assert.equal(claim(failed), null);
+});

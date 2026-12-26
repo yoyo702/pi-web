@@ -53,15 +53,15 @@ export function DevTaskFlow({ record, models, thinkingLevels, mainModel, onSave,
 
   return <div className={styles.flow}>
     <div className={styles.flowHead}>
-      <ol className={styles.flowStrip} aria-label="流程">
+      <ol className={styles.flowStrip} aria-label="Workflow">
         {nodes.map((node) => <li key={node.id} data-state={node.state} data-node={node.id} aria-current={node.state === "now" ? "step" : undefined}>{node.label}</li>)}
       </ol>
       <span className={styles.flowModels}>
-        <button type="button" className={styles.link} aria-expanded={modelsOpen} onClick={() => setModelsOpen((open) => !open)}>各环节模型</button>
-        <span className={styles.dim} data-testid="flow-models-summary">{customized ? `${customized} 个环节单独设置` : mainName ? `全部用主聊天模型（${mainName}）` : "全部用主聊天模型"}</span>
+        <button type="button" className={styles.link} aria-expanded={modelsOpen} onClick={() => setModelsOpen((open) => !open)}>Models by stage</button>
+        <span className={styles.dim} data-testid="flow-models-summary">{customized ? `${customized} ${customized === 1 ? "stage" : "stages"} customized` : mainName ? `All stages use the main chat model (${mainName})` : "All stages use the main chat model"}</span>
       </span>
     </div>
-    {modelsOpen && <ul className={styles.flowList} aria-label="各环节模型">
+    {modelsOpen && <ul className={styles.flowList} aria-label="Models by stage">
       {nodes.filter((node) => node.role).map((node) => {
         const role = node.role;
         const current = role ? roles[role] ?? null : null;
@@ -69,36 +69,36 @@ export function DevTaskFlow({ record, models, thinkingLevels, mainModel, onSave,
         return <li key={node.id} data-state={node.state} data-node={node.id} aria-current={node.state === "now" ? "step" : undefined}>
           <span className={styles.flowLabel}>{node.label}</span>
           <button type="button" className={styles.flowModel} data-role={role} aria-expanded={editing === role}
-            title={!current && hint ? `跟随主聊天；${hint}（不会自动选择）` : `点击修改${DEV_TASK_ROLE_LABELS[role!]}模型`}
+            title={!current && hint ? `Use main chat settings. ${hint} (never selected automatically)` : `Click to edit ${DEV_TASK_ROLE_LABELS[role!]} model`}
             onClick={() => { setMessage(null); if (editing === role) return setEditing(null); setEditing(role); setValue(current); }}>
             {devTaskRoleChipText(current, mainName, nameOf)}
           </button>
         </li>;
       })}
     </ul>}
-    {editing && <div className={styles.roleEditor} role="group" aria-label="角色模型">
+    {editing && <div className={styles.roleEditor} role="group" aria-label="Role models">
       <div className={styles.roleRow}>
         <span>{DEV_TASK_ROLE_LABELS[editing]}</span>
-        <select aria-label={`${DEV_TASK_ROLE_LABELS[editing]}模型`} value={value ? keyOf(value.provider, value.model) : FOLLOW} disabled={busy} onChange={(event) => {
+        <select aria-label={`${DEV_TASK_ROLE_LABELS[editing]} model`} value={value ? keyOf(value.provider, value.model) : FOLLOW} disabled={busy} onChange={(event) => {
           if (event.target.value === FOLLOW) return setValue(null);
           const [provider, model] = event.target.value.split("\n");
           const levels = levelsFor(provider, model);
           const thinkingLevel = value && levels.includes(value.thinkingLevel) ? value.thinkingLevel : levels.includes("medium") ? "medium" : levels[levels.length - 1];
           setValue({ provider, model, thinkingLevel });
         }}>
-          <option value={FOLLOW}>跟随主聊天{devTaskRoleHint(editing) ? `（${devTaskRoleHint(editing)}）` : ""}</option>
+          <option value={FOLLOW}>Use main chat{devTaskRoleHint(editing) ? ` (${devTaskRoleHint(editing)})` : ""}</option>
           {value && !known && <option value={keyOf(value.provider, value.model)}>{value.provider}/{value.model}</option>}
           {models.map((item) => <option key={keyOf(item.provider, item.id)} value={keyOf(item.provider, item.id)}>{item.name || item.id} · {item.provider}</option>)}
         </select>
-        <select aria-label={`${DEV_TASK_ROLE_LABELS[editing]}思考程度`} value={value?.thinkingLevel ?? ""} disabled={busy || !value} onChange={(event) => value && setValue({ ...value, thinkingLevel: event.target.value as DevTaskThinkingLevel })}>
+        <select aria-label={`${DEV_TASK_ROLE_LABELS[editing]} reasoning effort`} value={value?.thinkingLevel ?? ""} disabled={busy || !value} onChange={(event) => value && setValue({ ...value, thinkingLevel: event.target.value as DevTaskThinkingLevel })}>
           {!value && <option value="">—</option>}
           {value && levelsFor(value.provider, value.model).map((level) => <option key={level} value={level}>{level}</option>)}
         </select>
       </div>
       <div className={styles.roleActions}>
-        <button type="button" className={styles.primary} disabled={busy} onClick={() => void run(onSave, "已保存", true)}>保存</button>
-        <button type="button" disabled={busy} onClick={() => void run(onSetDefault, "已设为项目默认", false)}>设为项目默认</button>
-        <button type="button" disabled={busy} onClick={() => { setEditing(null); setMessage(null); }}>取消</button>
+        <button type="button" className={styles.primary} disabled={busy} onClick={() => void run(onSave, "Saved", true)}>Save</button>
+        <button type="button" disabled={busy} onClick={() => void run(onSetDefault, "Saved as project defaults", false)}>Set as project defaults</button>
+        <button type="button" disabled={busy} onClick={() => { setEditing(null); setMessage(null); }}>Cancel</button>
       </div>
     </div>}
     {warning && <p className={styles.warning} role="note">{warning}</p>}

@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import type {
@@ -153,7 +154,7 @@ function SkillDetail({
         >
           {displayPath(skill.filePath)}
         </span>
-        {skill.canToggle === false ? <span style={{ fontSize: 11 }}>只读</span> : <Toggle
+        {skill.canToggle === false ? <span style={{ fontSize: 11 }}>Read only</span> : <Toggle
           enabled={enabled}
           loading={toggling || updating}
           onToggle={() => onToggle(skill)}
@@ -163,10 +164,10 @@ function SkillDetail({
       {skill.removal ? (
         <button type="button" disabled={toggling || updating} onClick={() => onDelete(skill)}
           style={{ alignSelf: "flex-start", padding: "6px 10px", border: "1px solid #ef444466", borderRadius: 6, color: "#ef4444", background: "transparent", fontSize: 12, cursor: "pointer" }}>
-          {skill.removal.link ? "移除技能链接" : "删除技能"}
+          {skill.removal.link ? "Remove skill link" : "Remove skill"}
         </button>
       ) : skill.sourceInfo?.origin === "package" && (
-        <span style={{ fontSize: 12, color: "var(--text-muted)" }}>此技能由插件提供，请在 Plugins 中管理。</span>
+        <span style={{ fontSize: 12, color: "var(--text-muted)" }}>This skill comes from a plugin. Manage it in Plugins.</span>
       )}
 
       {skill.install?.skillsShUrl && (
@@ -350,6 +351,9 @@ function AddSkillPanel({
   installedPackages: Record<SkillInstallScope, ReadonlySet<string>>;
   onInstalled: () => void;
 }) {
+  const nodeScope = useWorkspaceScope();
+  const { fetch } = nodeScope;
+
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SkillSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
@@ -392,7 +396,7 @@ function AddSkillPanel({
     } finally {
       setSearching(false);
     }
-  }, []);
+  }, [fetch]);
 
   const install = useCallback(
     async (pkg: string) => {
@@ -419,7 +423,7 @@ function AddSkillPanel({
         setInstalling(null);
       }
     },
-    [onInstalled, scope, cwd],
+    [fetch, scope, cwd, onInstalled],
   );
 
   const installPath =
@@ -687,6 +691,9 @@ export function SkillsConfig({
   closeLabel?: string;
   embedded?: boolean;
 }) {
+  const nodeScope = useWorkspaceScope();
+  const { fetch } = nodeScope;
+
   const isMobile = useIsMobile();
   const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
@@ -719,7 +726,7 @@ export function SkillsConfig({
     } finally {
       setLoading(false);
     }
-  }, [cwd]);
+  }, [cwd, fetch]);
 
   useEffect(() => {
     setRemoved(null);
@@ -773,7 +780,7 @@ export function SkillsConfig({
       });
       if (!skill) setCheckingAll(false);
     }
-  }, [cwd, skills]);
+  }, [cwd, fetch, skills]);
 
   const updateInstalledSkill = useCallback(async (skill: Skill) => {
     if (!skill.install) return;
@@ -815,13 +822,13 @@ export function SkillsConfig({
     } finally {
       setUpdatingSkill(null);
     }
-  }, [cwd, loadSkills]);
+  }, [cwd, fetch, loadSkills]);
 
   const changeSkill = useCallback(async (skill: Skill, remove = false) => {
     if (remove) {
       if (!skill.removal) return;
-      const action = skill.removal.link ? "仅移除链接，保留源目录" : "移到同目录下的隐藏备份中";
-      if (!await confirmAction(`确认${skill.removal.link ? "移除链接" : "删除技能"}「${skill.name}」？\n${skill.removal.path}\n${action}。使用此路径的其他项目或工具也会受到影响。`)) return;
+      const action = skill.removal.link ? "Only the link will be removed. The source folder will stay in place" : "The skill will move to a hidden backup in the same directory";
+      if (!await confirmAction(`${skill.removal.link ? "Remove link to" : "Remove skill"} “${skill.name}”?\n${skill.removal.path}\n${action}. This affects other projects and tools that use this path.`)) return;
     }
     const next = !skill.disableModelInvocation;
     setToggling(s => new Set(s).add(skill.filePath));
@@ -839,7 +846,7 @@ export function SkillsConfig({
       const d = await res.json() as { success?: boolean; error?: string; backup?: string; removal?: Skill["removal"] };
       if (!res.ok || !d.success) throw new Error(d.error ?? `HTTP ${res.status}`);
       if (remove) {
-        setRemoved(`已移除 ${skill.name}，备份位于 ${d.backup}`);
+        setRemoved(`Removed ${skill.name}. Backup saved to ${d.backup}`);
         setSkills(prev => prev.filter(s => s.filePath !== skill.filePath));
         await loadSkills();
       } else {
@@ -855,7 +862,7 @@ export function SkillsConfig({
         return n;
       });
     }
-  }, [cwd, loadSkills]);
+  }, [cwd, fetch, loadSkills]);
 
   const selectedSkill = skills.find((s) => s.filePath === selected) ?? null;
 
@@ -922,7 +929,7 @@ export function SkillsConfig({
               {shortenPath(cwd)}
             </code>
           </div>
-          {!embedded && <button
+          {!embedded && <button aria-label="Close skills"
             onClick={onClose}
             style={{
               background: "none",

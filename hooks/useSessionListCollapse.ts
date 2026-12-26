@@ -1,26 +1,21 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { useCallback, useLayoutEffect, useState } from "react";
 
 const STORAGE_KEY = "pi-web:session-list-collapse-v1";
 const MAX_SAVED = 2000;
-let saved: Set<string> | undefined;
 
-function collapsedKeys(): Set<string> {
-  if (!saved) {
-    saved = new Set();
-    try {
-      const values: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
-      if (Array.isArray(values)) saved = new Set(values.slice(-MAX_SAVED).filter((key): key is string => typeof key === "string" && key.length <= 8192));
-    } catch { /* Storage can be unavailable. The in-memory state still works. */ }
-  }
-  return saved;
-}
 
 /** Browser-local preferences; temporary search expansion never overwrites them. */
 export function useSessionListCollapse(key: string, query = "") {
+  const scope = useWorkspaceScope();
+  const { collapsedKeys } = sessionListCollapseFor(scope);
+  const { workspaceStorage } = scope;
+
   const [collapsed, setCollapsedState] = useState(false);
-  useLayoutEffect(() => { setCollapsedState(query.trim() ? false : collapsedKeys().has(key)); }, [key, query]);
+  useLayoutEffect(() => { setCollapsedState(query.trim() ? false : collapsedKeys().has(key)); }, [collapsedKeys, key, query]);
   const setCollapsed = useCallback((next: boolean) => {
     setCollapsedState(next);
     // Collapse while searching is temporary too, so clearing the query restores
@@ -30,7 +25,24 @@ export function useSessionListCollapse(key: string, query = "") {
     keys.delete(key);
     if (next) keys.add(key);
     while (keys.size > MAX_SAVED) keys.delete(keys.values().next().value!);
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify([...keys])); } catch { /* keep the UI usable */ }
-  }, [key, query]);
+    try { workspaceStorage.setItem(STORAGE_KEY, JSON.stringify([...keys])); } catch { /* keep the UI usable */ }
+  }, [collapsedKeys, key, query, workspaceStorage]);
   return [collapsed, setCollapsed] as const;
 }
+
+const sessionListCollapseFor = workspaceService(scope => {
+  let saved: Set<string> | undefined;
+  const { workspaceStorage } = scope;
+  function collapsedKeys(): Set<string> {
+    if (!saved) {
+      saved = new Set();
+      try {
+        const values: unknown = JSON.parse(workspaceStorage.getItem(STORAGE_KEY) ?? "[]");
+        if (Array.isArray(values)) saved = new Set(values.slice(-MAX_SAVED).filter((key): key is string => typeof key === "string" && key.length <= 8192));
+      } catch { /* Storage can be unavailable. The in-memory state still works. */ }
+    }
+    return saved;
+  }
+
+  return { collapsedKeys };
+});

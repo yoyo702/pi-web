@@ -68,7 +68,7 @@ export const TAB_KINDS: { [K in Tab["kind"]]: TabKindDefinition<Extract<Tab, { k
     kind: "dev-tasks", slot: "side",
     parse: (raw) => {
       if (!hasIdentity(raw)) return null;
-      const tab: DevTasksTab = { id: raw.id as string, label: raw.label === "开发任务" ? "任务" : raw.label as string, kind: "dev-tasks" };
+      const tab: DevTasksTab = { id: raw.id as string, label: raw.label === "开发任务" || raw.label === "任务" ? "Tasks" : raw.label as string, kind: "dev-tasks" };
       if (raw.locked === true) tab.locked = true;
       if (typeof raw.taskId === "string" && raw.taskId) {
         tab.taskId = raw.taskId;

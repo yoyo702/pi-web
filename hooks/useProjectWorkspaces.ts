@@ -1,11 +1,13 @@
 "use client";
 
+import { sessionNetworkFor } from "@/lib/session-network";
+import { archivedProjectsFor } from "@/hooks/useArchivedProjects";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import { PROJECT_WORKSPACES_STORAGE_KEY, RECENT_PROJECTS_STORAGE_KEY, parseProjectWorkspaceSnapshot, parseRecentProjects, recoverProjectWorkspaceSnapshot, updateRecentProjects, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { createProjectCatalogClient } from "@/lib/project-catalog-client";
 import { projectCatalogChanges } from "@/lib/project-catalog-sync";
-import { readSessionListWithin } from "@/lib/session-network";
-import { archivedProjectPaths, loadArchivedProjects } from "./useArchivedProjects";
+
 import { useWorkspaceStatusMessages } from "./useWorkspaceStatus";
 
 function sortPinnedFirst(workspaces: ProjectWorkspace[]): ProjectWorkspace[] {
@@ -14,6 +16,11 @@ function sortPinnedFirst(workspaces: ProjectWorkspace[]): ProjectWorkspace[] {
 
 /** Shared project membership/names; selection, worktrees, sessions, pins and order stay local. */
 export function useProjectWorkspaces() {
+  const scope = useWorkspaceScope();
+  const { workspaceStorage, fetch } = scope;
+  const { readSessionListWithin } = sessionNetworkFor(scope);
+  const { loadArchivedProjects, archivedProjectPaths } = archivedProjectsFor(scope);
+
   const [projectWorkspaces, setWorkspaces] = useState<ProjectWorkspace[]>([]);
   const [activeProjectId, setActiveId] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
@@ -44,7 +51,7 @@ export function useProjectWorkspaces() {
 
   useEffect(() => {
     let stored: string | null = null;
-    try { stored = localStorage.getItem(PROJECT_WORKSPACES_STORAGE_KEY); } catch { /* storage unavailable */ }
+    try { stored = workspaceStorage.getItem(PROJECT_WORKSPACES_STORAGE_KEY); } catch { /* storage unavailable */ }
     const restored = parseProjectWorkspaceSnapshot(stored);
     apply(restored.workspaces);
     local.current.activeId = restored.activeId;
@@ -53,7 +60,7 @@ export function useProjectWorkspaces() {
 
     const sync = createProjectCatalogClient({
       fetch: (...args) => fetch(...args),
-      storage: { getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value), removeItem: (key) => localStorage.removeItem(key) },
+      storage: { getItem: (key) => workspaceStorage.getItem(key), setItem: (key, value) => workspaceStorage.setItem(key, value), removeItem: (key) => workspaceStorage.removeItem(key) },
       current: () => local.current,
       apply,
       onError: setSyncError,
@@ -86,7 +93,7 @@ export function useProjectWorkspaces() {
       window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [apply]);
+  }, [apply, archivedProjectPaths, fetch, loadArchivedProjects, readSessionListWithin, workspaceStorage]);
 
   useWorkspaceStatusMessages((message) => {
     if (message.type === "projects") client.current?.receive(message.catalog);
@@ -94,15 +101,15 @@ export function useProjectWorkspaces() {
 
   useEffect(() => {
     if (!hydrated) return;
-    try { localStorage.setItem(PROJECT_WORKSPACES_STORAGE_KEY, JSON.stringify({ workspaces: projectWorkspaces, activeId: activeProjectId })); } catch { /* storage unavailable */ }
-  }, [activeProjectId, projectWorkspaces, hydrated]);
+    try { workspaceStorage.setItem(PROJECT_WORKSPACES_STORAGE_KEY, JSON.stringify({ workspaces: projectWorkspaces, activeId: activeProjectId })); } catch { /* storage unavailable */ }
+  }, [activeProjectId, projectWorkspaces, hydrated, workspaceStorage]);
 
   const rememberRecentProject = useCallback((workspace: ProjectWorkspace) => {
     try {
-      const recent = parseRecentProjects(localStorage.getItem(RECENT_PROJECTS_STORAGE_KEY));
-      localStorage.setItem(RECENT_PROJECTS_STORAGE_KEY, JSON.stringify(updateRecentProjects(recent, workspace.projectRoot, workspace.label)));
+      const recent = parseRecentProjects(workspaceStorage.getItem(RECENT_PROJECTS_STORAGE_KEY));
+      workspaceStorage.setItem(RECENT_PROJECTS_STORAGE_KEY, JSON.stringify(updateRecentProjects(recent, workspace.projectRoot, workspace.label)));
     } catch { /* local storage may be unavailable */ }
-  }, []);
+  }, [workspaceStorage]);
 
   const reorderProjectWorkspaces = useCallback((sourceId: string, targetId: string) => {
     setProjectWorkspaces((current) => {

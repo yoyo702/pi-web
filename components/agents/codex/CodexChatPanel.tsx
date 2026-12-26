@@ -1,12 +1,18 @@
 "use client";
 
+import { streamFailureFor } from "@/lib/agents/stream-failure";
+import { draftStoreFor } from "@/lib/draft-store";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { ChatSync, useDelivery } from "@/components/ChatSync";
+import { subscribePageResume } from "@/lib/page-resume";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TerminalSession } from "@/lib/agents/terminal";
 import { CodexAssistantThread } from "./CodexAssistantThread";
 import { isCodexCardRequest, type CodexRequestAnswer, type CodexServerRequest } from "./CodexRequestCard";
 import { reduceCodexEvent, type CodexConversationItem } from "@/lib/agents/codex-conversation";
-import { setDraft, type ChatDraftImage } from "@/lib/draft-store";
-import { streamFailure } from "@/lib/agents/stream-failure";
+import { type ChatDraftImage } from "@/lib/draft-store";
+
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { SubAgentStatusBar } from "../../SubAgentStatusBar";
 import type { RuntimeSubAgent } from "@/lib/sub-agents";
@@ -21,7 +27,7 @@ type ModelOption = { id: string; label: string; provider?: string; defaultReason
 type AppItem = Record<string, unknown> & { id?: string; type?: string };
 type TokenCount = { totalTokens?: number; inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; reasoningOutputTokens?: number };
 type TokenUsagePayload = { totalTokens?: number; total?: TokenCount; last?: TokenCount; modelContextWindow?: number };
-type AppEvent = { id?: string | number; piSeq?: number; piRuntime?: string; method?: string; params?: { turnId?: string; runtimeId?: string; willRetry?: boolean; turn?: { id?: string; status?: string; error?: { message?: string } | null }; requestId?: string | number; delta?: string; command?: string | string[]; cwd?: string; grantRoot?: string; reason?: string; message?: string; error?: { message?: string } | string; status?: { type?: string; activeFlags?: string[] }; tokenUsage?: TokenUsagePayload; modelContextWindow?: number; item?: AppItem } };
+type AppEvent = { id?: string | number; piSeq?: number; piRuntime?: string; method?: string; params?: { turnId?: string; runtimeId?: string; syncPosition?: boolean; willRetry?: boolean; turn?: { id?: string; status?: string; error?: { message?: string } | null }; requestId?: string | number; delta?: string; command?: string | string[]; cwd?: string; grantRoot?: string; reason?: string; message?: string; error?: { message?: string } | string; status?: { type?: string; activeFlags?: string[] }; tokenUsage?: TokenUsagePayload; modelContextWindow?: number; item?: AppItem } };
 function requestFromEvent(event: AppEvent): CodexServerRequest | null {
   return event.id !== undefined && isCodexCardRequest(event.method) ? { id: String(event.id), method: event.method!, params: (event.params ?? {}) as Record<string, unknown> } : null;
 }
@@ -65,9 +71,9 @@ function persistedEventsOf(turns: ThreadTurn[]): AppEvent[] {
 }
 /** Plan updates are not saved in the thread; keep their cards, each after the item it followed. */
 function keepTodos(current: CodexConversationItem[], rebuilt: CodexConversationItem[]): CodexConversationItem[] {
-  const next: CodexConversationItem[] = rebuilt.filter((item) => item.kind !== "todo");
+  const next = [...rebuilt];
   current.forEach((item, index) => {
-    if (item.kind !== "todo") return;
+    if (item.kind !== "todo" || next.some(kept => kept.id === item.id)) return;
     const before = current.slice(0, index).reverse().find((candidate) => next.some((kept) => kept.id === candidate.id));
     next.splice(before ? next.findIndex((kept) => kept.id === before.id) + 1 : next.length, 0, item);
   });
@@ -80,7 +86,12 @@ function turnOrderOf(turns: ThreadTurn[], events: AppEvent[] = []): string[] {
   return order;
 }
 
-export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCreated, onOpenFork, onOpenFile, onStatusChange, onConfigurationChange }: { active?: boolean; terminal: Pick<TerminalSession, "cwd" | "model" | "sourceSessionId"> & { reasoningEffort?: string; serviceTier?: string; approvalPolicy?: "untrusted" | "on-request" | "never"; sessionName?: string }; workspaceTabId: string; newChat?: boolean; onCreated?: (tabId: string, cwd: string, threadId: string, title: string) => void; /** Opens a fork of this chat in its own tab. */ onOpenFork?: (target: CodexChatTarget) => void; onOpenFile?: (filePath: string) => void; onStatusChange?: (tabId: string, status: "idle" | "running" | "approval") => void; onConfigurationChange?: (tabId: string, configuration: { model?: string; reasoningEffort?: string; serviceTier?: string; approvalPolicy?: "untrusted" | "on-request" | "never" }) => void }) {
+export function CodexChatPanel({ active = true, terminal, workspaceTabId, newChat = false, onCreated, onOpenFork, onOpenFile, onStatusChange, onConfigurationChange }: { active?: boolean; terminal: Pick<TerminalSession, "cwd" | "model" | "sourceSessionId"> & { reasoningEffort?: string; serviceTier?: string; approvalPolicy?: "untrusted" | "on-request" | "never"; sessionName?: string }; workspaceTabId: string; newChat?: boolean; onCreated?: (tabId: string, cwd: string, threadId: string, title: string) => void; /** Opens a fork of this chat in its own tab. */ onOpenFork?: (target: CodexChatTarget) => void; onOpenFile?: (filePath: string) => void; onStatusChange?: (tabId: string, status: "idle" | "running" | "approval") => void; onConfigurationChange?: (tabId: string, configuration: { model?: string; reasoningEffort?: string; serviceTier?: string; approvalPolicy?: "untrusted" | "on-request" | "never" }) => void }) {
+  const scope = useWorkspaceScope();
+  const { workspaceApi, fetch } = scope;
+  const { streamFailure } = streamFailureFor(scope);
+  const { setDraft } = draftStoreFor(scope);
+
   const [items, setItems] = useState<CodexConversationItem[]>([]);
   const [turnOrder, setTurnOrder] = useState<string[]>([]);
   const [approvals, setApprovals] = useState<CodexServerRequest[]>([]);
@@ -88,6 +99,9 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
   const [connection, setConnection] = useState<"loading" | "connected" | "reconnecting" | "failed">("loading");
   const [runState, setRunState] = useState<"idle" | "working" | "approval" | "recovering">("idle");
   useEffect(() => { onStatusChange?.(workspaceTabId, runState === "approval" ? "approval" : runState === "working" || runState === "recovering" ? "running" : "idle"); }, [onStatusChange, runState, workspaceTabId]);
+  const [positionSupported, setPositionSupported] = useState(false);
+  const [checked, setChecked] = useState(0);
+  const [delivery, setDelivery] = useDelivery();
   const [sending, setSending] = useState(false);
   const [chatModel, setChatModel] = useState(terminal.model ?? "");
   const [reasoningEffort, setReasoningEffort] = useState(terminal.reasoningEffort ?? "");
@@ -101,9 +115,14 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
   const [currentActivity, setCurrentActivity] = useState("");
   const [contextUsage, setContextUsage] = useState<{ used: number; limit?: number } | null>(null);
   const [modelNotice, setModelNotice] = useState("");
+  const historyError = useRef<string | null>(null);
+  const sendingRef = useRef(false);
+  const eventVersion = useRef(0);
   const lastEventSeqRef = useRef(0);
   // Sequence numbers restart with each app-server process (runtime).
   const runtimeIdRef = useRef("");
+  const readCursor = useCallback(() => runtimeIdRef.current
+    ? runtimeIdRef.current + ":" + lastEventSeqRef.current : "", []);
   const [reloadKey, setReloadKey] = useState(0);
   const [conflict, setConflict] = useState<TerminalConflict | null>(null);
   // "ignore" once the user chose to write alongside an unknown Codex terminal.
@@ -115,6 +134,25 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
     const timer = window.setTimeout(() => setModelNotice(""), 3_500);
     return () => window.clearTimeout(timer);
   }, [modelNotice]);
+
+  // The phone can miss a whole turn while idle. Only reload the visible
+  // thread on resume. Other mounted tabs catch up when selected.
+  const replay = useRef<(() => void) | null>(null);
+  const wasActive = useRef(active);
+  useEffect(() => {
+    const selected = active && !wasActive.current;
+    wasActive.current = active;
+    if (!active || !threadId) return;
+    const refresh = () => {
+      if (sendingRef.current) return;
+      // Active runtimes can replay only what was missed. Idle transcripts
+      // may have been edited externally and still need a disk snapshot.
+      if (positionSupported && runState === "working" && replay.current) replay.current();
+      else setReloadKey(key => key + 1);
+    };
+    if (selected) refresh();
+    return subscribePageResume(refresh, document, window, false);
+  }, [active, positionSupported, runState, threadId]);
 
   useEffect(() => {
     if (!threadId) {
@@ -132,16 +170,27 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
       if (terminal.approvalPolicy) params.set("approvalPolicy", terminal.approvalPolicy);
       if (lastEventSeqRef.current && runtimeIdRef.current) params.set("after", `${runtimeIdRef.current}:${lastEventSeqRef.current}`);
       const url = `/api/codex/chat/${encodeURIComponent(threadId)}/events${params.size ? `?${params}` : ""}`;
-      source = new EventSource(url);
-      source.onopen = () => { setConnection("connected"); setError((current) => current?.includes("connection") ? null : current); };
+      source?.close();
+      source = new EventSource(workspaceApi(url));
+      const currentSource = source;
+      source.onopen = () => { if (closed || source !== currentSource) return; setConnection("connected"); setError((current) => current?.includes("connection") ? null : current); };
       source.onmessage = (raw) => {
+        if (closed || source !== currentSource) return;
         try {
           const event = JSON.parse(raw.data) as AppEvent;
           if (event.method === "codex/reset") { source?.close(); setReloadKey((key) => key + 1); return; }
+          if (event.method === "codex/connected") setPositionSupported(event.params?.syncPosition === true);
           const eventRuntime = event.method === "codex/connected" ? event.params?.runtimeId : event.piRuntime;
-          if (eventRuntime && eventRuntime !== runtimeIdRef.current) { runtimeIdRef.current = eventRuntime; lastEventSeqRef.current = 0; }
+          if (eventRuntime && runtimeIdRef.current && eventRuntime !== runtimeIdRef.current) {
+            source?.close(); setReloadKey(key => key + 1); return;
+          }
+          if (eventRuntime) runtimeIdRef.current = eventRuntime;
           if (event.piSeq && event.piSeq <= lastEventSeqRef.current) return;
+          if (event.piSeq && event.piSeq > lastEventSeqRef.current + 1) {
+            source?.close(); setReloadKey(key => key + 1); return;
+          }
           if (event.piSeq) lastEventSeqRef.current = event.piSeq;
+          eventVersion.current++;
           const nextUsage = tokenUsageFromEvent(event);
           if (nextUsage) setContextUsage(nextUsage);
           if (event.method === "error") {
@@ -175,11 +224,12 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
         } catch { setError("Received an unreadable event from Codex"); }
       };
       source.onerror = () => {
+        if (closed || source !== currentSource) return;
         // CLOSED: the server refused the stream (e.g. the session is busy); the browser won't retry.
         if (source?.readyState === EventSource.CLOSED) {
           setConnection("failed"); setError("Codex chat disconnected.");
           void streamFailure(url, probe.signal).then((failure) => {
-            if (closed || !failure) return;
+            if (closed || source !== currentSource || !failure) return;
             if (failure.code === "terminal_owns_session") setConflict({ kind: "owns", message: failure.message });
             setError(`Codex chat disconnected: ${failure.message}`);
           });
@@ -188,20 +238,26 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
         setConnection("reconnecting"); setError("Codex chat connection interrupted; retrying…");
       };
     };
+    setPositionSupported(false);
     setConnection("loading");
+    eventVersion.current++;
     const params = new URLSearchParams();
     if (terminal.model) params.set("model", terminal.model);
     if (terminal.serviceTier) params.set("serviceTier", terminal.serviceTier);
     if (terminal.approvalPolicy) params.set("approvalPolicy", terminal.approvalPolicy);
-    void fetch(`/api/codex/chat/${encodeURIComponent(threadId)}${params.size ? `?${params}` : ""}`, { cache: "no-store" })
+    void fetch(`/api/codex/chat/${encodeURIComponent(threadId)}${params.size ? `?${params}` : ""}`, { cache: "no-store", signal: AbortSignal.any([probe.signal, AbortSignal.timeout(15000)]) })
       .then(async (response) => {
         const data = await response.json() as ApiError & { history?: HistoryMessage[]; events?: AppEvent[]; thread?: ThreadRead; runtime?: { runtimeId: string; lastEventSeq: number } };
-        if (data.code === "terminal_owns_session") setConflict({ kind: "owns", message: data.error ?? "This session is running in a Codex terminal." });
+        if (!closed && data.code === "terminal_owns_session") setConflict({ kind: "owns", message: data.error ?? "This session is running in a Codex terminal." });
         if (!response.ok) throw new Error(data.error ?? `History request failed (${response.status})`);
         return data;
       })
       .then((data) => {
         if (closed) return;
+        setChecked(Date.now());
+        const previousError = historyError.current;
+        historyError.current = null;
+        setError(current => current === previousError || current?.startsWith("Codex chat disconnected") ? null : current);
         setSessionModel(data.thread?.thread?.model ?? data.thread?.model ?? terminal.model ?? null);
         setSessionName(data.thread?.thread?.name ?? data.thread?.thread?.title ?? data.thread?.name ?? data.thread?.title ?? terminal.sessionName ?? "");
         const turns = data.thread?.thread?.turns ?? data.thread?.turns ?? [];
@@ -212,10 +268,19 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
         const persistedEvents = persistedEventsOf(turns);
         setTurnOrder(turnOrderOf(turns, data.events));
         const history: CodexConversationItem[] = persistedEvents.length ? [] : (data.history ?? []).map((message, index) => ({ id: `history-${index}`, kind: "message", role: message.role, text: message.text }));
-        setItems([...(persistedEvents), ...(data.events ?? [])].reduce(reduceCodexEvent, history));
+        const rebuilt = [...persistedEvents, ...(data.events ?? [])].reduce(reduceCodexEvent, history);
+        setItems(current => rebuilt.length ? keepTodos(current, rebuilt) : current.filter(item => item.kind === "message" && item.pending));
         // A chat reopened (or remounted) mid-turn shows the turn running, so
         // its queued messages wait for the turn to end.
-        if ((data.thread?.thread?.status ?? data.thread?.status)?.type === "active") setRunState("working");
+        // Immediately after creation the snapshot may be empty while the first
+        // turn is starting. Only explicit completion can release its queue.
+        const status = (data.thread?.thread?.status ?? data.thread?.status)?.type;
+        const lastTurn = turns.at(-1)?.status;
+        if (status === "active" || lastTurn === "inProgress") setRunState("working");
+        else if (status === "idle" || lastTurn === "completed" || lastTurn === "failed" || lastTurn === "interrupted") {
+          setRunState("idle");
+          setCurrentActivity("");
+        }
         const pendingApprovals = pendingApprovalsFromEvents(data.events ?? []);
         setApprovals(pendingApprovals);
         if (pendingApprovals.length) {
@@ -225,11 +290,18 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
           setRunState("approval");
           setError("Codex is waiting for an approval. Use the approval card shown in this Chat.");
         }
+        replay.current = connect;
         connect();
       })
-      .catch((cause) => { setConnection("failed"); setError(cause instanceof Error ? cause.message : "Unable to load Codex history"); });
-    return () => { closed = true; probe.abort(); source?.close(); };
-  }, [newChat, reloadKey, terminal.approvalPolicy, terminal.model, terminal.serviceTier, terminal.sessionName, threadId]);
+      .catch((cause) => {
+        if (closed) return;
+        setChecked(-1);
+        setConnection("failed");
+        historyError.current = cause instanceof Error ? cause.message : "Unable to load Codex history";
+        setError(historyError.current);
+      });
+    return () => { closed = true; replay.current = null; probe.abort(); source?.close(); };
+  }, [fetch, newChat, reloadKey, streamFailure, terminal.approvalPolicy, terminal.model, terminal.serviceTier, terminal.sessionName, threadId, workspaceApi]);
 
   // This thread's pushed runtime state as a primitive, so the panel re-renders
   // (and the reconcile trigger below fires) only when it actually changes.
@@ -248,15 +320,20 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
   const reconcileRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (!threadId || runState !== "working") return;
+    if (!threadId || runState !== "working" || connection !== "connected" || sending) return;
+    const controller = new AbortController();
+    let latest = 0;
     const reconcile = async () => {
+      const request = ++latest;
+      const version = eventVersion.current;
       const params = new URLSearchParams();
       if (terminal.model) params.set("model", terminal.model);
       if (terminal.approvalPolicy) params.set("approvalPolicy", terminal.approvalPolicy);
       try {
-        const response = await fetch(`/api/codex/chat/${encodeURIComponent(threadId)}${params.size ? `?${params}` : ""}`, { cache: "no-store" });
-        if (!response.ok) return;
+        const response = await fetch(`/api/codex/chat/${encodeURIComponent(threadId)}${params.size ? `?${params}` : ""}`, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) });
+        if (!response.ok) throw new Error();
         const data = await response.json() as { thread?: ThreadRead };
+        if (controller.signal.aborted || request !== latest || version !== eventVersion.current) return;
         const thread = data.thread?.thread ?? data.thread;
         const turns = thread?.turns ?? [];
         const latestTurn = turns.at(-1);
@@ -264,28 +341,26 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
         const isIdle = thread?.status?.type === "idle" || Boolean(latestTurn?.status && latestTurn.status !== "inProgress");
         if (isIdle && persistedEvents.length) { setItems((current) => keepTodos(current, persistedEvents.reduce(reduceCodexEvent, []))); setTurnOrder(turnOrderOf(turns)); }
         if (isIdle) {
+          setChecked(Date.now());
           setRunState("idle");
           setCurrentActivity("");
         }
-      } catch { /* SSE remains primary; try again on the next trigger */ }
+      } catch {
+        if (!controller.signal.aborted && request === latest && version === eventVersion.current) setChecked(-1);
+      }
     };
     // SSE is primary. Reconcile once now, again whenever the pushed runtime
-    // status for this thread changes (below), when the page becomes visible or
-    // the network returns, and on a slow fallback interval.
+    // status for this thread changes (below), and on a slow fallback interval.
     reconcileRef.current = () => void reconcile();
     void reconcile();
     const timer = window.setInterval(() => void reconcile(), CODEX_RECONCILE_FALLBACK_MS);
-    const onVisible = () => { if (document.visibilityState === "visible") void reconcile(); };
-    const onOnline = () => void reconcile();
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("online", onOnline);
+
     return () => {
       reconcileRef.current = null;
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("online", onOnline);
+      controller.abort();
     };
-  }, [runState, terminal.approvalPolicy, terminal.model, threadId]);
+  }, [connection, fetch, reloadKey, runState, sending, terminal.approvalPolicy, terminal.model, threadId]);
 
   // A pushed turn end / approval / runtime exit while the panel still thinks
   // it's working means the SSE end-of-turn may have been missed. Only react to
@@ -308,7 +383,7 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
         const models = data.result?.data ?? data.result?.models ?? [];
         setModelOptions(models.flatMap((model): ModelOption[] => model.id ? [{ id: model.id, label: model.displayName || model.id, provider: model.provider, defaultReasoningEffort: model.defaultReasoningEffort, reasoningEfforts: (model.supportedReasoningEfforts ?? []).flatMap((option) => option.reasoningEffort ? [{ id: option.reasoningEffort, description: option.description }] : []), defaultServiceTier: model.defaultServiceTier ?? undefined, serviceTiers: (model.serviceTiers ?? []).flatMap((option) => option.id ? [{ id: option.id, label: option.name || option.id, description: option.description }] : []) }] : []).sort((a, b) => (a.provider || "").localeCompare(b.provider || "") || a.label.localeCompare(b.label)));
       }).catch(() => { /* keep default model available */ });
-  }, [modelOptions.length, newChat, terminal.cwd, threadId]);
+  }, [fetch, modelOptions.length, newChat, terminal.cwd, threadId]);
 
   const send = useCallback(async (textOverride?: string, images: ChatDraftImage[] = []): Promise<boolean> => {
     const text = textOverride?.trim() ?? "";
@@ -316,7 +391,9 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
     if (!images.length && text === "/model") { setModelMenuRequest((request) => request + 1); return true; }
     if (!threadId && !newChat) { setError("Structured Chat requires a resumed Codex session"); return false; }
     if (!threadId && !images.length && (text === "/compact" || text === "/review")) { setError(`Send a message before using ${text}.`); return false; }
-    setSending(true); setError(null); setRunState("working");
+    sendingRef.current = true;
+    eventVersion.current++;
+    setDelivery("Sending…"); setSending(true); setError(null); setRunState("working");
     const clientMessageId = `pi-web-${randomId()}`;
     const optimistic: CodexConversationItem = { id: clientMessageId, kind: "message", role: "user", text: text || `[${images.length} image${images.length === 1 ? "" : "s"}]`, pending: true };
     const body = { text, clientMessageId, images: images.map((image) => `data:${image.mimeType};base64,${image.data}`), model: chatModel || undefined, effort: reasoningEffort || undefined, serviceTier: serviceTier || undefined, approvalPolicy };
@@ -329,24 +406,33 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
         setItems([optimistic]);
         setThreadId(data.threadId);
         onCreated?.(workspaceTabId, terminal.cwd, data.threadId, (text || "Codex Chat").replace(/\s+/g, " ").slice(0, 60));
+        setDelivery("Accepted");
         return true;
       }
       if (!images.length && (text === "/compact" || text === "/review")) {
         const response = await fetch(`/api/codex/chat/${encodeURIComponent(threadId)}/command`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: text.slice(1), terminals: terminalsChoiceRef.current }) });
         const data = await response.json() as ApiError & { result?: { turn?: { id?: string } } };
-        if (data.code === "terminal_conflict") { setConflict({ kind: "unknown", message: data.error ?? "A Codex terminal is running in this folder." }); setRunState("idle"); return false; }
+        if (data.code === "terminal_conflict") { setDelivery("Not sent"); setConflict({ kind: "unknown", message: data.error ?? "A Codex terminal is running in this folder." }); setRunState("idle"); return false; }
         if (!response.ok) throw new Error(data.error ?? "Codex command failed");
       } else {
         const response = await fetch(`/api/codex/chat/${encodeURIComponent(threadId)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, terminals: terminalsChoiceRef.current }) });
         const data = await response.json() as ApiError & { turn?: { turn?: { id?: string } } };
-        if (data.code === "terminal_conflict") { setConflict({ kind: "unknown", message: data.error ?? "A Codex terminal is running in this folder." }); setRunState("idle"); return false; }
+        if (data.code === "terminal_conflict") { setDelivery("Not sent"); setConflict({ kind: "unknown", message: data.error ?? "A Codex terminal is running in this folder." }); setRunState("idle"); return false; }
         if (!response.ok) throw new Error(data.error ?? "Unable to send message to Codex");
       }
       setItems((current) => current.some((item) => item.id === clientMessageId) ? current : [...current, optimistic]);
+      setDelivery("Accepted");
       return true;
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to send message to Codex"); setRunState("idle"); return false; }
-    finally { setSending(false); }
-  }, [approvalPolicy, chatModel, connection, newChat, onCreated, reasoningEffort, serviceTier, terminal.cwd, threadId, workspaceTabId]);
+    } catch (cause) {
+      setDelivery(cause instanceof TypeError || cause instanceof SyntaxError ? "Unconfirmed" : "Not sent");
+      setError(cause instanceof Error ? cause.message : "Unable to send message to Codex");
+      setRunState("idle");
+      return false;
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }, [connection, threadId, newChat, setDelivery, chatModel, reasoningEffort, serviceTier, approvalPolicy, fetch, terminal.cwd, onCreated, workspaceTabId]);
 
   // Adds a message to the running turn. "queue": the turn cannot take it (it ended, or is a
   // review/compact); the caller sends it as the next turn instead.
@@ -364,7 +450,7 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
       setItems((current) => current.some((item) => item.id === clientMessageId) ? current : [...current, { id: clientMessageId, kind: "message", role: "user", text: text || `[${images.length} image${images.length === 1 ? "" : "s"}]`, pending: true }]);
       return "steered";
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to add the message to this turn"); return "failed"; }
-  }, [connection, threadId]);
+  }, [connection, fetch, threadId]);
 
   const decide = useCallback(async (requestId: string, answer: CodexRequestAnswer) => {
     if (!threadId) return;
@@ -382,7 +468,7 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
       setRunState(next.length ? "approval" : "working");
       return next;
     });
-  }, [threadId]);
+  }, [fetch, threadId]);
 
   const interruptBlockedTurn = useCallback(async () => {
     if (!threadId) return;
@@ -395,7 +481,7 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
       setError("The blocked turn was cancelled. You can resend your message in Web Chat.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to cancel the blocked turn"); }
     finally { setSending(false); }
-  }, [threadId]);
+  }, [fetch, threadId]);
   const stopRun = useCallback(async () => {
     if (!threadId) return;
     setSending(true);
@@ -406,7 +492,7 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
       setApprovals([]); setRunState("idle"); setError("Current turn interrupted.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to stop the current turn"); }
     finally { setSending(false); }
-  }, [threadId]);
+  }, [fetch, threadId]);
   const resolveConflict = useCallback(async (choice: "stop" | "ignore" | "cancel") => {
     const current = conflict;
     setConflict(null);
@@ -420,7 +506,7 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
       else setError("Terminal stopped. Send your message again to continue.");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to stop the terminal"); }
     finally { setSending(false); }
-  }, [conflict, threadId]);
+  }, [conflict, fetch, threadId]);
   // A fork opens in its own tab. Forking from a message keeps the turns before
   // it (through `lastTurnId`) and puts the message in the fork's composer.
   const forkChat = useCallback(async (lastTurnId?: string, text?: string) => {
@@ -435,12 +521,15 @@ export function CodexChatPanel({ terminal, workspaceTabId, newChat = false, onCr
       onOpenFork({ sessionId: nextThreadId, sessionName: `${sessionName || "Codex Chat"} (fork)`, cwd: terminal.cwd, model: chatModel || undefined, reasoningEffort: reasoningEffort || undefined, serviceTier: serviceTier || undefined, approvalPolicy });
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to fork this Chat"); }
     finally { setSending(false); }
-  }, [approvalPolicy, chatModel, onOpenFork, reasoningEffort, runState, serviceTier, sessionName, terminal.cwd, threadId]);
+  }, [approvalPolicy, chatModel, fetch, onOpenFork, reasoningEffort, runState, serviceTier, sessionName, setDraft, terminal.cwd, threadId]);
   const forkFrom = useCallback((lastTurnId: string, text: string) => void forkChat(lastTurnId, text), [forkChat]);
 
   return <section style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)" }}>
-    <header style={{ padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
-      <strong style={{ color: "var(--text)" }}>Codex Chat{sessionName ? ` · ${sessionName}` : !threadId ? " · New chat" : ""}</strong><span title={terminal.cwd}> · {terminal.cwd}</span>
+    <header style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
+      <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><strong style={{ color: "var(--text)" }}>Codex Chat{sessionName ? ` · ${sessionName}` : !threadId ? " · New chat" : ""}</strong><span title={terminal.cwd}> · {terminal.cwd}</span></span>
+      <ChatSync positionUrl={active && positionSupported && threadId ? `/api/codex/chat/${encodeURIComponent(threadId)}/sync` : undefined}
+        readCursor={readCursor} connection={connection} checked={checked} delivery={delivery} revision={turnOrder.at(-1)}
+        disabled={sending || connection === "loading"} refresh={threadId ? () => setReloadKey(key => key + 1) : undefined} />
     </header>
     {conflict ? <div role="alert" style={{ padding: "7px 10px", color: "#fbbf24", fontSize: 12 }}>
       {conflict.message}{conflict.kind === "unknown" ? " Stop it before writing here?" : ""}

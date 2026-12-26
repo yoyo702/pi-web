@@ -14,15 +14,15 @@ export function NetworkNotice({ onOpen }: { onOpen: () => void }) {
       setNotice(message);
       timer = setTimeout(() => setNotice(""), 10000);
     };
-    const offline = () => show("当前设备已离线");
+    const offline = () => show("This device is offline");
     const online = () => setNotice("");
     const unsubscribe = subscribeMetrics(() => {
       const now = Date.now();
       if (document.hidden || now - last < 120000) return;
-      const history = readMetrics().recent.filter(r => r.kind === "会话历史" && now - r.at < 90000);
+      const history = readMetrics().recent.filter(r => r.kind === "Session history" && now - r.at < 90000);
       if (history.length < 2 || !history.slice(0, 2).every(r => r.ms >= 5000)) return;
       last = now;
-      show("最近两次会话加载均超过 5 秒");
+      show("The last two sessions each took over 5 seconds to load");
     });
     window.addEventListener("offline", offline);
     window.addEventListener("online", online);
@@ -36,7 +36,7 @@ export function NetworkNotice({ onOpen }: { onOpen: () => void }) {
   if (!notice) return null;
   return <div role="status" className="network-notice">
     <span>{notice}</span>
-    <button type="button" onClick={() => { setNotice(""); onOpen(); }}>网络诊断</button>
-    <button type="button" aria-label="关闭网络提示" onClick={() => setNotice("")}>×</button>
+    <button type="button" onClick={() => { setNotice(""); onOpen(); }}>Network diagnostics</button>
+    <button type="button" aria-label="Dismiss network notice" onClick={() => setNotice("")}>×</button>
   </div>;
 }

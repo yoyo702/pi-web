@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { editParameters, inheritProfile, invalidLimits, parameters, profileFor, shareParameters, type ModelParameters, type Profiles, type ProfileModel } from "@/lib/model-profiles";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -288,6 +289,9 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 function ClaudeCatalog({ name, models, onChange }: {
   name: string; models: ModelEntry[]; onChange: (models: ModelEntry[]) => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const [catalog, setCatalog] = useState<ModelEntry[] | null>(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
@@ -302,7 +306,7 @@ function ClaudeCatalog({ name, models, onChange }: {
       body: JSON.stringify({ provider: name }), signal: controller.signal,
     }).then(async (res) => {
       const data = await res.json();
-      if (!res.ok || !Array.isArray(data.models)) throw new Error(data.error || "无法获取模型列表");
+      if (!res.ok || !Array.isArray(data.models)) throw new Error(data.error || "Could not fetch models");
       if (!controller.signal.aborted) setCatalog(data.models);
     }).catch((e) => {
       if (!controller.signal.aborted) setError(e.message);
@@ -310,7 +314,7 @@ function ClaudeCatalog({ name, models, onChange }: {
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [name, revision]);
+  }, [fetch, name, revision]);
 
   const saved = new Map(models.map(m => [m.id, m]));
   const remote = new Map(catalog?.map(m => [m.id, m]));
@@ -328,19 +332,19 @@ function ClaudeCatalog({ name, models, onChange }: {
     }));
   };
   return (
-    <section aria-label="聊天模型" style={{ display: "grid", gap: 8, minWidth: 0, fontSize: 12 }}>
+    <section aria-label="Chat models" style={{ display: "grid", gap: 8, minWidth: 0, fontSize: 12 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
-        <strong>聊天模型 · 已选 {shown} / {rows.length}</strong>
+        <strong>Chat models · Selected {shown} / {rows.length}</strong>
         <button type="button" disabled={loading} onClick={() => setRevision(v => v + 1)}
           style={{ background: "var(--bg-panel)", color: "var(--accent)", border: "1px solid var(--border)", borderRadius: 6, padding: "5px 10px", cursor: "pointer" }}>
-          {loading ? "更新中…" : "更新列表"}
+          {loading ? "Refreshing…" : "Refresh list"}
         </button>
       </div>
-      <span style={{ color: "var(--text-muted)" }}>勾选后点击 Save。取消勾选只隐藏模型，保留配置。</span>
+      <span style={{ color: "var(--text-muted)" }}>Select models and click Save. Unchecking a model hides it and keeps its settings.</span>
       {error && <span role="alert" style={{ color: "var(--text-muted)" }}>{error}</span>}
-      {catalog?.length === 0 && <span>供应商返回了空列表。</span>}
+      {catalog?.length === 0 && <span>The provider returned an empty list.</span>}
       {rows.length > 0 && <>
-        <TextInput value={query} onChange={setQuery} placeholder="搜索模型名称或 ID" />
+        <TextInput value={query} onChange={setQuery} placeholder="Search by model name or ID" />
         <div style={{ maxHeight: 300, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 7 }}>
           {filtered.map(item => {
             const current = saved.get(item.id);
@@ -352,11 +356,11 @@ function ClaudeCatalog({ name, models, onChange }: {
                   {title}
                   {title !== item.id && <small style={{ display: "block", color: "var(--text-muted)" }}>{item.id}</small>}
                 </span>
-                {catalog && !remote.has(item.id) && <small>仅本地</small>}
+                {catalog && !remote.has(item.id) && <small>Local only</small>}
               </label>
             );
           })}
-          {!filtered.length && <div style={{ padding: 10 }}>没有匹配的模型</div>}
+          {!filtered.length && <div style={{ padding: 10 }}>No matching models</div>}
         </div>
       </>}
     </section>
@@ -416,7 +420,7 @@ function ProviderDetail({ name, provider, saved, onChange, onRename, onDelete }:
       {provider.api === "anthropic-messages" && (
         saved?.api === provider.api && saved.baseUrl && saved.baseUrl === provider.baseUrl && saved.apiKey === provider.apiKey
           ? <ClaudeCatalog name={name} models={provider.models ?? []} onChange={models => set("models", models)} />
-          : <span style={{ fontSize: 12, color: "var(--text-muted)" }}>请先保存供应商地址和密钥，保存后会自动获取模型列表。</span>
+          : <span style={{ fontSize: 12, color: "var(--text-muted)" }}>Save the provider URL and key to load its models automatically.</span>
       )}
     </div>
   );
@@ -593,19 +597,19 @@ const profileBox = {
   display: "grid", gap: 10, padding: 12, border: "1px solid var(--border)",
   borderRadius: 8, fontSize: 12, color: "var(--text-muted)", minWidth: 0,
 };
-const fieldNames = { contextWindow: "上下文", maxTokens: "最大输出", input: "图片输入", reasoning: "思考能力", thinkingLevelMap: "思考等级" };
+const fieldNames = { contextWindow: "Context window", maxTokens: "Max output", input: "Image input", reasoning: "Reasoning", thinkingLevelMap: "Thinking levels" };
 
 function CopyParameters({ config, onCopy }: { config: ModelsJson; onCopy: (values: ModelParameters) => void }) {
   const options = [
-    ...Object.entries(config.piWebShared ?? {}).map(([id, params]) => ({ label: "共享 · " + id, params })),
+    ...Object.entries(config.piWebShared ?? {}).map(([id, params]) => ({ label: "Shared · " + id, params })),
     ...Object.entries(config.providers ?? {}).flatMap(([name, p]) => (p.models ?? [])
       .filter(m => m.id).map(m => ({ label: name + " · " + m.id, params: m }))),
   ];
   return (
-    <select aria-label="复制参数" value="" style={inputStyle} onChange={e => {
+    <select aria-label="Copy settings" value="" style={inputStyle} onChange={e => {
       if (e.target.value) onCopy(parameters(options[Number(e.target.value)].params));
     }}>
-      <option value="">从其他模型复制参数…</option>
+      <option value="">Copy settings from another model…</option>
       {options.map((o, i) => <option key={i} value={i}>{o.label}</option>)}
     </select>
   );
@@ -625,11 +629,11 @@ function SharedModels({ config, onChange }: { config: ModelsJson; onChange: (con
   const invalid = invalidLimits(values);
   const ready = selected.length > 0 && Object.keys(values).length > 0 && !invalid;
   return (
-    <section aria-label="共享模型参数" data-unsaved={Object.keys(values).length > 0 || undefined} style={{ display: "grid", gap: 12, fontSize: 12 }}>
-      <strong style={{ fontSize: 14 }}>共享模型参数</strong>
-      <span style={{ color: "var(--text-muted)" }}>按完整 ID 关联自定义供应商。选择一个或多个模型，留空的参数保持不变。</span>
+    <section aria-label="Shared model settings" data-unsaved={Object.keys(values).length > 0 || undefined} style={{ display: "grid", gap: 12, fontSize: 12 }}>
+      <strong style={{ fontSize: 14 }}>Shared model settings</strong>
+      <span style={{ color: "var(--text-muted)" }}>Custom providers share settings by exact model ID. Select one or more models. Leave fields blank to keep their current values.</span>
       <div style={{ maxHeight: 240, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 7 }}>
-        {!groups.size && <div style={{ padding: 12 }}>先在供应商中添加模型。</div>}
+        {!groups.size && <div style={{ padding: 12 }}>Add a model to a provider first.</div>}
         {[...groups].map(([id, names]) => {
           const p = profileFor(config, id);
           return <label key={id} style={{ display: "flex", alignItems: "center", padding: "8px 10px", gap: 8, cursor: "pointer", borderBottom: "1px solid var(--border)" }}>
@@ -638,18 +642,18 @@ function SharedModels({ config, onChange }: { config: ModelsJson; onChange: (con
               setNotice("");
             }} />
             <span style={{ flex: 1, overflowWrap: "anywhere" }}>{id}
-              <small style={{ display: "block", color: "var(--text-muted)" }}>{names.join(" · ") || "暂无供应商"}</small>
+              <small style={{ display: "block", color: "var(--text-muted)" }}>{names.join(" · ") || "No providers"}</small>
             </span>
-            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{p ? (p.contextWindow?.toLocaleString() ?? "默认") + " / " + (p.maxTokens?.toLocaleString() ?? "默认") : "未共享"}</span>
+            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{p ? (p.contextWindow?.toLocaleString() ?? "Default") + " / " + (p.maxTokens?.toLocaleString() ?? "Default") : "Not shared"}</span>
           </label>;
         })}
       </div>
       <div style={profileBox} onChange={() => setNotice("")}>
-        <strong>批量修改 · 已选 {selected.length}</strong>
+        <strong>Bulk edit · Selected {selected.length}</strong>
         <CopyParameters config={config} onCopy={setPatch} />
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
           {(["contextWindow", "maxTokens"] as const).map(k => <label key={k}>{fieldNames[k]}（tokens）
-            <input type="number" min={1} placeholder="保持不变" style={inputStyle} value={patch[k] ?? ""}
+            <input type="number" min={1} placeholder="Keep current" style={inputStyle} value={patch[k] ?? ""}
               onChange={e => setPatch({ ...patch, [k]: e.target.value ? Number(e.target.value) : undefined })} />
           </label>)}
           {(["reasoning", "input"] as const).map(k => <label key={k}>{fieldNames[k]}
@@ -658,22 +662,22 @@ function SharedModels({ config, onChange }: { config: ModelsJson; onChange: (con
                 const v = e.target.value;
                 setPatch({ ...patch, [k]: !v ? undefined : k === "reasoning" ? v === "true" : v === "true" ? ["text", "image"] : ["text"] });
               }}>
-              <option value="">保持不变</option><option value="true">开启</option><option value="false">关闭</option>
+              <option value="">Keep current</option><option value="true">On</option><option value="false">Off</option>
             </select>
           </label>)}
         </div>
         <details>
-          <summary style={{ cursor: "pointer" }}>思考等级{patch.thinkingLevelMap ? " · 已设置" : ""}</summary>
+          <summary style={{ cursor: "pointer" }}>Thinking levels{patch.thinkingLevelMap ? " · Configured" : ""}</summary>
           <ThinkingLevelMapEditor value={patch.thinkingLevelMap} onChange={thinkingLevelMap => setPatch({ ...patch, thinkingLevelMap })} />
         </details>
-        <Check label="同时覆盖供应商的独立设置" checked={replace} onChange={setReplace} />
-        <span>同一 ID 在各供应商的值不同时，保留各自的设置。勾选覆盖可统一所填字段。</span>
-        {invalid && <span role="alert">请输入正整数，最大输出不能超过上下文。</span>}
+        <Check label="Override provider-specific settings" checked={replace} onChange={setReplace} />
+        <span>Different values for the same ID are preserved across providers. Enable overrides to apply the fields you fill in to all of them.</span>
+        {invalid && <span role="alert">Enter positive integers. Max output cannot exceed the context window.</span>}
         <button type="button" disabled={!ready} style={{ ...profileButton, opacity: ready ? 1 : 0.5 }} onClick={() => {
           onChange(shareParameters(config, selected, values, replace));
-          setNotice("已应用到 " + selected.length + " 个模型，点击 Save 保存。");
+          setNotice("Updated " + selected.length + " models. Click Save to keep changes.");
           setPatch({}); setReplace(false);
-        }}>应用到所选模型</button>
+        }}>Apply to selected models</button>
         {notice && <span role="status">{notice}</span>}
       </div>
     </section>
@@ -696,6 +700,9 @@ function ModelDetail({
   onChange: (m: ModelEntry) => void;
   onDelete: () => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const shared = profileFor(config, model.id);
   const overrides = model.piWebOverrides ?? [];
   const [testState, setTestState] = useState<ModelTestState>({ phase: "idle" });
@@ -756,7 +763,7 @@ function ModelDetail({
     } catch (e) {
       setTestState({ phase: "error", message: e instanceof Error ? e.message : String(e) });
     }
-  }, [model, provider, providerName, testState.phase]);
+  }, [fetch, model, provider, providerName, testState.phase]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -826,17 +833,17 @@ function ModelDetail({
       </div>
 
       <div style={profileBox}>
-        <strong>{shared ? "已关联共享参数" : "供应商参数"}</strong>
-        {shared && <span>共享上下文 {shared.contextWindow?.toLocaleString() ?? "默认"} · 最大输出 {shared.maxTokens?.toLocaleString() ?? "默认"}</span>}
-        {shared && <span>{overrides.length ? "独立设置 · " + overrides.map(k => fieldNames[k]).join("、") : "修改下方参数只对当前供应商生效。"}</span>}
+        <strong>{shared ? "Using shared settings" : "Provider settings"}</strong>
+        {shared && <span>Shared context {shared.contextWindow?.toLocaleString() ?? "Default"} · Max output {shared.maxTokens?.toLocaleString() ?? "Default"}</span>}
+        {shared && <span>{overrides.length ? "Overrides · " + overrides.map(k => fieldNames[k]).join(", ") : "Changes below apply only to this provider."}</span>}
         <CopyParameters config={config} onCopy={values => onChange({ ...model, ...values })} />
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
           <button type="button" style={profileButton} disabled={!model.id.trim() || !Object.keys(parameters(model)).length}
             onClick={() => {
               onConfig(shareParameters(config, [model.id], model, false, providerName));
-            }}>{shared ? "用当前参数更新共享值" : "提取为共享参数"}</button>
+            }}>{shared ? "Update shared settings from this model" : "Share these settings"}</button>
           {shared && overrides.length > 0 && <button type="button" style={profileButton}
-            onClick={() => onChange(inheritProfile(model, shared))}>恢复共享参数</button>}
+            onClick={() => onChange(inheritProfile(model, shared))}>Restore shared settings</button>}
         </div>
       </div>
 
@@ -905,6 +912,9 @@ function ModelDetail({
 // ── OAuth detail ──────────────────────────────────────────────────────────────
 
 function OAuthDetail({ provider, onRefresh }: { provider: OAuthProvider; onRefresh: () => void }) {
+  const scope = useWorkspaceScope();
+  const { workspaceApi, fetch } = scope;
+
   const [loginState, setLoginState] = useState<OAuthLoginState>({ phase: "idle" });
   const [inputValue, setInputValue] = useState("");
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -933,7 +943,7 @@ function OAuthDetail({ provider, onRefresh }: { provider: OAuthProvider; onRefre
     setLoginState({ phase: "connecting" });
     setInputValue("");
 
-    const es = new EventSource(`/api/auth/login/${encodeURIComponent(provider.id)}`);
+    const es = new EventSource(workspaceApi(`/api/auth/login/${encodeURIComponent(provider.id)}`));
     eventSourceRef.current = es;
 
     es.onmessage = (e) => {
@@ -977,13 +987,13 @@ function OAuthDetail({ provider, onRefresh }: { provider: OAuthProvider; onRefre
       es.close();
       setLoginState((prev) => prev.phase === "success" ? prev : { phase: "error", message: "Connection lost" });
     };
-  }, [provider.id, onRefresh]);
+  }, [workspaceApi, provider.id, onRefresh]);
 
   const handleLogout = useCallback(async () => {
     await fetch(`/api/auth/logout/${encodeURIComponent(provider.id)}`, { method: "POST" });
     setLoginState({ phase: "idle" });
     onRefresh();
-  }, [provider.id, onRefresh]);
+  }, [fetch, provider.id, onRefresh]);
 
   const submitCode = useCallback(async (token: string, code: string) => {
     if (!code.trim()) return;
@@ -1004,7 +1014,7 @@ function OAuthDetail({ provider, onRefresh }: { provider: OAuthProvider; onRefre
     } catch (e) {
       setLoginState({ phase: "error", message: e instanceof Error ? e.message : "Network error" });
     }
-  }, [provider.id]);
+  }, [fetch, provider.id]);
 
   const submitSelection = useCallback(async (token: string, value: string) => {
     setLoginState({ phase: "progress", message: "Continuing…" });
@@ -1021,7 +1031,7 @@ function OAuthDetail({ provider, onRefresh }: { provider: OAuthProvider; onRefre
     } catch (e) {
       setLoginState({ phase: "error", message: e instanceof Error ? e.message : "Network error" });
     }
-  }, [provider.id]);
+  }, [fetch, provider.id]);
 
   const isWorking = loginState.phase === "connecting" || loginState.phase === "progress" ||
     loginState.phase === "auth" || loginState.phase === "device_code" ||
@@ -1164,6 +1174,9 @@ function OAuthDetail({ provider, onRefresh }: { provider: OAuthProvider; onRefre
 // ── API Key detail ────────────────────────────────────────────────────────────
 
 function ApiKeyDetail({ provider, onRefresh }: { provider: ApiKeyProvider; onRefresh: () => void }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -1202,7 +1215,7 @@ function ApiKeyDetail({ provider, onRefresh }: { provider: ApiKeyProvider; onRef
     } finally {
       setSaving(false);
     }
-  }, [apiKey, provider.id, onRefresh]);
+  }, [apiKey, fetch, provider.id, onRefresh]);
 
   const handleRemove = useCallback(async () => {
     setRemoving(true);
@@ -1217,7 +1230,7 @@ function ApiKeyDetail({ provider, onRefresh }: { provider: ApiKeyProvider; onRef
     } finally {
       setRemoving(false);
     }
-  }, [provider.id, onRefresh]);
+  }, [fetch, provider.id, onRefresh]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -1389,8 +1402,6 @@ function AddProviderPicker({
     width: "100%",
   };
 
-
-
   return (
     <div
       role={embedded ? undefined : "dialog"}
@@ -1491,6 +1502,9 @@ function AddProviderPicker({
 // ── Main component ────────────────────────────────────────────────────────────
 
 export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false, onDirtyChange }: { onClose: () => void; closeLabel?: string; embedded?: boolean; onDirtyChange?: (dirty: boolean) => void }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const isMobile = useIsMobile();
   const [config, setConfig] = useState<ModelsJson>({ providers: {} });
   const savedConfigRef = useRef<ModelsJson>({ providers: {} });
@@ -1509,14 +1523,14 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
       .then((r) => r.json())
       .then((d: { providers: OAuthProvider[] }) => setOauthProviders(d.providers))
       .catch(() => {});
-  }, []);
+  }, [fetch]);
 
   const loadApiKeyProviders = useCallback(() => {
     fetch("/api/auth/all-providers")
       .then((r) => r.json())
       .then((d: { providers: ApiKeyProvider[] }) => setApiKeyProviders(d.providers))
       .catch(() => {});
-  }, []);
+  }, [fetch]);
 
   const loadConfig = useCallback(() => {
     setLoading(true);
@@ -1537,7 +1551,7 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
       // Keep whatever was shown before; Save stays disabled until a load succeeds.
       .catch((e) => setLoadError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
-  }, []);
+  }, [fetch]);
 
   useEffect(() => {
     loadConfig();
@@ -1637,7 +1651,7 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
     } finally {
       setSaving(false);
     }
-  }, [config, loadError]);
+  }, [config, fetch, loadError]);
 
   const dirty = JSON.stringify(config) !== JSON.stringify(savedConfigRef.current);
   useEffect(() => { onDirtyChange?.(dirty); return () => onDirtyChange?.(false); }, [dirty, onDirtyChange]);
@@ -1722,7 +1736,7 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
             <span style={{ fontSize: 15, fontWeight: 700, color: "var(--text)" }}>Models</span>
             <code style={{ fontSize: 11, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>~/.pi/agent/models.json</code>
           </div>
-          {!embedded && <button onClick={onClose} style={{ background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer", fontSize: 20, lineHeight: 1, padding: "2px 6px" }}>×</button>}
+          {!embedded && <button aria-label="Close models" onClick={onClose} style={{ background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer", fontSize: 20, lineHeight: 1, padding: "2px 6px" }}>×</button>}
         </div>
 
         {/* Body */}
@@ -1739,7 +1753,7 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
             <div style={{ flex: 1, overflowY: "auto", padding: "8px 6px" }}>
               <button type="button" onClick={() => setSelection({ type: "shared" })} aria-pressed={selection?.type === "shared"}
                 style={{ ...profileButton, width: "100%", marginBottom: 8, background: selection?.type === "shared" ? "var(--bg-selected)" : "none" }}>
-                共享参数与批量修改
+                Shared settings and bulk edits
               </button>
               {/* Active OAuth subscriptions */}
               {activeOAuth.map((p) => {
@@ -1819,7 +1833,7 @@ export function ModelsConfig({ onClose, closeLabel = "Cancel", embedded = false,
                           onMouseLeave={(e) => { if (!isModelSelected) e.currentTarget.style.background = "none"; }}
                         >
                           <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: m.id ? "var(--text-muted)" : "var(--text-dim)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {m.id || "new model"}{m.piWebHidden ? " · 已隐藏" : ""}
+                            {m.id || "new model"}{m.piWebHidden ? " · Hidden" : ""}
                           </span>
                           {m.reasoning && (
                             <span style={{ fontSize: 9, padding: "1px 4px", background: "rgba(99,102,241,0.12)", color: "rgba(99,102,241,0.8)", borderRadius: 3, flexShrink: 0 }}>T</span>

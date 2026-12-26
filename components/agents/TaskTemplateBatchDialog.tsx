@@ -1,5 +1,8 @@
 "use client";
 
+import { taskTemplateRunFor } from "@/components/agents/task-template-run";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TerminalSession } from "@/lib/agents/terminal";
@@ -8,16 +11,8 @@ import { dangerousPermissionWarning } from "@/lib/chat-permissions";
 import { parseProjectWorkspaceSnapshot, PROJECT_WORKSPACES_STORAGE_KEY, projectLabel } from "@/lib/project-workspaces";
 import { usedTemplateVariables } from "@/lib/task-template-variables";
 import { permissionLabel, type TaskTemplate } from "./TaskTemplateDialog";
-import { runTaskTemplate, type TemplateRunResult } from "./task-template-run";
+import { type TemplateRunResult } from "./task-template-run";
 import { useDialogEscape } from "./use-dialog-escape";
-
-/** Project folders in the rail, the current one first. */
-function railFolders(cwd: string): string[] {
-  let stored: string | null = null;
-  try { stored = localStorage.getItem(PROJECT_WORKSPACES_STORAGE_KEY); } catch { /* storage can be unavailable */ }
-  const folders = parseProjectWorkspaceSnapshot(stored).workspaces.map((workspace) => workspace.cwd);
-  return [...new Set([cwd, ...folders])].slice(0, GIT_OVERVIEW_MAX_PROJECTS);
-}
 
 /** Starts one terminal from a template in each chosen project of the rail. */
 export function TaskTemplateBatchDialog({ cwd, template, onClose, onStarted }: {
@@ -26,6 +21,10 @@ export function TaskTemplateBatchDialog({ cwd, template, onClose, onStarted }: {
   onClose: () => void;
   onStarted?: (terminal: TerminalSession, title: string, cwd: string) => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { railFolders } = taskTemplateBatchDialogFor(scope);
+  const { runTaskTemplate } = taskTemplateRunFor(scope);
+
   const [folders] = useState(() => railFolders(cwd));
   const [chosen, setChosen] = useState<Set<string>>(() => new Set([cwd]));
   const [busy, setBusy] = useState(false);
@@ -96,3 +95,16 @@ const mutedStyle: React.CSSProperties = { color: "var(--text-muted)", fontSize: 
 const listStyle: React.CSSProperties = { display: "grid", gap: 2, border: "1px solid var(--border)", borderRadius: 7, padding: 8, listStyle: "none" };
 const rowStyle: React.CSSProperties = { display: "flex", alignItems: "center", gap: 8, minHeight: 28, fontSize: 13 };
 const buttonStyle: React.CSSProperties = { border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg-hover)", color: "var(--text)", padding: "7px 11px", cursor: "pointer", font: "inherit", fontSize: 12 };
+
+const taskTemplateBatchDialogFor = workspaceService(scope => {
+  const { workspaceStorage } = scope;
+  /** Project folders in the rail, the current one first. */
+  function railFolders(cwd: string): string[] {
+    let stored: string | null = null;
+    try { stored = workspaceStorage.getItem(PROJECT_WORKSPACES_STORAGE_KEY); } catch { /* storage can be unavailable */ }
+    const folders = parseProjectWorkspaceSnapshot(stored).workspaces.map((workspace) => workspace.cwd);
+    return [...new Set([cwd, ...folders])].slice(0, GIT_OVERVIEW_MAX_PROJECTS);
+  }
+
+  return { railFolders };
+});

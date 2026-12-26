@@ -55,7 +55,7 @@ test.beforeAll(async ({ playwright }) => {
   }
   writeConversation(at("dev1", "app"));
   await relay.join();
-  hub = createHub(basePort, basePort + 10, [], `${DIST}/hub`);
+  hub = createHub(basePort, basePort + 10, [], `${DIST}/hub`, "frames");
   await Promise.all([hub.start(), ...Object.values(machines).map((machine) => machine.start())]);
   // Their projects, as if they had been opened before.
   const request = await playwright.request.newContext();
@@ -177,13 +177,148 @@ function answerDialogs(page: Page, answers: boolean[]) {
   return texts;
 }
 
+test("single-origin workspace opens real projects from both nodes without frames", async ({ page }) => {
+  test.setTimeout(180_000);
+  const native = createHub(basePort + 30, basePort + 31, [], `${DIST}/native`, "hub");
+  let fixture: { id: string; revision: number } | undefined;
+  try {
+    await native.start();
+    const request = page.request;
+    await native.signIn(request);
+    for (const name of ["dev1", "dev2"] as const) {
+      await signIn(request, name);
+      if (name === "dev1") {
+        const saved = await direct<{ groups: { id: string; name: string; revision: number }[] }>(request, "dev1", "PATCH", "project-groups",
+          { action: "save", name: "Backend", projectRoots: [at("dev1", "api")] });
+        fixture = saved.groups.find(group => group.name === "Backend");
+      }
+      const { token } = await direct<{ token: string }>(request, name, "POST", "hub-link/create", {});
+      await native.api(request, "POST", "machines", { link: machines[name].url + "/hub-link#token=" + token });
+    }
+    const origins = new Set<string>();
+    page.on("request", req => { if (req.url().startsWith("http")) origins.add(new URL(req.url()).origin); });
+    await page.goto(native.url + "/hub");
+    const rail = page.locator(".project-rail-tab");
+    await expect(rail).toHaveCount(5, { timeout: 60000 });
+    const order = (await native.api(request,"GET","state")).machines.map(m => m.id);
+    const originalRail = await page.locator(".project-rail").elementHandle();
+    const originalBar = await page.locator(".hub-bar").elementHandle();
+    const panel = page.getByRole("dialog", { name: "Projects and machines" });
+    const backend = page.locator('.project-rail-group[aria-label="Project group Backend"]');
+    await expect(backend.locator(".project-rail-tab")).toHaveCount(1);
+    await expect(backend).toContainText("api");
+    await page.locator(".hub-workspace").evaluate(el => el.setAttribute("data-unsaved", ""));
+    page.once("dialog", dialog => dialog.dismiss());
+    await page.getByRole("button", { name: "dev2 · docs", exact: true }).click();
+    await expect(page.locator(".hub-workspace")).toHaveAttribute("data-machine", order[0]!);
+    await page.locator(".hub-workspace").evaluate(el => el.removeAttribute("data-unsaved"));
+    await page.getByRole("button", { name: "dev2 · docs", exact: true }).click();
+    await expect(page.locator(".hub-workspace")).toHaveAttribute("data-machine", order[1]!, { timeout: 30000 });
+    await expect(rail).toHaveCount(5, { timeout: 60000 });
+    expect(await originalRail!.evaluate(el => el.isConnected)).toBe(true);
+    expect(await originalBar!.evaluate(el => el.isConnected)).toBe(true);
+    await expect(page.locator(".project-rail-tab.is-active")).toContainText("docs");
+    await page.getByRole("button", { name: "dev2 · docs", exact: true }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to group…" }).click();
+    await page.locator(".project-group-picker").getByRole("button", { name: "Backend" }).click();
+    await expect(backend.locator(".project-rail-tab")).toHaveCount(2);
+    const shared = await native.api(request, "GET", "state");
+    expect(shared.catalog?.groups[0].projectRoots).toHaveLength(2);
+    await backend.getByRole("button", { name: "Edit project group Backend" }).click();
+    await page.getByLabel("Project group name").fill("Stale edit");
+    await native.api(request, "POST", "catalog", { action: "save", name: "Other device", projectRoots: [], base: shared.catalog!.revision });
+    await expect(page.locator('.project-rail-group[aria-label="Project group Other device"]')).toBeVisible();
+    await page.locator(".project-group-editor").getByRole("button", { name: /Save/ }).click();
+    await expect(page.locator(".project-group-editor")).toContainText("Reopen the editor");
+    await page.locator(".project-group-editor").getByRole("button", { name: "Cancel" }).click();
+    const source = await direct<{groups:{projectRoots:string[]}[]}>(request,"dev1","GET","project-groups");
+    expect(source.groups[0].projectRoots).toEqual([at("dev1","api")]);
+    for (const [index, name] of (["dev1", "dev2"] as const).entries()) {
+      const projectRoot = at(name, "app");
+      await native.api(request, "POST", "bar", { action: "add", machineId: order[index], projectRoot, cwd: projectRoot, label: "app" });
+    }
+    await expect(tabs(page)).toHaveCount(2);
+    await expect(backend).toContainText("api");
+    await backend.locator(".project-group-toggle").click();
+    await expect(backend.locator(".project-rail-tab")).toHaveCount(0);
+    await tabs(page).first().click();
+    await expect(page.locator(".hub-workspace")).toHaveAttribute("data-machine", order[0]!, { timeout: 30000 });
+    await expect(page.locator(".project-rail-tab.is-active")).toContainText("app");
+    await expect(tabs(page).first().locator("..")).toHaveClass(/is-active/);
+    await expect(backend.locator(".project-group-toggle")).toHaveAttribute("aria-expanded", "false");
+    await backend.locator(".project-group-toggle").click();
+    await expect(backend).toContainText("api");
+    await tabs(page).last().click();
+    await expect(page.locator(".hub-workspace")).toHaveAttribute("data-machine", order[1]!, { timeout: 30000 });
+    await expect(page.locator(".project-rail-tab.is-active")).toContainText("app");
+    await expect(tabs(page).last().locator("..")).toHaveClass(/is-active/);
+    await expect(backend).toContainText("api");
+    expect(await originalRail!.evaluate(el => el.isConnected)).toBe(true);
+    expect(await originalBar!.evaluate(el => el.isConnected)).toBe(true);
+    await page.setViewportSize({ width: 390, height: 812 });
+    await page.getByRole("navigation", { name: "Mobile navigation" }).getByLabel("Files").click();
+    await page.getByRole("button", { name: "Switch project or machine", exact: true }).click();
+    await panel.getByRole("button", { name: "Manage projects", exact: true }).click();
+    await expect(backend.locator(".project-rail-tab")).toHaveCount(2);
+    await page.getByRole("button", { name: "dev2 · docs actions" }).click();
+    await page.getByRole("menuitem", { name: "Add to favorites" }).click();
+    await expect(backend.locator("strong svg")).toHaveCount(1);
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    await page.getByRole("navigation", { name: "Mobile navigation" }).getByLabel("Files").click();
+    await page.getByRole("button", { name: "Switch project or machine", exact: true }).click();
+    await expect(panel.getByRole("heading", { name: "Backend" })).toBeVisible();
+    await panel.getByRole("button", { name: "Recent sessions" }).click();
+    await expect(panel.locator(".hub-conversation-row").first()).toBeVisible({ timeout: 30000 });
+    await panel.locator(".hub-conversation-row").first().locator("button").first().click();
+    await expect(page.getByText("Answer 39", { exact: true }).first()).toBeVisible({ timeout: 60000 });
+    await expect(page.locator("iframe")).toHaveCount(0);
+    expect([...origins]).toEqual([native.url]);
+    // This suite reuses the two machines for the compatibility tests below.
+    // Disconnect this temporary hub so only the next hub appears in Devices.
+    const { machines: linked } = await native.api(request, "GET", "state");
+    const workspace = page.locator(".hub-workspace");
+    const active = await workspace.getAttribute("data-machine");
+    await workspace.evaluate(el => el.setAttribute("data-unsaved", ""));
+    for (const node of linked) {
+      const result = await native.api<{ revoked: boolean }>(request, "DELETE", "machines/" + node.id);
+      expect(result.revoked).toBe(true);
+      if (node.id === active) {
+        await expect(page.getByRole("button", { name: "Leave workspace" })).toBeVisible();
+        await expect(workspace).toHaveAttribute("data-machine", active!);
+        await workspace.evaluate(el => el.removeAttribute("data-unsaved"));
+        await page.getByRole("button", { name: "Leave workspace" }).click();
+        await expect(workspace).not.toHaveAttribute("data-machine", active!);
+      }
+    }
+  } finally {
+    try {
+      if (fixture) await direct(page.request, "dev1", "PATCH", "project-groups", { action: "delete", id: fixture.id, revision: fixture.revision });
+    } finally {
+      await page.close().catch(() => {});
+      await native.stop();
+    }
+  }
+});
+
+// Compatibility mode exercises the old cross-origin frame protocol.
 test("two machines are connected with their links, and any project is one step away", async ({ page, browser }) => {
   test.setTimeout(240_000);
   await page.goto(hub.url);
   await page.getByLabel("Password").fill(HUB_PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.getByLabel("Hub link").fill(await createLink(page.context(), "dev1"));
+  const issuer = await page.context().newPage();
+  const remote = await openSettings(issuer, "dev1", "Remote access");
+  await remote.getByRole("button", { name: "Pair with QR code" }).click();
+  const image = await remote.locator(".hub-pair svg").screenshot();
+  await page.getByLabel("Machine QR image").setInputFiles({ name: "machine.png", mimeType: "image/png", buffer: image });
+  await expect(page.getByLabel("Hub link")).toHaveValue(/#token=pair_/);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByLabel("Verification code")).toHaveText(/^\d{6}$/);
+  await expect(remote.getByLabel("Verification code")).toHaveText((await page.getByLabel("Verification code").innerText()).trim());
+  await expect(page.locator("iframe")).toHaveCount(0);
+  await remote.getByRole("button", { name: "Approve pairing" }).click();
+  await expect(remote.getByText("Hub authorized.")).toBeVisible();
+  await issuer.close();
   await expect(machinePage(page, "dev1").locator(".project-rail-tab")).toHaveCount(3, { timeout: 60_000 });
 
   // The other one gives itself no password, and still needs a link.
@@ -488,7 +623,16 @@ test("on a phone, the panel leads to any project of any machine", async ({ brows
     await expect(panel).toHaveCount(0);
     await expect(visible).toHaveAttribute("title", name);
     await expect(button(name)).toContainText(label);
+    await expect(button(name).locator(".project-mobile-machine")).toHaveText(name);
   }
+  await button("dev1").tap();
+  await panel.getByRole("button", { name: /^dev2 · docs/ }).tap();
+  await expect(button("dev2")).toContainText("docs");
+  await button("dev2").tap();
+  await panel.getByRole("button", { name: "Recent sessions" }).tap();
+  await panel.getByRole("searchbox").fill("Question 0");
+  await panel.getByRole("button", { name: /Question 0.*dev1/ }).tap({ timeout: 30000 });
+  await expect(machinePage(page, "dev1").getByText("Answer 39")).toBeVisible();
   await context.close();
 });
 

@@ -1,11 +1,10 @@
 "use client";
 
+import { workspaceService, standalone } from "@/lib/workspace-scope";
+import { sessionSnapshotCacheFor } from "@/lib/session-snapshot-cache";
 import { historyPageSize } from "./session-network";
 import { normalizeToolCalls } from "./normalize";
-import {
-  getPersistedSessionSnapshot,
-  saveSessionSnapshot,
-  type SessionSnapshot,
+import { type SessionSnapshot
 } from "./session-snapshot-cache";
 import type { AgentMessage } from "./types";
 
@@ -13,10 +12,6 @@ export interface BackgroundAgentEvent {
   type: string;
   [key: string]: unknown;
 }
-
-const eventQueues = new Map<string, Promise<void>>();
-const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const queuedRefreshes = new Set<string>();
 
 const LEGACY_HIGH_FREQUENCY_EVENTS = new Set([
   "message_start",
@@ -119,86 +114,100 @@ export function reduceSessionSnapshotEvent(
   }
 }
 
-function schedulePersist(sessionId: string): void {
-  const previous = persistTimers.get(sessionId);
-  if (previous) clearTimeout(previous);
-  const timer = setTimeout(async () => {
-    persistTimers.delete(sessionId);
-    const snapshot = await getPersistedSessionSnapshot(sessionId);
-    if (snapshot) saveSessionSnapshot(snapshot);
-  }, 800);
-  persistTimers.set(sessionId, timer);
-}
+export const sessionBackgroundSyncFor = workspaceService(scope => {
+  const { getPersistedSessionSnapshot, saveSessionSnapshot } = sessionSnapshotCacheFor(scope);
+  const { fetch } = scope;
+  const eventQueues = new Map<string, Promise<void>>();
 
-async function refreshSessionSnapshot(sessionId: string, running: boolean): Promise<SessionSnapshot | null> {
-  const params = new URLSearchParams({
-    deferThinking: "1",
-    deferMedia: "1",
-    limit: String(historyPageSize()),
-  });
-  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}?${params}`);
-  if (!response.ok) return null;
-  const data = await response.json() as SessionSnapshot["data"];
-  return {
-    sessionId,
-    updatedAt: Date.now(),
-    data,
-    messages: data.context.messages,
-    entryIds: data.context.entryIds,
-    activeLeafId: data.leafId,
-    streamState: { isStreaming: running, streamingMessage: null },
-    agentRunning: running,
-    agentPhase: running ? { kind: "waiting_model" } : null,
-  };
-}
+  const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-async function processBackgroundEvent(sessionId: string, event: BackgroundAgentEvent): Promise<void> {
-  if (event.type === "session_refresh") {
-    const refreshed = await refreshSessionSnapshot(sessionId, true);
-    if (refreshed) saveSessionSnapshot(refreshed);
-    return;
+  const queuedRefreshes = new Set<string>();
+
+  function schedulePersist(sessionId: string): void {
+    const previous = persistTimers.get(sessionId);
+    if (previous) clearTimeout(previous);
+    const timer = setTimeout(async () => {
+      persistTimers.delete(sessionId);
+      const snapshot = await getPersistedSessionSnapshot(sessionId);
+      if (snapshot) saveSessionSnapshot(snapshot);
+    }, 800);
+    persistTimers.set(sessionId, timer);
   }
 
-  let snapshot = await getPersistedSessionSnapshot(sessionId);
-  if (!snapshot) snapshot = await refreshSessionSnapshot(sessionId, event.type !== "agent_end" && event.type !== "prompt_done");
-  if (!snapshot) return;
-
-  const next = reduceSessionSnapshotEvent(snapshot, event);
-  saveSessionSnapshot(next, { persist: false });
-
-  if (event.type === "agent_end" || event.type === "prompt_done") {
-    const refreshed = await refreshSessionSnapshot(sessionId, false);
-    saveSessionSnapshot(refreshed ?? next);
-    return;
-  }
-  if (event.type === "compaction_end" || event.type === "auto_compaction_end") {
-    const refreshed = await refreshSessionSnapshot(sessionId, true);
-    if (refreshed) saveSessionSnapshot(refreshed, { persist: false });
-  }
-  schedulePersist(sessionId);
-}
-
-/**
- * Queue a server event into the browser-level session cache. The queue keeps
- * async IndexedDB hydration and rapid SSE frames ordered per session.
- */
-export function applyBackgroundSessionEvent(sessionId: string, event: BackgroundAgentEvent): void {
-  // Protect clients that remain connected to an older hot-reloaded server: the
-  // global channel must never queue token-level events in the browser either.
-  if (LEGACY_HIGH_FREQUENCY_EVENTS.has(event.type)) return;
-  if (event.type === "session_refresh") {
-    if (queuedRefreshes.has(sessionId)) return;
-    queuedRefreshes.add(sessionId);
+  async function refreshSessionSnapshot(sessionId: string, running: boolean): Promise<SessionSnapshot | null> {
+    const params = new URLSearchParams({
+      deferThinking: "1",
+      deferMedia: "1",
+      limit: String(historyPageSize()),
+    });
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}?${params}`);
+    if (!response.ok) return null;
+    const data = await response.json() as SessionSnapshot["data"];
+    return {
+      sessionId,
+      updatedAt: Date.now(),
+      data,
+      messages: data.context.messages,
+      entryIds: data.context.entryIds,
+      activeLeafId: data.leafId,
+      streamState: { isStreaming: running, streamingMessage: null },
+      agentRunning: running,
+      agentPhase: running ? { kind: "waiting_model" } : null,
+    };
   }
 
-  const previous = eventQueues.get(sessionId) ?? Promise.resolve();
-  const next = previous
-    .catch(() => {})
-    .then(() => processBackgroundEvent(sessionId, event))
-    .catch(() => {});
-  eventQueues.set(sessionId, next);
-  void next.finally(() => {
-    if (eventQueues.get(sessionId) === next) eventQueues.delete(sessionId);
-    if (event.type === "session_refresh") queuedRefreshes.delete(sessionId);
-  });
-}
+  async function processBackgroundEvent(sessionId: string, event: BackgroundAgentEvent): Promise<void> {
+    if (event.type === "session_refresh") {
+      const refreshed = await refreshSessionSnapshot(sessionId, true);
+      if (refreshed) saveSessionSnapshot(refreshed);
+      return;
+    }
+
+    let snapshot = await getPersistedSessionSnapshot(sessionId);
+    if (!snapshot) snapshot = await refreshSessionSnapshot(sessionId, event.type !== "agent_end" && event.type !== "prompt_done");
+    if (!snapshot) return;
+
+    const next = reduceSessionSnapshotEvent(snapshot, event);
+    saveSessionSnapshot(next, { persist: false });
+
+    if (event.type === "agent_end" || event.type === "prompt_done") {
+      const refreshed = await refreshSessionSnapshot(sessionId, false);
+      saveSessionSnapshot(refreshed ?? next);
+      return;
+    }
+    if (event.type === "compaction_end" || event.type === "auto_compaction_end") {
+      const refreshed = await refreshSessionSnapshot(sessionId, true);
+      if (refreshed) saveSessionSnapshot(refreshed, { persist: false });
+    }
+    schedulePersist(sessionId);
+  }
+
+  /**
+   * Queue a server event into the browser-level session cache. The queue keeps
+   * async IndexedDB hydration and rapid SSE frames ordered per session.
+   */
+  function applyBackgroundSessionEvent(sessionId: string, event: BackgroundAgentEvent): void {
+    // Protect clients that remain connected to an older hot-reloaded server: the
+    // global channel must never queue token-level events in the browser either.
+    if (LEGACY_HIGH_FREQUENCY_EVENTS.has(event.type)) return;
+    if (event.type === "session_refresh") {
+      if (queuedRefreshes.has(sessionId)) return;
+      queuedRefreshes.add(sessionId);
+    }
+
+    const previous = eventQueues.get(sessionId) ?? Promise.resolve();
+    const next = previous
+      .catch(() => {})
+      .then(() => processBackgroundEvent(sessionId, event))
+      .catch(() => {});
+    eventQueues.set(sessionId, next);
+    void next.finally(() => {
+      if (eventQueues.get(sessionId) === next) eventQueues.delete(sessionId);
+      if (event.type === "session_refresh") queuedRefreshes.delete(sessionId);
+    });
+  }
+
+  return { applyBackgroundSessionEvent };
+});
+
+export const { applyBackgroundSessionEvent } = sessionBackgroundSyncFor(standalone);

@@ -143,13 +143,13 @@ async function seedLegacyTask(folder: string, id: string) {
   await writeFile(join(folder, id, "requirements.md"), "# 旧版需求\n\n恢复前台后补齐消息。\n");
 }
 
-const card = (page: Page) => page.getByRole("region", { name: "任务", exact: true }).filter({ visible: true });
+const card = (page: Page) => page.getByRole("region", { name: "Tasks", exact: true }).filter({ visible: true });
 // The side tab's list section (named apart from the card region "任务").
-const taskList = (scope: Page | ReturnType<Page["locator"]>) => scope.getByRole("region", { name: "任务列表", exact: true });
+const taskList = (scope: Page | ReturnType<Page["locator"]>) => scope.getByRole("region", { name: "Task list", exact: true });
 const composer = (page: Page) => page.getByPlaceholder(COMPOSER).filter({ visible: true });
 const isMobile = (info: TestInfo) => info.project.name.startsWith("mobile");
 /** The dev-tasks side tab content (the side panel's own scroll root). */
-const sideTab = (page: Page) => page.getByRole("button", { name: "刷新任务", exact: true }).filter({ visible: true }).locator("xpath=ancestor::div[1]");
+const sideTab = (page: Page) => page.getByRole("button", { name: "Refresh tasks", exact: true }).filter({ visible: true }).locator("xpath=ancestor::div[1]");
 async function openCardBody(page: Page, info: TestInfo) {
   if (!isMobile(info)) return;
   // The card arrives with the first records read; checking before then left it collapsed.
@@ -164,7 +164,7 @@ async function watchMissingTask(page: Page) {
   await page.evaluate(() => {
     const flag = window as unknown as { __devTaskMissingSeen?: boolean };
     flag.__devTaskMissingSeen = false;
-    const check = () => { if (document.body.textContent?.includes("任务已被移动或删除")) flag.__devTaskMissingSeen = true; };
+    const check = () => { if (document.body.textContent?.includes("Task moved or deleted")) flag.__devTaskMissingSeen = true; };
     new MutationObserver(check).observe(document.body, { subtree: true, childList: true, characterData: true });
   });
 }
@@ -245,9 +245,9 @@ test("card appears only in the owning Pi chat, from alignment onward", async ({ 
     // The card shows from alignment on, with the flow at its first step.
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
-    await expect(card(page).getByRole("list", { name: "流程" }).locator("[aria-current=step]")).toContainText("对齐");
+    await expect(card(page).getByRole("list", { name: "Workflow" }).locator("[aria-current=step]")).toContainText("Alignment");
     // The dock's 任务 icon is the only task button: no toolbar Tasks button.
-    await expect(page.getByRole("button", { name: /^(开发)?任务$/ }).and(page.locator(":not([data-dock-item])"))).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Tasks$/ }).and(page.locator(":not([data-dock-item])"))).toHaveCount(0);
 
     // Planning → reviewing: the card follows the draft on its own poll.
     let current = core.setDraftState(cwd, draft!.id, draft!.version, "planning");
@@ -255,14 +255,14 @@ test("card appears only in the owning Pi chat, from alignment onward", async ({ 
     current = core.setDraftState(cwd, current.id, current.version, "reviewing");
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
-    await expect(card(page).getByRole("list", { name: "流程" }).locator("[aria-current=step]")).toContainText("方案评审", { timeout: 12_000 });
+    await expect(card(page).getByRole("list", { name: "Workflow" }).locator("[aria-current=step]")).toContainText("Plan review", { timeout: 12_000 });
     await expect(card(page)).toContainText("存储迁移");
-    await expect(card(page)).toContainText("评审中");
+    await expect(card(page)).toContainText("In review");
 
     current = core.recordReview(cwd, current.id, current.version, { round: 1, verdicts: [], replies: [], issues: [DISPUTE] });
     core.planReady(cwd, current.id, current.version);
-    await expect(card(page).getByRole("button", { name: "查看并确认", exact: true })).toBeVisible({ timeout: 12_000 });
-    await expect(card(page)).toContainText("方案待你确认（1 个分歧待裁决）");
+    await expect(card(page).getByRole("button", { name: "Review and confirm", exact: true })).toBeVisible({ timeout: 12_000 });
+    await expect(card(page)).toContainText("Plan needs your confirmation (1 to resolve)");
 
     await select(OTHER);
     await page.waitForResponse((response) => response.url().includes("/api/development-tasks?cwd="));
@@ -276,7 +276,7 @@ test("card appears only in the owning Pi chat, from alignment onward", async ({ 
       await expect(page.getByPlaceholder(COMPOSER).filter({ visible: true })).toHaveCount(0);
       await expect(card(page)).toHaveCount(0);
     }
-    await expect(page.getByRole("button", { name: /^(开发)?任务$/ }).and(page.locator(":not([data-dock-item])"))).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Tasks$/ }).and(page.locator(":not([data-dock-item])"))).toHaveCount(0);
     expect(launches).toEqual([]);
     expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -288,22 +288,22 @@ const dockIcon = (page: Page) => page.getByTestId("dev-task-dock").filter({ visi
 const dockMenu = (page: Page) => page.getByTestId("dev-task-dock-menu");
 const dockNew = (page: Page) => dockMenu(page).getByTestId("dev-task-dock-new");
 const dockHistory = (page: Page) => dockMenu(page).getByTestId("dev-task-dock-history");
-const sidePanelOpen = (page: Page) => page.getByRole("button", { name: "刷新任务", exact: true }).filter({ visible: true });
+const sidePanelOpen = (page: Page) => page.getByRole("button", { name: "Refresh tasks", exact: true }).filter({ visible: true });
 async function openDockMenu(page: Page) {
   await dockIcon(page).click();
   await expect(dockMenu(page)).toBeVisible();
 }
 
-test("the dock shows the 任务 icon with its tooltip above the Pi composer, and not in Claude/Codex chats", async ({ page }) => {
+test("the dock shows the Tasks icon with its tooltip above the Pi composer, and not in Claude/Codex chats", async ({ page }) => {
   const { cwd, select, launches, agentPosts } = await setup(page, { centerTabs: true });
   try {
     await select(MAIN);
     const dock = page.getByTestId("chat-dock").filter({ visible: true });
-    await expect(dockIcon(page)).toHaveAccessibleName("任务");
+    await expect(dockIcon(page)).toHaveAccessibleName("Tasks");
     // One icon per module, in registry order (lib/chat-dock-items.ts).
     expect(await dock.locator("[data-dock-item]").evaluateAll((items) => items.map((item) => (item as HTMLElement).dataset.dockItem))).toEqual(["task"]);
     await dockIcon(page).focus();
-    await expect(page.getByTestId("chat-dock-tooltip")).toHaveText("任务");
+    await expect(page.getByTestId("chat-dock-tooltip")).toHaveText("Tasks");
     const dockBox = (await dock.boundingBox())!;
     const inputBox = (await composer(page).boundingBox())!;
     expect(dockBox.y + dockBox.height).toBeLessThanOrEqual(inputBox.y);
@@ -323,15 +323,15 @@ test("the dock shows the 任务 icon with its tooltip above the Pi composer, and
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("the 任务 icon opens its menu above it; arrows move, Escape closes and returns focus", async ({ page }) => {
+test("the Tasks icon opens its menu above it; arrows move, Escape closes and returns focus", async ({ page }) => {
   const { cwd, select } = await setup(page);
   try {
     await select(MAIN);
     await openDockMenu(page);
     await expect(dockMenu(page)).toHaveAttribute("role", "menu");
     await expect(dockMenu(page).getByRole("menuitem")).toHaveCount(2);
-    await expect(dockNew(page)).toContainText("新任务");
-    await expect(dockHistory(page)).toContainText("历史任务与文档");
+    await expect(dockNew(page)).toContainText("New task");
+    await expect(dockHistory(page)).toContainText("Task history and documents");
     const menuBox = (await dockMenu(page).boundingBox())!;
     const iconBox = (await dockIcon(page).boundingBox())!;
     expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(iconBox.y);
@@ -374,7 +374,7 @@ test("the 任务 icon opens its menu above it; arrows move, Escape closes and re
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("新任务 installs the project's Skill and prepends the planning prompt to the typed text without sending", async ({ page }, info) => {
+test("New task installs the project's Skill and prepends the planning prompt to the typed text without sending", async ({ page }, info) => {
   const { cwd, select, launches, agentPosts } = await setup(page);
   try {
     await select(MAIN);
@@ -404,7 +404,11 @@ test("the dock menu stays inside the chat column and above the sidebar, open or 
     const menu = dockMenu(page);
     await expect(menu).toBeVisible();
     const box = (await menu.boundingBox())!;
-    const column = (await page.getByTestId("chat-dock").filter({ visible: true }).boundingBox())!;
+    const dock = page.getByTestId("chat-dock").filter({ visible: true });
+    const column = await dock.evaluate(element => {
+      const rect = (element.closest(".pi-mobile-actions") ?? element).getBoundingClientRect();
+      return { x: rect.x, width: rect.width };
+    });
     expect(box.x).toBeGreaterThanOrEqual(column.x - 1);
     expect(box.x + box.width).toBeLessThanOrEqual(column.x + column.width + 1);
     expect(box.x).toBeGreaterThanOrEqual(0);
@@ -429,7 +433,7 @@ test("the dock menu stays inside the chat column and above the sidebar, open or 
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("新任务 keeps an image already attached to the composer", async ({ page }) => {
+test("New task keeps an image already attached to the composer", async ({ page }) => {
   const { cwd, select } = await setup(page);
   try {
     await select(MAIN);
@@ -445,7 +449,7 @@ test("新任务 keeps an image already attached to the composer", async ({ page 
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("新任务 shows the server's refusal under the dock and inserts nothing", async ({ page }) => {
+test("New task shows the server's refusal under the dock and inserts nothing", async ({ page }) => {
   const { cwd, select, agentPosts } = await setup(page);
   try {
     await page.route((url) => url.pathname === "/api/development-tasks", (route) => route.request().method() === "PATCH"
@@ -463,16 +467,16 @@ test("新任务 shows the server's refusal under the dock and inserts nothing", 
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("新任务 is disabled with its reason while the chat has an open task or draft; the icon badges waiting items", async ({ page }) => {
+test("New task is disabled with its reason while the chat has an open task or draft; the icon badges waiting items", async ({ page }) => {
   const { cwd, select } = await setup(page, { seed: (dir) => { seedDraft(dir, { title: "待确认的草稿", main: OTHER }); seedTask(dir, "进行中的任务"); } });
   try {
     await select(MAIN);
     await openDockMenu(page);
     await expect(dockNew(page)).toHaveAttribute("aria-disabled", "true", { timeout: 12_000 });
     await expect(dockMenu(page).getByTestId("dev-task-dock-header")).toContainText("进行中的任务");
-    await expect(dockMenu(page).getByTestId("dev-task-dock-header")).toContainText("实施");
-    await expect(dockNew(page)).toHaveAccessibleDescription("这个聊天已有进行中的任务「进行中的任务」");
-    await expect(dockNew(page)).toContainText("这个聊天已有进行中的任务「进行中的任务」");
+    await expect(dockMenu(page).getByTestId("dev-task-dock-header")).toContainText("Implement");
+    await expect(dockNew(page)).toHaveAccessibleDescription("This chat already has an active task “进行中的任务”");
+    await expect(dockNew(page)).toContainText("This chat already has an active task “进行中的任务”");
     // Selecting a disabled entry does nothing.
     const before = await composer(page).inputValue();
     await expect(dockNew(page)).toBeDisabled();
@@ -483,11 +487,11 @@ test("新任务 is disabled with its reason while the chat has an open task or d
 
     // OTHER owns the draft awaiting confirmation: one waiting item badges the icon.
     await select(OTHER);
-    await expect(dockIcon(page)).toHaveAccessibleDescription("1 件事等你处理", { timeout: 12_000 });
+    await expect(dockIcon(page)).toHaveAccessibleDescription("1 items need your attention", { timeout: 12_000 });
     await expect(dockIcon(page)).toContainText("1");
     await openDockMenu(page);
-    await expect(dockNew(page)).toHaveAccessibleDescription("这个聊天已有进行中的任务「待确认的草稿」");
-    await expect(dockMenu(page).getByTestId("dev-task-dock-header")).toContainText("等你处理 1");
+    await expect(dockNew(page)).toHaveAccessibleDescription("This chat already has an active task “待确认的草稿”");
+    await expect(dockMenu(page).getByTestId("dev-task-dock-header")).toContainText("Needs attention 1");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -505,26 +509,26 @@ test("finished tasks are archived out of the list, restored, and deleted for goo
     const list = taskList(view);
     await expect(list).toContainText("已经取消的旧任务");
     // Archive hides it from the list and keeps it under 已归档.
-    await list.getByRole("button", { name: "归档任务 已经取消的旧任务" }).click();
+    await list.getByRole("button", { name: "Archive task 已经取消的旧任务" }).click();
     await expect(list).not.toContainText("已经取消的旧任务");
     await expect.poll(() => Boolean((core.show(cwd, finished!.id) as TaskV2Record).archivedAt)).toBe(true);
-    const archived = view.getByLabel("已归档的任务");
-    await archived.getByText(/^已归档（1）/).click();
+    const archived = view.getByLabel("Archived tasks");
+    await archived.getByText(/^Archived \(1\)/).click();
     await expect(archived).toContainText("已经取消的旧任务");
     // Restore brings it back.
-    await archived.getByRole("button", { name: "恢复任务 已经取消的旧任务" }).click();
+    await archived.getByRole("button", { name: "Restore task 已经取消的旧任务" }).click();
     await expect(list).toContainText("已经取消的旧任务");
-    await expect(view.getByLabel("已归档的任务")).toHaveCount(0);
+    await expect(view.getByLabel("Archived tasks")).toHaveCount(0);
     // Delete is permanent, asks first, and only exists for archived tasks.
-    await list.getByRole("button", { name: "归档任务 已经取消的旧任务" }).click();
-    await view.getByLabel("已归档的任务").getByText(/^已归档（1）/).click();
-    page.once("dialog", (dialog) => { expect(dialog.message()).toContain("无法恢复"); void dialog.dismiss(); });
-    await view.getByRole("button", { name: "删除任务 已经取消的旧任务" }).click();
+    await list.getByRole("button", { name: "Archive task 已经取消的旧任务" }).click();
+    await view.getByLabel("Archived tasks").getByText(/^Archived \(1\)/).click();
+    page.once("dialog", (dialog) => { expect(dialog.message()).toContain("cannot be undone"); void dialog.dismiss(); });
+    await view.getByRole("button", { name: "Delete task 已经取消的旧任务" }).click();
     expect(existsSync(join(cwd, "dev-tasks", finished!.id))).toBe(true);
     page.once("dialog", (dialog) => { void dialog.accept(); });
-    await view.getByRole("button", { name: "删除任务 已经取消的旧任务" }).click();
+    await view.getByRole("button", { name: "Delete task 已经取消的旧任务" }).click();
     await expect.poll(() => existsSync(join(cwd, "dev-tasks", finished!.id))).toBe(false);
-    await expect(view.getByLabel("已归档的任务")).toHaveCount(0);
+    await expect(view.getByLabel("Archived tasks")).toHaveCount(0);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -539,26 +543,26 @@ test("the plan view names the sub-agent pipeline, its target branch and which sp
     await select(MAIN);
     await composer(page).fill("我的草稿");
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
-    const note = sideTab(page).getByRole("note", { name: "实施方式" });
-    await expect(note).toContainText("子 Agent 流水线");
-    await expect(note).toContainText("目标分支 main");
-    await expect(note.getByRole("list", { name: "执行批次" }).getByRole("listitem")).toHaveText([
-      "第 1 批（可同时进行）：存储迁移、面板调整", "第 2 批：接线",
+    await card(page).getByRole("button", { name: "Review and confirm", exact: true }).click();
+    const note = sideTab(page).getByRole("note", { name: "Implementation" });
+    await expect(note).toContainText("Subagent pipeline");
+    await expect(note).toContainText("target branch main");
+    await expect(note.getByRole("list", { name: "Execution batches" }).getByRole("listitem")).toHaveText([
+      "Batch 1 (parallel) · 存储迁移, 面板调整", "Batch 2 · 接线",
     ]);
     // Where the specs run: worktrees by default; with parallel specs the main workspace is not the recommended one.
-    const workspace = sideTab(page).getByRole("group", { name: "实施环境" });
-    await expect(workspace.getByRole("radio", { name: /独立 worktree/ })).toBeChecked();
-    await expect(workspace).not.toContainText("推荐");
-    await expect(workspace).toContainText("选它会变成逐个做");
-    await workspace.getByRole("radio", { name: /主工作区/ }).check();
-    await sideTab(page).getByRole("button", { name: "确认方案", exact: true }).click();
+    const workspace = sideTab(page).getByRole("group", { name: "Implementation environment" });
+    await expect(workspace.getByRole("radio", { name: /Isolated worktree/ })).toBeChecked();
+    await expect(workspace).not.toContainText("Recommended");
+    await expect(workspace).toContainText("will run sequentially instead");
+    await workspace.getByRole("radio", { name: /Main workspace/ }).check();
+    await sideTab(page).getByRole("button", { name: "Confirm plan", exact: true }).click();
     await expect.poll(() => (list(cwd).tasks[0] as TaskV2Record | undefined)?.workspace).toBe("main");
     expect((list(cwd).tasks[0] as TaskV2Record).decisions.find((item) => item.kind === "confirm")!.detail).toContain("实施环境：主工作区");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("the person switches 无人介入 on for a draft once the alignment is clear, and for a running task, and can switch it off", async ({ page }) => {
+test("the person switches Hands-off on for a draft once the alignment is clear, and for a running task, and can switch it off", async ({ page }) => {
   let draft: DraftRecord | null = null;
   let task: TaskV2Record | null = null;
   const { cwd, select } = await setup(page, { seed: (dir) => {
@@ -572,8 +576,8 @@ test("the person switches 无人介入 on for a draft once the alignment is clea
     const view = sideTab(page);
     // The draft's page: the switch is there with what it covers and what it never does.
     await taskList(view).getByRole("button", { name: /对齐完的需求/ }).click();
-    const draftSwitch = view.getByRole("switch", { name: "无人介入" });
-    await expect(view.getByText(/永远不会 push/)).toBeVisible();
+    const draftSwitch = view.getByRole("switch", { name: "Hands-off" });
+    await expect(view.getByText(/never runs git push/)).toBeVisible();
     await expect(draftSwitch).not.toBeChecked();
     await draftSwitch.click();
     await expect(draftSwitch).toBeChecked();
@@ -582,9 +586,9 @@ test("the person switches 无人介入 on for a draft once the alignment is clea
     await expect(draftSwitch).not.toBeChecked();
     await expect.poll(() => (core.loadDraft(cwd, draft!.id) as DraftRecord).autonomy).toBeUndefined();
     // A running task: the switch is on the task's page and records the decision both ways.
-    await view.getByRole("button", { name: "返回任务列表" }).click();
+    await view.getByRole("button", { name: "Back to tasks" }).click();
     await taskList(view).getByRole("button", { name: /已经确认的任务/ }).click();
-    const taskSwitch = view.getByRole("switch", { name: "无人介入" });
+    const taskSwitch = view.getByRole("switch", { name: "Hands-off" });
     await taskSwitch.click();
     await expect(taskSwitch).toBeChecked();
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).autonomy).toBe("hands-off");
@@ -610,17 +614,17 @@ test("the card and the task page say whether the task is running, stopped or idl
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
     const state = card(page).getByTestId("dev-task-run-state");
-    await expect(state).toContainText("没有在运行：已空闲 30 分钟，可能停住了");
-    await expect(state).toContainText("最近一次记录：30 分钟前");
-    await expect(state).toContainText(/子 Spec 0\/\d+ · 步骤 0\/\d+/);
-    await expect(state).toContainText("自动推进开着");
+    await expect(state).toContainText("Idle for 30 min. May be stalled.");
+    await expect(state).toContainText("Last update · 30 min ago");
+    await expect(state).toContainText(/Spec 0\/\d+ · Steps 0\/\d+/);
+    await expect(state).toContainText("Auto-advance resumes");
     // The nudge asks the server to wake the main chat (the e2e server never delivers wakes) and reports no error.
-    await state.getByRole("button", { name: "继续推进" }).click();
+    await state.getByRole("button", { name: "Continue task" }).click();
     await expect(card(page).getByRole("alert")).toHaveCount(0);
     // Pausing explains the silence instead.
-    await controlsOf(page).getByRole("button", { name: "暂停", exact: true }).click();
-    await expect(state).toContainText("已停下：任务已暂停（你暂停了）");
-    await expect(state.getByRole("button", { name: "继续推进" })).toHaveCount(0);
+    await controlsOf(page).getByRole("button", { name: "Pause", exact: true }).click();
+    await expect(state).toContainText("Paused (paused by you)");
+    await expect(state.getByRole("button", { name: "Continue task" })).toHaveCount(0);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -632,11 +636,11 @@ test("an open task has no archive button", async ({ page }) => {
     await dockHistory(page).click();
     const list = taskList(sideTab(page));
     await expect(list).toContainText("进行中的任务");
-    await expect(list.getByRole("button", { name: /^归档任务/ })).toHaveCount(0);
+    await expect(list.getByRole("button", { name: /^Archive task/ })).toHaveCount(0);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("历史任务与文档 opens the task tab in the right panel", async ({ page }) => {
+test("Task history and documents opens the task tab in the right panel", async ({ page }) => {
   const { cwd, select } = await setup(page, { seed: (dir) => { seedTask(dir, "历史里的任务"); } });
   try {
     await select(MAIN);
@@ -647,7 +651,7 @@ test("历史任务与文档 opens the task tab in the right panel", async ({ pag
     const view = sideTab(page);
     await expect(view).toBeInViewport();
     await expect(taskList(view)).toContainText("历史里的任务");
-    await expect(page.getByRole("tab", { name: /^任务$/ }).filter({ visible: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: /^Tasks$/ }).filter({ visible: true })).toHaveAttribute("aria-selected", "true");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -677,42 +681,42 @@ test("confirmation requires one-way approvals, then tells the person the main ch
     await select(MAIN);
     await composer(page).fill("我的草稿");
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
+    await card(page).getByRole("button", { name: "Review and confirm", exact: true }).click();
     const view = sideTab(page);
     await expect(view.getByRole("heading", { name: "消息恢复改造", level: 2 })).toBeVisible();
     // The industry terms stay, and a click explains them (a disclosure, so touch screens need no hover).
-    await view.getByText("什么是单向门 / 双向门？").first().click();
-    await expect(view.getByText(/做错了回不了头的是单向门/)).toBeVisible();
-    await expect(view.getByText(/双向门：出了问题可以退回来的改动/)).toBeVisible();
+    await view.getByText("What are one-way and two-way doors?").first().click();
+    await expect(view.getByText(/One-way changes are hard to undo/)).toBeVisible();
+    await expect(view.getByText(/Two-way changes can be reversed/)).toBeVisible();
     // The temporary project is not a Git repository: the plan view says there will be no sub-agents.
-    await expect(view.getByRole("note", { name: "实施方式" })).toContainText("主 Agent 在主工作区完成（没有子 Agent、不能并行）");
+    await expect(view.getByRole("note", { name: "Implementation" })).toContainText("Main agent in the main workspace (no subagents or parallelism)");
     // The confirm view shows how dependencies reach the spec worktrees (checks.linkDependencies).
-    await expect(view.getByRole("table", { name: "检查命令" })).toContainText("不链接主目录的 node_modules，在 worktree 中安装");
-    const blockers = view.getByRole("list", { name: "尚未满足的条件" });
-    const confirm = view.getByRole("button", { name: "确认方案", exact: true });
-    await expect(blockers).toContainText("“存储迁移”是单向门，需要你先确认它的验收标准");
+    await expect(view.getByRole("table", { name: "Check commands" })).toContainText("Skip linking the main workspace’s node_modules and install in the worktree");
+    const blockers = view.getByRole("list", { name: "Unmet requirements" });
+    const confirm = view.getByRole("button", { name: "Confirm plan", exact: true });
+    await expect(blockers).toContainText("“存储迁移” is one-way. Confirm its acceptance criteria first");
     // The dispute needs no typing: its recommended answer is already filled in and selected.
-    await expect(blockers).not.toContainText("分歧");
-    const options = view.getByRole("radiogroup", { name: "分歧 r1-limit 的处理" });
-    await expect(options.getByRole("radio", { name: /实施时按评审意见处理.*推荐/ })).toBeChecked();
-    await expect(view.getByRole("textbox", { name: /你的裁决/ })).toHaveValue(/^实施时按评审意见处理：迁移失败时没有回退方案/);
+    await expect(blockers).not.toContainText("Disputes");
+    const options = view.getByRole("radiogroup", { name: "Resolution for r1-limit" });
+    await expect(options.getByRole("radio", { name: /Apply the review feedback during implementation.*Recommended/ })).toBeChecked();
+    await expect(view.getByRole("textbox", { name: /Your decision/ })).toHaveValue(/^Apply the review feedback during implementation — 迁移失败时没有回退方案/);
     // Picking another option rewrites the text; clearing it makes the ruling missing again.
-    await options.getByRole("radio", { name: /按方案现状实施，接受这个风险/ }).check();
-    await expect(view.getByRole("textbox", { name: /你的裁决/ })).toHaveValue(/^按方案现状实施，接受这个风险/);
-    await view.getByRole("textbox", { name: /你的裁决/ }).fill("");
-    await expect(blockers).toContainText("裁决被清空了");
+    await options.getByRole("radio", { name: /Keep the plan and accept the risk/ }).check();
+    await expect(view.getByRole("textbox", { name: /Your decision/ })).toHaveValue(/^Keep the plan and accept the risk/);
+    await view.getByRole("textbox", { name: /Your decision/ }).fill("");
+    await expect(blockers).toContainText("unresolved disputes");
     await expect(confirm).toBeDisabled();
 
     // The person approves what the spec delivers (its acceptance criteria), not its machine-facing test cases.
     await expect(view.getByRole("heading", { name: /存储迁移/ })).toBeVisible();
-    await expect(view.getByText("完成后应该做到（1）").first()).toBeVisible();
-    await view.getByRole("checkbox", { name: "确认验收标准 存储迁移" }).check();
+    await expect(view.getByText("Expected results (1)").first()).toBeVisible();
+    await view.getByRole("checkbox", { name: "Confirm acceptance criteria 存储迁移" }).check();
     await expect(blockers).not.toContainText("存储迁移");
     // Raising the two-way spec to one-way makes its approval mandatory too.
-    await view.getByRole("combobox", { name: "面板调整 门类" }).selectOption("one-way");
-    await expect(blockers).toContainText("“面板调整”是单向门，需要你先确认它的验收标准");
-    await view.getByRole("checkbox", { name: "确认验收标准 面板调整" }).check();
-    await view.getByRole("textbox", { name: /你的裁决/ }).fill("先补回退脚本再迁移");
+    await view.getByRole("combobox", { name: "面板调整 Door" }).selectOption("one-way");
+    await expect(blockers).toContainText("“面板调整” is one-way. Confirm its acceptance criteria first");
+    await view.getByRole("checkbox", { name: "Confirm acceptance criteria 面板调整" }).check();
+    await view.getByRole("textbox", { name: /Your decision/ }).fill("先补回退脚本再迁移");
     await expect(blockers).toHaveCount(0);
     await expect(confirm).toBeEnabled();
     await watchMissingTask(page);
@@ -722,7 +726,7 @@ test("confirmation requires one-way approvals, then tells the person the main ch
     const task = list(cwd).tasks[0] as TaskV2Record;
     // The tab opens the new task without flashing "moved or deleted" from the pre-confirmation list
     // (phones close the panel to show the composer, so only desktop sees the task view itself).
-    if (!isMobile(info)) await expect(view.getByRole("region", { name: "子 Spec 存储迁移" })).toBeVisible();
+    if (!isMobile(info)) await expect(view.getByRole("region", { name: "Spec 存储迁移" })).toBeVisible();
     else await expect(composer(page)).toHaveValue("我的草稿");
     expect(await sawMissingTask(page)).toBe(false);
     expect(task.schemaVersion).toBe(2);
@@ -739,7 +743,7 @@ test("confirmation requires one-way approvals, then tells the person the main ch
     await expect(composer(page)).toHaveValue("我的草稿");
     await expect(composer(page)).toBeInViewport();
     await openCardBody(page, info);
-    await expect(card(page).getByRole("list", { name: "流程" }).locator("[aria-current=step]")).toContainText("实施", { timeout: 12_000 });
+    await expect(card(page).getByRole("list", { name: "Workflow" }).locator("[aria-current=step]")).toContainText("Implement", { timeout: 12_000 });
     expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
     expect(launches).toEqual([]);
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -750,7 +754,7 @@ test("confirming from the tab inserts the continuation into the task's main chat
   const { cwd, select, agentPosts } = await setup(page, { seed: (dir) => { seedDraft(dir, { issues: [] }); } });
   try {
     await select(MAIN);
-    await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
+    await card(page).getByRole("button", { name: "Review and confirm", exact: true }).click();
     const view = sideTab(page);
     await expect(view.getByRole("heading", { name: "消息恢复改造", level: 2 })).toBeVisible();
     // Switch the chat to the other session; the tab stays on the draft.
@@ -760,14 +764,14 @@ test("confirming from the tab inserts the continuation into the task's main chat
     await composer(page).fill("另一个聊天的草稿");
     await expect(card(page)).toHaveCount(0);
 
-    await view.getByRole("checkbox", { name: "确认验收标准 存储迁移" }).check();
-    await view.getByRole("button", { name: "确认方案", exact: true }).click();
+    await view.getByRole("checkbox", { name: "Confirm acceptance criteria 存储迁移" }).check();
+    await view.getByRole("button", { name: "Confirm plan", exact: true }).click();
     // Auto-advance is on: the server woke the main chat (the e2e server disables wake delivery), so the chat opens
     // to be watched but no prompt is prepared for the person to send.
     await expect(page).toHaveURL(new RegExp(`session=${MAIN}`));
     await expect(page.getByText("主聊天的回复", { exact: true })).toBeVisible();
     await expect(composer(page)).toHaveValue("");
-    await expect(view.getByRole("status").filter({ hasText: "主聊天会自动开始实施，不用再发送任何消息" })).toBeVisible();
+    await expect(view.getByRole("status").filter({ hasText: "Implementation starts automatically in the main chat" })).toBeVisible();
 
     await page.getByText("另一个聊天", { exact: true }).first().click();
     await expect(page).toHaveURL(new RegExp(`session=${OTHER}`));
@@ -782,28 +786,28 @@ test("stale confirmation keeps choices and offers reload", async ({ page }, info
   try {
     await select(MAIN);
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
+    await card(page).getByRole("button", { name: "Review and confirm", exact: true }).click();
     const view = sideTab(page);
-    await view.getByRole("checkbox", { name: "确认验收标准 存储迁移" }).check();
-    await view.getByRole("textbox", { name: /你的裁决/ }).fill("保留旧格式一个版本");
+    await view.getByRole("checkbox", { name: "Confirm acceptance criteria 存储迁移" }).check();
+    await view.getByRole("textbox", { name: /Your decision/ }).fill("保留旧格式一个版本");
 
     // Another device changes the draft's roles: its version moves on under the open view.
     core.setDraftRoles(cwd, draft!.id, draft!.version, { reviewer: { provider: "anthropic", model: "opus-e2e", thinkingLevel: "high" } });
-    const banner = view.getByRole("alert").filter({ hasText: "方案已被更新，重新载入后核对。" });
+    const banner = view.getByRole("alert").filter({ hasText: "Plan updated. Reload and check the changes." });
     await expect(banner).toBeVisible({ timeout: 12_000 });
-    await expect(view.getByRole("checkbox", { name: "确认验收标准 存储迁移" })).toBeChecked();
-    await expect(view.getByRole("textbox", { name: /你的裁决/ })).toHaveValue("保留旧格式一个版本");
+    await expect(view.getByRole("checkbox", { name: "Confirm acceptance criteria 存储迁移" })).toBeChecked();
+    await expect(view.getByRole("textbox", { name: /Your decision/ })).toHaveValue("保留旧格式一个版本");
 
     // A confirm with the old version is refused (409) and explained in the same banner.
-    await view.getByRole("button", { name: "确认方案", exact: true }).click();
+    await view.getByRole("button", { name: "Confirm plan", exact: true }).click();
     await expect(banner).toBeVisible();
     expect(list(cwd).tasks).toEqual([]);
 
-    await banner.getByRole("button", { name: "重新载入", exact: true }).click();
+    await banner.getByRole("button", { name: "Reload", exact: true }).click();
     await expect(banner).toHaveCount(0);
-    await expect(view.getByRole("checkbox", { name: "确认验收标准 存储迁移" })).toBeChecked();
-    await expect(view.getByRole("textbox", { name: /你的裁决/ })).toHaveValue("保留旧格式一个版本");
-    await view.getByRole("button", { name: "确认方案", exact: true }).click();
+    await expect(view.getByRole("checkbox", { name: "Confirm acceptance criteria 存储迁移" })).toBeChecked();
+    await expect(view.getByRole("textbox", { name: /Your decision/ })).toHaveValue("保留旧格式一个版本");
+    await view.getByRole("button", { name: "Confirm plan", exact: true }).click();
     await expect.poll(() => list(cwd).tasks.length).toBe(1);
     expect((list(cwd).tasks[0] as TaskV2Record).roles.reviewer).toEqual({ provider: "anthropic", model: "opus-e2e", thinkingLevel: "high" });
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -815,18 +819,18 @@ test("a draft abandoned elsewhere while the confirmation is open reports it is g
   try {
     await select(MAIN);
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
+    await card(page).getByRole("button", { name: "Review and confirm", exact: true }).click();
     const view = sideTab(page);
-    await view.getByRole("checkbox", { name: "确认验收标准 存储迁移" }).check();
+    await view.getByRole("checkbox", { name: "Confirm acceptance criteria 存储迁移" }).check();
     core.abandonDraft(cwd, draft!.id, draft!.version);
-    const banner = view.getByRole("alert").filter({ hasText: "方案已被更新" });
+    const banner = view.getByRole("alert").filter({ hasText: "Plan updated" });
     await expect(banner).toBeVisible({ timeout: 12_000 });
-    await banner.getByRole("button", { name: "重新载入", exact: true }).click();
-    const gone = view.getByRole("alert").filter({ hasText: "草稿已不存在" });
-    await expect(gone).toContainText("你的勾选和裁决未提交");
-    await expect(view.getByRole("button", { name: "确认方案", exact: true })).toBeDisabled();
-    await gone.getByRole("button", { name: "返回任务列表", exact: true }).click();
-    await expect(taskList(view)).toContainText("在 Pi 聊天中和主聊天对齐需求、规划并确认方案后，任务会出现在这里。");
+    await banner.getByRole("button", { name: "Reload", exact: true }).click();
+    const gone = view.getByRole("alert").filter({ hasText: "Draft no longer exists" });
+    await expect(gone).toContainText("Your selections and decisions were not submitted");
+    await expect(view.getByRole("button", { name: "Confirm plan", exact: true })).toBeDisabled();
+    await gone.getByRole("button", { name: "Back to tasks", exact: true }).click();
+    await expect(taskList(view)).toContainText("Tasks appear here once you agree on requirements and confirm a plan in the main Pi chat.");
     await expect(view.getByRole("region", { name: "进行中的草稿" })).toHaveCount(0);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -842,37 +846,37 @@ test("roles show the main chat default and warn when reviewer equals author", as
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
     // Only the author is configured here (the others follow the chat): the summary says so without opening the list.
-    await expect(card(page).getByTestId("flow-models-summary")).toHaveText("1 个环节单独设置");
-    await card(page).getByRole("button", { name: "各环节模型" }).click();
+    await expect(card(page).getByTestId("flow-models-summary")).toHaveText("1 stage customized");
+    await card(page).getByRole("button", { name: "Models by stage" }).click();
     const chip = (role: string) => card(page).locator(`[data-role="${role}"]`);
     await expect(chip("author")).toContainText("GPT 5.6 Sol · high");
-    await expect(chip("reviewer")).toContainText("跟随主聊天");
-    await expect(chip("implementer")).toContainText("跟随主聊天");
+    await expect(chip("reviewer")).toContainText("Main chat");
+    await expect(chip("implementer")).toContainText("Main chat");
     // The reviewer follows the chat (gpt-5.6-sol · medium), the author uses high: independent.
     const warning = card(page).getByRole("note");
     await expect(warning).toHaveCount(0);
 
     await chip("author").click();
-    const editor = card(page).getByRole("group", { name: "角色模型" });
-    await editor.getByRole("combobox", { name: "方案编写模型" }).selectOption({ label: "跟随主聊天" });
+    const editor = card(page).getByRole("group", { name: "Role models" });
+    await editor.getByRole("combobox", { name: "Plan author model" }).selectOption({ label: "Use main chat" });
     // Both roles now follow the same main chat model.
-    await expect(warning).toHaveText("评审与作者使用相同模型和思考程度，评审可能缺少独立视角");
-    await editor.getByRole("combobox", { name: "方案编写模型" }).selectOption({ label: "Opus E2E · anthropic" });
+    await expect(warning).toHaveText("The author and reviewer share a model and reasoning level. Their assessments may be less independent.");
+    await editor.getByRole("combobox", { name: "Plan author model" }).selectOption({ label: "Opus E2E · anthropic" });
     await expect(warning).toHaveCount(0);
-    await card(page).getByRole("button", { name: "保存", exact: true }).click();
-    await expect(card(page).getByRole("status")).toHaveText("已保存");
+    await card(page).getByRole("button", { name: "Save", exact: true }).click();
+    await expect(card(page).getByRole("status")).toHaveText("Saved");
     await expect.poll(() => core.loadDraft(cwd, draft!.id).roles).toMatchObject({
       author: { provider: "anthropic", model: "opus-e2e", thinkingLevel: "medium" },
       reviewer: null, implementer: null, codeReviewer: null,
     });
 
     await chip("reviewer").click();
-    await editor.getByRole("combobox", { name: "方案评审模型" }).selectOption({ label: "Opus E2E · anthropic" });
+    await editor.getByRole("combobox", { name: "Plan review model" }).selectOption({ label: "Opus E2E · anthropic" });
     await expect(warning).toBeVisible();
-    await editor.getByRole("combobox", { name: "方案评审思考程度" }).selectOption("high");
+    await editor.getByRole("combobox", { name: "Plan review reasoning effort" }).selectOption("high");
     await expect(warning).toHaveCount(0);
-    await card(page).getByRole("button", { name: "保存", exact: true }).click();
-    await expect(card(page).getByRole("status")).toHaveText("已保存");
+    await card(page).getByRole("button", { name: "Save", exact: true }).click();
+    await expect(card(page).getByRole("status")).toHaveText("Saved");
     await expect.poll(() => core.loadDraft(cwd, draft!.id).roles).toMatchObject({
       author: { provider: "anthropic", model: "opus-e2e", thinkingLevel: "medium" },
       reviewer: { provider: "anthropic", model: "opus-e2e", thinkingLevel: "high" },
@@ -880,8 +884,8 @@ test("roles show the main chat default and warn when reviewer equals author", as
     await expect(chip("reviewer")).toContainText("Opus E2E · high");
 
     await chip("reviewer").click();
-    await card(page).getByRole("button", { name: "设为项目默认", exact: true }).click();
-    await expect(card(page).getByRole("status")).toHaveText("已设为项目默认");
+    await card(page).getByRole("button", { name: "Set as project defaults", exact: true }).click();
+    await expect(card(page).getByRole("status")).toHaveText("Saved as project defaults");
     expect(core.readConfig(cwd).roles.reviewer).toEqual({ provider: "anthropic", model: "opus-e2e", thinkingLevel: "high" });
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -894,17 +898,17 @@ test("a draft is renamed inline on the card (Enter saves, Esc cancels) and in th
     await select(MAIN);
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "改任务名" }).click();
-    const field = card(page).getByRole("textbox", { name: "任务名" });
+    await card(page).getByRole("button", { name: "Rename task" }).click();
+    const field = card(page).getByRole("textbox", { name: "Task name" });
     await field.fill("别的名字");
     await field.press("Escape");
     await expect(field).toHaveCount(0);
     expect(core.loadDraft(cwd, draft!.id).title).toBe("消息恢复改造");
 
-    await card(page).getByRole("button", { name: "改任务名" }).click();
+    await card(page).getByRole("button", { name: "Rename task" }).click();
     await field.fill("需求对齐");
     await field.press("Enter");
-    await expect(card(page).getByRole("alert")).toContainText("占位名");
+    await expect(card(page).getByRole("alert")).toContainText("placeholder");
     await field.fill("SSH 临时凭据网关");
     await field.press("Enter");
     await expect(card(page).getByRole("strong").filter({ hasText: "SSH 临时凭据网关" }).or(card(page).getByText("SSH 临时凭据网关", { exact: true }))).toBeVisible();
@@ -912,7 +916,7 @@ test("a draft is renamed inline on the card (Enter saves, Esc cancels) and in th
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("the card's 子 Spec table can be collapsed and reopened", async ({ page }, info) => {
+test("the card's Spec table can be collapsed and reopened", async ({ page }, info) => {
   const { cwd, select } = await setup(page, { seed: (dir) => { seedDraft(dir, { until: "reviewing" }); } });
   try {
     await select(MAIN);
@@ -920,9 +924,9 @@ test("the card's 子 Spec table can be collapsed and reopened", async ({ page },
     await openCardBody(page, info);
     const table = card(page).getByRole("table");
     await expect(table).toBeVisible();
-    await card(page).getByText(/^子 Spec（\d+）$/).click();
+    await card(page).getByText(/^Spec \(\d+\)$/).click();
     await expect(table).toBeHidden();
-    await card(page).getByText(/^子 Spec（\d+）$/).click();
+    await card(page).getByText(/^Spec \(\d+\)$/).click();
     await expect(table).toBeVisible();
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -937,31 +941,31 @@ test("history tab lists legacy and new tasks and edits documents", async ({ page
     await select(MAIN);
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "历史任务 · 文档", exact: true }).click();
+    await card(page).getByRole("button", { name: "Task history · Documents", exact: true }).click();
     const view = sideTab(page);
     const tasks = taskList(view);
-    await expect(tasks.getByRole("button", { name: /新版存储迁移/ })).toContainText("待开始 · 实施 · 子 Spec 0/3", { timeout: 3_000 }); // first read on open, not the 5 s poll (2 specs + the docs spec)
-    await expect(tasks.getByRole("button", { name: /旧版手机恢复/ })).toContainText("开发中 · 1/2 项通过 · 旧版任务");
+    await expect(tasks.getByRole("button", { name: /新版存储迁移/ })).toContainText("Pending · Implementation · Spec 0/3", { timeout: 3_000 }); // first read on open, not the 5 s poll (2 specs + the docs spec)
+    await expect(tasks.getByRole("button", { name: /旧版手机恢复/ })).toContainText("In development · 1/2 passed · Legacy task");
 
     await tasks.getByRole("button", { name: /旧版手机恢复/ }).click();
-    await expect(view.getByText("旧版任务记录（单一清单）。")).toBeVisible();
-    const documents = view.getByRole("region", { name: "开发文档" });
-    await expect(documents.getByRole("tab")).toHaveText(["需求与验收", "调查与方案", "进度与验证", "完结总结"]);
+    await expect(view.getByText("Legacy task (single checklist).")).toBeVisible();
+    const documents = view.getByRole("region", { name: "Development documents" });
+    await expect(documents.getByRole("tab")).toHaveText(["Requirements and acceptance", "Research and plan", "Progress and verification", "Summary"]);
     await expect(documents.getByRole("tabpanel")).toContainText("恢复前台后补齐消息。");
-    await documents.getByRole("tab", { name: "进度与验证" }).click();
-    await documents.getByRole("button", { name: "编辑文档", exact: true }).click();
-    await documents.getByRole("textbox", { name: "进度与验证正文" }).fill("# 验证\n\n最终回复已补齐。");
-    await documents.getByRole("button", { name: "保存文档", exact: true }).click();
+    await documents.getByRole("tab", { name: "Progress and verification" }).click();
+    await documents.getByRole("button", { name: "Edit document", exact: true }).click();
+    await documents.getByRole("textbox", { name: "Progress and verification body" }).fill("# 验证\n\n最终回复已补齐。");
+    await documents.getByRole("button", { name: "Save document", exact: true }).click();
     await expect(documents.getByText("最终回复已补齐。", { exact: true })).toBeVisible();
     expect(await readFile(join(cwd, "dev-tasks", "2026-05-01-legacy-recovery", "progress.md"), "utf8")).toBe("# 验证\n\n最终回复已补齐。");
 
-    await view.getByRole("button", { name: "返回任务列表" }).click();
+    await view.getByRole("button", { name: "Back to tasks" }).click();
     await tasks.getByRole("button", { name: /新版存储迁移/ }).click();
-    await expect(view.getByRole("region", { name: "子 Spec 存储迁移" })).toContainText("门类由 AI 设定");
-    await documents.getByRole("tab", { name: "方案评审" }).click();
+    await expect(view.getByRole("region", { name: "Spec 存储迁移" })).toContainText("Door set by AI");
+    await documents.getByRole("tab", { name: "Plan review" }).click();
     await expect(documents.getByRole("tabpanel")).toContainText("方案评审记录");
     await expect(documents.getByRole("tabpanel")).toContainText(`dev-tasks/${task!.id}/plan-review.md`);
-    await expect(view.getByRole("button", { name: "在 Pi 中继续", exact: true })).toBeVisible();
+    await expect(view.getByRole("button", { name: "Continue in Pi", exact: true })).toBeVisible();
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -972,15 +976,15 @@ test("discarding a task's unsaved document asks once, and nothing stays unsaved"
     await select(MAIN);
     const view = sideTab(page);
     await taskList(view).getByRole("button", { name: /旧版手机恢复/ }).click();
-    const documents = view.getByRole("region", { name: "开发文档" });
-    await documents.getByRole("button", { name: "编辑文档", exact: true }).click();
-    await documents.getByRole("textbox", { name: "需求与验收正文" }).fill("# 没有保存的修改");
+    const documents = view.getByRole("region", { name: "Development documents" });
+    await documents.getByRole("button", { name: "Edit document", exact: true }).click();
+    await documents.getByRole("textbox", { name: "Requirements and acceptance body" }).fill("# 没有保存的修改");
     const asked: string[] = [];
     page.on("dialog", (dialog) => { asked.push(dialog.message()); void dialog.accept(); });
     await page.getByRole("button", { name: "Open workspace tool" }).click();
-    await page.getByRole("menuitem", { name: "任务", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Tasks", exact: true }).click();
     await expect(taskList(view)).toBeVisible();
-    expect(asked).toEqual(["Discard unsaved changes to 任务?"]);
+    expect(asked).toEqual(["Discard unsaved changes to Tasks?"]);
     await page.getByRole("button", { name: "Open Git Review" }).click();
     await expect(page.getByRole("tab", { name: "Git Review" })).toHaveAttribute("aria-selected", "true");
     expect(asked).toHaveLength(1);
@@ -992,7 +996,7 @@ test("a project with only an app-managed legacy dev-notes shows its old task aft
   try {
     await select(MAIN);
     const view = sideTab(page);
-    await expect(taskList(view).getByRole("button", { name: /旧版手机恢复/ })).toContainText("旧版任务", { timeout: 12_000 });
+    await expect(taskList(view).getByRole("button", { name: /旧版手机恢复/ })).toContainText("Legacy task", { timeout: 12_000 });
     expect(existsSync(join(cwd, "dev-notes"))).toBe(false);
     expect(existsSync(join(cwd, "dev-tasks", "2026-05-01-legacy-recovery", "task.json"))).toBe(true);
     await expect(view.locator("footer")).toContainText(`${cwd}/dev-tasks`);
@@ -1009,7 +1013,7 @@ test("planning from the tab installs a working local CLI through the API route",
   try {
     await select(MAIN);
     const view = sideTab(page);
-    await view.getByRole("button", { name: "在聊天中规划", exact: true }).click();
+    await view.getByRole("button", { name: "Plan in chat", exact: true }).click();
     await expect(composer(page)).toHaveValue(/dev_task_draft_start/);
     await expect(view.getByRole("alert")).toHaveCount(0);
     expect(existsSync(join(cwd, "dev-tasks", "tool", "cli.cjs"))).toBe(true);
@@ -1027,15 +1031,15 @@ test("a dev-notes folder that cannot be migrated shows its tasks read-only", asy
     await select(MAIN);
     const view = sideTab(page);
     const row = taskList(view).getByRole("button", { name: /旧版手机恢复/ });
-    await expect(row).toContainText("旧版任务 · 只读", { timeout: 12_000 });
+    await expect(row).toContainText("Legacy task · Read only", { timeout: 12_000 });
     await expect(view.getByText(/dev-notes/).first()).toBeVisible();
     await row.click();
-    await expect(view.getByRole("note")).toContainText("只读");
-    await expect(view.getByRole("combobox", { name: "任务状态" })).toBeDisabled();
+    await expect(view.getByRole("note")).toContainText("read-only");
+    await expect(view.getByRole("combobox", { name: "Task status" })).toBeDisabled();
     for (const box of await view.getByRole("checkbox").all()) await expect(box).toBeDisabled();
-    const documents = view.getByRole("region", { name: "开发文档" });
+    const documents = view.getByRole("region", { name: "Development documents" });
     await expect(documents.getByRole("tabpanel")).toContainText("恢复前台后补齐消息。");
-    await expect(documents.getByRole("button", { name: "编辑文档", exact: true })).toHaveCount(0);
+    await expect(documents.getByRole("button", { name: "Edit document", exact: true })).toHaveCount(0);
     expect(existsSync(join(cwd, "dev-notes", "my-notes.txt"))).toBe(true);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -1049,8 +1053,8 @@ test("a task the agents finished waits in review until the user confirms complet
     const view = sideTab(page);
     await taskList(view).getByRole("button", { name: /待验收任务/ }).click({ timeout: 12_000 });
     await expect(view.getByRole("heading", { name: "待验收任务", level: 2 })).toBeVisible();
-    await expect(view.getByText("待验收", { exact: true })).toBeVisible();
-    const complete = view.getByRole("button", { name: "确认完成", exact: true });
+    await expect(view.getByText("Awaiting acceptance", { exact: true })).toBeVisible();
+    const complete = view.getByRole("button", { name: "Confirm completion", exact: true });
     await expect(complete).toBeVisible();
     await complete.click();
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).status).toBe("completed");
@@ -1058,9 +1062,9 @@ test("a task the agents finished waits in review until the user confirms complet
     expect(done.stage).toBe("done");
     expect(done.decisions.at(-1)).toMatchObject({ kind: "confirm", by: "user" });
     // The task badge (each spec card also shows its own 已完成 status).
-    await expect(view.getByText("已完成", { exact: true }).and(view.locator("span"))).toBeVisible();
+    await expect(view.getByText("Completed", { exact: true }).and(view.locator("span"))).toBeVisible();
     await expect(complete).toHaveCount(0);
-    await expect(view.getByRole("button", { name: "在 Pi 中继续", exact: true })).toHaveCount(0);
+    await expect(view.getByRole("button", { name: "Continue in Pi", exact: true })).toHaveCount(0);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1080,9 +1084,9 @@ test("mobile collapses the card and keeps the composer in view", async ({ page }
   try {
     await select(MAIN);
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
-    const summary = card(page).getByRole("button", { name: /手机任务卡片 · 实施/ });
+    const summary = card(page).getByRole("button", { name: /手机任务卡片 · Implementation/ });
     await expect(summary).toHaveAttribute("aria-expanded", "false");
-    await expect(card(page).getByRole("button", { name: "历史任务 · 文档" })).toBeHidden();
+    await expect(card(page).getByRole("button", { name: "Task history · Documents" })).toBeHidden();
     await expect(composer(page)).toBeInViewport();
     await summary.click();
     await expect(summary).toHaveAttribute("aria-expanded", "true");
@@ -1092,11 +1096,11 @@ test("mobile collapses the card and keeps the composer in view", async ({ page }
     await page.screenshot({ path: info.outputPath("mobile-task-card.png") });
 
     // History opens the dev-tasks tab in the right panel overlay.
-    await card(page).getByRole("button", { name: "历史任务 · 文档", exact: true }).click();
+    await card(page).getByRole("button", { name: "Task history · Documents", exact: true }).click();
     const view = sideTab(page);
     await expect(view).toBeInViewport();
     await expect(taskList(view)).toContainText("手机任务卡片");
-    await expect(page.getByRole("tab", { name: /^任务$/ }).filter({ visible: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: /^Tasks$/ }).filter({ visible: true })).toHaveAttribute("aria-selected", "true");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1109,12 +1113,12 @@ test("at 320px the confirm bar wraps its blockers and keeps the confirm button r
   try {
     await select(MAIN);
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "查看并确认", exact: true }).click();
+    await card(page).getByRole("button", { name: "Review and confirm", exact: true }).click();
     const view = sideTab(page);
-    const blockers = view.getByRole("list", { name: "尚未满足的条件" });
+    const blockers = view.getByRole("list", { name: "Unmet requirements" });
     // Two one-way specs need approval; the two disputes carry their recommended rulings and block nothing.
     await expect(blockers.getByRole("listitem")).toHaveCount(2);
-    const confirm = view.getByRole("button", { name: "确认方案", exact: true });
+    const confirm = view.getByRole("button", { name: "Confirm plan", exact: true });
     await confirm.scrollIntoViewIfNeeded();
     await expect(confirm).toBeInViewport();
     const bar = blockers.locator("xpath=..");
@@ -1138,13 +1142,13 @@ test("card shows review axes, worktree and approval item", async ({ page }, info
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
     const row = card(page).getByRole("row").filter({ hasText: "存储迁移" });
-    await expect(row).toContainText("Spec✓ 规范✓");
-    await expect(row).toContainText("等你审");
+    await expect(row).toContainText("Spec✓ Standards✓");
+    await expect(row).toContainText("Awaiting review");
     await expect(row).toContainText(worktree!.path.split("/").at(-1)!);
-    await expect(card(page).getByRole("row").filter({ hasText: "面板调整" })).toContainText("待开始");
-    const item = card(page).getByRole("status").filter({ hasText: "等你处理：1. 存储迁移：单向门待审" });
-    await expect(item.getByRole("button", { name: "查看并通过", exact: true })).toBeVisible();
-    if (isMobile(info)) await expect(card(page).getByRole("button", { expanded: true })).toContainText("等你处理 1");
+    await expect(card(page).getByRole("row").filter({ hasText: "面板调整" })).toContainText("Pending");
+    const item = card(page).getByRole("status").filter({ hasText: "Needs attention · 1. 存储迁移 needs one-way approval" });
+    await expect(item.getByRole("button", { name: "Review and approve", exact: true })).toBeVisible();
+    if (isMobile(info)) await expect(card(page).getByRole("button", { expanded: true })).toContainText("Needs attention 1");
     expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
     expect(launches).toEqual([]);
   } finally { await removeProject(cwd); }
@@ -1157,20 +1161,20 @@ test("approving a one-way spec from the tab records the decision", async ({ page
     await select(MAIN);
     await composer(page).fill("我的草稿");
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "查看并通过", exact: true }).click();
+    await card(page).getByRole("button", { name: "Review and approve", exact: true }).click();
     const view = sideTab(page);
-    const specCard = view.getByRole("region", { name: "子 Spec 存储迁移" });
-    await expect(specCard).toContainText("审查 Spec✓ 规范✓");
-    const approval = specCard.getByRole("group", { name: "存储迁移 单向门审批" });
-    await approval.getByRole("button", { name: "通过", exact: true }).click();
+    const specCard = view.getByRole("region", { name: "Spec 存储迁移" });
+    await expect(specCard).toContainText("Review Spec✓ Standards✓");
+    const approval = specCard.getByRole("group", { name: "存储迁移 One-way approval" });
+    await approval.getByRole("button", { name: "Approve", exact: true }).click();
 
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).specs[0].status).toBe("ready_to_merge");
     const saved = core.show(cwd, task!.id) as TaskV2Record;
     expect(saved.decisions.at(-1)).toMatchObject({ kind: "approve", specId: "storage", by: "user" });
     await expect(approval).toHaveCount(0);
-    const approved = specCard.getByRole("status").filter({ hasText: "已通过。接下来由主聊天合并这个子 Spec。" });
-    await approved.getByRole("button", { name: "继续", exact: true }).click();
-    await expect(composer(page)).toHaveValue(/子 Spec storage「存储迁移」，当前状态：待合并/);
+    const approved = specCard.getByRole("status").filter({ hasText: "Approved. The main chat will merge this Spec." });
+    await approved.getByRole("button", { name: "Resume", exact: true }).click();
+    await expect(composer(page)).toHaveValue(/子 Spec storage「存储迁移」，当前状态：Ready to merge/);
     await expect(composer(page)).toHaveValue(/我的草稿/);
     expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
   } finally { await removeProject(cwd); }
@@ -1194,22 +1198,22 @@ test("blocked spec shows its baseline log", async ({ page }, info) => {
     await select(MAIN);
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
-    const item = card(page).getByRole("status").filter({ hasText: "等你处理：1. 存储迁移：受阻：准备失败：baseline 检查退出码 3" });
-    await expect(item.getByRole("button", { name: "继续", exact: true })).toBeVisible();
-    await item.getByRole("button", { name: "处理", exact: true }).click();
-    const specCard = sideTab(page).getByRole("region", { name: "子 Spec 存储迁移" });
-    await expect(specCard).toContainText("受阻");
+    const item = card(page).getByRole("status").filter({ hasText: "Needs attention · 1. 存储迁移 · Blocked · Preparation failed. baseline exited with code 3" });
+    await expect(item.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+    await item.getByRole("button", { name: "Resolve", exact: true }).click();
+    const specCard = sideTab(page).getByRole("region", { name: "Spec 存储迁移" });
+    await expect(specCard).toContainText("Blocked");
     // Focusing the spec opens its pipeline details; the log itself loads only on click.
-    await expect(specCard.getByText("baseline · 退出码 3")).toBeVisible();
+    await expect(specCard.getByText("baseline · Exit code 3")).toBeVisible();
     await specCard.getByRole("button", { name: "001-baseline.log", exact: true }).click();
     const log = specCard.locator('[aria-label="001-baseline.log"]');
     await expect(log).toContainText("baseline: 3 tests failing on main");
-    await log.getByRole("button", { name: "关闭", exact: true }).click();
+    await log.getByRole("button", { name: "Close", exact: true }).click();
     await expect(log).toHaveCount(0);
   } finally { await removeProject(cwd); }
 });
 
-test("three review outputs without a verdict block the spec; 重新审查 runs the review again on the same tests", async ({ page }, info) => {
+test("three review outputs without a verdict block the spec; Retry review runs the review again on the same tests", async ({ page }, info) => {
   let task: TaskV2Record | null = null;
   const { cwd, select } = await setup(page, { seed: (dir) => {
     let current = advance(dir, seedPipelineTask(dir), "storage", [["prepare_started"]]);
@@ -1228,15 +1232,15 @@ test("three review outputs without a verdict block the spec; 重新审查 runs t
   try {
     await select(MAIN);
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "处理", exact: true }).first().click();
-    const group = sideTab(page).getByRole("group", { name: "存储迁移 审查受阻" });
-    await expect(group).toContainText("点“重新审查”，测试和代码保持不变");
-    await group.getByRole("button", { name: "重新审查", exact: true }).click();
+    await card(page).getByRole("button", { name: "Resolve", exact: true }).first().click();
+    const group = sideTab(page).getByRole("group", { name: "存储迁移 Review blocked" });
+    await expect(group).toContainText("Retry review to keep tests and code unchanged");
+    await group.getByRole("button", { name: "Retry review", exact: true }).click();
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).specs[0].status).toBe("test_review");
     const after = (core.show(cwd, task!.id) as TaskV2Record).specs[0];
     expect(after.blockedBy).toBeUndefined();
     expect(after.testGate?.redSha).toBeTruthy();
-    await expect(sideTab(page).getByRole("group", { name: "存储迁移 审查受阻" })).toHaveCount(0);
+    await expect(sideTab(page).getByRole("group", { name: "存储迁移 Review blocked" })).toHaveCount(0);
   } finally { await removeProject(cwd); }
 });
 
@@ -1255,22 +1259,22 @@ test("the tab shows the green and reviewed commits and loads review issues from 
   try {
     await select(MAIN);
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "查看并通过", exact: true }).click();
-    const specCard = sideTab(page).getByRole("region", { name: "子 Spec 存储迁移" });
+    await card(page).getByRole("button", { name: "Review and approve", exact: true }).click();
+    const specCard = sideTab(page).getByRole("region", { name: "Spec 存储迁移" });
     const sha = worktree!.baseSha.slice(0, 10);
-    await expect(specCard).toContainText(`绿灯提交 ${sha}`);
-    await expect(specCard).toContainText(`第 1 轮 · Spec✓ 规范✓ · 审查提交 ${sha}`);
-    await expect(specCard).toContainText("1 个问题（次要 1）");
+    await expect(specCard).toContainText(`Green commit ${sha}`);
+    await expect(specCard).toContainText(`Round 1 · Spec✓ Standards✓ · Reviewed commit ${sha}`);
+    await expect(specCard).toContainText("1 issues (Minor 1)");
     // Only counts are in task.json; the issue text is read from reviews/round-1.json on request.
     await expect(specCard).not.toContainText("迁移脚本的日志可以更具体");
     const read = page.waitForResponse((response) => response.url().includes("review=1"));
-    await specCard.getByRole("button", { name: "查看问题", exact: true }).click();
+    await specCard.getByRole("button", { name: "View issues", exact: true }).click();
     expect((await read).status()).toBe(200);
     await expect(specCard).toContainText("迁移脚本的日志可以更具体");
   } finally { await removeProject(cwd); }
 });
 
-test("interrupted spec offers 继续 which inserts a prompt into the main chat", async ({ page }, info) => {
+test("interrupted spec offers Resume which inserts a prompt into the main chat", async ({ page }, info) => {
   let task: TaskV2Record | null = null;
   const { cwd, select, agentPosts, launches } = await setup(page, { seed: (dir) => { task = seedImplementing(dir).task; } });
   try {
@@ -1279,31 +1283,31 @@ test("interrupted spec offers 继续 which inserts a prompt into the main chat",
     // No runtime knows implement-1 (the main chat has none), so the list read marks the spec interrupted.
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
-    const item = card(page).getByRole("status").filter({ hasText: "等你处理：1. 存储迁移：已中断" });
+    const item = card(page).getByRole("status").filter({ hasText: "Needs attention · 1. 存储迁移 · Interrupted" });
     await expect(item).toBeVisible({ timeout: 12_000 });
     const saved = (core.show(cwd, task!.id) as TaskV2Record).specs[0];
     expect([saved.status, saved.interruptedFrom, saved.jobs?.at(-1)?.status]).toEqual(["interrupted", "implementing", "interrupted"]);
     expect(saved.worktree).not.toBeNull();
 
-    await item.getByRole("button", { name: "继续", exact: true }).click();
-    await expect(composer(page)).toHaveValue(new RegExp(`dev-tasks/${task!.id}）的子 Spec storage「存储迁移」，当前状态：已中断`));
+    await item.getByRole("button", { name: "Resume", exact: true }).click();
+    await expect(composer(page)).toHaveValue(new RegExp(`dev-tasks/${task!.id}）的子 Spec storage「存储迁移」，当前状态：Interrupted`));
     await expect(composer(page)).toHaveValue(/dev_task_status/);
-    await expect(card(page).getByRole("status").filter({ hasText: "接续提示已放入输入框，由你发送。" })).toBeVisible();
+    await expect(card(page).getByRole("status").filter({ hasText: "The continuation prompt is ready for you to send." })).toBeVisible();
     expect(agentPosts.filter((post) => post.type === "prompt")).toEqual([]);
     expect(launches).toEqual([]);
 
     // The tab names where it stopped in words, not the raw status id.
-    await item.getByRole("button", { name: "处理", exact: true }).click();
-    const specCard = sideTab(page).getByRole("region", { name: "子 Spec 存储迁移" });
-    await expect(specCard).toContainText("中断于实施中");
-    await expect(specCard.getByText(/中断于/)).not.toContainText("implementing");
+    await item.getByRole("button", { name: "Resolve", exact: true }).click();
+    const specCard = sideTab(page).getByRole("region", { name: "Spec 存储迁移" });
+    await expect(specCard).toContainText("Interrupted at Implementing");
+    await expect(specCard.getByText(/Interrupted at/)).not.toContainText("implementing");
   } finally { await removeProject(cwd); }
 });
 
 // ---- Phase 3: task controls (pause/resume, budget, cancel, revert, revision, auto-advance) ----
 // Playwright runs the server with PI_WEB_DEV_TASKS_WAKES_DISABLED=1: no card action wakes a chat.
 
-const controlsOf = (page: Page) => card(page).getByRole("group", { name: "任务控制", exact: true });
+const controlsOf = (page: Page) => card(page).getByRole("group", { name: "Task controls", exact: true });
 const prompts = (posts: Record<string, unknown>[]) => posts.filter((post) => post.type === "prompt" || post.type === "follow_up");
 /** storage merged into `main` of the temp repository as dev_task_spec_merge would land it (a real commit with the trailer). */
 function seedMerged(cwd: string): { task: TaskV2Record; sha: string } {
@@ -1326,16 +1330,16 @@ test("pause and resume from the card", async ({ page }, info) => {
     await select(MAIN);
     await openCardBody(page, info);
     const controls = controlsOf(page);
-    await controls.getByRole("button", { name: "暂停", exact: true }).click();
+    await controls.getByRole("button", { name: "Pause", exact: true }).click();
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).paused?.reason).toBe("user");
-    await expect(card(page)).toContainText("已暂停");
-    const resume = controls.getByRole("button", { name: "继续", exact: true });
+    await expect(card(page)).toContainText("Paused");
+    const resume = controls.getByRole("button", { name: "Resume", exact: true });
     await expect(resume).toBeEnabled();
-    await expect(controls.getByRole("button", { name: "暂停", exact: true })).toHaveCount(0);
+    await expect(controls.getByRole("button", { name: "Pause", exact: true })).toHaveCount(0);
     await resume.click();
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).paused ?? null).toBeNull();
-    await expect(controls.getByRole("button", { name: "暂停", exact: true })).toBeVisible();
-    await expect(card(page)).not.toContainText("已暂停");
+    await expect(controls.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+    await expect(card(page)).not.toContainText("Paused");
     const saved = core.show(cwd, task!.id) as TaskV2Record;
     expect(saved.decisions.slice(-2).map((item) => [item.kind, item.by])).toEqual([["pause", "user"], ["resume", "user"]]);
     expect(prompts(agentPosts)).toEqual([]);
@@ -1353,21 +1357,21 @@ test("a budget-paused task shows 预算已用完 and 加预算 clears it", async
     expect(task!.paused?.reason).toBe("budget");
     await select(MAIN);
     await openCardBody(page, info);
-    await expect(card(page)).toContainText("预算用完");
-    const item = card(page).getByRole("status").filter({ hasText: "等你处理：预算已用完：模型调用 2/2 次" });
+    await expect(card(page)).toContainText("Budget exhausted");
+    const item = card(page).getByRole("status").filter({ hasText: "Needs attention · Budget exhausted · Model calls 2/2" });
     await expect(item).toBeVisible();
     // 继续 does not lift a budget pause; only more budget does.
-    await expect(controlsOf(page).getByRole("button", { name: "继续", exact: true })).toBeDisabled();
-    const add = item.getByRole("button", { name: "加预算", exact: true });
+    await expect(controlsOf(page).getByRole("button", { name: "Resume", exact: true })).toBeDisabled();
+    const add = item.getByRole("button", { name: "Increase budget", exact: true });
     await expect(add).toBeDisabled();
-    await item.getByRole("spinbutton", { name: "增加的调用次数" }).fill("5");
+    await item.getByRole("spinbutton", { name: "Additional calls" }).fill("5");
     await add.click();
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).budget).toEqual({ maxCalls: 7, maxCost: null });
     const saved = core.show(cwd, task!.id) as TaskV2Record;
     expect(saved.paused ?? null).toBeNull();
     expect(saved.decisions.at(-1)).toMatchObject({ kind: "budget", by: "user" });
-    await expect(card(page)).not.toContainText("预算已用完");
-    await expect(card(page)).toContainText("已用 2 次 / 上限 7");
+    await expect(card(page)).not.toContainText("Budget exhausted");
+    await expect(card(page)).toContainText("Used 2 calls / limit 7");
     expect(prompts(agentPosts)).toEqual([]);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -1378,28 +1382,28 @@ test("cancel asks twice, shows its result in the tab and the task leaves the car
   try {
     await select(MAIN);
     await openCardBody(page, info);
-    await controlsOf(page).getByRole("button", { name: "取消", exact: true }).click();
+    await controlsOf(page).getByRole("button", { name: "Cancel", exact: true }).click();
     const confirm = page.locator(`[data-testid="dev-task-card-confirm-cancel"][data-task-id="${task!.id}"]`);
     await expect(confirm).toBeVisible();
-    await expect(confirm).toContainText("不能恢复");
+    await expect(confirm).toContainText("cannot resume");
     // The first click only asks.
     expect((core.show(cwd, task!.id) as TaskV2Record).status).toBe("planned");
-    await confirm.getByRole("button", { name: "不取消", exact: true }).click();
+    await confirm.getByRole("button", { name: "Keep task", exact: true }).click();
     await expect(confirm).toHaveCount(0);
-    await controlsOf(page).getByRole("button", { name: "取消", exact: true }).click();
-    await confirm.getByRole("button", { name: "确认取消", exact: true }).click();
+    await controlsOf(page).getByRole("button", { name: "Cancel", exact: true }).click();
+    await confirm.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).status).toBe("cancelled");
     expect((core.show(cwd, task!.id) as TaskV2Record).decisions.at(-1)).toMatchObject({ kind: "cancel", by: "user" });
 
-    const controls = sideTab(page).getByRole("region", { name: "任务控制", exact: true });
-    await expect(controls).toContainText("任务已取消。");
-    await expect(controls).toContainText("任务已取消，只读；worktree 和分支保留。");
-    await expect(controls.getByRole("button", { name: "取消任务", exact: true })).toBeDisabled();
+    const controls = sideTab(page).getByRole("region", { name: "Task controls", exact: true });
+    await expect(controls).toContainText("Task cancelled.");
+    await expect(controls).toContainText("Cancelled and read-only. The worktree  and branch will be kept.");
+    await expect(controls.getByRole("button", { name: "Cancel task", exact: true })).toBeDisabled();
     await expect(card(page)).toHaveCount(0);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("整体撤回 from the ⋯ menu asks twice and reverts the real merge commit", async ({ page }, info) => {
+test("Revert task from the ⋯ menu asks twice and reverts the real merge commit", async ({ page }, info) => {
   let seeded: { task: TaskV2Record; sha: string } | null = null;
   const { cwd, select, agentPosts } = await setup(page, { seed: (dir) => { seeded = seedMerged(dir); } });
   try {
@@ -1407,14 +1411,14 @@ test("整体撤回 from the ⋯ menu asks twice and reverts the real merge commi
     expect(task.specs[0].status).toBe("merged");
     await select(MAIN);
     await openCardBody(page, info);
-    await expect(card(page).getByRole("row").filter({ hasText: "存储迁移" })).toContainText("已合并");
-    await controlsOf(page).getByRole("button", { name: "更多任务操作" }).click();
-    await card(page).getByRole("menuitem", { name: "整体撤回" }).click();
+    await expect(card(page).getByRole("row").filter({ hasText: "存储迁移" })).toContainText("Merged");
+    await controlsOf(page).getByRole("button", { name: "More task actions" }).click();
+    await card(page).getByRole("menuitem", { name: "Revert task" }).click();
     const confirm = page.locator(`[data-testid="dev-task-card-confirm-revert"][data-task-id="${task.id}"]`);
-    await expect(confirm).toContainText("单向操作，不能撤销");
+    await expect(confirm).toContainText("cannot be undone");
     await expect(confirm).toContainText("storage");
     expect(git(cwd, "rev-parse", "HEAD").trim()).toBe(sha);
-    await confirm.getByRole("button", { name: "确认整体撤回", exact: true }).click();
+    await confirm.getByRole("button", { name: "Confirm revert", exact: true }).click();
 
     await expect.poll(() => (core.show(cwd, task.id) as TaskV2Record).status).toBe("reverted");
     const saved = core.show(cwd, task.id) as TaskV2Record;
@@ -1427,23 +1431,23 @@ test("整体撤回 from the ⋯ menu asks twice and reverts the real merge commi
     // Fully reverted, the task leaves the card and its result opens in the tab.
     await expect(card(page)).toHaveCount(0);
     const view = sideTab(page);
-    await expect(view.getByText("已撤回", { exact: true }).and(view.locator("span"))).toBeVisible();
-    const controls = view.getByRole("region", { name: "任务控制", exact: true });
-    await expect(controls).toContainText(`已撤回 storage（${sha.slice(0, 10)}）。未推送。`);
-    await expect(controls.getByRole("list", { name: "撤回记录" })).toContainText(`已撤回（${revertSha.slice(0, 10)}）`);
-    await expect(controls).toContainText("任务已整体撤回，只读。");
+    await expect(view.getByText("Reverted", { exact: true }).and(view.locator("span"))).toBeVisible();
+    const controls = view.getByRole("region", { name: "Task controls", exact: true });
+    await expect(controls).toContainText(`Reverted storage (${sha.slice(0, 10)}). Nothing was pushed.`);
+    await expect(controls.getByRole("list", { name: "Revert history" })).toContainText(`Reverted (${revertSha.slice(0, 10)})`);
+    await expect(controls).toContainText("Task reverted and read-only.");
     expect(prompts(agentPosts)).toEqual([]);
   } finally { await removeProject(cwd); }
 });
 
-test("改需求 creates a revision draft; the card shows 修订中 and opens the draft's confirmation", async ({ page }, info) => {
+test("Revise requirements creates a revision draft; the card shows Revising and opens the draft's confirmation", async ({ page }, info) => {
   let task: TaskV2Record | null = null;
   const { cwd, select, agentPosts } = await setup(page, { seed: (dir) => { task = seedTask(dir, "要修订的任务"); } });
   try {
     await select(MAIN);
     await openCardBody(page, info);
-    await controlsOf(page).getByRole("button", { name: "更多任务操作" }).click();
-    await card(page).getByRole("menuitem", { name: "改需求" }).click();
+    await controlsOf(page).getByRole("button", { name: "More task actions" }).click();
+    await card(page).getByRole("menuitem", { name: "Revise requirements" }).click();
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).paused?.reason).toBe("revision");
     const paused = (core.show(cwd, task!.id) as TaskV2Record).paused as { draftId?: string };
     const draft = core.loadDraft(cwd, paused.draftId!) as DraftRecord & { revisionOf?: string };
@@ -1452,14 +1456,14 @@ test("改需求 creates a revision draft; the card shows 修订中 and opens the
     // The tab opens the new draft (phones close the panel again to show the composer); the revision
     // prompt waits in the composer, never sent.
     const view = sideTab(page);
-    if (!isMobile(info)) await expect(view.getByRole("heading", { name: "修订：要修订的任务", level: 2 })).toBeVisible();
+    if (!isMobile(info)) await expect(view.getByRole("heading", { name: "Revision · 要修订的任务", level: 2 })).toBeVisible();
     await expect(composer(page)).toHaveValue(new RegExp(`已创建修订草稿 ${draft.id}`));
     expect(prompts(agentPosts)).toEqual([]);
 
     await openCardBody(page, info);
-    await expect(card(page)).toContainText("修订中");
-    await expect(card(page).getByRole("status").filter({ hasText: "需求修订中：确认或放弃修订草稿前，任务暂停" })).toBeVisible();
-    await expect(controlsOf(page).getByRole("button", { name: "继续", exact: true })).toBeDisabled();
+    await expect(card(page)).toContainText("Revising");
+    await expect(card(page).getByRole("status").filter({ hasText: "Task paused until you confirm or discard the revision." })).toBeVisible();
+    await expect(controlsOf(page).getByRole("button", { name: "Resume", exact: true })).toBeDisabled();
 
     // The main agent runs plan and review on the draft (seeded through the core); then it waits for the user.
     let current = core.setDraftState(cwd, draft.id, draft.version, "planning");
@@ -1467,13 +1471,13 @@ test("改需求 creates a revision draft; the card shows 修订中 and opens the
     current = core.setDraftState(cwd, current.id, current.version, "reviewing");
     current = core.recordReview(cwd, current.id, current.version, { round: 1, verdicts: [], replies: [], issues: [] });
     expect(core.planReady(cwd, current.id, current.version).errors).toEqual([]);
-    const item = card(page).getByRole("status").filter({ hasText: "需求修订方案待你确认" });
+    const item = card(page).getByRole("status").filter({ hasText: "Confirm or discard the revision" });
     await expect(item).toBeVisible({ timeout: 12_000 });
-    await item.getByRole("button", { name: "打开修订草稿", exact: true }).click();
-    await expect(view.getByRole("heading", { name: "修订：要修订的任务", level: 2 })).toBeVisible();
-    await expect(view.getByRole("region", { name: "需求修订" })).toContainText("要修订的任务");
-    await expect(view.getByRole("button", { name: "确认修订", exact: true })).toBeVisible();
-    await expect(view.getByRole("button", { name: "放弃修订", exact: true })).toBeVisible();
+    await item.getByRole("button", { name: "Open revision", exact: true }).click();
+    await expect(view.getByRole("heading", { name: "Revision · 要修订的任务", level: 2 })).toBeVisible();
+    await expect(view.getByRole("region", { name: "Requirements revision" })).toContainText("要修订的任务");
+    await expect(view.getByRole("button", { name: "Confirm revision", exact: true })).toBeVisible();
+    await expect(view.getByRole("button", { name: "Discard revision", exact: true })).toBeVisible();
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1484,7 +1488,7 @@ test("the auto-advance switch toggles and persists", async ({ page }, info) => {
     expect(task!.autoAdvance).toBe(true);
     await select(MAIN);
     await openCardBody(page, info);
-    const toggle = controlsOf(page).getByRole("switch", { name: "自动推进" });
+    const toggle = controlsOf(page).getByRole("switch", { name: "Auto-advance" });
     await expect(toggle).toBeChecked();
     await toggle.click();
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).autoAdvance).toBe(false);
@@ -1493,10 +1497,10 @@ test("the auto-advance switch toggles and persists", async ({ page }, info) => {
 
     await select(MAIN);
     await openCardBody(page, info);
-    await expect(controlsOf(page).getByRole("switch", { name: "自动推进" })).not.toBeChecked();
-    await controlsOf(page).getByRole("switch", { name: "自动推进" }).click();
+    await expect(controlsOf(page).getByRole("switch", { name: "Auto-advance" })).not.toBeChecked();
+    await controlsOf(page).getByRole("switch", { name: "Auto-advance" }).click();
     await expect.poll(() => (core.show(cwd, task!.id) as TaskV2Record).autoAdvance).toBe(true);
-    await expect(controlsOf(page).getByRole("switch", { name: "自动推进" })).toBeChecked();
+    await expect(controlsOf(page).getByRole("switch", { name: "Auto-advance" })).toBeChecked();
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1516,15 +1520,15 @@ test("at 320px the card controls wrap and the ⋯ menu and confirmations stay re
       expect(box.x + box.width).toBeLessThanOrEqual(320);
     };
     const controls = controlsOf(page);
-    for (const name of ["暂停", "取消", "更多任务操作"]) await within(controls.getByRole("button", { name, exact: true }));
-    await within(controls.getByRole("switch", { name: "自动推进" }));
+    for (const name of ["Pause", "Cancel", "More task actions"]) await within(controls.getByRole("button", { name, exact: true }));
+    await within(controls.getByRole("switch", { name: "Auto-advance" }));
     expect(await card(page).evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 
-    await controls.getByRole("button", { name: "更多任务操作" }).click();
+    await controls.getByRole("button", { name: "More task actions" }).click();
     const menu = card(page).getByRole("menu");
     await expect(menu).toBeVisible();
     // Not clipped by the card's scroll area: the topmost element at each item's centre is the item.
-    for (const name of ["改需求", "整体撤回"]) {
+    for (const name of ["Revise requirements", "Revert task"]) {
       const entry = menu.getByRole("menuitem", { name });
       await within(entry);
       expect(await entry.evaluate((element) => {
@@ -1533,17 +1537,17 @@ test("at 320px the card controls wrap and the ⋯ menu and confirmations stay re
       })).toBe(true);
     }
     await page.screenshot({ path: info.outputPath("task-controls-menu-320.png") });
-    await menu.getByRole("menuitem", { name: "整体撤回" }).click();
+    await menu.getByRole("menuitem", { name: "Revert task" }).click();
     const revert = page.locator(`[data-testid="dev-task-card-confirm-revert"][data-task-id="${task!.id}"]`);
-    for (const name of ["确认整体撤回", "不撤回"]) await within(revert.getByRole("button", { name, exact: true }));
-    await revert.getByRole("button", { name: "不撤回", exact: true }).click();
+    for (const name of ["Confirm revert", "Keep changes"]) await within(revert.getByRole("button", { name, exact: true }));
+    await revert.getByRole("button", { name: "Keep changes", exact: true }).click();
 
-    await controls.getByRole("button", { name: "取消", exact: true }).click();
+    await controls.getByRole("button", { name: "Cancel", exact: true }).click();
     const cancel = page.locator(`[data-testid="dev-task-card-confirm-cancel"][data-task-id="${task!.id}"]`);
-    for (const name of ["确认取消", "不取消"]) await within(cancel.getByRole("button", { name, exact: true }));
+    for (const name of ["Confirm cancellation", "Keep task"]) await within(cancel.getByRole("button", { name, exact: true }));
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     await page.screenshot({ path: info.outputPath("task-controls-confirm-320.png") });
-    await cancel.getByRole("button", { name: "不取消", exact: true }).click();
+    await cancel.getByRole("button", { name: "Keep task", exact: true }).click();
     expect((core.show(cwd, task!.id) as TaskV2Record).status).not.toBe("cancelled");
   } finally { await removeProject(cwd); }
 });
@@ -1598,34 +1602,34 @@ function finalRound(cwd: string, id: string, verdict: string, jobId: string, iss
 }
 const ISSUE = { id: "f1", severity: "important", text: "存储迁移与面板之间缺少集成测试", file: "lib/panel.ts", specId: "panel" };
 
-test("the docs spec shows its 文档 badge and depends on every code spec", async ({ page }, info) => {
+test("the docs spec shows its Documents badge and depends on every code spec", async ({ page }, info) => {
   let task: TaskV2Record | null = null;
   const { cwd, select } = await setup(page, { seed: (dir) => { task = seedPipelineTask(dir); } });
   try {
     const docs = task!.specs.find((item) => item.id === "docs")!;
-    expect(docs).toMatchObject({ kind: "docs", title: "更新正式文档", door: "two-way", dependsOn: ["storage", "panel"] });
+    expect(docs).toMatchObject({ kind: "docs", title: "Update documentation", door: "two-way", dependsOn: ["storage", "panel"] });
     await select(MAIN);
     await openCardBody(page, info);
     const row = card(page).locator('tr[data-spec-id="docs"]');
-    await expect(row.locator('[data-testid="dev-task-card-spec-kind"]')).toHaveText("文档");
-    await expect(row).toContainText("更新正式文档");
-    await expect(row.locator("td").first()).toHaveAttribute("title", /依赖全部代码子 Spec（storage、panel）/);
+    await expect(row.locator('[data-testid="dev-task-card-spec-kind"]')).toHaveText("Docs");
+    await expect(row).toContainText("Update documentation");
+    await expect(row.locator("td").first()).toHaveAttribute("title", /Depends on all code specs \(storage, panel\)/);
     // Code specs carry no badge; nothing is final-reviewed before every spec is merged.
     await expect(card(page).locator('tr[data-spec-id="storage"] [data-testid="dev-task-card-spec-kind"]')).toHaveCount(0);
     await expect(finalRow(page, task!.id)).toHaveCount(0);
 
-    await card(page).getByRole("button", { name: "历史任务 · 文档", exact: true }).click();
+    await card(page).getByRole("button", { name: "Task history · Documents", exact: true }).click();
     const view = sideTab(page);
     await taskList(view).getByRole("button", { name: /消息恢复改造/ }).click();
-    const section = view.getByRole("region", { name: "子 Spec 更新正式文档" });
-    await expect(section.locator('[data-testid="dev-task-spec-kind"][data-spec-id="docs"]')).toHaveText("文档");
-    await expect(section).toContainText("依赖全部代码子 Spec（storage、panel）");
-    await expect(section).toContainText("文档子 Spec：只修改列出的文档（docs/product/example.md）");
-    await expect(section).toContainText("没有测试关卡");
+    const section = view.getByRole("region", { name: "Spec Update documentation" });
+    await expect(section.locator('[data-testid="dev-task-spec-kind"][data-spec-id="docs"]')).toHaveText("Docs");
+    await expect(section).toContainText("Depends on all code specs (storage, panel)");
+    await expect(section).toContainText("Documentation Spec. Only edit the listed documents (docs/product/example.md)");
+    await expect(section).toContainText("No test gate");
   } finally { await removeProject(cwd); }
 });
 
-test("确认完成 waits for a passing final review, then completes the task", async ({ page }, info) => {
+test("Confirm completion waits for a passing final review, then completes the task", async ({ page }, info) => {
   let task: TaskV2Record | null = null;
   const { cwd, select, agentPosts } = await setup(page, { seed: (dir) => { task = seedAllMerged(dir); } });
   try {
@@ -1636,19 +1640,19 @@ test("确认完成 waits for a passing final review, then completes the task", a
     expect(task!.specs.every((item) => item.checklist.every((check) => check.done) && item.steps.every((step) => step.status === "completed"))).toBe(true);
     await select(MAIN);
     await openCardBody(page, info);
-    await expect(finalRow(page, id)).toContainText("待审");
+    await expect(finalRow(page, id)).toContainText("Pending review");
     const complete = cardComplete(page, id);
-    const button = complete.getByRole("button", { name: "确认完成", exact: true });
+    const button = complete.getByRole("button", { name: "Confirm completion", exact: true });
     await expect(button).toBeDisabled();
-    await expect(complete).toContainText("尚未整体审查：主 Agent 需要先完成整体审查");
+    await expect(complete).toContainText("The main agent must complete final review first");
 
     // A fix_then_complete verdict: still not completable. (A running reviewer is not seeded here:
     // without a live main chat runtime the list read marks its job interrupted, as it should.)
     finalRound(cwd, id, "fix_then_complete", "final-1", [ISSUE]);
-    await expect(finalRow(page, id)).toContainText("不通过（1 个问题）", { timeout: 12_000 });
-    await expect(finalRow(page, id)).toContainText("第 1 轮");
+    await expect(finalRow(page, id)).toContainText("Failed (1 issue)", { timeout: 12_000 });
+    await expect(finalRow(page, id)).toContainText("Round 1");
     await expect(button).toBeDisabled();
-    await expect(complete).toContainText("整体审查未通过（第 1 轮：修复后可完成）");
+    await expect(complete).toContainText("Final review failed (round 1 — Fix before completion)");
 
     // The one fix spec of this cycle (a 修复 row), merged through the pipeline; then the second round passes.
     const fixed = core.addFixSpec(cwd, id, (core.show(cwd, id) as TaskV2Record).version, {
@@ -1656,7 +1660,7 @@ test("确认完成 waits for a passing final review, then completes the task", a
       testCases: [{ id: "it1", acceptance: 0, given: "迁移后的存储", when: "打开面板", then: "列出迁移的数据", kind: "unit", file: "lib/integration.test.mjs" }],
     }) as TaskV2Record;
     expect(fixed.specs.at(-1)).toMatchObject({ id: "final-fix", kind: "fix" });
-    await expect(card(page).locator('tr[data-spec-id="final-fix"] [data-testid="dev-task-card-spec-kind"]')).toHaveText("修复", { timeout: 12_000 });
+    await expect(card(page).locator('tr[data-spec-id="final-fix"] [data-testid="dev-task-card-spec-kind"]')).toHaveText("Fix", { timeout: 12_000 });
     // The fix spec opened the task again (开发中); its merge ticks it and the task is back in review.
     expect((core.show(cwd, id) as TaskV2Record).status).toBe("in_progress");
     // The card saw the task leave review: the completion row is gone while the fix spec is open.
@@ -1667,12 +1671,12 @@ test("确认完成 waits for a passing final review, then completes the task", a
     // Back in review after the real merge: the row returns, still disabled until the second round passes.
     await expect(complete).toHaveCount(1, { timeout: 12_000 });
     await expect(button).toBeDisabled();
-    await expect(complete).toContainText("整体审查未通过（第 1 轮：修复后可完成）");
+    await expect(complete).toContainText("Final review failed (round 1 — Fix before completion)");
     finalRound(cwd, id, "can_complete", "final-2");
-    // "通过" is also inside "不通过": wait for the round, then check the exact label.
-    await expect(finalRow(page, id)).toContainText("第 2 轮（本周期第 2 次）", { timeout: 12_000 });
+    // "通过" is also inside "Failed": wait for the round, then check the exact label.
+    await expect(finalRow(page, id)).toContainText("Round 2 (cycle attempt 2)", { timeout: 12_000 });
     await expect(finalRow(page, id)).toHaveAttribute("data-final-status", "completed");
-    await expect(finalRow(page, id)).not.toContainText("不通过");
+    await expect(finalRow(page, id)).not.toContainText("Failed");
     await expect(button).toBeEnabled();
     await button.click();
     await expect.poll(() => (core.show(cwd, id) as TaskV2Record).status).toBe("completed");
@@ -1681,7 +1685,7 @@ test("确认完成 waits for a passing final review, then completes the task", a
   } finally { await removeProject(cwd); }
 });
 
-test("a blocked final review: 按现状接受 takes a reason and a confirmation; a moved target needs 重新接受", async ({ page }, info) => {
+test("a blocked final review: Accept as is takes a reason and a confirmation; a moved target needs Accept again", async ({ page }, info) => {
   let task: TaskV2Record | null = null;
   const { cwd, select, agentPosts } = await setup(page, { seed: (dir) => { task = finalRound(dir, seedAllMerged(dir).id, "cannot_complete", "final-1", [ISSUE]); } });
   try {
@@ -1690,23 +1694,23 @@ test("a blocked final review: 按现状接受 takes a reason and a confirmation;
     expect(task!.finalReview!.blockedReason).toBe("整体审查结论：不可完成（第 1 轮）");
     await select(MAIN);
     await openCardBody(page, info);
-    await expect(finalRow(page, id)).toContainText("不通过（1 个问题）");
-    await expect(cardComplete(page, id).getByRole("button", { name: "确认完成", exact: true })).toBeDisabled();
-    await expect(cardComplete(page, id)).toContainText("任务受阻：整体审查未通过（整体审查结论：不可完成（第 1 轮））");
+    await expect(finalRow(page, id)).toContainText("Failed (1 issue)");
+    await expect(cardComplete(page, id).getByRole("button", { name: "Confirm completion", exact: true })).toBeDisabled();
+    await expect(cardComplete(page, id)).toContainText("Task blocked by final review (Cannot complete after round 1)");
     await card(page).locator(`[data-testid="dev-task-card-open-final-review"][data-task-id="${id}"]`).click();
 
     const view = sideTab(page);
     const section = view.locator(`[data-testid="dev-task-final-review"][data-task-id="${id}"]`);
     await expect(section).toBeVisible();
-    await expect(section).toContainText("第 1 轮 · 不可完成");
+    await expect(section).toContainText("Round 1 · Cannot complete");
     const accept = section.locator('[data-testid="dev-task-accept-final-review"][data-mode="accept"]');
-    await expect(accept).toContainText("整体审查未通过，任务受阻");
-    const submit = accept.getByRole("button", { name: "按现状接受", exact: true });
+    await expect(accept).toContainText("Final review failed. Task blocked");
+    const submit = accept.getByRole("button", { name: "Accept as is", exact: true });
     // A list refresh can re-render the section right after the click: reopen until the form shows.
-    const opener = accept.getByRole("button", { name: "按现状接受…", exact: true });
+    const opener = accept.getByRole("button", { name: "Accept as is…", exact: true });
     await expect(async () => { if (await opener.isVisible()) await opener.click(); await expect(submit).toBeVisible({ timeout: 1_000 }); }).toPass({ timeout: 12_000 });
     await expect(submit).toBeDisabled();
-    await accept.getByRole("textbox", { name: /接受原因/ }).fill("集成测试留到下一期补");
+    await accept.getByRole("textbox", { name: /Reason for accepting/ }).fill("集成测试留到下一期补");
     // The reason alone is not enough: the second step is the explicit confirmation.
     await expect(submit).toBeDisabled();
     expect((core.show(cwd, id) as TaskV2Record).finalReview!.acceptedHead).toBeUndefined();
@@ -1721,19 +1725,19 @@ test("a blocked final review: 按现状接受 takes a reason and a confirmation;
 
     // The user commits on the target after accepting: completion is refused with the re-accept hint.
     git(cwd, "commit", "-q", "--allow-empty", "-m", "chore: 用户自己的提交");
-    const tabComplete = view.locator(`[data-testid="dev-task-tab-complete"][data-task-id="${id}"]`).getByRole("button", { name: "确认完成", exact: true });
+    const tabComplete = view.locator(`[data-testid="dev-task-tab-complete"][data-task-id="${id}"]`).getByRole("button", { name: "Confirm completion", exact: true });
     await expect(tabComplete).toBeEnabled();
     await tabComplete.click();
-    await expect(view.getByRole("alert").filter({ hasText: "你接受整体审查结果之后目标分支有新提交" })).toBeVisible();
-    await expect(view.getByTestId("dev-task-complete-hint")).toContainText("需要重新接受");
+    await expect(view.getByRole("alert").filter({ hasText: "The target branch changed after acceptance" })).toBeVisible();
+    await expect(view.getByTestId("dev-task-complete-hint")).toContainText("Accept again");
     expect((core.show(cwd, id) as TaskV2Record).status).toBe("review");
 
     const reaccept = section.locator('[data-testid="dev-task-accept-final-review"][data-mode="reaccept"]');
-    const resubmit = reaccept.getByRole("button", { name: "重新接受", exact: true });
-    const reopener = reaccept.getByRole("button", { name: "重新接受…", exact: true });
+    const resubmit = reaccept.getByRole("button", { name: "Accept again", exact: true });
+    const reopener = reaccept.getByRole("button", { name: "Accept again…", exact: true });
     await expect(async () => { if (await reopener.isVisible()) await reopener.click(); await expect(resubmit).toBeVisible({ timeout: 1_000 }); }).toPass({ timeout: 12_000 });
     await expect(resubmit).toBeDisabled();
-    await reaccept.getByRole("textbox", { name: /接受原因/ }).fill("新提交只是我自己的整理");
+    await reaccept.getByRole("textbox", { name: /Reason for accepting/ }).fill("新提交只是我自己的整理");
     await reaccept.getByRole("checkbox").check();
     await resubmit.click();
     await expect.poll(() => (core.show(cwd, id) as TaskV2Record).finalReview!.acceptedHead).toBe(head(cwd));
@@ -1760,30 +1764,30 @@ test("the card lists the main agent's rulings as plain text and whether summary.
     await select(MAIN);
     await openCardBody(page, info);
     const rulings = rulingsOf(page, id);
-    await expect(rulings.locator("summary")).toHaveText("主 Agent 裁定清单（2） · 总结：未写");
+    await expect(rulings.locator("summary")).toHaveText("Main agent decisions (2) · Summary missing");
     await rulings.locator("summary").click();
     const items = rulings.getByRole("listitem");
     await expect(items).toHaveCount(2);
     // Plain text: markup in a ruling is shown, never rendered.
     await expect(items.first()).toContainText("迁移失败时保留旧表 <b>一周</b>");
     await expect(rulings.locator("b", { hasText: "一周" })).toHaveCount(0);
-    await expect(items.first()).toContainText("理由：回退只需改读路径");
-    await expect(items.first()).toContainText("代价：多占一周存储");
+    await expect(items.first()).toContainText("Reason — 回退只需改读路径");
+    await expect(items.first()).toContainText("Trade-off — 多占一周存储");
     await expect(rulings.locator("[data-summary-written]")).toHaveAttribute("data-summary-written", "false");
 
     const current = core.readDocument(cwd, id, "summary");
     core.writeDocument(cwd, id, "summary", "# 总结\n\n## 最终行为\n\n消息恢复改造完成。\n\n## 裁定清单\n\n- 迁移失败时保留旧表一周\n", current.version);
-    await expect(rulings.locator("summary")).toHaveText("主 Agent 裁定清单（2） · 总结：已写", { timeout: 12_000 });
+    await expect(rulings.locator("summary")).toHaveText("Main agent decisions (2) · Summary written", { timeout: 12_000 });
     await expect(rulings.locator("[data-summary-written]")).toHaveAttribute("data-summary-written", "true");
 
     // The tab lists the same rulings next to the summary state.
-    await card(page).getByRole("button", { name: "历史任务 · 文档", exact: true }).click();
+    await card(page).getByRole("button", { name: "Task history · Documents", exact: true }).click();
     const view = sideTab(page);
     await taskList(view).getByRole("button", { name: /消息恢复改造/ }).click();
     const section = view.locator(`[data-testid="dev-task-rulings"][data-task-id="${id}"]`);
-    await expect(section).toContainText("主 Agent 裁定清单（2）");
+    await expect(section).toContainText("Main agent decisions (2)");
     await expect(section).toContainText("面板不做虚拟滚动");
-    await expect(section).toContainText("总结：已写");
+    await expect(section).toContainText("Summary written");
   } finally { await removeProject(cwd); }
 });
 
@@ -1793,14 +1797,14 @@ test("the final reviewer is the fifth role and suggests the strongest model", as
     await select(MAIN);
     await expect(card(page)).toBeVisible({ timeout: 12_000 });
     await openCardBody(page, info);
-    await card(page).getByRole("button", { name: "各环节模型" }).click();
+    await card(page).getByRole("button", { name: "Models by stage" }).click();
     const chip = card(page).locator('[data-role="finalReviewer"]');
-    await expect(chip).toContainText("跟随主聊天");
-    await expect(chip).toHaveAttribute("title", /建议最强模型（不会自动选择）/);
+    await expect(chip).toContainText("Main chat");
+    await expect(chip).toHaveAttribute("title", /Strongest model recommended\x20\(never selected automatically\)/);
     await expect(card(page).locator("[data-role]")).toHaveCount(5);
     await chip.click();
-    const editor = card(page).getByRole("group", { name: "角色模型" });
-    await expect(editor.getByRole("combobox", { name: "整体审查模型" }).locator("option:checked")).toHaveText("跟随主聊天（建议最强模型）");
+    const editor = card(page).getByRole("group", { name: "Role models" });
+    await expect(editor.getByRole("combobox", { name: "Final review model" }).locator("option:checked")).toHaveText("Use main chat (Strongest model recommended)");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1824,8 +1828,8 @@ test("at 320px the final review rows, rulings and the acceptance form stay reach
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width).toBeLessThanOrEqual(320);
     };
-    await within(finalRow(page, id).getByRole("button", { name: "查看整体审查记录" }));
-    await within(cardComplete(page, id).getByRole("button", { name: "确认完成", exact: true }));
+    await within(finalRow(page, id).getByRole("button", { name: "View final review history" }));
+    await within(cardComplete(page, id).getByRole("button", { name: "Confirm completion", exact: true }));
     const rulings = rulingsOf(page, id);
     await within(rulings.locator("summary"));
     await rulings.locator("summary").click();
@@ -1839,18 +1843,18 @@ test("at 320px the final review rows, rulings and the acceptance form stay reach
     await openReview.click();
     const view = sideTab(page);
     const accept = view.locator(`[data-testid="dev-task-accept-final-review"][data-task-id="${id}"]`);
-    const opener = accept.getByRole("button", { name: "按现状接受…", exact: true });
-    const submit = accept.getByRole("button", { name: "按现状接受", exact: true });
+    const opener = accept.getByRole("button", { name: "Accept as is…", exact: true });
+    const submit = accept.getByRole("button", { name: "Accept as is", exact: true });
     await within(opener);
     await expect(async () => { if (await opener.isVisible()) await opener.click(); await expect(submit).toBeVisible({ timeout: 1_000 }); }).toPass({ timeout: 12_000 });
     await expect(submit).toBeDisabled();
-    await within(accept.getByRole("textbox", { name: /接受原因/ }));
+    await within(accept.getByRole("textbox", { name: /Reason for accepting/ }));
     await within(accept.getByRole("checkbox"));
     await within(submit);
     expect(await view.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     await page.screenshot({ path: info.outputPath("final-review-accept-320.png") });
-    await accept.getByRole("button", { name: "取消", exact: true }).click();
+    await accept.getByRole("button", { name: "Cancel", exact: true }).click();
     expect((core.show(cwd, id) as TaskV2Record).status).toBe("blocked");
   } finally { await removeProject(cwd); }
 });

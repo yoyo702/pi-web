@@ -1,16 +1,20 @@
 "use client";
 
+import { fetchJsonFor } from "@/lib/fetch-json";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { MemoryDiagnostics } from "@/lib/server-memory";
 import { CopyTextButton } from "./CopyTextButton";
 import { useDialogEscape } from "./agents/use-dialog-escape";
-import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 
 const mib = (value: number) => `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} MiB`;
 const change = (value: number) => `${value > 0 ? "+" : ""}${mib(value)}`;
 
 export function ServerMemoryDiagnostics() {
+  const scope = useWorkspaceScope();
+  const { fetchJsonWithTimeout } = fetchJsonFor(scope);
+
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<MemoryDiagnostics | null>(null);
   const [error, setError] = useState<string | null>(null);

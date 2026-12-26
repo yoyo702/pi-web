@@ -1,6 +1,9 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { memo, useState, useRef, useEffect, useMemo, type FocusEvent } from "react";
+import { QuoteButton } from "@/components/composer/MessageQuote";
 import { MarkdownBody } from "./MarkdownBody";
 import { copyText } from "@/lib/clipboard";
 import { CopyTextButton } from "./CopyTextButton";
@@ -25,36 +28,7 @@ import type {
 } from "@/lib/types";
 
 const MAX_THINKING_CACHE_ENTRIES = 100;
-const thinkingContentCache = new Map<string, Promise<string>>();
 
-function loadThinkingContent(sessionId: string, entryId: string, blockIndex: number): Promise<string> {
-  const key = `${sessionId}:${entryId}:${blockIndex}`;
-  const cached = thinkingContentCache.get(key);
-  if (cached) {
-    thinkingContentCache.delete(key);
-    thinkingContentCache.set(key, cached);
-    return cached;
-  }
-
-  const request = fetch(
-    `/api/sessions/${encodeURIComponent(sessionId)}/entries/${encodeURIComponent(entryId)}/thinking?blockIndex=${blockIndex}`,
-  ).then(async (response) => {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json() as { thinking?: unknown };
-    if (typeof data.thinking !== "string") throw new Error("Invalid thinking response");
-    return data.thinking;
-  }).catch((error) => {
-    thinkingContentCache.delete(key);
-    throw error;
-  });
-
-  thinkingContentCache.set(key, request);
-  if (thinkingContentCache.size > MAX_THINKING_CACHE_ENTRIES) {
-    const oldestKey = thinkingContentCache.keys().next().value;
-    if (oldestKey) thinkingContentCache.delete(oldestKey);
-  }
-  return request;
-}
 
 interface Props {
   message: AgentMessage;
@@ -223,7 +197,9 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
 
   return (
     <div
+      className="pi-question"
       style={{ marginBottom: 16, display: "flex", flexDirection: "column", alignItems: "flex-end" }}
+      data-chat-message
       {...hoverHandlers}
     >
       <div style={{ display: "flex", alignItems: "flex-end", gap: 6, maxWidth: "85%" }}>
@@ -276,13 +252,14 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
         <div style={{
           display: "flex", alignItems: "center", justifyContent: "flex-end",
           gap: 6, marginTop: 3,
-        }}>
+        }} className="pi-message-actions">
           <div style={{
             display: "flex", gap: 3,
             opacity: visible ? 1 : 0,
             pointerEvents: visible ? "auto" : "none",
             transition: "opacity 0.12s",
           }}>
+            {content && <QuoteButton text={content} />}
             <button
               type="button"
               onClick={copyContent}
@@ -522,7 +499,9 @@ function AssistantMessageView({
 
   return (
     <div
+      className="pi-answer"
       style={{ marginBottom: 16 }}
+      data-chat-message
       {...hoverHandlers}
     >
       {/* Model label */}
@@ -607,7 +586,7 @@ function AssistantMessageView({
         </div>
       )}
 
-      <div style={{
+      <div className="pi-message-actions" style={{
         display: "flex", alignItems: "center", gap: 8, marginTop: 4,
       }}>
         {message.usage && !isStreaming && (
@@ -615,6 +594,7 @@ function AssistantMessageView({
             {formatUsage(message.usage)}
           </div>
         )}
+        {textContent && !isStreaming && <QuoteButton text={textContent} />}
         {textContent && !isStreaming && (
           <button
             type="button"
@@ -674,7 +654,7 @@ function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCal
 }
 
 function TextBlock({ block, isStreaming, cwd, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; onOpenFile?: (filePath: string) => void }) {
-  return <MarkdownBody isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{block.text}</MarkdownBody>;
+  return <MarkdownBody className="message-quote-source" isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{block.text}</MarkdownBody>;
 }
 
 function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
@@ -684,6 +664,9 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
   entryId?: string;
   blockIndex: number;
 }) {
+  const scope = useWorkspaceScope();
+  const { loadThinkingContent } = messageViewFor(scope);
+
   const [expanded, setExpanded] = useState(false);
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -757,7 +740,6 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
     </div>
   );
 }
-
 
 function ToolCallBlock({ block, result, duration }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number }) {
   const [expanded, setExpanded] = useState(false);
@@ -1416,7 +1398,6 @@ function previewText(text: string): string {
   return normalized.length > 140 ? `${normalized.slice(0, 140)}...` : normalized;
 }
 
-
 function getToolPreview(block: ToolCallContent): string {
   const input = block.input;
   if (!input || typeof input !== "object") return "";
@@ -1451,6 +1432,9 @@ function formatUsage(usage: {
 }
 
 function BashExecutionView({ message, sessionId }: { message: BashExecutionMessage; sessionId?: string }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const [fullOutput, setFullOutput] = useState<string | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
   const [fullError, setFullError] = useState<string | null>(null);
@@ -1529,3 +1513,38 @@ function BashExecutionView({ message, sessionId }: { message: BashExecutionMessa
     </div>
   );
 }
+
+const messageViewFor = workspaceService(scope => {
+  const thinkingContentCache = new Map<string, Promise<string>>();
+  const { fetch } = scope;
+  function loadThinkingContent(sessionId: string, entryId: string, blockIndex: number): Promise<string> {
+    const key = `${sessionId}:${entryId}:${blockIndex}`;
+    const cached = thinkingContentCache.get(key);
+    if (cached) {
+      thinkingContentCache.delete(key);
+      thinkingContentCache.set(key, cached);
+      return cached;
+    }
+
+    const request = fetch(
+      `/api/sessions/${encodeURIComponent(sessionId)}/entries/${encodeURIComponent(entryId)}/thinking?blockIndex=${blockIndex}`,
+    ).then(async (response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json() as { thinking?: unknown };
+      if (typeof data.thinking !== "string") throw new Error("Invalid thinking response");
+      return data.thinking;
+    }).catch((error) => {
+      thinkingContentCache.delete(key);
+      throw error;
+    });
+
+    thinkingContentCache.set(key, request);
+    if (thinkingContentCache.size > MAX_THINKING_CACHE_ENTRIES) {
+      const oldestKey = thinkingContentCache.keys().next().value;
+      if (oldestKey) thinkingContentCache.delete(oldestKey);
+    }
+    return request;
+  }
+
+  return { loadThinkingContent };
+});

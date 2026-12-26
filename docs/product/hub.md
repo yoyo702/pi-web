@@ -2,7 +2,7 @@
 
 在多台机器上都装了 pi-web 时，用 hub 可以只开一个标签页：底部栏里同时放着各台机器的项目，点一下直达，并能看到每个项目是否在运行、是否在等你处理。
 
-hub 是单独的进程（`pi-web hub`），自己不运行 Agent、终端或会话。它把每台机器的 pi-web 原样显示在自己的页面里，所以文件、Git、终端和聊天的用法与直接打开那台机器相同。直接打开各台机器仍然可以，行为不变。
+Hub 是单独的进程（`pi-web hub`）。默认只挂载一个工作区，浏览器在 Hub 的同一端口访问界面、API、实时事件和终端。Hub 按机器 ID 转发请求，Agent、文件、Git 和会话仍由各机器处理。
 
 部署到服务器（放在哪台机器、systemd 或容器、Tailscale Serve）见 [deploy/hub.md](../../deploy/hub.md)。
 
@@ -41,9 +41,27 @@ PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
 
 `PORT` 和 `PI_WEB_HOSTNAME` 只对普通的 pi-web 有效。监听非本机地址时必须有证书，否则 hub 不启动。
 
-除了 30140，每台机器另占一个端口，从 30151 起依次分配。浏览器必须能访问这些端口。移除机器后端口不再使用，因为浏览器里的草稿按端口存放。
+默认只需让浏览器访问 Hub 的 30140 端口。统一模式不监听独立机器端口。显式设置 `PI_WEB_HUB_MACHINE_UI=frames` 或 `remote` 才使用旧版多页面模式。
+
+## 手机扫码登录 Hub
+
+在已登录的 Hub 中打开 **Manage machines… → Hub devices & pairing → Pair a device**。尚未添加机器时，首页也有 **Hub devices & pairing** 入口。选择手机能访问的地址，用系统相机扫码，在原设备核对两边的六位数字，确认设备和地址后点 **Approve pairing**。保持页面打开，直到提示登录成功。
+
+手机获得 24 小时的 Hub 登录，可以访问所有已接入机器。在同一个设备列表点 **Sign out** 可以单独撤销。单机 Settings 里的手机登录码只用于那台机器。
 
 ## 添加机器
+
+### 扫码并确认
+
+1. 在执行机器直接打开 **Settings → Remote access → Connect to a hub**，选 Hub 能访问的地址，点 **Pair with QR code**。也可在运行本地 HTTPS 服务的机器上执行 `tianforge pair` 或 `npm run service -- pair`。终端支持用 `--address https://machine.example.com:30141` 指定展示地址，本地登录始终使用回环地址。
+2. 在已登录 Hub 的手机点 **Add machine… → Scan QR code**，拍摄二维码。浏览器在本地识别照片。也可复制配对链接粘贴到 **Hub link**。检查地址后点 **Connect**。
+3. 对照两边的六位数字，在执行机器点 **Approve pairing** 或在终端输入六位数字。授权后 Hub 可长期管理该机器，直到移除或撤销。
+
+扫码邀请 5 分钟有效，只能由第一个申请者领取一次。取消或关闭发码页面会尝试撤销邀请，发码端登录失效后也不能领取。请使用 HTTPS 或已加密的私有网络。扫码不提供网络穿透，Hub 仍要能访问执行机器。
+
+### 兼容旧版的直接链接
+
+以下链接可直接兑换授权，无需再次确认。只发给要授权的 Hub。
 
 1. 在目标机器上直接打开 pi-web，进入 Settings → Remote access → Connect to a hub，点按钮得到一个链接。它 5 分钟内有效，只能用一次。
 2. 在 hub 的机器按钮（底部栏最左侧）里选择 Add machine…，粘贴链接。名称可以不填，默认用机器自己的名称。
@@ -67,19 +85,44 @@ PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
 - **切换**：点击标签，或按 `Ctrl+Alt+1`–`9`（Mac 上 Alt 就是 Option）。焦点在终端或输入框里时同样有效。拖动标签可以排序，中键或 × 移除。
 - **标记**：圆点表示运行中、等待批准、失败或刚完成，数字是等你处理的数量，黄点表示有未提交的 Git 改动。没打开过的机器也有标记。
 - **机器按钮**：列出所有机器及其状态，包括没放进底部栏的项目。点机器回到它上次的位置。Manage machines… 里可以改名、排序、重试、重新授权和移除。Sign out of the hub 退出登录。
-- hub 保留最近 3 台机器的页面，切回来时草稿和滚动位置都在。有未保存内容的页面不会被丢弃。
+- 跨机器切换也保留当前页面、项目栏和底栏。只替换工作区内容，每个工作区发出的请求始终绑定原机器。草稿、队列、会话缓存按机器 ID 隔离。升级前请先保存未提交的编辑和旧页面中的草稿。旧版各端口下的浏览器数据不会自动迁移。
+
+### 统一项目分组
+
+Hub 首次读取每台机器的项目分组和收藏后，会保存自己的目录。右键项目选择 Move to group…，可把不同机器的项目放在同一组。拖动项目可以排序，点组名旁的铅笔可以修改组名、成员和顺序。分组、项目顺序和收藏会同步到其他浏览器，折叠状态留在当前浏览器。节点离线期间仍可查看 Hub 保存的目录。
+
+首次导入也保留已关闭项目的分组和收藏。导入失败时，打开 Manage machines 查看失败的步骤和最近成功时间。Hub 会自动重试，也可以点 Try again。编辑期间如果另一台设备改动了目录，保存时会提示重新打开编辑器。
+
+直接访问节点时仍可管理节点自己的分组。首次导入后，两边的分组编辑互不覆盖。文件、终端和会话操作由项目所属节点处理。
+
+### 跨机器切换
+
+电脑点底栏放大镜，手机点顶部项目按钮。四个视图共用筛选框。
+
+- **Projects** 按 Hub 分组和项目顺序展示，支持按组名搜索和筛选收藏。相同路径按机器区分，打开项目不会自动固定。
+- **Recent sessions** 合并在线节点的 Pi、Codex 和 Claude 最近会话。点 Search message text 可以跨机器搜索正文。
+- **Tasks** 可按运行中、等待处理、失败、已完成筛选。点任务直达会话。只有计数时可以先进入项目。
+- **Saved** 读取在当前浏览器手动保存的会话文字副本。机器离线时仍可查看，浏览器需要能连接 Hub。
 
 ### 手机
 
-没有底部栏。点页面顶部的项目按钮，打开的面板里有底部栏的全部项目、所有机器，以及 “All projects on …”（那台机器自己的项目菜单）。返回键先关闭面板。手机上只保留当前机器的页面，有未保存内容的除外；**不能在手机上增减底部栏的项目**。
+手机竖屏隐藏底部栏。点项目按钮，进入 Manage projects，所有机器共用同一份项目目录。点项目旁的 ⋯ 可以移到分组、修改收藏、添加到底部栏或从底部栏移除。点 Done 返回工作区。
+
+### 机器状态与会话同步
+
+打开 Manage machines… 查看节点版本、在线情况、项目目录同步时间和需要重启的文件。Check status 会重新检查在线节点。往返耗时包含浏览器到 Hub、Hub 到节点和接口响应时间。目录时间只代表项目列表同步，不能用来判断会话是否最新。旧节点未提供的数据会标为未知。
+
+在 Codex 或 Claude 聊天顶部点同步标记，展开 Sync details。This device 和 Server 分别显示当前浏览器和节点的事件位置，格式为 `运行实例:事件序号`。同一实例内可以比较序号。工具调用和流式片段也会占用序号，Missing messages 只统计回放范围内可确认的新消息记录。实例已替换或回放已过期时，客户端会重新读取会话。旧节点不支持实时比对时仍可用 Refresh conversation 重新读取。
+
+Pi 会话显示当前记录和最新记录。查看同一分支中较早的记录时会显示后续消息数量。不同分支间不计算差值，点 Show latest 返回最新位置。
 
 ### 通知
 
-嵌在 hub 里的页面不能申请通知权限，所以没有 Notify this device 开关。需要通知时，直接打开那台机器设置一次，之后照常收到。提示音不受影响。
+Hub 目前没有 Notify this device 开关。需要通知时，直接打开那台机器设置一次，之后照常收到。提示音不受影响。
 
 ## 机器离线时
 
-标签变灰，页面上盖一张说明卡片，已加载的页面和草稿还在。其他机器不受影响。授权失效和端口被占用需要你处理，其他情况 hub 会按 1–30 秒的间隔自动重试，恢复后终端和实时内容自己接上，不用刷新。如果是那台机器的 pi-web 重启了，它上面的终端已经结束。
+标签变灰，页面上会显示离线原因。点右上角 × 关闭提示，Hub 优先回到最近使用的在线机器。如果没有可用机器，或再次打开已关闭提示的离线机器，页面只显示状态栏。点 Details 可以再次查看原因并重试，点 Switch project… 可以切换项目。关闭提示不会移除机器，也不会停止后台重连。授权失效和端口被占用需要你处理，其他情况 hub 会按 1–30 秒的间隔自动重试，恢复后终端和实时内容自己接上，不用刷新。如果是那台机器的 pi-web 重启了，它上面的终端已经结束。
 
 | 卡片上的说明 | 含义 | 怎么做 |
 | --- | --- | --- |
@@ -91,14 +134,14 @@ PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
 | The machine no longer accepts this hub | 授权被撤销，或机器改了密码 | 在机器上新建链接，点 Connect again… 粘贴。底部栏的项目保留 |
 | too old for this hub / do not work together | 版本不匹配 | 升级提示里说的一方 |
 | Port … on the hub is used by another program | 分给这台机器的端口被占用 | 在 hub 所在的机器上停掉占用它的程序，再点 Try again |
-| The page did not load within 15 seconds | hub 连得上机器，但浏览器打不开它的端口 | 确认浏览器能打开卡片里的地址。用 Tailscale Serve 时，多半是少了这个端口的条目 |
+| 兼容模式下 The page did not load within 15 seconds | hub 连得上机器，但浏览器打不开它的端口 | 确认浏览器能打开卡片里的地址。用 Tailscale Serve 时，多半是少了这个端口的条目 |
 
-机器恢复时，还在加载的页面会继续加载，不从头开始，否则很忙的机器可能一直打不开页面。如果加载结束 5 秒后 pi-web 仍没有启动，或页面停在错误页，hub 会自动重新加载一次。
+以下关于独立机器页面加载与证书的说明只适用于兼容模式。默认模式通过 Hub 主端口访问工作区。
 
 ## 授权与登录
 
 - hub 的登录有效期是 24 小时，过期后重新输入 hub 的密码。**已经打开的终端和实时内容在过期后继续工作，主动退出登录则立即断开。**
-- **登录过 hub 的设备丢失或被盗时，修改 hub 的密码并重启 hub。** 这会结束所有设备的登录，并断开它们打开的终端和实时内容；机器的授权不受影响。只重启不改密码没有用，24 小时内也不要改回旧密码，否则旧的登录又会生效。hub 目前没有已登录设备的列表，不能只退出某一台。之后到各台机器的 Settings → Devices 看看有没有不认识的设备：通过 hub 可以在机器上生成手机登录码，那样的登录不会随 hub 一起结束。
+- **登录过 hub 的设备丢失或被盗时，修改 hub 的密码并重启 hub。** 这会结束所有设备的登录，并断开它们打开的终端和实时内容；机器的授权不受影响。只重启不改密码没有用，24 小时内也不要改回旧密码，否则旧的登录又会生效。也可以先在 Hub devices & pairing 中单独退出丢失的设备。之后到各台机器的 Settings → Devices 看看有没有不认识的设备：通过 hub 可以在机器上生成手机登录码，那样的登录不会随 hub 一起结束。
 - hub 对机器的授权长期有效，与 hub 的登录无关。它在机器的 Settings → Devices 里显示为 “Hub: 名称”，点 Disconnect 后立即断开 hub 的所有连接。
 - 修改机器密码会使授权失效。在别的设备上执行 Sign out all other devices 会同时断开 hub。
 - 在 hub 里移除机器时，hub 会通知它撤销授权。机器离线时通知不到，hub 会提醒你到那台机器的 Devices 里手动断开。
@@ -127,17 +170,18 @@ PI_WEB_HUB_PASSWORD='请使用强密码' pi-web hub
 
 ## 实现
 
-数据在 `~/.pi-web/hub/`，文件权限 0600：`hub.json` 是机器（含授权和证书指纹）、下一个端口与底部栏，`auth-devices.json` 和 `revoked-sessions.json` 是 hub 自己的登录。文件损坏时 hub 不启动，也不改动它。机器端的授权只保存哈希，在 `~/.pi-web/hub-grants.json`。
+数据在 `~/.pi-web/hub/`，文件权限 0600：`hub.json` 是机器（含授权和证书指纹）、下一个端口、项目目录、分组、收藏和底部栏，`auth-devices.json` 和 `revoked-sessions.json` 是 hub 自己的登录。文件损坏时 hub 不启动，也不改动它。机器端的授权只保存哈希，在 `~/.pi-web/hub-grants.json`。
 
 | 位置 | 内容 |
 | --- | --- |
-| `server/hub/hub-server.cjs`、`api.cjs`、`machine-ports.cjs` | hub 进程：只放行外壳页面、静态资源和 `/api/hub/*`，其余 404；每台机器一个端口 |
+| `server/hub/hub-server.cjs`、`api.cjs`、`machine-ports.cjs` | hub 进程：只放行外壳页面、静态资源和 `/api/hub/*`，其余 404；按机器 ID 路由，保留兼容端口 |
 | `server/hub/proxy.cjs`、`upstream.cjs` | 转发与检查来源；证书、授权与会话 |
 | `server/hub/status.cjs`、`lib/hub-status.ts` | 汇总状态；机器端按项目栏相同的规则计算 |
-| `server/hub/store.cjs` | `hub.json` |
+| `server/hub/store.cjs`、`catalog.cjs` | 持久化目录和版本检查 |
+| `hooks/useHubWorkspace.ts`、`lib/workspace-scope.ts` | 通过 React Context 绑定当前节点的请求、存储和会话，切换机器时释放旧实例 |
 | `server/hub-grants.cjs`、`hub-link-api.cjs` | 机器端：一次性链接、授权与撤销 |
-| `components/hub/`、`lib/hub-shell.ts` | 外壳页面，以及“当前显示什么”的规则 |
-| `lib/hub-protocol.ts`、`lib/hub-embed.ts` | 外壳与机器页面之间的消息；pi-web 嵌在 hub 里时的行为 |
+| `components/hub/`、`lib/hub-shell.ts` | 统一工作区和机器选择逻辑 |
+| `lib/hub-protocol.ts`、`lib/hub-embed.ts` | 同页工作区通信与旧版跨窗口协议 |
 
 设计与取舍见 [Hub 模式设计](../superpowers/specs/2026-12-24-hub-mode-design.md)，修改代码前先看 `AGENTS.md` 的 “Hub” 一节。
 

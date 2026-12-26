@@ -19,7 +19,7 @@ const jiti = createJiti(import.meta.url, {
   jsx: { runtime: "automatic" },
   tsconfigPaths: true,
 });
-const { stableMessageKey } = await jiti.import("./ChatWindow.tsx");
+const { stableMessageKey, turnAnswerIndices } = await jiti.import("./ChatWindow.tsx");
 
 test("keys a persisted message by its entry id", () => {
   assert.equal(stableMessageKey(0, ["user-1", "assistant-1"]), "user-1");
@@ -59,4 +59,28 @@ test("a persisted message's key is unaffected by a prepend (it just changes whic
   // their key regardless of index shift.
   assert.equal(stableMessageKey(0, ["user-1", "assistant-1"]), "user-1");
   assert.equal(stableMessageKey(2, ["older-user", "older-assistant", "user-1", "assistant-1"]), "user-1");
+});
+
+test("a hidden extension follow-up keeps both answers outside process details", () => {
+  const answer = { role: "assistant", stopReason: "stop", content: [
+    { type: "thinking", thinking: "reasoning" }, { type: "text", text: "Answer" },
+  ] };
+  const tool = { role: "assistant", stopReason: "toolUse", content: [
+    { type: "text", text: "Checking" }, { type: "toolCall" },
+  ] };
+  const messages = [
+    { role: "user" }, tool, { role: "toolResult" }, answer,
+    { role: "custom", display: false }, tool, { role: "toolResult" }, answer,
+    { role: "user" }, answer,
+  ];
+  assert.deepEqual(turnAnswerIndices(messages, 0, 8), [3, 7]);
+});
+
+test("keeps an earlier answer visible across retries and a terminal failure", () => {
+  const error = { role: "assistant", content: [], errorMessage: "failed" };
+  const messages = [
+    { role: "custom", customType: "compaction" },
+    { role: "assistant", content: [{ type: "image" }] }, error, error,
+  ];
+  assert.deepEqual(turnAnswerIndices(messages, 0, 4), [1, 3]);
 });

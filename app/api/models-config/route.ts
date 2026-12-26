@@ -33,7 +33,7 @@ export async function PUT(req: Request) {
     const body = restoreModelsConfigSecrets(await req.json() as Record<string, unknown>, readModelsJson());
     const config = body as ProfileConfig;
     for (const [id, profile] of Object.entries(config.piWebShared ?? {})) {
-      if (!profile || invalidLimits(profile)) return NextResponse.json({ error: id + " 的共享上下文或最大输出无效" }, { status: 400 });
+      if (!profile || invalidLimits(profile)) return NextResponse.json({ error: id + " has an invalid shared context window or output limit" }, { status: 400 });
     }
     if (body.providers && typeof body.providers === "object") {
       for (const provider of Object.values(body.providers)) {
@@ -44,7 +44,7 @@ export async function PUT(req: Request) {
             ? inheritProfile(model, shared, model.piWebOverrides) : model;
           const normalized = normalizeModelCompat(resolved, provider.api);
           if (shared && invalidLimits(normalized)) {
-            return NextResponse.json({ error: model.id + " 的最大输出不能超过上下文，请检查独立设置" }, { status: 400 });
+            return NextResponse.json({ error: model.id + " has an output limit larger than its context window. Check provider overrides." }, { status: 400 });
           }
           provider.models[index] = normalized;
         }

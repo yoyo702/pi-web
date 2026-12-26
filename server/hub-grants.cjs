@@ -141,6 +141,13 @@ function redeemLinkToken(token, { hubName, address } = {}) {
   const link = state.links.get(token);
   if (!link) return null;
   if (link.expiresAt <= Date.now()) { state.links.delete(token); return null; }
+  const grant = issueGrant({ hubName, address });
+  state.links.delete(token);
+  return grant;
+}
+
+/** Called only after redeeming a bearer link or confirming a QR claim. */
+function issueGrant({ hubName, address }) {
   // Always after the cutoff, even within the same millisecond.
   const now = Math.max(Date.now(), state.cutoff.at + 1);
   const stored = load();
@@ -149,7 +156,6 @@ function redeemLinkToken(token, { hubName, address } = {}) {
   const secret = crypto.randomBytes(32).toString("base64url");
   stored.grants.push({ id: grantId, hash: secretHash(stored, secret), hubName: cleanName(hubName), address: String(address || ""), createdAt: now, lastSeenAt: now });
   save(stored);
-  state.links.delete(token);
   return { grantId, secret };
 }
 
@@ -264,4 +270,4 @@ function revokeAllExcept(grantId) {
   removeGrants((id) => id === grantId);
 }
 
-module.exports = { HubGrantsError, createLinkToken, redeemLinkToken, openSession, isSessionToken, getSession, closeSession, touch, listGrants, revokeGrant, revokeAllExcept };
+module.exports = { HubGrantsError, issueGrant, createLinkToken, redeemLinkToken, openSession, isSessionToken, getSession, closeSession, touch, listGrants, revokeGrant, revokeAllExcept };

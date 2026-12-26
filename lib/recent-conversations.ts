@@ -1,3 +1,4 @@
+import { workspaceService, standalone } from "@/lib/workspace-scope";
 import type { FavoriteConversation } from "./pi-web-archive";
 import type { ActivityTarget } from "./rail-activity";
 import type { SessionInfo } from "./types";
@@ -159,39 +160,46 @@ async function getJson<T>(fetchImpl: typeof fetch, url: string, signal?: AbortSi
   return await response.json() as T;
 }
 
-/**
- * The newest conversations of every kind and project, leaving out removed
- * ones, archived Pi sessions and those of `archivedProjects` (project roots): `limit` in all, or with `perKind` `limit` of each kind (so many of
- * one kind can't crowd out the others). Starred ones (`favorites`) also come
- * back in `favorites`, whatever their project or age; the caller leaves them
- * out of the recent rows while they are starred. A source that fails is left
- * out and named in `failed`.
- */
-export async function loadRecentConversations(options: { fetchImpl?: typeof fetch; signal?: AbortSignal; limit?: number; hidden?: HiddenConversations; perKind?: boolean; archivedProjects?: ReadonlySet<string>; favorites?: readonly FavoriteConversation[] } = {}): Promise<{ conversations: RecentConversation[]; favorites: RecentConversation[]; failed: ConversationKind[] }> {
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const limit = options.limit ?? RECENT_CONVERSATION_LIMIT;
-  const hidden = options.hidden ?? {};
-  const favorites = options.favorites ?? [];
-  const archivedProjects = options.archivedProjects ?? new Set<string>();
-  // Removed and starred conversations may all come from one source; ask each for enough to still fill the list.
-  // Archived projects can hold any number of the newest conversations: fetch the most.
-  const fetchLimit = String(archivedProjects.size ? FETCH_LIMIT_MAX : Math.min(FETCH_LIMIT_MAX, limit + Object.keys(hidden).length + favorites.length));
-  const archivedPi = new Set<string>();
-  const sources: Array<[ConversationKind, Promise<RecentConversation[]>]> = [
-    ["pi", getJson<{ sessions: SessionInfo[] }>(fetchImpl, "/api/sessions", options.signal).then(({ sessions }) => sessions.map((session) => {
-      if (session.archived) archivedPi.add(`pi:${session.id}`);
-      return piConversation(session);
-    }))],
-    ["codex", getJson<{ sessions: CodexSessionSummary[] }>(fetchImpl, `/api/codex/sessions?${new URLSearchParams({ limit: fetchLimit })}`, options.signal).then(({ sessions }) => sessions.flatMap((session) => codexConversation(session) ?? []))],
-    ["claude", getJson<{ sessions: ClaudeSessionSummary[] }>(fetchImpl, `/api/claude/sessions?${new URLSearchParams({ all: "true", limit: fetchLimit })}`, options.signal).then(({ sessions }) => sessions.flatMap((session) => claudeConversation(session) ?? []))],
-  ];
-  const settled = await Promise.allSettled(sources.map(([, promise]) => promise));
-  const failed = sources.flatMap(([kind], index) => settled[index].status === "rejected" ? [kind] : []);
-  const loaded = settled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-  const starred = resolveFavorites(favorites.filter((favorite) => !failed.includes(favorite.kind)), loaded.flat());
-  const lists = loaded.map((list) => list.filter((conversation) => !archivedPi.has(conversation.key) && !archivedProjects.has(conversation.projectRoot ?? conversation.cwd)));
-  const conversations = options.perKind
-    ? mergeRecentConversations(lists.map((list) => mergeRecentConversations([list], limit, hidden)), Infinity)
-    : mergeRecentConversations(lists, limit, hidden);
-  return { conversations, favorites: starred, failed };
-}
+export const recentListFor = workspaceService(scope => {
+  const { fetch } = scope;
+  /**
+   * The newest conversations of every kind and project, leaving out removed
+   * ones, archived Pi sessions and those of `archivedProjects` (project roots): `limit` in all, or with `perKind` `limit` of each kind (so many of
+   * one kind can't crowd out the others). Starred ones (`favorites`) also come
+   * back in `favorites`, whatever their project or age; the caller leaves them
+   * out of the recent rows while they are starred. A source that fails is left
+   * out and named in `failed`.
+   */
+  async function loadRecentConversations(options: { fetchImpl?: typeof fetch; signal?: AbortSignal; limit?: number; hidden?: HiddenConversations; perKind?: boolean; archivedProjects?: ReadonlySet<string>; favorites?: readonly FavoriteConversation[] } = {}): Promise<{ conversations: RecentConversation[]; favorites: RecentConversation[]; failed: ConversationKind[] }> {
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const limit = options.limit ?? RECENT_CONVERSATION_LIMIT;
+    const hidden = options.hidden ?? {};
+    const favorites = options.favorites ?? [];
+    const archivedProjects = options.archivedProjects ?? new Set<string>();
+    // Removed and starred conversations may all come from one source; ask each for enough to still fill the list.
+    // Archived projects can hold any number of the newest conversations: fetch the most.
+    const fetchLimit = String(archivedProjects.size ? FETCH_LIMIT_MAX : Math.min(FETCH_LIMIT_MAX, limit + Object.keys(hidden).length + favorites.length));
+    const archivedPi = new Set<string>();
+    const sources: Array<[ConversationKind, Promise<RecentConversation[]>]> = [
+      ["pi", getJson<{ sessions: SessionInfo[] }>(fetchImpl, "/api/sessions", options.signal).then(({ sessions }) => sessions.map((session) => {
+        if (session.archived) archivedPi.add(`pi:${session.id}`);
+        return piConversation(session);
+      }))],
+      ["codex", getJson<{ sessions: CodexSessionSummary[] }>(fetchImpl, `/api/codex/sessions?${new URLSearchParams({ limit: fetchLimit })}`, options.signal).then(({ sessions }) => sessions.flatMap((session) => codexConversation(session) ?? []))],
+      ["claude", getJson<{ sessions: ClaudeSessionSummary[] }>(fetchImpl, `/api/claude/sessions?${new URLSearchParams({ all: "true", limit: fetchLimit })}`, options.signal).then(({ sessions }) => sessions.flatMap((session) => claudeConversation(session) ?? []))],
+    ];
+    const settled = await Promise.allSettled(sources.map(([, promise]) => promise));
+    const failed = sources.flatMap(([kind], index) => settled[index].status === "rejected" ? [kind] : []);
+    const loaded = settled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+    const starred = resolveFavorites(favorites.filter((favorite) => !failed.includes(favorite.kind)), loaded.flat());
+    const lists = loaded.map((list) => list.filter((conversation) => !archivedPi.has(conversation.key) && !archivedProjects.has(conversation.projectRoot ?? conversation.cwd)));
+    const conversations = options.perKind
+      ? mergeRecentConversations(lists.map((list) => mergeRecentConversations([list], limit, hidden)), Infinity)
+      : mergeRecentConversations(lists, limit, hidden);
+    return { conversations, favorites: starred, failed };
+  }
+
+  return { loadRecentConversations };
+});
+
+export const { loadRecentConversations } = recentListFor(standalone);

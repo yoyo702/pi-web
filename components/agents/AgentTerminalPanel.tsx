@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -27,6 +28,9 @@ function terminalStatus(terminal: TerminalSession, connection: TerminalConnectio
 }
 
 export function AgentTerminalPanel({ terminal: initial, splitCandidates = [], splitActive = false, activePane = false, onActivatePane, onConnectionChange, onSplit, onUnsplit, onSwapSplit, onMaximizePane, onClosePane, onRestart, onTerminalChange, onTerminalStarted, onOpenCodexChat }: { terminal: TerminalSession; splitCandidates?: TerminalSession[]; splitActive?: boolean; activePane?: boolean; onActivatePane?: () => void; onConnectionChange?: (connection: TerminalConnectionState) => void; onSplit?: (terminalId: string, direction: "horizontal" | "vertical") => void; onUnsplit?: () => void; onSwapSplit?: () => void; onMaximizePane?: () => void; onClosePane?: () => void; onRestart?: () => void; onTerminalChange?: (terminal: TerminalSession) => void; onTerminalStarted?: (terminal: TerminalSession) => void; onOpenCodexChat?: (terminal: TerminalSession) => void }) {
+  const scope = useWorkspaceScope();
+  const { workspaceStorage, fetch } = scope;
+
   const { isDark } = useTheme();
   const isDarkRef = useRef(isDark);
   isDarkRef.current = isDark;
@@ -62,14 +66,14 @@ export function AgentTerminalPanel({ terminal: initial, splitCandidates = [], sp
 
   useEffect(() => {
     try {
-      const stored = JSON.parse(localStorage.getItem(favoritesKey) ?? "[]") as unknown;
+      const stored = JSON.parse(workspaceStorage.getItem(favoritesKey) ?? "[]") as unknown;
       setFavorites(Array.isArray(stored) ? stored.filter((item): item is string => typeof item === "string").slice(0, 50) : []);
     } catch { setFavorites([]); }
-  }, [favoritesKey]);
+  }, [favoritesKey, workspaceStorage]);
 
   useEffect(() => {
-    try { localStorage.setItem(favoritesKey, JSON.stringify(favorites)); } catch { /* unavailable storage */ }
-  }, [favorites, favoritesKey]);
+    try { workspaceStorage.setItem(favoritesKey, JSON.stringify(favorites)); } catch { /* unavailable storage */ }
+  }, [favorites, favoritesKey, workspaceStorage]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -127,7 +131,7 @@ export function AgentTerminalPanel({ terminal: initial, splitCandidates = [], sp
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cols, rows }),
       });
     }, 80);
-  }, [initial.id, socketRef]);
+  }, [fetch, initial.id]);
   const { connection, connectionError, connect } = useTerminalSocket({ terminalId: initial.id, terminalRef, socketRef, syncSize, onTerminalChange: updateTerminal });
   const status = terminalStatus(terminal, connection);
   useEffect(() => { onConnectionChangeRef.current?.(connection); }, [connection]);
@@ -275,7 +279,7 @@ export function AgentTerminalPanel({ terminal: initial, splitCandidates = [], sp
       updateTerminal(data.terminal);
       setHistory(data.terminal.history ?? []);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to refresh terminal"); }
-  }, [initial.id, updateTerminal]);
+  }, [fetch, initial.id, updateTerminal]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
@@ -287,7 +291,7 @@ export function AgentTerminalPanel({ terminal: initial, splitCandidates = [], sp
       if (!response.ok || !data.terminal) throw new Error(data.error ?? "Unable to stop terminal");
       updateTerminal(data.terminal);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to stop terminal"); }
-  }, [terminal.id, updateTerminal]);
+  }, [fetch, terminal.id, updateTerminal]);
 
   const restartCodex = useCallback(async () => {
     setError(null);
@@ -307,7 +311,7 @@ export function AgentTerminalPanel({ terminal: initial, splitCandidates = [], sp
       if (!response.ok || !data.terminal) throw new Error(data.error ?? "Unable to restart Codex");
       onTerminalStarted?.(data.terminal);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to restart Codex"); }
-  }, [onTerminalStarted, terminal.cwd, terminal.noAltScreen, terminal.permissionMode]);
+  }, [fetch, onTerminalStarted, terminal.cwd, terminal.noAltScreen, terminal.permissionMode]);
 
   const copyOutput = useCallback(async () => {
     try {
@@ -315,7 +319,7 @@ export function AgentTerminalPanel({ terminal: initial, splitCandidates = [], sp
       if (!response.ok) throw new Error("Output unavailable");
       await navigator.clipboard.writeText(await response.text());
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to copy output"); }
-  }, [terminal.id]);
+  }, [fetch, terminal.id]);
 
   const rename = async () => {
     const title = titleDraft.trim();
@@ -365,7 +369,7 @@ export function AgentTerminalPanel({ terminal: initial, splitCandidates = [], sp
       <div className={`agent-terminal-mobile-dock${touchKeys ? " is-visible" : ""}`} aria-label="Terminal shortcuts">
         {pasteOpen && <div className="agent-terminal-paste"><textarea value={pasteText} data-unsaved={pasteText !== "" || undefined} onChange={(event) => setPasteText(event.target.value)} placeholder="Paste or enter a command" autoCapitalize="none" autoCorrect="off" spellCheck={false} /><div><button type="button" onClick={() => setPasteOpen(false)}>Close</button><button type="button" disabled={!pasteText} onClick={() => { sendInput(asBracketedPaste(pasteText)); setPasteText(""); setPasteOpen(false); }}>Send</button></div></div>}
         {commandPanel && <div className="agent-terminal-command-panel"><header><strong>{commandPanel === "history" ? "Recent commands" : "Favorites"}</strong><button type="button" onClick={() => setCommandPanel(null)} aria-label="Close"><X size={16} /></button></header><div>{(commandPanel === "history" ? history : favorites).length === 0 ? <p>No commands yet</p> : (commandPanel === "history" ? history : favorites).slice(0, 20).map((command) => <div className="agent-terminal-command" key={command}><button type="button" onClick={() => inputSavedCommand(command)}>{command}</button><button type="button" className={favorites.includes(command) ? "is-favorite" : ""} onClick={() => toggleFavorite(command)} aria-label="Toggle favorite"><Star size={16} fill={favorites.includes(command) ? "currentColor" : "none"} /></button></div>)}</div></div>}
-        <div className="agent-terminal-mobile-actions" onPointerDownCapture={(event) => { event.preventDefault(); terminalRef.current?.focus(); }}><button type="button" onClick={() => { setCommandPanel(commandPanel === "history" ? null : "history"); setPasteOpen(false); }}><History size={16} /></button><button type="button" onClick={() => { setCommandPanel(commandPanel === "favorites" ? null : "favorites"); setPasteOpen(false); }}><Star size={16} /></button><button type="button" onClick={() => sendInput("\r")}>Enter</button><button type="button" onClick={() => sendInput("\x1b")}>Esc</button><button type="button" onClick={() => setPasteOpen((open) => !open)}>Paste</button><button type="button" onClick={() => sendInput("\x1b[A")}><ArrowUp size={16} /></button><button type="button" onClick={() => sendInput("\x1b[D")}><ArrowLeft size={16} /></button><button type="button" onClick={() => sendInput("\x1b[B")}><ArrowDown size={16} /></button><button type="button" onClick={() => sendInput("\x1b[C")}><ArrowRight size={16} /></button><button type="button" onClick={() => sendInput("\t")}>Tab</button><button type="button" onClick={() => sendInput("\x1b[Z")} aria-label="Shift+Tab">⇧Tab</button><button type="button" onClick={() => sendInput("\x03")} aria-label="Ctrl+C">^C</button><button type="button" className={modifier === "ctrl" ? "is-active" : ""} onClick={() => setStickyModifier(modifierRef.current === "ctrl" ? null : "ctrl")}>Ctrl</button><button type="button" className={modifier === "alt" ? "is-active" : ""} onClick={() => setStickyModifier(modifierRef.current === "alt" ? null : "alt")}>Alt</button></div>
+        <div className="agent-terminal-mobile-actions" onPointerDownCapture={(event) => { event.preventDefault(); terminalRef.current?.focus(); }}><button type="button" onClick={() => { setCommandPanel(commandPanel === "history" ? null : "history"); setPasteOpen(false); }} aria-label="Command history"><History size={16} /></button><button type="button" onClick={() => { setCommandPanel(commandPanel === "favorites" ? null : "favorites"); setPasteOpen(false); }} aria-label="Favorite commands"><Star size={16} /></button><button type="button" onClick={() => sendInput("\r")}>Enter</button><button type="button" onClick={() => sendInput("\x1b")}>Esc</button><button type="button" onClick={() => setPasteOpen((open) => !open)}>Paste</button><button type="button" onClick={() => sendInput("\x1b[A")} aria-label="Up arrow"><ArrowUp size={16} /></button><button type="button" onClick={() => sendInput("\x1b[D")} aria-label="Left arrow"><ArrowLeft size={16} /></button><button type="button" onClick={() => sendInput("\x1b[B")} aria-label="Down arrow"><ArrowDown size={16} /></button><button type="button" onClick={() => sendInput("\x1b[C")} aria-label="Right arrow"><ArrowRight size={16} /></button><button type="button" onClick={() => sendInput("\t")}>Tab</button><button type="button" onClick={() => sendInput("\x1b[Z")} aria-label="Shift+Tab">⇧Tab</button><button type="button" onClick={() => sendInput("\x03")} aria-label="Ctrl+C">^C</button><button type="button" className={modifier === "ctrl" ? "is-active" : ""} onClick={() => setStickyModifier(modifierRef.current === "ctrl" ? null : "ctrl")}>Ctrl</button><button type="button" className={modifier === "alt" ? "is-active" : ""} onClick={() => setStickyModifier(modifierRef.current === "alt" ? null : "alt")}>Alt</button></div>
       </div>
       {confirmStop && <div role="dialog" aria-modal="true" aria-label="Stop terminal" onMouseDown={(event) => { if (event.target === event.currentTarget) setConfirmStop(false); }} style={overlayStyle}>
         <section style={dialogStyle}><strong>Stop {terminal.provider} terminal</strong><p style={{ margin: "8px 0 18px", color: "var(--text-muted)", fontSize: 12, lineHeight: 1.5 }}>The running process will be interrupted. Its session history will remain available.</p><div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}><button type="button" onClick={() => setConfirmStop(false)} style={dialogButtonStyle}>Cancel</button><button type="button" onClick={() => void stop()} style={{ ...dialogButtonStyle, borderColor: "rgb(239 68 68 / 45%)", background: "rgb(239 68 68 / 10%)", color: "#ef4444" }}>Stop terminal</button></div></section>

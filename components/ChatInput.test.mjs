@@ -4,6 +4,13 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createJiti } from "jiti";
 
+import { registerHooks } from "node:module";
+
+// Node does not load the composer's stylesheet.
+registerHooks({ load(url, context, nextLoad) {
+  return url.endsWith(".css") ? { format: "module", shortCircuit: true, source: "" } : nextLoad(url, context);
+} });
+
 const jiti = createJiti(import.meta.url, {
   jsx: { runtime: "automatic" },
   tsconfigPaths: true,

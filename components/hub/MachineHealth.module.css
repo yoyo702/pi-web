@@ -1,0 +1,10 @@
+.health {
+  display: grid; gap: 5px; min-width: 0; padding: 9px 11px;
+  background: var(--bg); border-radius: 7px; font-size: 12px; line-height: 1.5;
+  font-variant-numeric: tabular-nums; color: var(--text-muted);
+}
+.health > div { display: flex; gap: 4px 12px; justify-content: space-between; flex-wrap: wrap; }
+.health strong { color: var(--text); font-weight: 500; }
+.health strong[data-warning=true], .health summary { color: var(--status-approval); }
+.health summary { cursor: pointer; padding: 4px 0; }
+.health code { display: block; overflow-wrap: anywhere; }

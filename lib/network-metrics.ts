@@ -9,15 +9,15 @@ export function requestKind(path: string) {
     "/api/codex/sessions", "/api/models-config", "/api/skills", "/api/plugins", "/api/home",
   ];
   if (known.includes(path)) return path.slice(5);
-  if (/^\/api\/sessions\/[^/]+\/meta$/.test(path)) return "会话变更检查";
-  if (path === "/api/sessions") return "会话列表";
-  if (/^\/api\/sessions\/[^/]+$/.test(path)) return "会话历史";
-  if (/^\/api\/sessions\/[^/]+\/context$/.test(path)) return "历史分页";
-  if (/^\/api\/sessions\/[^/]+\/state$/.test(path)) return "会话状态";
-  if (path === "/api/models") return "模型列表";
+  if (/^\/api\/sessions\/[^/]+\/meta$/.test(path)) return "Session change check";
+  if (path === "/api/sessions") return "Session list";
+  if (/^\/api\/sessions\/[^/]+$/.test(path)) return "Session history";
+  if (/^\/api\/sessions\/[^/]+\/context$/.test(path)) return "History page";
+  if (/^\/api\/sessions\/[^/]+\/state$/.test(path)) return "Session state";
+  if (path === "/api/models") return "Model list";
   if (path === "/api/network-check" || path.endsWith("/events") || !path.startsWith("/api/")) return null;
   if (path.startsWith("/api/agent/")) return "Agent";
-  return "其他 API";
+  return "Other API";
 }
 
 export const slowMs = 2000;

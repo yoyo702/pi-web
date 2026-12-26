@@ -24,11 +24,11 @@ export function implementationTarget(cwd: string): ImplementationTarget {
   try { branch = git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]); }
   catch (error) {
     // The same rule the confirmation applies (lib/dev-tasks-target.ts): only "not a repository" and "no commits" confirm without a target.
-    if (classifyTargetFailure(error) === "error") return { mode: "main", reason: "读取 Git 状态失败（确认时会报告具体原因）" };
+    if (classifyTargetFailure(error) === "error") return { mode: "main", reason: "Could not read Git status. Details will appear at confirmation." };
     const noCommits = /ambiguous argument 'HEAD'/i.test(String((error as { stderr?: unknown }).stderr ?? ""));
-    return { mode: "main", reason: noCommits ? "这个 Git 仓库还没有任何提交" : "这个目录不是 Git 仓库", ...(noCommits ? {} : { repositories: nestedRepositories(cwd) }) };
+    return { mode: "main", reason: noCommits ? "This Git repository has no commits" : "This directory is outside a Git repository", ...(noCommits ? {} : { repositories: nestedRepositories(cwd) }) };
   }
-  if (!branch || branch === "HEAD") return { mode: "detached", reason: "当前是分离的 HEAD，没有分支可以锁定为合并目标" };
+  if (!branch || branch === "HEAD") return { mode: "detached", reason: "Detached HEAD. No branch to lock for merging" };
   return { mode: "pipeline", branch };
 }
 
@@ -47,6 +47,6 @@ export function lockedTarget(cwd: string): { targetBranch?: string; targetPath?:
     if (classifyTargetFailure(error) === "none") return {};
     throw new Error(targetFailureMessage(error));
   }
-  if (!branch || branch === "HEAD") throw new Error("当前处于分离的 HEAD，没有分支可以锁定为合并目标：请先切换到目标分支");
+  if (!branch || branch === "HEAD") throw new Error("Detached HEAD. Switch to the target branch to lock it for merging.");
   return { targetBranch: branch, targetPath: actual, targetRelative: prefix.replace(/\/+$/, "") };
 }

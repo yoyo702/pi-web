@@ -1,8 +1,13 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { recentFilesFor } from "@/hooks/useRecentFiles";
+import { favoriteFilesFor } from "@/hooks/useFavoriteFiles";
+import { workspaceStatusFor } from "@/hooks/useWorkspaceStatus";
+import { workspaceService } from "@/lib/workspace-scope";
 import { startVisiblePoll } from "@/lib/visible-poll";
 import { agentsAreWorking } from "@/lib/rail-activity";
-import { workspaceStatusStore } from "@/hooks/useWorkspaceStatus";
+
 import { forwardRef, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { getFileIcon, FolderIcon } from "./FileIcons";
@@ -19,8 +24,8 @@ import { ProductStatusDot } from "./ProductStatus";
 import { ExplorerShortcuts } from "./ExplorerShortcuts";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { useCoarsePointer } from "@/hooks/useIsMobile";
-import { forgetFavoriteFiles, isFavoriteFile, renameFavoriteFiles, useFavoriteFiles } from "@/hooks/useFavoriteFiles";
-import { forgetRecentFiles, renameRecentFiles } from "@/hooks/useRecentFiles";
+import { isFavoriteFile, useFavoriteFiles } from "@/hooks/useFavoriteFiles";
+
 import { EXPLORER_DRAG_TYPE, explorerDropFolder } from "@/lib/explorer-drop";
 
 interface FileEntry {
@@ -89,37 +94,6 @@ interface PendingConflict {
   nonReplaceable: string[];
 }
 
-async function fetchEntries(dirPath: string, showHidden = false): Promise<FileNode[]> {
-  const encoded = encodeFilePathForApi(dirPath);
-  const res = await fetch(`/api/files/${encoded}?type=list${showHidden ? "" : "&hideHidden=1"}`);
-  if (!res.ok) {
-    let message = `Failed to load files (HTTP ${res.status})`;
-    try {
-      const data = await res.json() as { error?: string };
-      if (data.error) message = data.error;
-    } catch {
-      // ignore non-JSON error bodies
-    }
-    throw new Error(message);
-  }
-  const data = await res.json() as { entries?: FileEntry[] };
-  return (data.entries ?? []).map((e) => ({
-    name: e.name,
-    fullPath: joinFilePath(dirPath, e.name),
-    isDir: e.isDir,
-    size: e.size,
-    children: e.isDir ? [] : undefined,
-    loaded: !e.isDir,
-  }));
-}
-
-async function fetchGitStatus(cwd: string): Promise<GitStatusResponse> {
-  const params = new URLSearchParams({ cwd });
-  const res = await fetch(`/api/git/status?${params.toString()}`);
-  if (!res.ok) throw new Error(`Failed to load Git status (HTTP ${res.status})`);
-  return res.json() as Promise<GitStatusResponse>;
-}
-
 const GIT_STATUS_LABELS: Record<GitFileStatusKind, string> = {
   modified: "Modified",
   added: "Added",
@@ -137,41 +111,6 @@ const GIT_STATUS_COLORS: Record<GitFileStatusKind, string> = {
   untracked: "#4ade80",
   conflict: "#f87171",
 };
-
-function uploadFiles(
-  targetDirectory: string,
-  files: File[],
-  strategy: UploadConflictStrategy,
-  onProgress: (progress: number) => void,
-): Promise<{ status: number; data: UploadResponse }> {
-  return new Promise((resolve, reject) => {
-    const formData = new FormData();
-    files.forEach((file) => formData.append("files", file, file.name));
-
-    const xhr = new XMLHttpRequest();
-    xhr.open(
-      "POST",
-      `/api/files/${encodeFilePathForApi(targetDirectory)}?type=upload&conflict=${strategy}`,
-    );
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        onProgress(Math.round((event.loaded / event.total) * 100));
-      }
-    };
-    xhr.onerror = () => reject(new Error("Network error while uploading files"));
-    xhr.onabort = () => reject(new Error("Upload cancelled"));
-    xhr.onload = () => {
-      let data: UploadResponse = {};
-      try {
-        data = JSON.parse(xhr.responseText) as UploadResponse;
-      } catch {
-        if (xhr.responseText) data.error = xhr.responseText;
-      }
-      resolve({ status: xhr.status, data });
-    };
-    xhr.send(formData);
-  });
-}
 
 function MentionIcon({ size = 11 }: { size?: number }) {
   return (
@@ -261,6 +200,10 @@ function TreeNode({
   isCoarsePointer: boolean;
   drag: ExplorerDrag;
 }) {
+  const scope = useWorkspaceScope();
+  const { fetchEntries } = fileExplorerFor(scope);
+  const { workspaceApi } = scope;
+
   const open = expandedPaths.has(node.fullPath);
   const highlighted = highlightedPaths.has(node.fullPath);
   const normalizedPath = normalizeFilePathSlashes(node.fullPath);
@@ -286,7 +229,7 @@ function TreeNode({
     } finally {
       setLoading(false);
     }
-  }, [loaded, node.fullPath, showHidden]);
+  }, [fetchEntries, loaded, node.fullPath, showHidden]);
 
   // Re-fetch children when the tree refreshes and the directory is open.
   useEffect(() => {
@@ -430,7 +373,7 @@ function TreeNode({
         )}
         {hovered && !isCoarsePointer && !node.isDir && (
           <a
-            href={`/api/files/${encodeFilePathForApi(node.fullPath)}?type=download`}
+            href={workspaceApi(`/api/files/${encodeFilePathForApi(node.fullPath)}?type=download`)}
             download
             onClick={(e) => e.stopPropagation()}
             title="Download file"
@@ -537,6 +480,13 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   onPathDeleted: notifyPathDeleted,
   revealRequest,
 }, ref) {
+  const scope = useWorkspaceScope();
+  const { renameRecentFiles, forgetRecentFiles } = recentFilesFor(scope);
+  const { renameFavoriteFiles, forgetFavoriteFiles } = favoriteFilesFor(scope);
+  const { workspaceStorage, fetch, workspaceApi } = scope;
+  const { uploadFiles, fetchEntries, fetchGitStatus } = fileExplorerFor(scope);
+  const { workspaceStatusStore } = workspaceStatusFor(scope);
+
   const isCoarsePointer = useCoarsePointer();
   const actions = useWorkspaceActions();
   const favoriteFiles = useFavoriteFiles();
@@ -545,12 +495,12 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     renameRecentFiles(oldPath, newPath);
     void renameFavoriteFiles(oldPath, newPath);
     notifyPathRenamed?.(oldPath, newPath, isDir);
-  }, [notifyPathRenamed]);
+  }, [notifyPathRenamed, renameFavoriteFiles, renameRecentFiles]);
   const onPathDeleted = useCallback((path: string, isDir: boolean) => {
     forgetRecentFiles(path);
     void forgetFavoriteFiles(path);
     notifyPathDeleted?.(path, isDir);
-  }, [notifyPathDeleted]);
+  }, [forgetFavoriteFiles, forgetRecentFiles, notifyPathDeleted]);
   const [roots, setRoots] = useState<FileNode[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -590,7 +540,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
 
   useEffect(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem(`pi-web:explorer:${encodeURIComponent(cwd)}`) || "null") as { expanded?: unknown; showHidden?: unknown } | null;
+      const saved = JSON.parse(workspaceStorage.getItem(`pi-web:explorer:${encodeURIComponent(cwd)}`) || "null") as { expanded?: unknown; showHidden?: unknown } | null;
       const expanded = Array.isArray(saved?.expanded) ? saved.expanded.filter((item): item is string => typeof item === "string").map((item) => joinFilePath(cwd, item)) : [];
       setExpandedPaths(new Set(expanded));
       setShowHidden(saved?.showHidden === true);
@@ -599,17 +549,17 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       setShowHidden(false);
     }
     setSettingsHydratedCwd(cwd);
-  }, [cwd]);
+  }, [cwd, workspaceStorage]);
 
   useEffect(() => {
     if (settingsHydratedCwd !== cwd) return;
     try {
-      localStorage.setItem(`pi-web:explorer:${encodeURIComponent(cwd)}`, JSON.stringify({
+      workspaceStorage.setItem(`pi-web:explorer:${encodeURIComponent(cwd)}`, JSON.stringify({
         expanded: [...expandedPaths].map((item) => getRelativeFilePath(item, cwd)).filter((item) => item !== cwd),
         showHidden,
       }));
     } catch { /* Storage can be unavailable in privacy mode. */ }
-  }, [cwd, expandedPaths, settingsHydratedCwd, showHidden]);
+  }, [cwd, expandedPaths, settingsHydratedCwd, showHidden, workspaceStorage]);
 
   const relativeNodePath = useCallback((node: FileNode | null) => node ? getRelativeFilePath(node.fullPath, cwd) : "", [cwd]);
 
@@ -715,7 +665,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         .finally(() => window.clearInterval(progressTimer));
     }, 180);
     return () => { controller.abort(); window.clearTimeout(timer); window.clearInterval(progressTimer); };
-  }, [cwd, query, searchMode, showHidden]);
+  }, [cwd, fetch, query, searchMode, showHidden]);
 
   useEffect(() => {
     if (searchMode !== "content") return;
@@ -735,7 +685,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         .catch((cause) => { if (!controller.signal.aborted) setContentSearch({ loading: false, error: cause instanceof Error ? cause.message : String(cause), results: [] }); });
     }, 250);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [cwd, query, searchMode, showHidden]);
+  }, [cwd, fetch, query, searchMode, showHidden]);
 
   const startMutation = useCallback((action: MutationAction, node: FileNode | null) => {
     setContextMenu(null);
@@ -766,7 +716,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       if (action === "create-file" && data.path) onOpenFile(joinFilePath(cwd, data.path), data.path.split("/").pop() || data.path);
     } catch (cause) { setMutationError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setMutationBusy(false); }
-  }, [cwd, moveExpandedPaths, mutationBusy, mutationName, onOpenFile, onPathRenamed, pendingMutation, refreshTree, relativeNodePath]);
+  }, [cwd, fetch, moveExpandedPaths, mutationBusy, mutationName, onOpenFile, onPathRenamed, pendingMutation, refreshTree, relativeNodePath]);
 
   const confirmDelete = useCallback(async () => {
     if (!deleteNode || mutationBusy) return;
@@ -783,7 +733,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       refreshTree();
     } catch (cause) { setMutationError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setMutationBusy(false); }
-  }, [cwd, deleteNode, mutationBusy, onPathDeleted, refreshTree, relativeNodePath]);
+  }, [cwd, deleteNode, fetch, mutationBusy, onPathDeleted, refreshTree, relativeNodePath]);
 
   const copyFullPath = useCallback(async (node: FileNode | null) => {
     const value = node?.fullPath ?? cwd;
@@ -818,7 +768,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       setMutationError(cause instanceof Error ? cause.message : String(cause));
       return false;
     } finally { setMutationBusy(false); }
-  }, [cwd, moveExpandedPaths, mutationBusy, onPathRenamed, refreshTree, relativeNodePath]);
+  }, [cwd, fetch, moveExpandedPaths, mutationBusy, onPathRenamed, refreshTree, relativeNodePath]);
 
   const pasteInto = useCallback(async (node: FileNode | null) => {
     if (!fileClipboard) return;
@@ -949,7 +899,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     } finally {
       setUploadPhase("idle");
     }
-  }, [applyUploadResult, cwd]);
+  }, [applyUploadResult, cwd, uploadFiles]);
 
   const prepareUpload = useCallback(async (files: File[]) => {
     if (files.length === 0 || uploadBusy) return;
@@ -987,7 +937,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     } finally {
       setUploadPhase("idle");
     }
-  }, [cwd, performUpload, uploadBusy]);
+  }, [cwd, fetch, performUpload, uploadBusy]);
 
   const handleUploadInput = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
@@ -1003,7 +953,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     const form = new FormData();
     files.forEach((file) => { form.append("files", file, file.name); form.append("paths", file.webkitRelativePath || file.name); });
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/files/${encodeFilePathForApi(cwd)}?type=upload&conflict=skip`);
+    xhr.open("POST", workspaceApi(`/api/files/${encodeFilePathForApi(cwd)}?type=upload&conflict=skip`));
     xhr.upload.onprogress = (progress) => { if (progress.lengthComputable) setUploadProgress(Math.round(progress.loaded / progress.total * 100)); };
     xhr.onerror = () => { setUploadError("Network error while uploading folder"); setUploadPhase("idle"); };
     xhr.onload = () => {
@@ -1012,7 +962,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       finally { setUploadPhase("idle"); refreshTree(); }
     };
     xhr.send(form);
-  }, [applyUploadResult, cwd, refreshTree, uploadBusy]);
+  }, [applyUploadResult, cwd, refreshTree, uploadBusy, workspaceApi]);
 
   useImperativeHandle(ref, () => ({
     openUploadPicker() {
@@ -1051,7 +1001,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       .catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [cwd, refreshKey, showHidden, treeRefreshKey]);
+  }, [cwd, fetchEntries, refreshKey, showHidden, treeRefreshKey]);
 
   useEffect(() => {
     if (!revealRequest) return;
@@ -1107,7 +1057,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     return startVisiblePoll(() => {
       if (!uploadBusy && !mutationBusy) refreshTree();
     }, 10_000, 30_000, () => agentsAreWorking(workspaceStatusStore.getSnapshot()));
-  }, [mutationBusy, refreshTree, uploadBusy]);
+  }, [mutationBusy, refreshTree, uploadBusy, workspaceStatusStore]);
 
   useEffect(() => {
     if (!selectedNode && roots[0]) setSelectedNode(roots[0]);
@@ -1123,7 +1073,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         if (!cancelled) setGitFiles([]);
       });
     return () => { cancelled = true; };
-  }, [cwd, refreshKey, treeRefreshKey]);
+  }, [cwd, fetchGitStatus, refreshKey, treeRefreshKey]);
 
   const showUploadFeedback = uploadBusy || pendingConflict !== null || uploadError !== null || uploadSummary !== null;
 
@@ -1430,7 +1380,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         <button type="button" role="menuitem" onClick={() => void copyFullPath(contextMenu.node)} style={menuButtonStyle}><Copy size={13} />Copy full path</button>
         {contextMenu.node && onAtMention && <button type="button" role="menuitem" onClick={() => { onAtMention(relativeNodePath(contextMenu.node), contextMenu.node!.isDir); setContextMenu(null); }} style={menuButtonStyle}><MentionIcon />Insert into chat</button>}
         {contextMenu.node && !contextMenu.node.isDir && <button type="button" role="menuitem" onClick={() => { actions.toggleFavoriteFile(contextMenu.node!.fullPath); setContextMenu(null); }} style={menuButtonStyle}><Star size={13} />{isFavoriteFile(favoriteFiles, contextMenu.node.fullPath) ? "Remove from favorites" : "Add to favorites"}</button>}
-        {contextMenu.node && !contextMenu.node.isDir && <a href={`/api/files/${encodeFilePathForApi(contextMenu.node.fullPath)}?type=download`} download onClick={() => setContextMenu(null)} role="menuitem" style={{ ...menuButtonStyle, textDecoration: "none" }}>Download</a>}
+        {contextMenu.node && !contextMenu.node.isDir && <a href={workspaceApi(`/api/files/${encodeFilePathForApi(contextMenu.node.fullPath)}?type=download`)} download onClick={() => setContextMenu(null)} role="menuitem" style={{ ...menuButtonStyle, textDecoration: "none" }}>Download</a>}
       </div>}
 
       {/* Portaled so ancestor stacking contexts (e.g. panel resize handles) cannot cover it. */}
@@ -1466,3 +1416,74 @@ const menuDividerStyle: React.CSSProperties = { height: 1, margin: "2px 3px", ba
 const confirmStyle: React.CSSProperties = { position: "fixed", zIndex: 1001, left: "50%", top: "50%", width: 280, display: "grid", gap: 10, padding: 14, border: "1px solid var(--border)", borderRadius: 10, background: "var(--bg-panel)", boxShadow: "0 18px 48px rgba(0,0,0,.3)", transform: "translate(-50%, -50%)" };
 const secondaryButtonStyle: React.CSSProperties = { height: 28, padding: "0 10px", border: "1px solid var(--border)", borderRadius: 5, background: "var(--bg)", color: "var(--text)", cursor: "pointer", font: "11px/1 inherit" };
 const dangerButtonStyle: React.CSSProperties = { ...secondaryButtonStyle, borderColor: "#ef4444", background: "#ef4444", color: "white" };
+
+const fileExplorerFor = workspaceService(scope => {
+  const { fetch, workspaceApi } = scope;
+  async function fetchEntries(dirPath: string, showHidden = false): Promise<FileNode[]> {
+    const encoded = encodeFilePathForApi(dirPath);
+    const res = await fetch(`/api/files/${encoded}?type=list${showHidden ? "" : "&hideHidden=1"}`);
+    if (!res.ok) {
+      let message = `Failed to load files (HTTP ${res.status})`;
+      try {
+        const data = await res.json() as { error?: string };
+        if (data.error) message = data.error;
+      } catch {
+        // ignore non-JSON error bodies
+      }
+      throw new Error(message);
+    }
+    const data = await res.json() as { entries?: FileEntry[] };
+    return (data.entries ?? []).map((e) => ({
+      name: e.name,
+      fullPath: joinFilePath(dirPath, e.name),
+      isDir: e.isDir,
+      size: e.size,
+      children: e.isDir ? [] : undefined,
+      loaded: !e.isDir,
+    }));
+  }
+
+  async function fetchGitStatus(cwd: string): Promise<GitStatusResponse> {
+    const params = new URLSearchParams({ cwd });
+    const res = await fetch(`/api/git/status?${params.toString()}`);
+    if (!res.ok) throw new Error(`Failed to load Git status (HTTP ${res.status})`);
+    return res.json() as Promise<GitStatusResponse>;
+  }
+
+  function uploadFiles(
+    targetDirectory: string,
+    files: File[],
+    strategy: UploadConflictStrategy,
+    onProgress: (progress: number) => void,
+  ): Promise<{ status: number; data: UploadResponse }> {
+    return new Promise((resolve, reject) => {
+      const formData = new FormData();
+      files.forEach((file) => formData.append("files", file, file.name));
+
+      const xhr = new XMLHttpRequest();
+      xhr.open(
+        "POST",
+        workspaceApi(`/api/files/${encodeFilePathForApi(targetDirectory)}?type=upload&conflict=${strategy}`),
+      );
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          onProgress(Math.round((event.loaded / event.total) * 100));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error while uploading files"));
+      xhr.onabort = () => reject(new Error("Upload cancelled"));
+      xhr.onload = () => {
+        let data: UploadResponse = {};
+        try {
+          data = JSON.parse(xhr.responseText) as UploadResponse;
+        } catch {
+          if (xhr.responseText) data.error = xhr.responseText;
+        }
+        resolve({ status: xhr.status, data });
+      };
+      xhr.send(formData);
+    });
+  }
+
+  return { fetchEntries, uploadFiles, fetchGitStatus };
+});

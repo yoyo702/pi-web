@@ -7,7 +7,8 @@ import { HubEmbedProvider } from "@/components/HubEmbedProvider";
 function hubOriginOf(requestHeaders: Headers): string | null {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const auth = require("@/server/auth.cjs") as { getHubFromRequest(req: { headers: Headers }): { grantId: string } | null };
-  if (!auth.getHubFromRequest({ headers: requestHeaders })) return null;
+  // The Hub serves / only on authenticated machine ports and replaces the origin header.
+  if (!(globalThis as { __piWebHub?: boolean }).__piWebHub && !auth.getHubFromRequest({ headers: requestHeaders })) return null;
   const value = requestHeaders.get("x-pi-web-hub-origin") ?? "";
   try {
     const { origin, protocol } = new URL(value);
@@ -18,8 +19,9 @@ function hubOriginOf(requestHeaders: Headers): string | null {
 }
 
 export default async function Home() {
+  const origin = hubOriginOf(await headers());
   return (
-    <HubEmbedProvider hubOrigin={hubOriginOf(await headers())}>
+    <HubEmbedProvider hubOrigin={origin}>
       <Suspense>
         <AppShell />
       </Suspense>

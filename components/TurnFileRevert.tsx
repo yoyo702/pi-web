@@ -1,8 +1,10 @@
 "use client";
 
+import { fetchJsonFor } from "@/lib/fetch-json";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { fetchJsonWithTimeout } from "@/lib/fetch-json";
+
 import type { RevertPreview } from "@/lib/turn-change-revert";
 import type { TurnChangesTab } from "@/lib/workspace/tabs";
 import { ConfirmDialog } from "./agents/ConfirmDialog";
@@ -10,6 +12,9 @@ import { CopyTextButton } from "./CopyTextButton";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 
 export function TurnFileRevert({ tab, hasCheckpoints }: { tab: TurnChangesTab; hasCheckpoints: boolean }) {
+  const scope = useWorkspaceScope();
+  const { fetchJsonWithTimeout } = fetchJsonFor(scope);
+
   const eligible = hasCheckpoints && (!tab.provider || tab.provider === "pi");
   const [preview, setPreview] = useState<RevertPreview | null>(eligible ? null : { status: "unavailable", reason: "Complete version checkpoints are unavailable. These saved changes remain read-only." });
   const [checking, setChecking] = useState(eligible);
@@ -33,7 +38,7 @@ export function TurnFileRevert({ tab, hasCheckpoints }: { tab: TurnChangesTab; h
         .finally(() => { pending.delete(controller); if (!controller.signal.aborted) setChecking(false); });
     }
     return () => { for (const controller of pending) controller.abort(); pending.clear(); };
-  }, [eligible, endpoint, tab.replyEntryId, tab.filePath]);
+  }, [eligible, endpoint, tab.replyEntryId, tab.filePath, fetchJsonWithTimeout]);
 
   const recheck = async () => {
     const controller = new AbortController(); controllers.current.add(controller); setChecking(true);

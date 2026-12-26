@@ -31,13 +31,13 @@ test("toggle and delete a standalone skill after confirmation, keeping package s
   await dialog.getByRole("button", { name: "Skills", exact: true }).click();
   await dialog.getByTitle(/Visible in model prompt/).click();
   await expect(dialog.getByTitle(/Hidden from model prompt/)).toBeVisible();
-  const remove = dialog.getByRole("button", { name: "删除技能" });
+  const remove = dialog.getByRole("button", { name: "Remove skill" });
   page.once("dialog", d => d.dismiss());
   await remove.click();
   expect(deleted).toBe(false);
   page.once("dialog", d => d.accept());
   await remove.click();
   await expect(dialog.getByRole("status")).toContainText("/hidden-backup");
-  await expect(dialog.getByText(/此技能由插件提供/)).toBeVisible();
+  await expect(dialog.getByText(/This skill comes from a plugin/)).toBeVisible();
   await expect(remove).toHaveCount(0);
 });

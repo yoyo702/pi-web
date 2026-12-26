@@ -1,10 +1,13 @@
 "use client";
 
+import { DraftSync } from "@/components/composer/DraftSync";
+import { draftStoreFor } from "@/lib/draft-store";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { formatContextWindow, modelAccessLabel, modelConnectionLabel, type ModelListEntry } from "@/lib/model-display";
 
 import React, { memo, useRef, useState, useCallback, useEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
-import { clearDraft, getDraft, setDraft, type ChatDraftImage } from "@/lib/draft-store";
+import { type ChatDraftImage } from "@/lib/draft-store";
 import {
   MAX_ATTACHED_IMAGE_BYTES,
   MAX_ATTACHED_IMAGES,
@@ -17,6 +20,7 @@ import {
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { isComposingKeyEvent } from "@/lib/keyboard";
+import { ComposerActions, insertComposerText, btwQuestion, type BtwHandle } from "@/components/ComposerActions";
 import { SkillPicker } from "./SkillPicker";
 
 export interface AttachedImage {
@@ -30,7 +34,7 @@ interface ModelOption extends Omit<ModelListEntry, "id"> {
 }
 
 interface Props {
-  onSend: (message: string, images?: AttachedImage[]) => void;
+  onSend: (message: string, images?: AttachedImage[]) => Promise<boolean | undefined>;
   onAbort: () => void;
   onForkCurrent?: () => void;
   isForking?: boolean;
@@ -112,6 +116,7 @@ type SlashCommandPaletteItem = SlashCommandInfo | {
 
 type SlashCommandSource = SlashCommandPaletteItem["source"];
 
+const BTW: SlashCommandPaletteItem = { name: "btw", description: "Ask a separate question without interrupting this chat", source: "builtin" };
 const BUILTIN_SLASH_COMMANDS: SlashCommandPaletteItem[] = [
   { name: "compact", description: "Compress context, optionally with instructions", source: "builtin" },
   { name: "reload", description: "Reload extensions, skills, prompts, and tools", source: "builtin" },
@@ -262,6 +267,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   draftKey,
   cwd,
 }: Props, ref) {
+  const scope = useWorkspaceScope();
+  const { getDraft, clearDraft, setDraft, beginSend } = draftStoreFor(scope);
+  const { fetch } = scope;
+
   const viewportMobile = useIsMobile();
   const [narrowComposer, setNarrowComposer] = useState(false);
   const composerObserver = useRef<ResizeObserver | null>(null);
@@ -309,7 +318,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const controlsMenuRef = useRef<HTMLDivElement>(null);
   const historyMenuRef = useRef<HTMLDivElement>(null);
   const historyButtonRef = useRef<HTMLButtonElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
   const slashCommandsRequestedRef = useRef(false);
@@ -394,6 +402,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       .filter((f) => f.type.startsWith("image/") && f.size <= MAX_ATTACHED_IMAGE_BYTES)
       .slice(0, remaining);
     if (!imageFiles.length) return;
+    const owner = draftKeyRef.current;
     pendingImageCountRef.current += imageFiles.length;
     try {
       const newImages = await Promise.all(
@@ -412,6 +421,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             })
         )
       );
+      if (owner !== draftKeyRef.current || !textareaRef.current) { newImages.forEach(revokeImagePreview); return; }
       setAttachedImages((prev) => {
         const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - prev.length));
         newImages.slice(accepted.length).forEach(revokeImagePreview);
@@ -448,7 +458,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
-  }, [clearImages, draftKey]);
+  }, [clearDraft, clearImages, draftKey]);
 
   useEffect(() => {
     if (!draftKey || draftKeyRef.current !== draftKey) return;
@@ -456,7 +466,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       value,
       images: attachedImages.map(imageToDraftImage),
     });
-  }, [attachedImages, draftKey, value]);
+  }, [attachedImages, draftKey, setDraft, value]);
 
   useEffect(() => {
     const previousDraftKey = draftKeyRef.current;
@@ -478,7 +488,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       prev.forEach(revokeImagePreview);
       return draftImagesToAttachedImages(draft?.images);
     });
-  }, [draftKey]);
+  }, [draftKey, getDraft, setDraft]);
 
   useEffect(() => {
     const ta = textareaRef.current;
@@ -493,8 +503,18 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     };
   }, []);
 
+  const btwRef = useRef<BtwHandle>(null);
+  const openBtw = useCallback((text: string) => {
+    const question = btwQuestion(text);
+    if (question === null) return false;
+    btwRef.current?.ask(question, attachedImagesRef.current.length > 0);
+    setValue("");
+    return true;
+  }, []);
+
   const handleSend = useCallback(async () => {
     const msg = value.trim();
+    if (openBtw(msg)) return;
     if (!msg && !attachedImages.length) return;
     if (isStreaming) return;
     onAudioUnlock?.();
@@ -505,9 +525,17 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         return;
       }
     }
-    onSend(msg, attachedImages.length ? attachedImages : undefined);
+    const pending = draftKey ? beginSend(draftKey, { value, images: attachedImages.map(imageToDraftImage) }) : null;
     clearInput();
-  }, [value, attachedImages, isStreaming, onBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+    let accepted = false;
+    try {
+      if (pending?.committed) await pending.committed;
+      accepted = await onSend(msg, attachedImages.length ? attachedImages : undefined) !== false;
+    } finally {
+      pending?.finish(accepted);
+      if (!accepted && !pending) setValue(next => [value, next].filter(Boolean).join("\n\n"));
+    }
+  }, [value, openBtw, attachedImages, isStreaming, onAudioUnlock, onBuiltinCommand, onSend, clearInput, draftKey, beginSend]);
 
   const slashQuery = value.startsWith("/") && !/\s/.test(value.slice(1))
     ? value.slice(1).toLowerCase()
@@ -515,7 +543,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   const filteredSlashCommands = (() => {
     if (slashQuery === null) return [];
-    const commands = [...(isStreaming ? [] : BUILTIN_SLASH_COMMANDS), ...(slashCommands ?? [])];
+    const commands = [...(isStreaming ? [] : BUILTIN_SLASH_COMMANDS), BTW, ...(slashCommands ?? []).filter(c => c.name !== "btw")];
     return [...commands]
       .filter((command) => {
         const name = command.name.toLowerCase();
@@ -590,7 +618,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         });
     }, 150);
     return () => clearTimeout(timer);
-  }, [needsServerSearch, atQueryText, cwd]);
+  }, [needsServerSearch, atQueryText, cwd, fetch]);
 
   const serverResultInUse = needsServerSearch
     && atServerResult !== null
@@ -639,7 +667,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         fileIndexFetchingRef.current = null;
         setFileIndexLoading(false);
       });
-  }, [atTokenActive, cwd]);
+  }, [atTokenActive, cwd, fetch]);
 
   const applyAtCompletion = useCallback((entry: FileIndexEntry) => {
     if (!atQuery) return;
@@ -717,6 +745,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, []);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
+    if (command.name === "btw") { btwRef.current?.ask(""); setValue(""); return; }
     const nextValue = `/${command.name} `;
     setValue(nextValue);
     setSlashMenuOpen(false);
@@ -751,6 +780,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   const sendQueued = useCallback(async (mode: "steer" | "followup") => {
     const msg = value.trim();
+    if (openBtw(msg)) return;
     if (!msg || attachedImages.length || queueSending) return;
     onAudioUnlock?.();
     const streamingBehavior = mode === "steer" ? "steer" : "followUp";
@@ -768,7 +798,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     }
     // Don't wipe anything typed while the request was in flight.
     if (textareaRef.current?.value.trim() === msg) clearInput();
-  }, [value, attachedImages, queueSending, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock]);
+  }, [openBtw, value, attachedImages, queueSending, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock]);
 
   const getNextSlashIndex = useCallback((direction: "up" | "down" | "left" | "right") => {
     const lastIndex = filteredSlashCommands.length - 1;
@@ -959,13 +989,16 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     }
     setSlashMenuOpen(true);
     setSlashActiveIndex(0);
+    // Loading extension commands can start a new Pi session. Wait for a
+    // distinct prefix in a blank chat so typing /btw stays local.
+    if (slashQuery === "btw" || (draftKey?.startsWith("new:") && "btw".startsWith(slashQuery))) return;
     if (!slashCommandsRequestedRef.current && onLoadSlashCommands) {
       slashCommandsRequestedRef.current = true;
       Promise.resolve(onLoadSlashCommands()).catch(() => {
         slashCommandsRequestedRef.current = false;
       });
     }
-  }, [slashQuery, onLoadSlashCommands]);
+  }, [slashQuery, onLoadSlashCommands, draftKey]);
 
   useEffect(() => {
     if (slashActiveIndex >= filteredSlashCommands.length) {
@@ -1054,31 +1087,22 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (!isMobile) setControlsMenuOpen(false);
   }, [isMobile]);
 
-
-
   return (
     <div
       style={{
         flexShrink: 0,
         background: "transparent",
-        padding: "0 16px 8px",
-        paddingRight: viewportMobile ? 16 : 52, // desktop: 16px base + 36px for ChatMinimap alignment
+        padding: viewportMobile ? "0 10px 6px" : "0 16px 8px",
+        paddingRight: viewportMobile ? 10 : 52, // desktop: 16px base + 36px for ChatMinimap alignment
       }}
     >
-      {/* Hidden file input */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        disabled={isStreaming}
-        style={{ display: "none" }}
-        onChange={(e) => {
-          const files = Array.from(e.target.files ?? []);
-          processImageFiles(files);
-          e.target.value = "";
-        }}
-      />
+      <DraftSync key={draftKey} draftKey={draftKey} onValue={setValue} onRestore={draft => {
+        setValue(draft.value);
+        setAttachedImages(previous => {
+          previous.forEach(revokeImagePreview);
+          return draftImagesToAttachedImages(draft.images);
+        });
+      }} />
       <div ref={measureComposer} style={{ maxWidth: 820, margin: "0 auto" }}>
         <ModelErrorBanner error={modelError} />
         {queueError && <div role="alert" style={{ margin: "0 0 6px", fontSize: 12, color: "#f87171", overflowWrap: "anywhere" }}>{queueError}</div>}
@@ -1586,12 +1610,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           />
 
           {isStreaming ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0, alignSelf: "flex-end" }}>
+            <div className={viewportMobile ? "pi-queue-compact" : undefined} style={{ display: "flex", alignItems: "center", gap: viewportMobile ? 2 : 6, flexShrink: 0, alignSelf: "flex-end" }}>
               {onSteer && (
                 <button
+                  type="button"
+                  aria-label="Steer"
+                  data-hint={attachedImages.length ? undefined : "Steer · Guide the current turn after the current tool finishes"}
                   onClick={() => void sendQueued("steer")}
                   disabled={!canQueueStreamingMessage}
-                  title={attachedImages.length ? "Image attachments cannot be queued while the agent is running" : "Interrupt the current run and inject this message now"}
+                  title={attachedImages.length ? "Image attachments cannot be queued while the agent is running" : "Steer after the current tool call finishes"}
                   style={{
                     display: "flex", alignItems: "center", gap: 5,
                     padding: "7px 12px",
@@ -1607,11 +1634,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M5 1 L9 5 L5 9" /><line x1="1" y1="5" x2="9" y2="5" />
                   </svg>
-                  Steer
+                  <span>Steer</span>
                 </button>
               )}
               {onFollowUp && (
                 <button
+                  type="button"
+                  aria-label={viewportMobile ? "Queue follow-up" : undefined}
+                  data-hint={attachedImages.length ? "Image attachments cannot be queued while the agent is running" : "Follow-up · Send after this turn finishes"}
                   onClick={() => void sendQueued("followup")}
                   disabled={!canQueueStreamingMessage}
                   title={attachedImages.length ? "Image attachments cannot be queued while the agent is running" : "Queue this message after the agent finishes"}
@@ -1631,12 +1661,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     <line x1="5" y1="1" x2="5" y2="6" /><polyline points="2.5 3.5 5 1 7.5 3.5" />
                     <line x1="2" y1="9" x2="8" y2="9" />
                   </svg>
-                  Follow-up
+                  {viewportMobile ? <span>Queue</span> : "Follow-up"}
                 </button>
               )}
             </div>
           ) : (
             <button
+              className="pi-send"
+              aria-label="Send"
               onClick={handleSend}
               disabled={!value.trim() && !attachedImages.length}
               style={{
@@ -1660,7 +1692,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <line x1="2" y1="7" x2="11" y2="7" />
                 <polyline points="7.5 3 12 7 7.5 11" />
               </svg>
-              Send
+              {!viewportMobile && "Send"}
             </button>
           )}
           </div>
@@ -1683,36 +1715,30 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
           {/* LEFT: attach + model selector (idle) or steer/followup toggle (streaming) */}
           <div style={{ flex: isMobile ? "1 1 auto" : "0 0 auto", minWidth: 0, display: "flex", alignItems: "center", gap: 2 }}>
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isStreaming}
-              title="Attach image"
-              style={{
-                flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center",
-                width: 32, height: 32, padding: 0,
-                background: "none", border: "none",
-                borderRadius: 9,
-                color: attachedImages.length ? "var(--accent)" : "var(--text-muted)",
-                cursor: isStreaming ? "not-allowed" : "pointer",
-                opacity: isStreaming ? 0.5 : 1,
-                transition: "background 0.12s, color 0.12s",
+            <ComposerActions key={draftKey} draftKey={draftKey} cwd={cwd} btwRef={btwRef}
+              imagesDisabled={isStreaming}
+              onImages={async files => {
+                if (files.length + attachedImagesRef.current.length + pendingImageCountRef.current > MAX_ATTACHED_IMAGES ||
+                    files.some(file => file.size > MAX_ATTACHED_IMAGE_BYTES)) {
+                  throw new Error("Attach up to 10 images, each no larger than 10 MiB.");
+                }
+                await processImageFiles(files);
               }}
-              onMouseEnter={(e) => {
-                if (isStreaming) return;
-                e.currentTarget.style.background = "var(--bg-hover)";
-                e.currentTarget.style.color = attachedImages.length ? "var(--accent)" : "var(--text)";
+              onOpen={() => { setAtQuery(null); setAtMenuOpen(false); setSlashMenuOpen(false); setHistoryMenuOpen(false); setModelDropdownOpen(false); }}
+              onInsert={(text, prepend) => {
+                setValue(insertComposerText(textareaRef.current, text, prepend));
+                setAtQuery(null);
+                requestAnimationFrame(() => {
+                  const input = textareaRef.current;
+                  if (!input) return;
+                  input.style.height = "auto";
+                  input.style.height = Math.min(input.scrollHeight, 200) + "px";
+                });
               }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = "none";
-                e.currentTarget.style.color = attachedImages.length ? "var(--accent)" : "var(--text-muted)";
-              }}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                <circle cx="8.5" cy="8.5" r="1.5" />
-                <polyline points="21 15 16 10 5 21" />
-              </svg>
-            </button>
+              commands={[...(isStreaming ? [] : BUILTIN_SLASH_COMMANDS), BTW, ...(slashCommands ?? []).filter(c => c.name !== "btw")]}
+              loadCommands={onLoadSlashCommands} loading={slashCommandsLoading}
+              history={inputHistory}
+            />
             {cwd && <SkillPicker key={cwd} cwd={cwd} selectedSkill={value.trimStart().match(/^\/skill:([^\s]+)/)?.[1]}
               onSelect={applySkill} onOpen={() => {
                 setSlashMenuOpen(false);
@@ -2123,9 +2149,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             )}
 
-
           {(onForkCurrent || onCompact || isCompacting) && <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }} role="group" aria-label="Conversation actions">
-                {onForkCurrent && <button type="button" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, height: 32, padding: isMobile ? "0 6px" : "8px 12px", border: 0, borderRadius: 9, background: "transparent", color: "var(--text-muted)", fontSize: 12, fontFamily: "inherit", whiteSpace: "nowrap", cursor: isStreaming || isCompacting || isForking ? "not-allowed" : "pointer", opacity: isStreaming || isCompacting || isForking ? 0.5 : 1 }} onClick={onForkCurrent} disabled={isStreaming || isCompacting || isForking}
+                {onForkCurrent && <button type="button" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, height: 32, padding: isMobile ? "0 6px" : "8px 12px", border: 0, borderRadius: 9, background: "transparent", color: "var(--text-muted)", fontSize: 12, fontFamily: "inherit", whiteSpace: "nowrap", cursor: isStreaming || isCompacting || isForking ? "not-allowed" : "pointer", opacity: isStreaming || isCompacting || isForking ? 0.5 : 1 }} onClick={() => onForkCurrent()} disabled={isStreaming || isCompacting || isForking}
                   aria-label="Fork from current conversation" title="Create a new branch including the latest reply">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="5" r="2" /><path d="M6 7v10M18 7a12 12 0 0 1-12 12" /></svg>
                   <span>{isForking ? "Forking…" : "Fork"}</span>

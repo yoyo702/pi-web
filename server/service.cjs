@@ -62,10 +62,16 @@ function toPlist(value) {
   return `<dict>\n${Object.entries(value).map(([key, item]) => `<key>${escapeXml(key)}</key>${toPlist(item)}`).join("\n")}\n</dict>`;
 }
 
-function serviceDefinition(root, { kind, label, port, log }, { node = stableNode(), home = os.homedir(), userHome = os.userInfo().homedir } = {}) {
+// Older definitions omit the mode and always launch a production build.
+function serviceMode({ plist }) {
+  if (!fs.existsSync(plist)) return "prod";
+  return fs.readFileSync(plist, "utf8").includes("<string>--dev</string>") ? "dev" : "prod";
+}
+
+function serviceDefinition(root, { kind, label, port, log, mode }, { node = stableNode(), home = os.homedir(), userHome = os.userInfo().homedir } = {}) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">${toPlist({
     Label: label,
-    ProgramArguments: [node, path.join(root, "server", "service-run.cjs"), kind],
+    ProgramArguments: [node, path.join(root, "server", "service-run.cjs"), kind, ...(mode === "dev" ? ["--dev"] : [])],
     WorkingDirectory: root,
     EnvironmentVariables: { [kind === "hub" ? "PI_WEB_HUB_PORT" : "PORT"]: port, ...(home !== userHome && { HOME: home }) },
     RunAtLoad: true,
@@ -233,6 +239,7 @@ function printStatus(service) {
   const running = serverProcess(port);
   const isOurs = Boolean(running) && running.parent === servicePid(label);
   console.log(`${name.padEnd(15)}${isOurs ? "running" : running ? "not running as a service" : isLoaded(label) ? "not running, see the log" : "stopped"}`);
+  if (fs.existsSync(plist)) console.log(`Mode           ${serviceMode(service)}`);
   if (running) console.log(`Process        ${running.name}, PID ${running.pid}\nMemory         ${running.memoryMb} MB\nRunning for    ${running.elapsed}\nAddress        ${[url, ...lanAddresses().map((ip) => `https://${ip}:${port}`)].join("\n               ")}`);
   if (running && !isOurs) console.log("               started by hand, not by the service");
   console.log(`At login       ${fs.existsSync(plist) ? "starts by itself" : "does not start"}\nLog            ${log}`);
@@ -252,9 +259,10 @@ async function runService(command, args, root, service = servicePaths()) {
       if (command === "start" && serverPid(service.port)) break;
       // Asked before the build: a new one that is not started would leave the next build no free place.
       await confirmStop(service, force);
-      if (command !== "start" || !currentBuild(root)) ensureProductionBuild(root);
+      const mode = service.mode ?? serviceMode(service);
+      if (mode === "prod" && (command !== "start" || !currentBuild(root))) ensureProductionBuild(root);
       await unload(service);
-      writeDefinition(root, service);
+      writeDefinition(root, { ...service, mode });
       if (command === "install") {
         const link = linkCommand(root);
         console.log(link ? `The command tianforge is at ${link}` : "Use `npm run service <command>`: ~/.local/bin is not in your PATH, or has another tianforge.");
@@ -290,4 +298,4 @@ function trimLog(log, limit = MAX_LOG_BYTES) {
   fs.truncateSync(log);
 }
 
-module.exports = { COMMANDS, ServiceError, hubPaths, linkCommand, loginEnvironment, openWork, runService, serviceDefinition, servicePaths, stableNode, trimLog };
+module.exports = { signedIn, COMMANDS, ServiceError, hubPaths, linkCommand, loginEnvironment, openWork, runService, serviceDefinition, serviceMode, servicePaths, stableNode, trimLog };

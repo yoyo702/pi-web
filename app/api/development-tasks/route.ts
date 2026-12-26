@@ -77,7 +77,7 @@ async function cwdOf(value: unknown): Promise<Project> {
   // Records live in the main repository, so a worktree needs that repository opened too.
   // Resolved once here (cached for a few seconds) and handed to the store.
   const project = store.locateBase(cwd);
-  if (!isExistingFilePathAllowed(project.base, await getAllowedFileRoots())) throw new HttpError(403, `请先打开主仓库 ${project.base}`);
+  if (!isExistingFilePathAllowed(project.base, await getAllowedFileRoots())) throw new HttpError(403, `Open the main repository first ${project.base}`);
   return project;
 }
 const run = promisify(execFile);
@@ -99,7 +99,7 @@ async function targetOf(project: Project): Promise<{ targetBranch?: string; targ
     if (classifyTargetFailure(error) === "none") return {};
     throw new HttpError(503, targetFailureMessage(error));
   }
-  if (!branch || branch === "HEAD") throw new HttpError(409, "当前处于分离的 HEAD，没有分支可以锁定为合并目标：请先切换到目标分支再确认");
+  if (!branch || branch === "HEAD") throw new HttpError(409, "Detached HEAD. Switch to the target branch before confirming.");
   return { targetBranch: branch, targetPath: project.actual, targetRelative: prefix.replace(/\/+$/, "") };
 }
 /**
@@ -134,8 +134,8 @@ async function completeTask(cwd: Project, input: Loose): Promise<Loose> {
  * extension): `{id, version, reason (1–500), confirm: true}`, bound to the target's current HEAD.
  */
 async function acceptFinalReview(cwd: Project, input: Loose): Promise<Loose> {
-  if (input.confirm !== true) throw badRequest("接受整体审查结果需要确认（confirm: true）");
-  if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 500) throw badRequest("接受整体审查结果需要填写原因（最多 500 字）");
+  if (input.confirm !== true) throw badRequest("Accepting final review requires confirmation (confirm: true)");
+  if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 500) throw badRequest("Provide an acceptance reason of up to 500 characters.");
   const before = store.show(cwd, input.id);
   const task = store.acceptFinalReview(cwd, input.id, input.version, { reason: input.reason, targetHead: await finalReviewHead(before) });
   notifyTaskChange(before as never, task as never, { cwd: cwd.actual });
@@ -145,7 +145,7 @@ async function acceptFinalReview(cwd: Project, input: Loose): Promise<Loose> {
 function deleteHiddenRefs(task: Loose): Loose {
   if (typeof task.targetPath !== "string" || typeof task.id !== "string") return {};
   try { return { deletedRefs: gitops.deleteHiddenRefs(task.targetPath, task.id) }; }
-  catch (error) { return { cleanup: `任务已完成，但没能删除隐藏引用 refs/dev-tasks/${task.id}/：${error instanceof Error ? error.message : String(error)}` }; }
+  catch (error) { return { cleanup: `Task completed but hidden refs could not be removed refs/dev-tasks/${task.id}/ · ${error instanceof Error ? error.message : String(error)}` }; }
 }
 function failure(error: unknown) {
   if (error instanceof RequestBodyTooLargeError) return errorResponse(new HttpError(413, error.message));
@@ -207,7 +207,7 @@ async function control(cwd: Project, input: Loose): Promise<Loose | null> {
     // so it releases a Stop hold); the core's rules still decide whether the chat may proceed.
     case "wake": {
       const task = store.show(cwd, id);
-      if (task.schemaVersion !== 2 || ["completed", "cancelled", "reverted"].includes(String(task.status))) throw badRequest("这个任务已经结束或不是新版任务，没有可唤醒的主聊天");
+      if (task.schemaVersion !== 2 || ["completed", "cancelled", "reverted"].includes(String(task.status))) throw badRequest("This task has ended or uses an old format. No main chat to wake.");
       wake(cwd, task, "用户点了继续推进");
       retryWakes(String(task.id));
       return { task };
@@ -257,7 +257,7 @@ async function control(cwd: Project, input: Loose): Promise<Loose | null> {
     }
     case "revert":
       // A one-way door: the user confirms twice in the UI, and the request must say so explicitly.
-      if (input.confirm !== true) throw badRequest("整体撤回不能撤销：请求需要 confirm: true");
+      if (input.confirm !== true) throw badRequest("Reverting is irreversible. The request requires confirm: true");
       return await revertTask(cwd, id, version) as unknown as Loose;
     case "revise": {
       // "改需求": a revision draft for the task's main chat; the task stays paused until it is confirmed or abandoned.
@@ -329,7 +329,7 @@ async function mutate(request: Request) {
     // These actions are the user's (confirm, hands-off, archive, rulings…); the agents have tools of their own. A
     // browser always sends Origin or Sec-Fetch-Site, so a bare script request is refused. This is a guard rail, not a
     // boundary: an agent on the same machine can still forge the header.
-    if (!request.headers.get("origin") && !request.headers.get("sec-fetch-site")) throw new HttpError(403, "需要来自浏览器页面的请求");
+    if (!request.headers.get("origin") && !request.headers.get("sec-fetch-site")) throw new HttpError(403, "A browser request is required");
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) throw new HttpError(415, "Expected application/json");
     const body = await parseJsonWithinLimit(request, 256 * 1024);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("Expected task settings");
@@ -364,7 +364,7 @@ async function mutate(request: Request) {
       return NextResponse.json({ task });
     }
     if (input.action === "spec-reject") {
-      if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 500) throw badRequest("驳回需要填写原因（最多 500 字）");
+      if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 500) throw badRequest("Provide a rejection reason of up to 500 characters.");
       const task = store.rejectSpec(cwd, input.id, input.version, input.specId, input.reason);
       wake(cwd, task, `用户驳回了子 Spec ${String(input.specId)}：${input.reason.trim().slice(0, 300)}`);
       return NextResponse.json({ task });

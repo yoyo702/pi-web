@@ -1,5 +1,7 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Clock3, Eye, EyeOff } from "lucide-react";
@@ -20,17 +22,6 @@ interface BrowseResponse {
   error?: string;
 }
 
-async function loadDirectories(directory: string | undefined, showHidden: boolean): Promise<BrowseResponse> {
-  const params = new URLSearchParams();
-  if (directory) params.set("path", directory);
-  if (!showHidden) params.set("hideHidden", "1");
-  const query = params.size > 0 ? `?${params}` : "";
-  const response = await fetch(`/api/cwd/browse${query}`);
-  const data = await response.json() as BrowseResponse;
-  if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-  return data;
-}
-
 function FolderIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
@@ -47,6 +38,10 @@ interface Props {
 }
 
 export function DirectoryPicker({ onCancel, onSelect, busy = false, error }: Props) {
+  const scope = useWorkspaceScope();
+  const { loadDirectories } = directoryPickerFor(scope);
+  const { workspaceStorage, fetch } = scope;
+
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const [currentPath, setCurrentPath] = useState("");
   const [parentDirectory, setParentDirectory] = useState<string | null>(null);
@@ -80,19 +75,19 @@ export function DirectoryPicker({ onCancel, onSelect, busy = false, error }: Pro
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadDirectories]);
 
   useEffect(() => {
     setPortalTarget(document.body);
     let hiddenFilesVisible = false;
     try {
-      hiddenFilesVisible = localStorage.getItem(SHOW_HIDDEN_STORAGE_KEY) === "true";
-      setRecentProjects(parseRecentProjects(localStorage.getItem(RECENT_PROJECTS_STORAGE_KEY)));
+      hiddenFilesVisible = workspaceStorage.getItem(SHOW_HIDDEN_STORAGE_KEY) === "true";
+      setRecentProjects(parseRecentProjects(workspaceStorage.getItem(RECENT_PROJECTS_STORAGE_KEY)));
     } catch { /* local storage may be unavailable */ }
     showHiddenRef.current = hiddenFilesVisible;
     setShowHidden(hiddenFilesVisible);
     void navigateTo(undefined, hiddenFilesVisible);
-  }, [navigateTo]);
+  }, [navigateTo, workspaceStorage]);
 
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>(`[data-directory-index="${activeIndex}"]`)?.scrollIntoView({ block: "nearest" });
@@ -121,7 +116,7 @@ export function DirectoryPicker({ onCancel, onSelect, busy = false, error }: Pro
     } finally {
       setSelectionBusy(false);
     }
-  }, [busy, currentPath, onSelect, selectionBusy]);
+  }, [busy, currentPath, fetch, onSelect, selectionBusy]);
   const hasUncommittedPath = pathInput.trim() !== currentPath;
   const effectiveBusy = busy || selectionBusy;
   const canSelect = Boolean(currentPath) && !hasUncommittedPath && !effectiveBusy;
@@ -209,7 +204,7 @@ export function DirectoryPicker({ onCancel, onSelect, busy = false, error }: Pro
               const next = !showHidden;
               showHiddenRef.current = next;
               setShowHidden(next);
-              try { localStorage.setItem(SHOW_HIDDEN_STORAGE_KEY, String(next)); } catch { /* local storage may be unavailable */ }
+              try { workspaceStorage.setItem(SHOW_HIDDEN_STORAGE_KEY, String(next)); } catch { /* local storage may be unavailable */ }
               void navigateTo(currentPath || undefined, next);
             }}
             style={{ width: 36, height: 36, padding: 0, display: "grid", placeItems: "center", flexShrink: 0, border: "1px solid var(--border)", borderRadius: 6, background: showHidden ? "var(--bg-selected)" : "var(--bg-hover)", color: showHidden ? "var(--accent)" : "var(--text-muted)", cursor: loading ? "default" : "pointer", opacity: loading ? 0.6 : 1 }}
@@ -280,3 +275,19 @@ export function DirectoryPicker({ onCancel, onSelect, busy = false, error }: Pro
     portalTarget,
   );
 }
+
+const directoryPickerFor = workspaceService(scope => {
+  const { fetch } = scope;
+  async function loadDirectories(directory: string | undefined, showHidden: boolean): Promise<BrowseResponse> {
+    const params = new URLSearchParams();
+    if (directory) params.set("path", directory);
+    if (!showHidden) params.set("hideHidden", "1");
+    const query = params.size > 0 ? `?${params}` : "";
+    const response = await fetch(`/api/cwd/browse${query}`);
+    const data = await response.json() as BrowseResponse;
+    if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+    return data;
+  }
+
+  return { loadDirectories };
+});

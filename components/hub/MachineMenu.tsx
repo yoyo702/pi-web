@@ -1,5 +1,6 @@
 "use client";
 
+import { MachineMark } from "@/components/ChatSync";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronUp, LogOut, Plus, Server, Settings2 } from "lucide-react";
 import { activityDefinition } from "@/components/ActivityCenter";
@@ -59,7 +60,7 @@ export function MachineMenu({ machines, currentId, live, onSelect, onAdd, onMana
   const name = machines.find(({ id }) => id === currentId)?.name ?? "Machines";
 
   return <div className="hub-machine-menu" ref={rootRef}>
-    <button type="button" ref={buttonRef} className="hub-machine-button" aria-haspopup="menu" aria-expanded={open} aria-label={`Machine: ${name}`} title={`${name}: show all machines`}
+    <button type="button" ref={buttonRef} className="hub-machine-button" data-hint="Switch or manage machines" aria-haspopup="menu" aria-expanded={open} aria-label={`Machine: ${name}`} title={`${name}: show all machines`}
       onClick={() => setOpen((current) => !current)} onKeyDown={(event) => { if (!open && (event.key === "ArrowUp" || event.key === "ArrowDown")) { event.preventDefault(); setOpen(true); } }}>
       <Server size={13} aria-hidden="true" /><span>{name}</span><ChevronUp size={12} aria-hidden="true" />
     </button>
@@ -68,7 +69,7 @@ export function MachineMenu({ machines, currentId, live, onSelect, onAdd, onMana
         const { color, filled, text } = machineStatus(machine, live);
         return <button type="button" role="menuitem" key={machine.id} aria-current={machine.id === currentId || undefined} title={text} onClick={() => run(() => onSelect(machine.id))}>
           <span className="project-bottom-dot" aria-hidden="true" style={{ background: filled ? color : "transparent", borderColor: color }} />
-          <span className="hub-machine-text"><strong>{machine.name}</strong><small>{text}</small></span>
+          <span className="hub-machine-text"><strong><MachineMark id={machine.id} name={machine.name} />{machine.name}</strong><small>{text}</small></span>
         </button>;
       })}
       {machines.length > 0 && <div className="project-rail-context-separator" role="separator" />}

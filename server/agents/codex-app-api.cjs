@@ -9,7 +9,7 @@ const { readBody } = require("../http-body.cjs");
 const { streamEvents } = require("./event-stream.cjs");
 
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
-function isPath(pathname) { return pathname === "/api/codex/models" || pathname === "/api/codex/chat" || /^\/api\/codex\/chat\/[0-9a-f-]+(?:\/(?:events|approve|command|interrupt|fork|claim|steer))?$/i.test(pathname); }
+function isPath(pathname) { return pathname === "/api/codex/models" || pathname === "/api/codex/chat" || /^\/api\/codex\/chat\/[0-9a-f-]+(?:\/(?:sync|events|approve|command|interrupt|fork|claim|steer))?$/i.test(pathname); }
 function requestError(message, code = "invalid_request") { return Object.assign(new Error(message), { code }); }
 async function read(req) {
   let text;
@@ -124,6 +124,12 @@ async function handle(req, res, url) {
     }
     const [, , , , id, action] = url.pathname.split("/");
     if (!id) return send(res, 404, { error: "not found" });
+    // A position check reads only an existing in-memory runtime. Catalog
+    // lookups can launch a separate Codex process.
+    if (action === "sync") {
+      if (req.method !== "GET") return send(res, 405, { error: "method not allowed" });
+      return send(res, 200, appServer.position(id, url.searchParams.get("after"), terminals.authorizedCwd));
+    }
     const session = await sessionFor(id);
     if (req.method === "GET") {
       if (action && action !== "events") return send(res, 405, { error: "method not allowed" });
@@ -135,7 +141,7 @@ async function handle(req, res, url) {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
       streamEvents(req, res, (listener) => appServer.subscribe(thread, listener, afterSeq(req, url, thread)), {
         runtimeId: thread.runtimeId,
-        connected: { method: "codex/connected", params: { threadId: id, runtimeId: thread.runtimeId } },
+        connected: { method: "codex/connected", params: { syncPosition: true, threadId: id, runtimeId: thread.runtimeId } },
         reset: { method: "codex/reset" },
         isClosed: (event) => event.method === "codex/closed",
       });

@@ -14,6 +14,7 @@ const root = path.resolve(__dirname, "..");
 const HELP = `Usage: tianforge <command>          this computer's TianForge
        tianforge hub <command>      the hub: this and other computers in one page
 
+  pair        Pair this machine with a hub by QR code [--address https://machine:30141]
   status      Whether it runs, its process, memory and address
   logs        Follow the log
   restart     Restart, after building changed code
@@ -39,6 +40,7 @@ async function main(words) {
   const [command = "help", ...args] = isHub ? words.slice(1) : words;
   const { COMMANDS, hubPaths, runService, servicePaths } = require("../server/service.cjs");
   const service = isHub ? hubPaths() : servicePaths();
+  if (!isHub && command === "pair") return require("../server/pair-cli.cjs").pair(service, args);
   if (COMMANDS.has(command)) return runService(command, args, root, service);
   if (command === "run") {
     const { launchHub, launchProduction } = require("../server/production-launch.cjs");

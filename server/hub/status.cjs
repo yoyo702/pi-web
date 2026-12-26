@@ -76,7 +76,7 @@ async function ask(upstream, path, body) {
  * record, creating it when needed. It is called for every attempt, also from
  * within a store change. Its owner destroys it, never this module.
  */
-function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) } }) {
+function createHubStatus({ store, unified = false, upstreamFor, now = Date.now, timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) } }) {
   /** By id: `record` from the store, `connection`, `code`, `reason`, the last summary, `failures` in a row, `link`, `retryTimer`, `git` check and `gitAt`. */
   const machines = new Map();
   const portsInUse = new Set();
@@ -90,13 +90,17 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
   let deliverTimer = null;
   let stopped = false;
 
+  let catalogSnapshot;
   function state() {
     return {
+      ...(unified && order.length > 0 && { catalog: catalogSnapshot, sharedDrafts: true }),
       machines: order.map((id) => {
         const { record, connection, code, reason, summary } = machines.get(id);
         const shown = portsInUse.has(id) ? { connection: "offline", reason: portReason(record.port), code: "port_in_use" } : { connection, reason, code };
         return {
           id, name: record.name, address: record.address, port: record.port, ...shown,
+          ...(unified && summary.version && { version: summary.version }),
+          ...(unified && { catalogSync: machines.get(id).catalogSync ?? { state: "pending" } }),
           working: summary.working, approval: summary.approval, projects: summary.projects.map((project) => ({ ...project })),
         };
       }),
@@ -131,6 +135,7 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
     m.retryTimer = null;
     if (!link) return;
     timers.clear(link.timer);
+    if (link.catalogTimer) timers.clear(link.catalogTimer);
     link.req?.destroy();
   }
 
@@ -241,13 +246,68 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
     const summary = value.protocol === PROTOCOL ? readSummary(value) : null;
     // Going on would show the previous one as current.
     if (!summary) return fail(m, new HubUpstreamError("unsupported_version", REASONS.version));
+    if (typeof value.version === "string" && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(value.version) && value.version.length <= 64) {
+      summary.version = value.version;
+    }
     Object.assign(m, { summary, connection: "online", code: null, reason: null });
     const first = !link.live;
     link.live = true;
     if (first && now() - m.gitAt >= GIT_INTERVAL_MS) void checkGit(m);
     changed();
     // Last, since it runs the store's listeners.
-    syncBar(m);
+    const previous = m.inventory;
+    // Activity, approval counts and heartbeat changes do not edit the directory.
+    const same = previous && previous.length === summary.projects.length && summary.projects.every((p, i) =>
+      previous[i].projectRoot === p.projectRoot && previous[i].label === p.label && previous[i].cwd === p.cwd);
+    if (!same || first) {
+      m.inventory = summary.projects;
+      syncBar(m);
+      if (unified) syncCatalog(m, link);
+    }
+  }
+
+  // Import the original node metadata once. Subsequent node summaries only
+  // update inventory. Group edits are owned exclusively by the Hub.
+  function syncCatalog(m, link) {
+    if (stopped || !link?.live || link !== m.link) return;
+    const { id } = m.record;
+    if (link.catalogTimer) timers.clear(link.catalogTimer);
+    link.catalogTimer = null;
+    const report = (state, reason) => {
+      const lastSuccess = state === "ready" ? now() : m.catalogSync?.lastSuccess;
+      m.catalogSync = { state, reason, lastSuccess };
+      changed();
+    };
+    const retry = reason => {
+      report("failed", reason);
+      if (!link.catalogTimer) link.catalogTimer = timers.set(() => syncCatalog(m, link), HEARTBEAT_MS);
+    };
+    let current;
+    try { current = store.syncProjects(id, m.summary.projects); }
+    catch { retry("save"); return; }
+    if (current.imported.includes(id) && current.starred.includes(id)) return report("ready");
+    if (link.importing) return;
+    link.importing = true;
+    report("pending");
+    const load = async (path, field) => {
+      try {
+        const result = await upstreamFor(m.record).json("GET", path);
+        const list = result.body?.[field];
+        return result.status === 200 && Array.isArray(list) ? list : undefined;
+      } catch { return undefined; }
+    };
+    void Promise.all([
+      current.imported.includes(id) ? undefined : load("/api/project-groups", "groups"),
+      current.starred.includes(id) ? undefined : load("/api/favorites/projects", "projects"),
+    ]).then(([groups, favorites]) => {
+      if (m.link !== link || machines.get(id) !== m || stopped) return;
+      try {
+        const result = store.syncProjects(id, null, groups, favorites);
+        if (!result.imported.includes(id)) retry("groups");
+        else if (!result.starred.includes(id)) retry("favorites");
+        else if (!link.catalogTimer) report("ready");
+      } catch { retry("save"); }
+    }).finally(() => { link.importing = false; });
   }
 
   /** Bar entries take the names the machine uses, and keep their folders. A failed save is repeated with the next heartbeat. */
@@ -314,6 +374,7 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
   /** Follows the store. Never writes to it, so it cannot run in circles. */
   function sync() {
     const snapshot = store.snapshot();
+    if (unified) catalogSnapshot = store.catalog();
     const before = bar;
     order = snapshot.machines.map((record) => record.id);
     bar = snapshot.bar;
@@ -370,12 +431,14 @@ function createHubStatus({ store, upstreamFor, now = Date.now, timers = { set: (
     /** Connects at once unless the machine is online. */
     retry(machineId) {
       const m = machines.get(machineId);
-      if (stopped || !m || m.link?.live) return;
+      if (stopped || !m) return;
+      if (m.link?.live) { if (unified) syncCatalog(m, m.link); return; }
       restart(m);
     },
 
     /** For the owner of the machine ports: while `inUse`, the machine is offline with `port_in_use`, whatever its own connection does. */
     setPortInUse(machineId, inUse) {
+      if (unified) return;
       if (inUse) portsInUse.add(machineId); else portsInUse.delete(machineId);
       changed();
     },

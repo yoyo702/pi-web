@@ -1,5 +1,7 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { useEffect, useRef, useState } from "react";
 import type { SessionIssue } from "@/lib/session-diagnosis";
 import type { ContextRecoveryStatus } from "@/lib/context-recovery-status";
@@ -20,23 +22,6 @@ async function readJson(response: Response): Promise<Report> {
   return data;
 }
 
-async function agentRequest(url: string, command?: Record<string, unknown>, parentSignal?: AbortSignal) {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  parentSignal?.addEventListener("abort", abort, { once: true });
-  if (parentSignal?.aborted) abort();
-  const timer = setTimeout(abort, command ? 15000 : 5000);
-  try {
-    const response = await fetch(url, { cache: "no-store", signal: controller.signal, ...(command ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(command) } : {}) });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error || `Request failed (HTTP ${response.status})`);
-    return body;
-  } catch (cause) {
-    if (controller.signal.aborted && !parentSignal?.aborted) throw new Error("Recovery status request timed out");
-    throw cause;
-  } finally { clearTimeout(timer); parentSignal?.removeEventListener("abort", abort); }
-}
-
 const buttonStyle = {
   padding: "3px 10px",
   fontSize: 12,
@@ -50,6 +35,10 @@ const buttonStyle = {
 
 /** Session info → check the session file for damage Pi reads past silently, and repair it. */
 export function SessionFileCheck({ sessionId }: { sessionId: string }) {
+  const scope = useWorkspaceScope();
+  const { agentRequest } = sessionFileCheckFor(scope);
+  const { fetch } = scope;
+
   const [report, setReport] = useState<Report | null>(null);
   const [busy, setBusy] = useState<"check" | "repair" | "recover" | null>(null);
   const [recovery, setRecovery] = useState("");
@@ -104,7 +93,7 @@ export function SessionFileCheck({ sessionId }: { sessionId: string }) {
     };
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [agentUrl, watchVersion]);
+  }, [agentRequest, agentUrl, watchVersion]);
 
   const run = async (kind: "check" | "repair") => {
     if (kind === "repair" && !await confirmAction("Repair this session file? The original is kept as a .bak file next to it.")) return;
@@ -197,3 +186,25 @@ export function SessionFileCheck({ sessionId }: { sessionId: string }) {
     </section>
   );
 }
+
+const sessionFileCheckFor = workspaceService(scope => {
+  const { fetch } = scope;
+  async function agentRequest(url: string, command?: Record<string, unknown>, parentSignal?: AbortSignal) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    parentSignal?.addEventListener("abort", abort, { once: true });
+    if (parentSignal?.aborted) abort();
+    const timer = setTimeout(abort, command ? 15000 : 5000);
+    try {
+      const response = await fetch(url, { cache: "no-store", signal: controller.signal, ...(command ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(command) } : {}) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || `Request failed (HTTP ${response.status})`);
+      return body;
+    } catch (cause) {
+      if (controller.signal.aborted && !parentSignal?.aborted) throw new Error("Recovery status request timed out");
+      throw cause;
+    } finally { clearTimeout(timer); parentSignal?.removeEventListener("abort", abort); }
+  }
+
+  return { agentRequest };
+});

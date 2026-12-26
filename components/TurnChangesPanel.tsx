@@ -1,7 +1,9 @@
 "use client";
 
+import { fetchJsonFor } from "@/lib/fetch-json";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useState } from "react";
-import { fetchJsonWithTimeout } from "@/lib/fetch-json";
+
 import type { TurnFileChange, TurnFileEdit } from "@/lib/turn-changes";
 import type { TurnChangesTab } from "@/lib/workspace/tabs";
 import { DiffView } from "./DiffView";
@@ -15,6 +17,9 @@ function unavailableText(edit: TurnFileEdit) {
 }
 
 export function TurnChangesPanel({ tab }: { tab: TurnChangesTab }) {
+  const scope = useWorkspaceScope();
+  const { fetchJsonWithTimeout } = fetchJsonFor(scope);
+
   const [result, setResult] = useState<{ file: TurnFileChange; truncated: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -31,7 +36,7 @@ export function TurnChangesPanel({ tab }: { tab: TurnChangesTab }) {
       setError(null); setResult(body);
     }).catch((cause) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Could not load recorded changes"); });
     return () => controller.abort();
-  }, [tab.sessionId, tab.replyEntryId, tab.filePath, tab.provider, tab.cwd, retry]);
+  }, [tab.sessionId, tab.replyEntryId, tab.filePath, tab.provider, tab.cwd, retry, fetchJsonWithTimeout]);
   return <section className="turn-changes-panel" aria-label="Recorded turn changes">
     <header><div><strong>{tab.filePath.split("/").pop()}</strong><small>Recorded changes · {tab.provider ?? "pi"} · {tab.replyEntryId.slice(0, 8)}</small></div><button type="button" onClick={() => actions.openFile(tab.filePath, tab.provider && tab.provider !== "pi" ? undefined : { sourceSessionId: tab.sessionId })}>Open current file</button></header>
     {error ? <div role="alert" className="turn-changes-panel-notice">{error}<button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button></div> : !result ? <p role="status" className="turn-changes-panel-notice">Loading recorded changes…</p> : <>

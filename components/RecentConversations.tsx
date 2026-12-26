@@ -1,5 +1,10 @@
 "use client";
 
+import { archivedProjectsFor } from "@/hooks/useArchivedProjects";
+import { favoriteConversationsFor } from "@/hooks/useFavoriteConversations";
+import { recentListFor } from "@/lib/recent-conversations";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { useEffect, useState } from "react";
 import { Bot, ChevronDown, ChevronRight, Star, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
@@ -9,10 +14,10 @@ import { useWorkspaceStatus } from "@/hooks/useWorkspaceStatus";
 import { notificationAge, notificationOpenWorkspace } from "@/lib/activity-notifications";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
-import { conversationState, hideConversation, isHiddenConversation, loadRecentConversations, RECENT_CONVERSATION_LIMIT, resolveFavorites, type ConversationKind, type HiddenConversations, type RecentConversation } from "@/lib/recent-conversations";
+import { conversationState, hideConversation, isHiddenConversation, RECENT_CONVERSATION_LIMIT, resolveFavorites, type ConversationKind, type HiddenConversations, type RecentConversation } from "@/lib/recent-conversations";
 import { groupFavorites } from "@/lib/favorite-groups";
-import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
-import { favoriteConversationList, isFavoriteConversation, loadFavoriteConversations, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
+
+import { isFavoriteConversation, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
 
 const KIND_LABELS: Record<ConversationKind, string> = { pi: "Pi", claude: "Claude", codex: "Codex" };
 const STATE_STATUS = { working: "running", approval: "approval" } as const;
@@ -22,18 +27,6 @@ const COLLAPSED_STORAGE_KEY = "pi-web:recent-conversations-collapsed";
 const HIDDEN_STORAGE_KEY = "pi-web:recent-conversations-hidden";
 // Loaded beyond the shown 20 (and the starred ones, listed apart) so removing a few fills the list back up.
 const SPARE_ROWS = 10;
-
-function readHidden(): HiddenConversations {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(HIDDEN_STORAGE_KEY) ?? "{}");
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    return Object.fromEntries(Object.entries(value).filter(([, at]) => typeof at === "number"));
-  } catch { return {}; /* storage can be unavailable or hold bad JSON */ }
-}
-
-function readCollapsed() {
-  try { return localStorage.getItem(COLLAPSED_STORAGE_KEY) === "1"; } catch { return false; /* storage can be unavailable */ }
-}
 
 const rowButtonStyle = { flexShrink: 0, display: "grid", placeItems: "center", width: 28, height: 28, border: 0, borderRadius: 5, background: "transparent", color: "var(--text-dim)", cursor: "pointer" } as const;
 
@@ -49,6 +42,13 @@ export function RecentConversations({ workspaces, onOpen }: {
   /** Opens the conversation in its workspace, reopening a closed project first. */
   onOpen: (workspace: ProjectWorkspace, target: ActivityTarget) => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { readCollapsed, readHidden } = recentConversationsFor(scope);
+  const { workspaceStorage } = scope;
+  const { loadArchivedProjects, archivedProjectPaths } = archivedProjectsFor(scope);
+  const { loadFavoriteConversations, favoriteConversationList } = favoriteConversationsFor(scope);
+  const { loadRecentConversations } = recentListFor(scope);
+
   const [conversations, setConversations] = useState<RecentConversation[] | null>(null);
   const [loadedFavorites, setLoadedFavorites] = useState<RecentConversation[]>([]);
   const favorites = useFavoriteConversations();
@@ -66,14 +66,14 @@ export function RecentConversations({ workspaces, onOpen }: {
   const remove = (conversation: RecentConversation) => {
     const next = hideConversation(hidden, conversation);
     setHidden(next);
-    try { localStorage.setItem(HIDDEN_STORAGE_KEY, JSON.stringify(next)); } catch { /* storage can be unavailable */ }
+    try { workspaceStorage.setItem(HIDDEN_STORAGE_KEY, JSON.stringify(next)); } catch { /* storage can be unavailable */ }
   };
   const loadRequested = !collapsed || conversations !== null;
 
   const toggle = () => {
     const next = !collapsed;
     setCollapsed(next);
-    try { localStorage.setItem(COLLAPSED_STORAGE_KEY, next ? "1" : "0"); } catch { /* storage can be unavailable */ }
+    try { workspaceStorage.setItem(COLLAPSED_STORAGE_KEY, next ? "1" : "0"); } catch { /* storage can be unavailable */ }
   };
 
   useEffect(() => {
@@ -141,3 +141,20 @@ export function RecentConversations({ workspaces, onOpen }: {
     </>}
   </section>;
 }
+
+const recentConversationsFor = workspaceService(scope => {
+  const { workspaceStorage } = scope;
+  function readHidden(): HiddenConversations {
+    try {
+      const value: unknown = JSON.parse(workspaceStorage.getItem(HIDDEN_STORAGE_KEY) ?? "{}");
+      if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+      return Object.fromEntries(Object.entries(value).filter(([, at]) => typeof at === "number"));
+    } catch { return {}; /* storage can be unavailable or hold bad JSON */ }
+  }
+
+  function readCollapsed() {
+    try { return workspaceStorage.getItem(COLLAPSED_STORAGE_KEY) === "1"; } catch { return false; /* storage can be unavailable */ }
+  }
+
+  return { readCollapsed, readHidden };
+});

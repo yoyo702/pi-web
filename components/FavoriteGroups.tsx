@@ -1,9 +1,11 @@
 "use client";
 
+import { favoriteGroupsFor } from "@/hooks/useFavoriteGroups";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Check, Folder, FolderInput, Pencil, X } from "lucide-react";
-import { renameFavoriteGroup, setFavoriteGroup, useFavoriteGroupNames, type FavoriteTarget } from "@/hooks/useFavoriteGroups";
+import { useFavoriteGroupNames, type FavoriteTarget } from "@/hooks/useFavoriteGroups";
 import { FAVORITE_GROUP_MAX } from "@/lib/favorite-groups";
 
 const MENU_WIDTH = 220;
@@ -28,6 +30,9 @@ export function FavoriteGroupButton({ target, name, group, size = 12, style }: {
 }
 
 function FavoriteGroupMenu({ target, name, group, anchor, trigger, onClose }: { target: FavoriteTarget; name: string; group?: string; anchor: DOMRect; trigger: React.RefObject<HTMLButtonElement | null>; onClose: () => void }) {
+  const scope = useWorkspaceScope();
+  const { setFavoriteGroup } = favoriteGroupsFor(scope);
+
   const groups = useFavoriteGroupNames();
   const [draft, setDraft] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
@@ -85,6 +90,9 @@ function FavoriteGroupMenu({ target, name, group, anchor, trigger, onClose }: { 
 
 /** A group's heading in a favorites list, with rename and ungroup (its items stay starred). */
 export function FavoriteGroupHeading({ group, count, style }: { group: string; count: number; style?: CSSProperties }) {
+  const scope = useWorkspaceScope();
+  const { renameFavoriteGroup } = favoriteGroupsFor(scope);
+
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(group);
   if (renaming) {

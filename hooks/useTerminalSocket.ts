@@ -1,15 +1,12 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { Terminal } from "@xterm/xterm";
 import type { TerminalSession } from "@/lib/agents/terminal";
 
 export type TerminalConnectionState = "connecting" | "connected" | "reconnecting" | "offline" | "disconnected";
-
-function terminalSocketUrl(id: string) {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/api/terminals/${encodeURIComponent(id)}/stream`;
-}
 
 export function useTerminalSocket({ terminalId, terminalRef, socketRef, syncSize, onTerminalChange }: {
   terminalId: string;
@@ -18,6 +15,10 @@ export function useTerminalSocket({ terminalId, terminalRef, socketRef, syncSize
   syncSize: () => void;
   onTerminalChange: (terminal: TerminalSession) => void;
 }) {
+  const scope = useWorkspaceScope();
+  const { terminalSocketUrl } = terminalSocketFor(scope);
+  const { fetch } = scope;
+
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const connectRef = useRef<() => void>(() => undefined);
@@ -103,7 +104,7 @@ export function useTerminalSocket({ terminalId, terminalRef, socketRef, syncSize
         })
         .catch(() => scheduleReconnect());
     };
-  }, [clearReconnectTimer, onTerminalChange, scheduleReconnect, socketRef, syncSize, terminalId, terminalRef]);
+  }, [clearReconnectTimer, fetch, onTerminalChange, scheduleReconnect, socketRef, syncSize, terminalId, terminalRef, terminalSocketUrl]);
   connectRef.current = connect;
 
   useEffect(() => {
@@ -129,3 +130,13 @@ export function useTerminalSocket({ terminalId, terminalRef, socketRef, syncSize
 
   return { socketRef, connection, connectionError, connect };
 }
+
+const terminalSocketFor = workspaceService(scope => {
+  const { workspaceApi } = scope;
+  function terminalSocketUrl(id: string) {
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${protocol}//${window.location.host}` + workspaceApi(`/api/terminals/${encodeURIComponent(id)}/stream`);
+  }
+
+  return { terminalSocketUrl };
+});

@@ -222,3 +222,91 @@ test("an address is checked as adding or changing would, with machines still bei
   assert.equal(code("https://host3:30141", { id: ids[3], adding: 2 }), null);
   assert.equal(code("https://host3:30141", { id: ids[4] }), "machine_exists");
 });
+
+test("Hub catalog migrates once, groups across nodes, survives offline restart and rejects stale edits", () => {
+  const dir = tmp();
+  const store = openStore(dir);
+  const a = store.addMachine(machine(1)).id;
+  const b = store.addMachine(machine(2)).id;
+  const project = { label: "app", cwd: "/repo", projectRoot: "/repo" };
+  const original = [{ name: "Shared", projectRoots: ["/repo"] }];
+  store.syncProjects(a, [project], original, [{ path: "/repo" }]);
+  const first = store.syncProjects(b, [project], [], []);
+  const [left, right] = first.projects;
+  assert.notEqual(left.key, right.key);
+  assert.equal(left.favorite,true);
+  assert.equal(right.favorite,false);
+  const next = store.changeCatalog({ base: first.revision, action: "assign", projectRoot: right.key, groupId: first.groups[0].id });
+  assert.throws(() => store.changeCatalog({ base: first.revision, action: "delete", id: first.groups[0].id }), { code: "catalog_conflict" });
+  store.syncProjects(a, [project], original, []);
+  assert.deepEqual(openStore(dir).catalog(),next);
+  assert.deepEqual(next.groups[0].projectRoots,[left.key,right.key]);
+  const ordered = store.changeCatalog({base:next.revision,action:"move",sourceId:right.key,targetId:left.key,position:"before"});
+  assert.equal(ordered.projects[0].key,right.key);
+  store.removeMachine(a);
+  const final = openStore(dir).catalog();
+  assert.deepEqual(final.groups[0].projectRoots,[right.key]);
+  assert.equal(final.projects.length,1);
+});
+
+test("closed projects retain membership and favorites on first discovery", () => {
+  const dir = tmp();
+  const store = openStore(dir);
+  const id = store.addMachine(machine(1)).id;
+  const initial = store.syncProjects(id, [], [{name: "group", projectRoots: ["/a", "/b"]}], [{path: "/a", label: "A"}]);
+  assert.equal(initial.projects.every(p => p.closed), true);
+  const again = openStore(dir).syncProjects(id, ["/a", "/b"].map(projectRoot => ({ projectRoot, label: projectRoot, cwd: projectRoot })));
+  assert.equal(again.projects.every(p => !p.closed), true);
+  assert.equal(again.projects.find(p => p.projectRoot === "/a").favorite, true);
+  assert.deepEqual(again.groups[0].projectRoots, ["/a","/b"].map(root => JSON.stringify([id,root])));
+});
+
+test("a stale group form cannot steal another device's membership or bypass group revision", () => {
+  const store = openStore(tmp());
+  const id = store.addMachine(machine(1)).id;
+  const first = store.syncProjects(id, [{ projectRoot: "/a", cwd: "/a", label: "A" }], ["one","two"].map(name => ({name,projectRoots:[]})), []);
+  const [a,b] = first.groups;
+  const root = first.projects[0].key;
+  const next = store.changeCatalog({ action:"assign", base:first.revision, groupId:b.id, projectRoot:root });
+  const edit = { action:"save", id:a.id, name:a.name, revision:a.revision, projectRoots:[root], base:first.revision };
+  assert.throws(() => store.changeCatalog(edit), {code:"catalog_conflict"});
+  assert.throws(() => store.changeCatalog({...edit,base:next.revision,id:b.id,revision:b.revision}), {code:"catalog_conflict"});
+  assert.deepEqual(store.catalog(),next);
+});
+
+test("draft edits are scoped, atomic, and reject stale changes even after send and restart", () => {
+  const dir = tmp();
+  const store = openStore(dir);
+  const a = store.addMachine(machine(1));
+  const b = store.addMachine(machine(2));
+  const saved = store.draft(a.id, "../same", "", "local");
+  assert.deepEqual(store.draft(b.id, "../same"), { revision: "", value: "" });
+  assert.deepEqual(store.draft(a.id, "../same", "", "other"), { ...saved, conflict: true });
+  const empty = store.draft(a.id, "../same", saved.revision, "");
+  assert.notEqual(empty.revision, saved.revision);
+  assert.deepEqual(openStore(dir).draft(a.id, "../same", saved.revision, "old"), { ...empty, conflict: true });
+  assert.equal(fs.readFileSync(file(dir), "utf8").includes("local"), false);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test("draft probes omit unchanged text, expire only old tombstones and purge removed nodes", t => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openStore(dir);
+  const a = store.addMachine(machine(1)).id;
+  const b = store.addMachine(machine(2)).id;
+  const saved = store.draft(a, "live", "", "keep");
+  const initial = store.draft(a, "gone", "", "clear");
+  const empty = store.draft(a, "gone", initial.revision, "");
+  store.draft(b, "live", "", "other node");
+  assert.deepEqual(store.draft(a, "live", undefined, undefined, saved.revision), { revision: saved.revision, unchanged: true });
+  assert.equal(store.draftStats(a).count, 2);
+  const future = Date.now() + 32 * 86400000;
+  t.mock.method(Date, "now", () => future);
+  assert.equal(store.draftStats(a).count, 1);
+  assert.equal(store.draft(a, "gone", empty.revision, "late").conflict, true);
+  assert.equal(store.draft(a, "live").value, "keep");
+  store.removeMachine(a);
+  assert.equal(fs.readdirSync(path.join(dir, "drafts")).length, 1);
+  assert.equal(store.draft(b, "live").value, "other node");
+});

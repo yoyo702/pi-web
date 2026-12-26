@@ -7,6 +7,7 @@
 const { execFileSync } = require("node:child_process");
 const { main } = require("../hub-server.cjs");
 
+require("./listeners.cjs");
 const urls = [];
 
 void main(process.argv.slice(2), {

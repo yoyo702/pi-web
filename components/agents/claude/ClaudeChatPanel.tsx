@@ -1,12 +1,19 @@
 "use client";
 
+import { readingAnchor } from "@/hooks/useReadingPosition";
+import { streamFailureFor } from "@/lib/agents/stream-failure";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
+import { ChatSync, useDelivery } from "@/components/ChatSync";
+import { subscribePageResume } from "@/lib/page-resume";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { claudeActivity, claudeConversationItems, type ClaudeRecord } from "@/lib/agents/claude-conversation";
 import { formatRunDuration } from "@/lib/run-duration";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { useNow } from "@/hooks/useNow";
 import type { ChatDraftImage } from "@/lib/draft-store";
-import { streamFailure } from "@/lib/agents/stream-failure";
+
 import type { ClaudePermissionMode } from "@/lib/workspace/tabs";
 import type { ClaudeForkTarget } from "../../workspace/WorkspaceActions";
 import type { CodexConversationItem } from "@/lib/agents/codex-conversation";
@@ -17,7 +24,7 @@ import { CLAUDE_CHAT_PERMISSION_OPTIONS } from "@/lib/chat-permissions";
 import { CLAUDE_MODEL_OPTIONS, claudeModelLabel, claudeModelMenuLabel, type ClaudeModelOption } from "@/lib/agents/claude-models";
 import { confirmAction } from "@/lib/confirm-action";
 
-type ClaudeEvent = ClaudeRecord & { piRuntime?: string; runtimeId?: string; request_id?: string; request?: ClaudePermissionRequest["request"]; requestId?: string; permissionMode?: string; model?: string; interrupted?: boolean; error?: string; code?: string; compacting?: boolean; commands?: SlashCommand[]; models?: ClaudeModelOption[]; defaultModel?: string | null; tool_use_id?: string; description?: string; last_tool_name?: string; status?: string; background?: boolean; updatedAt?: number; usage?: { tool_uses?: number; duration_ms?: number } };
+type ClaudeEvent = ClaudeRecord & { syncPosition?: boolean; piRuntime?: string; runtimeId?: string; request_id?: string; request?: ClaudePermissionRequest["request"]; requestId?: string; permissionMode?: string; model?: string; interrupted?: boolean; error?: string; code?: string; compacting?: boolean; commands?: SlashCommand[]; models?: ClaudeModelOption[]; defaultModel?: string | null; tool_use_id?: string; description?: string; last_tool_name?: string; status?: string; background?: boolean; updatedAt?: number; usage?: { tool_uses?: number; duration_ms?: number } };
 type Runtime = { lastEventSeq?: number; runtimeId: string; running: boolean; compacting?: boolean; model: string | null; permissionMode: string | null; process: boolean; requests: ClaudePermissionRequest[]; agents?: ClaudeEvent[] };
 type ChatRead = { session?: { id: string; title: string | null; created?: boolean }; history?: ClaudeRecord[]; cursor?: number | null; events?: ClaudeEvent[]; runtime?: Runtime | null; terminal?: { terminalId: string } | null; external?: ExternalClaude[] };
 type ApiError = { error?: string; code?: string; external?: ExternalClaude[] };
@@ -29,7 +36,6 @@ type Conflict = { kind: "terminal" } | { kind: "external"; processes: ExternalCl
 const PERMISSION_OPTIONS = CLAUDE_CHAT_PERMISSION_OPTIONS;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isPermissionMode = (value: unknown): value is ClaudePermissionMode => PERMISSION_OPTIONS.some((option) => option.value === value);
-const post = (url: string, body: unknown) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 async function failure(response: Response, fallback: string) {
   const data = await response.json().catch(() => ({})) as ApiError;
   return Object.assign(new Error(data.error || fallback), { code: data.code, external: data.external });
@@ -51,7 +57,12 @@ function TurnClock({ startedAt, lastEventAt }: { startedAt: number; lastEventAt:
   return <>{formatRunDuration(now - startedAt)}{quiet >= 10_000 ? ` · last update ${formatRunDuration(quiet)} ago` : ""}</>;
 }
 
-export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName, model: initialModel, permissionMode: initialPermissionMode, workspaceTabId, forkOf, onCreated, onFork, onOpenFile, onStatusChange, onConfigurationChange }: { active?: boolean; sessionId: string | null; cwd: string; sessionName?: string; model: string; permissionMode: ClaudePermissionMode; workspaceTabId: string; forkOf?: { sessionId: string; at?: string }; onCreated?: (tabId: string, cwd: string, sessionId: string, title: string) => void; onFork?: (target: ClaudeForkTarget) => void; onOpenFile?: (filePath: string) => void; onStatusChange?: (tabId: string, status: "idle" | "running" | "approval") => void; onConfigurationChange?: (tabId: string, configuration: { model?: string; permissionMode?: ClaudePermissionMode }) => void }) {
+export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cwd, sessionName, model: initialModel, permissionMode: initialPermissionMode, workspaceTabId, forkOf, onCreated, onFork, onOpenFile, onStatusChange, onConfigurationChange }: { active?: boolean; sessionId: string | null; cwd: string; sessionName?: string; model: string; permissionMode: ClaudePermissionMode; workspaceTabId: string; forkOf?: { sessionId: string; at?: string }; onCreated?: (tabId: string, cwd: string, sessionId: string, title: string) => void; onFork?: (target: ClaudeForkTarget) => void; onOpenFile?: (filePath: string) => void; onStatusChange?: (tabId: string, status: "idle" | "running" | "approval") => void; onConfigurationChange?: (tabId: string, configuration: { model?: string; permissionMode?: ClaudePermissionMode }) => void }) {
+  const scope = useWorkspaceScope();
+  const { fetch, workspaceApi } = scope;
+  const { streamFailure } = streamFailureFor(scope);
+  const { post } = claudeChatPanelFor(scope);
+
   const [sessionId, setSessionId] = useState(initialSessionId);
   const [title, setTitle] = useState(sessionName ?? "");
   const [history, setHistory] = useState<ClaudeRecord[]>([]);
@@ -62,6 +73,9 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
   const [pending, setPending] = useState<ClaudeRecord[]>([]);
   const [requests, setRequests] = useState<ClaudePermissionRequest[]>([]);
   const [running, setRunning] = useState(false);
+  const [positionSupported, setPositionSupported] = useState(false);
+  const [checked, setChecked] = useState(0);
+  const [delivery, setDelivery] = useDelivery();
   const [sending, setSending] = useState(false);
   const [connection, setConnection] = useState<"loading" | "connected" | "reconnecting" | "failed">(initialSessionId ? "loading" : "connected");
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +93,8 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
   const [compacting, setCompacting] = useState(false);
   // Sequence numbers restart with each chat runtime on the server.
   const runtimeIdRef = useRef("");
+  const readCursor = useCallback(() => runtimeIdRef.current
+    ? runtimeIdRef.current + ":" + lastSeqRef.current : "", []);
   const lastSeqRef = useRef(0);
   // The snapshot predates the session file (a new chat or fork): reload it
   // after the first turn, when Claude has written the file.
@@ -87,6 +103,11 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
   const connectionErrorRef = useRef<string | null>(null);
   const mutationRef = useRef(0);
   const sendingRef = useRef(false);
+  const selectedRef = useRef(active);
+  useEffect(() => {
+    if (active && !selectedRef.current) reconcileRef.current?.();
+    selectedRef.current = active;
+  }, [active]);
   const activeRef = useRef(false);
   activeRef.current = running || sending || requests.length > 0 || runtimeAgents.some((agent) => !agent.status || agent.status === "running");
   const pushedState = useWorkspaceStatusSelector((snapshot) => {
@@ -133,7 +154,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
       })
       .catch(() => undefined);
     return () => abort.abort();
-  }, [cwd]);
+  }, [cwd, fetch]);
 
   const apply = useCallback((event: ClaudeEvent) => {
     if (event.type === "user") setRunning(true);
@@ -172,6 +193,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
     const probe = new AbortController();
     const reportConnectionError = (message: string) => { connectionErrorRef.current = message; setError(message); };
     runtimeIdRef.current = ""; lastSeqRef.current = 0;
+    setPositionSupported(false);
     setConnection("loading"); setConflict(null);
     let reconciling = false;
     const reconcile = async () => {
@@ -186,13 +208,14 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
       const timeout = window.setTimeout(cancel, 10_000);
       try {
         const response = await fetch(`/api/claude/chat/${encodeURIComponent(sessionId)}?${new URLSearchParams({ cwd })}`, { cache: "no-store", signal: abort.signal });
-        if (!response.ok) return;
+        if (!response.ok) throw new Error();
         const data = await response.json() as ChatRead;
         // A newer stream event or send owns the UI; a slow snapshot cannot
         // resurrect the old run or clear a newer approval.
         if (closed || seq !== lastSeqRef.current || runtimeId !== runtimeIdRef.current || mutation !== mutationRef.current) return;
         if (data.runtime?.runtimeId === runtimeId && data.runtime.lastEventSeq !== undefined && data.runtime.lastEventSeq < seq) return;
-        if (data.runtime && data.runtime.runtimeId !== runtimeId) { source?.close(); setReloadKey((key) => key + 1); return; }
+        if ((data.runtime?.runtimeId ?? "") !== runtimeId && (data.runtime || source?.readyState === EventSource.CLOSED)) { source?.close(); setReloadKey((key) => key + 1); return; }
+        setChecked(Date.now());
         setRunning(Boolean(data.runtime?.running));
         setCompacting(Boolean(data.runtime?.compacting));
         setRequests(data.runtime?.requests ?? []);
@@ -206,21 +229,24 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
         setEvents(data.events ?? []);
         lastSeqRef.current = data.runtime?.lastEventSeq ?? Math.max(seq, ...(data.events ?? []).map((event) => event.piSeq ?? 0));
         if (!source || source.readyState === EventSource.CLOSED) connect();
-      } catch { /* The next push/focus/online/fallback retries; SSE stays primary. */ }
+      } catch {
+        if (!closed && seq === lastSeqRef.current && mutation === mutationRef.current) setChecked(-1);
+      }
       finally { reconciling = false; window.clearTimeout(timeout); probe.signal.removeEventListener("abort", cancel); }
     };
     reconcileRef.current = () => void reconcile();
-    const onVisible = () => { if (document.visibilityState === "visible") void reconcile(); };
-    const onOnline = () => void reconcile();
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("online", onOnline);
+    const unsubscribe = subscribePageResume(() => {
+      if (!selectedRef.current) return;
+      if (source && !sendingRef.current) connect();
+      void reconcile();
+    }, document, window, false, 0);
     const timer = window.setInterval(() => { if (activeRef.current && document.visibilityState === "visible") void reconcile(); }, 15_000);
     const connect = () => {
       source?.close();
       const params = new URLSearchParams({ cwd });
       if (runtimeIdRef.current && lastSeqRef.current) params.set("after", `${runtimeIdRef.current}:${lastSeqRef.current}`);
       const url = `/api/claude/chat/${encodeURIComponent(sessionId)}/events?${params}`;
-      source = new EventSource(url);
+      source = new EventSource(workspaceApi(url));
       const currentSource = source;
       source.onopen = () => {
         if (closed || source !== currentSource) return;
@@ -239,10 +265,14 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
         if (event.type === "pi/reset") { source?.close(); setReloadKey((key) => key + 1); return; }
         if (event.type === "pi/connected") {
           if (runtimeIdRef.current && event.runtimeId !== runtimeIdRef.current) { source?.close(); setReloadKey((key) => key + 1); return; }
+          setPositionSupported(event.syncPosition === true);
           runtimeIdRef.current = event.runtimeId ?? "";
           return;
         }
         if (event.piSeq && event.piSeq <= lastSeqRef.current) return;
+        if (event.piSeq && event.piSeq > lastSeqRef.current + 1) {
+          source?.close(); setReloadKey(key => key + 1); return;
+        }
         if (event.piSeq) lastSeqRef.current = event.piSeq;
         setLastEventAt(Date.now());
         apply(event);
@@ -270,6 +300,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
       })
       .then((data) => {
         if (closed) return;
+        setChecked(Date.now());
         createdRef.current = Boolean(data.session?.created);
         if (data.session?.title) setTitle((current) => current || data.session?.title || "");
         setHistory(data.history ?? []);
@@ -278,7 +309,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
         setEvents(initial);
         setRuntimeAgents(data.runtime?.agents ?? []);
         runtimeIdRef.current = data.runtime?.runtimeId ?? "";
-        lastSeqRef.current = Math.max(0, ...initial.map((event) => event.piSeq ?? 0));
+        lastSeqRef.current = Math.max(data.runtime?.lastEventSeq ?? 0, ...initial.map((event) => event.piSeq ?? 0));
         setRunning(Boolean(data.runtime?.running));
         setCompacting(Boolean(data.runtime?.compacting));
         setRequests(data.runtime?.requests ?? []);
@@ -287,14 +318,13 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
         setConflict(data.terminal ? { kind: "terminal" } : data.external?.length ? { kind: "external", processes: data.external } : null);
         connect();
       })
-      .catch((cause) => { if (!closed) { setConnection("failed"); reportConnectionError(cause instanceof Error ? cause.message : "Unable to load the Claude session"); } });
+      .catch((cause) => { if (!closed) { setChecked(-1); setConnection("failed"); reportConnectionError(cause instanceof Error ? cause.message : "Unable to load the Claude session"); } });
     return () => {
       closed = true; probe.abort(); source?.close(); reconcileRef.current = null;
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("online", onOnline);
+      unsubscribe();
     };
-  }, [adoptPermissionMode, apply, cwd, reloadKey, sessionId]);
+  }, [adoptPermissionMode, apply, cwd, fetch, reloadKey, sessionId, streamFailure, workspaceApi]);
 
   const items = useMemo(() => {
     const seen = new Set([...history, ...events].flatMap((record) => record.type === "user" && record.uuid ? [record.uuid] : []));
@@ -339,7 +369,30 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
       setCursor(data.cursor ?? null);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to load earlier messages"); }
     finally { setLoadingEarlier(false); }
-  }, [cursor, cwd, sessionId]);
+  }, [cursor, cwd, fetch, sessionId]);
+
+  const draftKey = `claude:${sessionId ?? workspaceTabId}`;
+  const [readingId, setReadingId] = useState(() => readingAnchor(scope.workspaceTabStorage, draftKey));
+  const requestedPages = useRef(new Set<number>());
+  const findingAnchor = !!readingId && cursor !== null && !items.some(item => item.id === readingId);
+  useEffect(() => {
+    if (!readingId || connection === "loading" || loadingEarlier) return;
+    if (!findingAnchor || cursor === null || requestedPages.current.has(cursor) || requestedPages.current.size >= 10) {
+      setReadingId(null);
+      return;
+    }
+    requestedPages.current.add(cursor);
+    void loadEarlier();
+  }, [readingId, connection, loadingEarlier, findingAnchor, cursor, loadEarlier]);
+  useEffect(() => {
+    if (!findingAnchor) return;
+    const controller = new AbortController();
+    const interrupt = () => setReadingId(null);
+    for (const type of ["pointerdown", "wheel", "touchstart", "keydown"]) {
+      window.addEventListener(type, interrupt, { passive: true, signal: controller.signal });
+    }
+    return () => controller.abort();
+  }, [findingAnchor]);
 
   const send = useCallback(async (textOverride?: string, images: ChatDraftImage[] = []): Promise<boolean> => {
     const text = textOverride?.trim() ?? "";
@@ -347,7 +400,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
     const uuid = crypto.randomUUID();
     mutationRef.current += 1;
     sendingRef.current = true;
-    setSending(true); setError(null);
+    setDelivery("Sending…"); setSending(true); setError(null);
     // The transcript keeps an `image` block per image, before the text.
     const content = images.length ? [...images.map(() => ({ type: "image" })), ...(text ? [{ type: "text", text }] : [])] : text;
     setPending((current) => [...current, { type: "user", uuid, pending: true, message: { role: "user", content } }]);
@@ -361,13 +414,17 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
         const name = forkOf && title ? title : text.replace(/\s+/g, " ").slice(0, 60) || "Image";
         setTitle(name); setSessionId(data.sessionId);
         onCreated?.(workspaceTabId, cwd, data.sessionId, name);
+        setDelivery("Accepted");
         return true;
       }
       const response = await post(`/api/claude/chat/${encodeURIComponent(sessionId)}/send`, body);
       if (!response.ok) throw await failure(response, "Unable to send the message to Claude");
       // `running` follows the runtime's `user` event, which precedes this answer.
+      setDelivery("Accepted");
       return true;
     } catch (cause) {
+      setDelivery(cause instanceof TypeError || cause instanceof SyntaxError ? "Unconfirmed" : "Not sent");
+
       setPending((current) => current.filter((record) => record.uuid !== uuid));
       const { code, external } = cause as { code?: string; external?: ExternalClaude[] };
       if (code === "terminal_owns_session") setConflict({ kind: "terminal" });
@@ -375,7 +432,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
       else setError(cause instanceof Error ? cause.message : "Unable to send the message to Claude");
       return false;
     } finally { sendingRef.current = false; setSending(false); }
-  }, [connection, cwd, forkOf, model, onCreated, permissionMode, sessionId, title, workspaceTabId]);
+  }, [connection, setDelivery, cwd, model, permissionMode, sessionId, post, forkOf, title, onCreated, workspaceTabId]);
 
   // `at`: fork from that prompt, leaving it (as a draft) and what follows out.
   const fork = useCallback((at?: string, draft?: string) => {
@@ -406,7 +463,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
       if ((cause as { code?: string }).code === "no_active_turn") setRunning(false);
       else setError(cause.message);
     }
-  }, [cwd, sessionId]);
+  }, [cwd, post, sessionId]);
 
   const answer = useCallback(async (requestId: string, value: ClaudePermissionAnswer) => {
     if (!sessionId) return;
@@ -416,7 +473,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
     const cause = response ? await failure(response, "Unable to answer Claude") : new Error("Unable to answer Claude");
     if ((cause as { code?: string }).code === "approval_expired") { setRequests((current) => current.filter((item) => item.request_id !== requestId)); setError("That request is no longer pending."); }
     else setError(cause.message);
-  }, [cwd, sessionId]);
+  }, [cwd, post, sessionId]);
 
   const claim = useCallback(async () => {
     if (!sessionId) return;
@@ -430,7 +487,7 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
       setConflict(null); setError(null); setReloadKey((key) => key + 1);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to stop the terminal"); }
     finally { sendingRef.current = false; setSending(false); }
-  }, [conflict, cwd, sessionId]);
+  }, [conflict?.kind, cwd, post, sessionId]);
 
   // A live Claude switches at once, mid-turn included; otherwise (or when
   // Claude refuses, as for bypass) the next message restarts it in this mode.
@@ -451,8 +508,11 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
   const modelLabel = claudeModelLabel(model, reportedModel, models, defaultModel);
   const modelOptions = useMemo(() => [...models, ...(model && !models.some((option) => option.id === model) ? [{ id: model, label: model }] : [])].map((option) => ({ id: option.id, label: claudeModelMenuLabel(option) })), [model, models]);
   return <section style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)" }}>
-    <header style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
+    <header style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
       <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><strong style={{ color: "var(--text)" }}>Claude Chat{title ? ` · ${title}` : !sessionId ? " · New chat" : ""}</strong><span title={cwd}> · {cwd}</span></span>
+      <ChatSync recover={() => setReloadKey(key => key + 1)} positionUrl={active && positionSupported && sessionId ? `/api/claude/chat/${encodeURIComponent(sessionId)}/sync?${new URLSearchParams({ cwd })}` : undefined}
+        readCursor={readCursor} connection={connection} checked={checked} delivery={delivery} revision={history.at(-1)?.uuid}
+        disabled={sending || connection === "loading"} refresh={sessionId ? () => { if (connection === "failed") setReloadKey(key => key + 1); else reconcileRef.current?.(); } : undefined} />
       {cursor !== null && <button type="button" onClick={() => void loadEarlier()} disabled={loadingEarlier} style={buttonStyle}>{loadingEarlier ? "Loading…" : "Load earlier"}</button>}
     </header>
     {conflict ? <div role="alert" data-testid="claude-session-conflict" style={{ padding: "7px 10px", color: "#fbbf24", fontSize: 12 }}>
@@ -476,7 +536,8 @@ export function ClaudeChatPanel({ sessionId: initialSessionId, cwd, sessionName,
         toolDetail={agentSteps}
         permissionOptions={PERMISSION_OPTIONS}
         cwd={cwd}
-        draftKey={`claude:${sessionId ?? workspaceTabId}`}
+        draftKey={draftKey}
+        findingAnchor={findingAnchor}
         modelLabel={modelLabel}
         modelValue={model}
         modelOptions={modelOptions}
@@ -522,3 +583,10 @@ function BackgroundWork({ agents, onStop, disabled }: { agents: ClaudeEvent[]; o
     <button type="button" disabled={disabled || stopping} style={buttonStyle} onClick={() => { setStopping(true); void onStop().finally(() => setStopping(false)); }}>{stopping ? "Stopping…" : "Stop background work"}</button>
   </div>;
 }
+
+const claudeChatPanelFor = workspaceService(scope => {
+  const { fetch } = scope;
+  const post = (url: string, body: unknown) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+  return { post };
+});

@@ -6,13 +6,17 @@
  * The highlight follows a click at once. A page answers later, and only the
  * answer to the latest question counts: a late one never moves the user.
  */
+import { groupedProjects } from "@/lib/project-groups";
 import type { BottomBarTab } from "@/components/BottomBarTabs";
 import { activitySummary } from "@/lib/activity-center";
+import type { HubConversation } from "@/lib/hub-protocol";
 import type { HubProjectStatus } from "@/lib/hub-status";
 import type { WorkspaceActivityState } from "@/lib/rail-activity";
 
 /** As GET /api/hub/state answers (server/hub/status.cjs). */
 export interface HubMachine {
+  version?: string;
+  catalogSync?: { state: "pending" | "failed" | "ready"; reason?: "groups" | "favorites" | "save"; lastSuccess?: number };
   id: string;
   name: string;
   address: string;
@@ -25,8 +29,15 @@ export interface HubMachine {
   approval: number;
   projects: HubProjectStatus[];
 }
+export interface HubRecent extends HubConversation { machineId: string; cwd: string; projectRoot: string; updatedAt: number }
 export interface HubBarEntry { key: string; machineId: string; projectRoot: string; cwd: string; label: string; changedFiles: number }
-export interface HubState { machines: HubMachine[]; bar: HubBarEntry[] }
+export interface HubProject extends Omit<HubBarEntry, "changedFiles"> { favorite: boolean; hidden: boolean; closed: boolean }
+export interface HubCatalog {
+  revision: number;
+  projects: HubProject[];
+  groups: import("@/lib/project-groups").ProjectGroup[];
+}
+export interface HubState { sharedDrafts?: boolean; catalog?: HubCatalog; machines: HubMachine[]; bar: HubBarEntry[] }
 
 export interface Place { machineId: string; projectRoot: string | null }
 
@@ -34,7 +45,7 @@ export interface ShellState {
   /** On screen and highlighted. While `pending`, the project is the one asked for. */
   current: Place | null;
   /** Not confirmed yet. `restoring`: the page is starting and likely to open this project by itself, so it is not asked for before another one opens. */
-  pending: { requestId: number; key: string; restoring?: true } | null;
+  pending: { requestId: number; key: string; restoring?: true; recent?: HubRecent } | null;
   /** Machines with a page, the most recently used first. */
   frames: string[];
   /** What each page last said is open there. */
@@ -48,7 +59,32 @@ export const EMPTY_SHELL: ShellState = { current: null, pending: null, frames: [
 
 export const HUB_PLACE_STORAGE_KEY = "pi-web-hub:last:v1";
 
-/** Same as a bottom bar entry's key (server/hub/store.cjs): equal paths on two machines are different projects. */
+/** Hub groups use compound keys, including when several nodes have the same path. */
+export function catalogSections(catalog: HubCatalog) {
+  const groups = catalog.groups.map((g, order) => ({ ...g, order }));
+  return groupedProjects(catalog.projects.filter(p => !p.hidden && (!p.closed || p.favorite))
+    .map(project => ({ projectRoot: project.key, project })), groups);
+}
+
+/** Pinned projects first, then the remaining catalog across all machines. */
+export function hubProjectEntries({ bar, machines, catalog }: HubState): HubBarEntry[] {
+  const entries = new Map<string, HubBarEntry>();
+  if (catalog) {
+    for (const section of catalogSections(catalog)) for (const {project} of section.projects) {
+      entries.set(project.key, { ...project, changedFiles: 0 });
+    }
+  }
+  for (const item of bar) entries.set(item.key, item);
+  if (catalog) return [...entries.values()];
+  for (const { id: machineId, projects } of machines) {
+    for (const { projectRoot, cwd, label } of projects) {
+      const key = projectKey(machineId, projectRoot);
+      if (!entries.has(key)) entries.set(key, { key, machineId, projectRoot, cwd, label, changedFiles: 0 });
+    }
+  }
+  return [...entries.values()];
+}
+
 export const projectKey = (machineId: string, projectRoot: string) => JSON.stringify([machineId, projectRoot]);
 
 export function activeKey({ current }: ShellState): string | null {
@@ -67,9 +103,9 @@ function show(state: ShellState, machineId: string, projectRoot: string | null):
 }
 
 /** The machine on screen is to be asked for the highlighted project, with an id of its own. That may have to wait until it can answer. */
-function ask(state: ShellState, { machineId, projectRoot }: { machineId: string; projectRoot: string }): ShellState {
+function ask(state: ShellState, { machineId, projectRoot }: { machineId: string; projectRoot: string }, recent?: HubRecent): ShellState {
   const requestId = state.lastRequestId + 1;
-  return { ...state, pending: { requestId, key: projectKey(machineId, projectRoot) }, lastRequestId: requestId };
+  return { ...state, pending: { requestId, key: projectKey(machineId, projectRoot), ...(recent && { recent }) }, lastRequestId: requestId };
 }
 
 /** The question to send, or null when there is none or it was sent already. */
@@ -84,8 +120,12 @@ export function applySent(state: ShellState): ShellState {
   return request ? { ...state, asked: { ...state.asked, [request.machineId]: { requestId: request.requestId, projectRoot: request.projectRoot } } } : state;
 }
 
+export function selectConversation(state: ShellState, recent: HubRecent): ShellState {
+  return ask(show(state, recent.machineId, recent.projectRoot), recent, recent);
+}
+
 export function selectTab(state: ShellState, { machineId, projectRoot }: { machineId: string; projectRoot: string }): ShellState {
-  if (state.pending?.key === projectKey(machineId, projectRoot) && !state.pending.restoring) return state;
+  if (!state.pending?.recent && state.pending?.key === projectKey(machineId, projectRoot) && !state.pending.restoring) return state;
   const next = show(state, machineId, projectRoot);
   // Already open and nothing else on its way there: asking would reload its chat.
   if (state.activeProjects[machineId] === projectRoot && !state.asked[machineId]) return next;
@@ -114,7 +154,7 @@ export function applyReady(state: ShellState, machineId: string): ShellState {
   const { current, pending } = state;
   if (current?.machineId !== machineId || current.projectRoot === null || pending?.restoring) return next;
   // A new id: the page may still refuse the old one because of the new one.
-  return pending ? ask(next, { machineId, projectRoot: current.projectRoot }) : restore(next, current);
+  return pending ? ask(next, { machineId, projectRoot: current.projectRoot }, pending.recent) : restore(next, current);
 }
 
 /** `byUser`: the user may just have chosen this project in the page. */
@@ -197,7 +237,7 @@ export function hubBarTabs({ machines, bar }: HubState, live: boolean): BottomBa
     const project = live && connection === "online" ? machine.projects.find((candidate) => candidate.projectRoot === projectRoot) : undefined;
     const status = connection === "offline" ? `Offline: ${reason}` : !live ? "The hub is not connected" : connection === "connecting" ? "Connecting…" : project ? undefined : "Closed — select to reopen";
     return [{
-      key, label, prefix: name, title: `${name}: ${projectRoot}`, state: project?.state ?? "idle", waiting: project?.approval ?? 0, changed: project ? changedFiles : 0,
+      key, machineId, label, prefix: name, title: `${name}: ${projectRoot}`, state: project?.state ?? "idle", waiting: project?.approval ?? 0, changed: project ? changedFiles : 0,
       open: project !== undefined, dimmed: connection === "offline" || (live && connection === "online" && !project), ...(status && { status }),
     }];
   });

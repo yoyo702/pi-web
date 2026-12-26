@@ -1,3 +1,4 @@
+import { workspaceService, standalone } from "@/lib/workspace-scope";
 import { projectLabel, type ProjectWorkspace } from "./project-workspaces";
 import type { ActivityTarget } from "./rail-activity";
 import type { CenterTab } from "./workspace/tabs";
@@ -25,7 +26,7 @@ export function notificationOpenWorkspace(notification: Pick<ActivityNotificatio
   return { workspace: { id: root, projectRoot: root, cwd: notification.cwd, label: projectLabel(root), sessionId: null, lastActive: Date.now() }, closed: true };
 }
 
-export function notificationTarget(notification: ActivityNotification): ActivityTarget {
+export function notificationTarget(notification: Pick<ActivityNotification, "kind" | "targetId" | "cwd" | "projectRoot" | "title" | "path">): ActivityTarget {
   if (notification.kind === "pi") {
     // Enough to open the session; the opener refreshes it from the session list.
     return {
@@ -71,10 +72,17 @@ export function notificationAge(createdAt: number, now: number): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
-/** Marks notifications read for every browser; the new state arrives on the status stream. */
-export async function markNotificationsRead(request: { ids: string[]; resolveReplies?: boolean } | { all: true }): Promise<void> {
-  if ("ids" in request && request.ids.length === 0) return;
-  try {
-    await fetch("/api/notifications/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
-  } catch { /* best effort: the entry just stays unread */ }
-}
+export const activityNotificationsFor = workspaceService(scope => {
+  const { fetch } = scope;
+  /** Marks notifications read for every browser; the new state arrives on the status stream. */
+  async function markNotificationsRead(request: { ids: string[]; resolveReplies?: boolean } | { all: true }): Promise<void> {
+    if ("ids" in request && request.ids.length === 0) return;
+    try {
+      await fetch("/api/notifications/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
+    } catch { /* best effort: the entry just stays unread */ }
+  }
+
+  return { markNotificationsRead };
+});
+
+export const { markNotificationsRead } = activityNotificationsFor(standalone);

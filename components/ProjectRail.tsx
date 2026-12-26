@@ -1,5 +1,10 @@
 "use client";
 
+import { railCommandFor } from "@/lib/rail-command";
+import { hubEmbedFor } from "@/lib/hub-embed";
+import { favoriteProjectsFor } from "@/hooks/useFavoriteProjects";
+import { projectGroupsFor } from "@/hooks/useProjectGroups";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, Folder, FolderOpen, FolderPlus, GitBranch, GripVertical, History, PanelLeftClose, PanelLeftOpen, Pencil, PanelBottom, Pin, PinOff, Plus, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
@@ -14,17 +19,18 @@ import { activityTarget, type ActivityTarget, type ClosedProjectActivity, type R
 import { activitySummary, activityTotals, workspaceCloseWarning } from "@/lib/activity-center";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { useArchivedProjects } from "@/hooks/useArchivedProjects";
-import { toggleFavoriteProject, useFavoriteProjects } from "@/hooks/useFavoriteProjects";
+import { useFavoriteProjects } from "@/hooks/useFavoriteProjects";
 import { FAVORITE_COLOR } from "./FavoriteButton";
 import { FavoriteGroupButton, FavoriteGroupHeading } from "./FavoriteGroups";
 import { groupFavorites } from "@/lib/favorite-groups";
 import { groupedProjects, type ProjectGroup } from "@/lib/project-groups";
-import { changeProjectGroups, useProjectGroups } from "@/hooks/useProjectGroups";
+import { useProjectGroupCollapse, useProjectGroups } from "@/hooks/useProjectGroups";
 import { ProjectGroupEditor, ProjectGroupPicker } from "./ProjectGroups";
 import { RecentProjects } from "./RecentProjects";
 import { confirmAction } from "@/lib/confirm-action";
-import { onProjectMenu, sendToHub } from "@/lib/hub-embed";
+
 import { useHubEmbed } from "@/hooks/useHubEmbed";
+import { MachineMark } from "@/components/ChatSync";
 
 interface Props {
   workspaces: ProjectWorkspace[];
@@ -84,7 +90,15 @@ function initials(label: string): string {
 const contextMenuButtonStyle: CSSProperties = { minHeight: 32, display: "flex", alignItems: "center", gap: 9, padding: "0 9px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer", font: "12px/1.2 inherit", textAlign: "left" };
 
 export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarIds, bottomBarFull, onToggleBottomBar, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false, mobileStartControl, mobileEndControls }: Props) {
-  const { embedded } = useHubEmbed();
+  const scope = useWorkspaceScope();
+  const { workspaceMachine, workspaceStorage } = scope;
+  const { onRailCommand } = railCommandFor(scope);
+  const { sendToHub, onProjectMenu } = hubEmbedFor(scope);
+  const { toggleFavoriteProject } = favoriteProjectsFor(scope);
+  const { changeProjectGroups } = projectGroupsFor(scope);
+
+  const { embedded, machineName } = useHubEmbed();
+  const unified = !!workspaceMachine();
   const cannotAddToBottomBar = (workspace: ProjectWorkspace) => bottomBarFull && !bottomBarIds.has(workspace.id);
   const unreadCount = useWorkspaceStatusSelector((snapshot) => snapshot.unreadNotifications);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -109,7 +123,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
   const projectGroups = useProjectGroups(gitRefreshKey);
   const sections = useMemo(() => groupedProjects(workspaces, projectGroups), [workspaces, projectGroups]);
   const orderedWorkspaces = useMemo(() => sections.flatMap((section) => section.projects), [sections]);
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [collapsedGroups, setGroupCollapsed] = useProjectGroupCollapse();
   const [groupEditor, setGroupEditor] = useState<{ group?: ProjectGroup; initialRoot?: string } | null>(null);
   const [groupPicker, setGroupPicker] = useState<ProjectWorkspace | null>(null);
   const [groupError, setGroupError] = useState<string | null>(null);
@@ -117,36 +131,39 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
   const [groupDrop, setGroupDrop] = useState<{ id: string; position: "before" | "after" } | null>(null);
   const [reorderingGroup, setReorderingGroup] = useState(false);
   const [recentProjectsOpen, setRecentProjectsOpen] = useState(false);
-  const previousActive = useRef(activeId);
   useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("pi-web:project-group-collapse:v1") || "[]");
-      if (Array.isArray(saved)) setCollapsedGroups(new Set(saved.filter((id): id is string => typeof id === "string").slice(0, 1001)));
-    } catch { /* storage unavailable */ }
-  }, []);
-  function setGroupCollapsed(id: string, value: boolean) {
-    setCollapsedGroups((current) => {
-      const next = new Set(current); if (value) next.add(id); else next.delete(id);
-      try { localStorage.setItem("pi-web:project-group-collapse:v1", JSON.stringify([...next].slice(-1001))); } catch { /* storage unavailable */ }
-      return next;
+    if (!unified) return;
+    return onRailCommand((action, root) => {
+      if (action === "settings") onOpenSettings();
+      if (action === "activity") onOpenActivityCenter();
+      if (action === "add") setPickerOpen(true);
+      if (action === "recent") setRecentProjectsOpen(true);
+      const project = workspaces.find(w => w.projectRoot === root);
+      if (!project) return;
+      if (action === "rename") { setRenameTarget(project); setRenameValue(project.label); }
+      if (action === "terminal") onOpenTerminal(project);
+      if (action === "archive") archiveWorkspace(project);
+      if (action === "close") closeWorkspace(project);
     });
-  }
+  });
+  const previousActive = useRef(activeId);
   useEffect(() => {
     if (previousActive.current === activeId) return;
     if (previousActive.current === null) { previousActive.current = activeId; return; }
     previousActive.current = activeId;
     const section = sections.find((item) => item.projects.some((workspace) => workspace.id === activeId));
     if (section) setGroupCollapsed(section.id, false);
-  }, [activeId, sections]);
+  }, [activeId, sections, setGroupCollapsed]);
   const mobileRef = useRef<HTMLElement>(null);
-  const openProjectSearch = () => {
+  const openProjectSearch = useCallback(() => {
+    if (unified) return sendToHub({ type: "open-switcher" });
     setProjectQuery("");
     setProjectSearchIndex(0);
     setProjectTab("all");
     setProjectSearchOpen(true);
-  };
+  }, [sendToHub, unified]);
   useEffect(() => {
-    setCollapsed(localStorage.getItem("pi-web:project-rail-collapsed") === "true");
+    setCollapsed(workspaceStorage.getItem("pi-web:project-rail-collapsed") === "true");
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
@@ -158,11 +175,11 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [openProjectSearch, workspaceStorage]);
   useEffect(() => {
     const editable = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || editable(event.target)) return;
+      if (unified || !(event.metaKey || event.ctrlKey) || event.altKey || editable(event.target)) return;
       let target: ProjectWorkspace | undefined;
       if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
         const index = Number(event.key) === 9 ? orderedWorkspaces.length - 1 : Number(event.key) - 1;
@@ -178,11 +195,11 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [activeId, onSelect, orderedWorkspaces]);
+  }, [activeId, onSelect, orderedWorkspaces, unified]);
   const toggleCollapsed = () => {
     setCollapsed((current) => {
       const next = !current;
-      try { localStorage.setItem("pi-web:project-rail-collapsed", String(next)); } catch { /* storage may be unavailable */ }
+      try { workspaceStorage.setItem("pi-web:project-rail-collapsed", String(next)); } catch { /* storage may be unavailable */ }
       return next;
     });
   };
@@ -191,7 +208,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
   }, [hideMobileSwitcher]);
   const openMobileMenu = useCallback(() => { setMobileTab("all"); setMobileOpen(true); }, []);
   // In the hub the project button opens the hub's switcher, which leads back to this menu.
-  useEffect(() => onProjectMenu(openMobileMenu), [openMobileMenu]);
+  useEffect(() => unified ? undefined : onProjectMenu(openMobileMenu), [onProjectMenu, openMobileMenu, unified]);
   useEffect(() => {
     if (!mobileOpen) return;
     // A favorite's group menu floats outside the switcher.
@@ -361,19 +378,19 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
     {mobileTab === "favorites" && groupHeading(list, index, { padding: "8px 10px 2px" })}<div className={`project-mobile-row${workspace.id === activeId ? " is-active" : ""}`}>
       <button type="button" role="menuitem" onClick={() => { setMobileOpen(false); if (isOpen(workspace)) onSelect(workspace); else onRestore(workspace); }}><span className="project-rail-icon" style={isOpen(workspace) ? undefined : { opacity: .6 }}>{initials(workspace.label)}</span><span className="project-mobile-label">{workspace.label}</span>{statusById[workspace.id]?.changedFiles ? <span className="project-mobile-git-status"><ProductStatusDot status="git-changes" size={6} />{statusById[workspace.id].changedFiles} Git changes</span> : null}{(runningByCwd[workspace.cwd] ?? 0) > 0 && <span className="project-rail-badge">{runningByCwd[workspace.cwd]}</span>}</button>
       {mobileTab === "favorites" && groupButton(workspace)}
-      {isOpen(workspace) && <button type="button" aria-label={`Move ${workspace.label} to group`} onClick={() => { setMobileOpen(false); setGroupPicker(workspace); }}><Folder size={13} /></button>}
+      {!unified && isOpen(workspace) && <button type="button" aria-label={`Move ${workspace.label} to group`} onClick={() => { setMobileOpen(false); setGroupPicker(workspace); }}><Folder size={13} /></button>}
       {favoriteButton(workspace, { size: 13, className: favoriteIds.has(workspace.id) ? "is-favorite" : undefined })}
       {isOpen(workspace) && <><button type="button" aria-label={`Archive ${workspace.label}`} onClick={() => archiveWorkspace(workspace)}><Archive size={13} /></button><button type="button" aria-label={`Close ${workspace.label}`} onClick={() => closeWorkspace(workspace)}><X size={13} /></button></>}
     </div>
   </Fragment>;
   const projectActions = (mobile = false) => <div role="toolbar" aria-label="Project actions" className="project-rail-actions">
-    <button type="button" aria-label="Open project" title="Open project (⌘⇧O)" onClick={() => { if (mobile) setMobileOpen(false); setPickerError(null); setPickerOpen(true); }}><Plus size={16} /></button>
-    <button type="button" aria-label="New project group" title="New project group" onClick={() => { if (mobile) setMobileOpen(false); setGroupEditor({}); }}><FolderPlus size={16} /></button>
-    <button type="button" aria-label="Recent projects" title="Recently opened projects" onClick={() => { if (mobile) setMobileOpen(false); setRecentProjectsOpen(true); }}><History size={16} /></button>
+    <button type="button" aria-label="Open project" title="Open project (⌘⇧O)" onClick={() => { if (mobile) setMobileOpen(false); setPickerError(null); setPickerOpen(true); }}><Plus size={16} />{mobile && "Open"}</button>
+    {!unified && <button type="button" aria-label="New project group" title="New project group" onClick={() => { if (mobile) setMobileOpen(false); setGroupEditor({}); }}><FolderPlus size={16} />{mobile && "Group"}</button>}
+    <button type="button" aria-label="Recent projects" title="Recently opened projects" onClick={() => { if (mobile) setMobileOpen(false); setRecentProjectsOpen(true); }}><History size={16} />{mobile && "Recent"}</button>
   </div>;
 
   return <>
-    <nav className={`project-rail${collapsed ? " is-collapsed" : ""}`} aria-label="Project workspaces">
+    {!unified && <nav className={`project-rail${collapsed ? " is-collapsed" : ""}`} aria-label="Project workspaces">
       <div style={{ display: "flex", alignItems: "center", justifyContent: collapsed ? "center" : "space-between", flexShrink: 0 }}>
         {!collapsed && <span style={{ display: "flex", alignItems: "center", gap: 2 }}><button type="button" className="project-rail-collapse" aria-label="Search projects" title="Search projects (⌘⇧P)" onClick={openProjectSearch}><Search size={14} /></button><button type="button" className="project-rail-collapse" aria-label="Workspace activity" title={bellLabel} onClick={onOpenActivityCenter} style={{ position: "relative" }}><Bell size={14} />{(unreadCount > 0 || approvalCount > 0) && <span data-testid="activity-unread-badge" style={{ position: "absolute", top: 1, right: 1, minWidth: 12, height: 12, display: "grid", placeItems: "center", padding: "0 2px", borderRadius: 999, background: approvalCount > 0 ? getProductStatus("approval").color : "var(--accent)", color: "white", fontSize: 7, fontWeight: 800 }}>{unreadCount > 0 ? Math.min(99, unreadCount) : ""}</span>}</button><button type="button" className="project-rail-collapse" aria-label="Settings" title="Settings" onClick={onOpenSettings}><Settings size={14} /></button></span>}
         <button type="button" className="project-rail-collapse" aria-label={collapsed ? "Expand project bar" : "Collapse project bar"} title={collapsed ? "Expand project bar" : "Collapse project bar"} onClick={toggleCollapsed}>{collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}</button>
@@ -401,7 +418,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
         </section>)}
       </div>
       {projectActions()}
-    </nav>
+    </nav>}
     {contextMenu && <div className="project-rail-context" role="menu" aria-label={`${contextMenu.workspace.label} actions`} style={{ position: "fixed", zIndex: 1200, width: 196, display: "grid", gap: 2, padding: 5, left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 204)), top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 338)), border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg-panel)", boxShadow: "0 14px 38px rgba(0,0,0,.32)" }}>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onSelect(contextMenu.workspace); setContextMenu(null); }}><FolderOpen size={14} />Open project</button>
       <button type="button" role="menuitem" style={contextMenuButtonStyle} onClick={() => { onOpenTerminal(contextMenu.workspace); setContextMenu(null); }}><TerminalSquare size={14} />New terminal</button>
@@ -469,7 +486,13 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
     <header className="project-mobile-switcher" aria-label="Mobile workspace header" ref={mobileRef}>
       {!hideMobileSwitcher && <>
       {mobileStartControl}
-      <button type="button" className="project-mobile-trigger" aria-label="Switch project" aria-expanded={mobileOpen} onClick={() => { if (embedded) { setMobileOpen(false); sendToHub({ type: "open-switcher" }); } else if (mobileOpen) setMobileOpen(false); else openMobileMenu(); }}><span>{activeWorkspace?.label ?? "Projects"}</span><ChevronDown size={13} /></button>
+      <button type="button" className="project-mobile-trigger" aria-label="Switch project" aria-expanded={mobileOpen} onClick={() => { if (embedded) { setMobileOpen(false); sendToHub({ type: "open-switcher" }); } else if (mobileOpen) setMobileOpen(false); else openMobileMenu(); }} title={machineName ? `${machineName} · ${activeWorkspace?.label ?? "Projects"}` : undefined}>
+        <span className="project-mobile-location">
+          {machineName && <small className="project-mobile-machine"><MachineMark name={machineName} />{machineName}</small>}
+          <span>{activeWorkspace?.label ?? "Projects"}</span>
+        </span>
+        <ChevronDown size={13} />
+      </button>
       {mobileEndControls}
       {mobileOpen && <div className="project-mobile-menu" role="menu" aria-label="Project workspaces">
         <ProjectTabs tab={mobileTab} counts={tabCounts} onChange={setMobileTab} className="project-mobile-tabs" />

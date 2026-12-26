@@ -1,22 +1,27 @@
 "use client";
 
-import { readSessionList } from "@/lib/session-network";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { sessionNetworkFor } from "@/lib/session-network";
+import { sessionBackgroundSyncFor } from "@/lib/session-background-sync";
+import { archivedProjectsFor } from "@/hooks/useArchivedProjects";
+import { sessionGroupsFor } from "@/hooks/useSessionGroups";
+import { workspaceService } from "@/lib/workspace-scope";
 import { memo, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
 import type { TerminalProvider } from "@/lib/agents/terminal";
 import { AgentsPanel, type ActiveAgent, type AgentRevealRequest } from "./agents/AgentsPanel";
-import { applyBackgroundSessionEvent, type BackgroundAgentEvent } from "@/lib/session-background-sync";
+import { type BackgroundAgentEvent } from "@/lib/session-background-sync";
 import { filterSessionsByQuery, getSessionDisplayTitle, resolveSessionLineage, sortSessionsByRecent, withSessionSearchAncestors } from "@/lib/session-list";
 import { getProductStatus } from "@/lib/product-status";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { useWorkspaceStatusMessages, useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
-import { archivedProjectPaths, loadArchivedProjects } from "@/hooks/useArchivedProjects";
+
 import { isFavoriteConversation, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
 import { FAVORITE_COLOR, FavoriteButton } from "./FavoriteButton";
 import { Archive, ArchiveRestore, ChevronDown, Folder, FolderPlus, Search, Settings, Star, X } from "lucide-react";
 import { GroupedSessionList, SessionGroupAction, SessionGroupEditor } from "./SessionGroups";
-import { createSessionInGroup, useSessionGroups, useSessionGroupSnapshot } from "@/hooks/useSessionGroups";
+import { useSessionGroups } from "@/hooks/useSessionGroups";
 import { sessionGroupFor, sessionProjectLabel, type SessionGroup } from "@/lib/session-groups";
 import { useSessionListCollapse } from "@/hooks/useSessionListCollapse";
 
@@ -61,6 +66,7 @@ interface Props {
   agentRevealRequest?: AgentRevealRequest | null;
   onAgentRevealHandled?: () => void;
   requestedModule?: "sessions" | "agents" | "explorer";
+  onMobileModule?: (module: "sessions" | "agents" | "explorer") => void;
   explorerRevealKey?: number;
   explorerRevealRequest?: { path: string; key: number } | null;
   cwdResetKey?: number;
@@ -96,13 +102,16 @@ function SidebarModuleButton({ active, label, title, onClick, className }: { act
 }
 
 function useVerticalPaneSize(storageKey: string, defaultSize: number, min: number, max: number) {
+  const scope = useWorkspaceScope();
+  const { workspaceStorage } = scope;
+
   const [size, setSize] = useState(defaultSize);
   const sizeRef = useRef(defaultSize);
   sizeRef.current = size;
   useEffect(() => {
-    const stored = Number(window.localStorage.getItem(storageKey));
+    const stored = Number(workspaceStorage.getItem(storageKey));
     if (Number.isFinite(stored) && stored > 0) setSize(Math.min(max, Math.max(min, stored)));
-  }, [storageKey, min, max]);
+  }, [storageKey, min, max, workspaceStorage]);
   const onDragStart = useCallback((event: React.MouseEvent) => {
     event.preventDefault();
     const origin = event.clientY;
@@ -125,7 +134,7 @@ function useVerticalPaneSize(storageKey: string, defaultSize: number, min: numbe
       window.removeEventListener("blur", finish);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
-      try { window.localStorage.setItem(storageKey, String(Math.round(latest))); } catch { /* storage may be disabled */ }
+      try { workspaceStorage.setItem(storageKey, String(Math.round(latest))); } catch { /* storage may be disabled */ }
     };
     document.body.style.cursor = "row-resize";
     document.body.style.userSelect = "none";
@@ -133,31 +142,8 @@ function useVerticalPaneSize(storageKey: string, defaultSize: number, min: numbe
     document.addEventListener("mouseup", finish);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("blur", finish);
-  }, [storageKey, min, max]);
+  }, [max, min, workspaceStorage, storageKey]);
   return { size, onDragStart };
-}
-
-function loadUnreadSessionIds(): Set<string> {
-  if (typeof window === "undefined") return new Set();
-  try {
-    const raw = window.localStorage.getItem(UNREAD_SESSIONS_STORAGE_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw) as unknown;
-    if (Array.isArray(parsed)) return new Set(parsed.filter((id): id is string => typeof id === "string"));
-    return new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function saveUnreadSessionIds(ids: Set<string>): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (ids.size === 0) window.localStorage.removeItem(UNREAD_SESSIONS_STORAGE_KEY);
-    else window.localStorage.setItem(UNREAD_SESSIONS_STORAGE_KEY, JSON.stringify([...ids]));
-  } catch {
-    // ignore storage quota / privacy-mode errors
-  }
 }
 
 function formatRelativeTime(dateStr: string): string {
@@ -171,7 +157,7 @@ function formatRelativeTime(dateStr: string): string {
   if (mins < 60) return `${mins}m ago`;
   if (hours < 24) return `${hours}h ago`;
   if (days < 7) return `${days}d ago`;
-  return date.toLocaleDateString();
+  return date.toLocaleDateString("en-GB");
 }
 
 /**
@@ -270,8 +256,6 @@ function AnimatedDropdown({ open, children, style }: { open: boolean; children: 
   );
 }
 
-
-
 interface SessionTreeNode {
   session: SessionInfo;
   children: SessionTreeNode[];
@@ -346,7 +330,15 @@ function TianForgeTitle({ onOpenSettings }: { onOpenSettings?: () => void }) {
   </div>;
 }
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, explorerRevealKey, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, onMobileModule, explorerRevealKey, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
+  const scope = useWorkspaceScope();
+  const { workspaceStorage, fetch } = scope;
+  const { loadUnreadSessionIds, saveUnreadSessionIds } = sessionSidebarFor(scope);
+  const { readSessionList } = sessionNetworkFor(scope);
+  const { applyBackgroundSessionEvent } = sessionBackgroundSyncFor(scope);
+  const { loadArchivedProjects, archivedProjectPaths } = archivedProjectsFor(scope);
+  const { createSessionInGroup } = sessionGroupsFor(scope);
+
   const actions = useWorkspaceActions();
   const openExplorerFile = useCallback((path: string) => actions.openFile(path), [actions]);
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
@@ -368,24 +360,24 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [projectPathCopied, setProjectPathCopied] = useState(false);
   const projectPathCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useLayoutEffect(() => {
-    const stored = window.localStorage.getItem("pi-sidebar-module");
+    const stored = workspaceStorage.getItem("pi-sidebar-module");
     if (stored === "agents") setSidebarMode("agents");
     else if (stored) setSidebarMode("sessions");
-    const storedSessionView = window.localStorage.getItem(SESSION_VIEW_STORAGE_KEY);
+    const storedSessionView = workspaceStorage.getItem(SESSION_VIEW_STORAGE_KEY);
     if (storedSessionView === "tree" || storedSessionView === "recent" || storedSessionView === "groups") {
       setSessionView(storedSessionView);
     }
-  }, []);
+  }, [workspaceStorage]);
   const selectSessionView = useCallback((view: "tree" | "recent" | "groups") => {
     setSessionView(view);
-    try { window.localStorage.setItem(SESSION_VIEW_STORAGE_KEY, view); } catch { /* storage may be disabled */ }
-  }, []);
+    try { workspaceStorage.setItem(SESSION_VIEW_STORAGE_KEY, view); } catch { /* storage may be disabled */ }
+  }, [workspaceStorage]);
   const selectSidebarMode = useCallback((mode: "sessions" | "agents") => {
     setSidebarMode(mode);
     if (mode === "sessions") setSessionsExpanded(true);
     if (mode === "agents") setAgentsExpanded(true);
-    try { window.localStorage.setItem("pi-sidebar-module", mode); } catch { /* storage may be disabled */ }
-  }, []);
+    try { workspaceStorage.setItem("pi-sidebar-module", mode); } catch { /* storage may be disabled */ }
+  }, [workspaceStorage]);
   useEffect(() => {
     if (requestedModule === "explorer") setExplorerOpen(true);
     else if (requestedModule) selectSidebarMode(requestedModule);
@@ -405,6 +397,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const wtDropdownRef = useRef<HTMLDivElement>(null);
   const wtNewInputRef = useRef<HTMLInputElement>(null);
   const [explorerOpen, setExplorerOpen] = useState(true);
+  const filesOnly = requestedModule === "explorer" && Boolean(selectedCwdProp || selectedCwd);
+  const splitExplorer = !requestedModule && explorerOpen;
   const [explorerKey, setExplorerKey] = useState(0);
   const [explorerUploadBusy, setExplorerUploadBusy] = useState(false);
   const [sessionRefreshDone, setSessionRefreshDone] = useState(false);
@@ -464,7 +458,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     } finally {
       if (generation === sessionListRead.current) setLoading(false);
     }
-  }, [onSessionsLoaded]);
+  }, [onSessionsLoaded, readSessionList]);
 
   const initialLoadDone = useRef(false);
   useEffect(() => {
@@ -477,7 +471,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // has actually opened the completed session.
   useEffect(() => {
     saveUnreadSessionIds(unreadSessionIds);
-  }, [unreadSessionIds]);
+  }, [saveUnreadSessionIds, unreadSessionIds]);
 
   // Live running status via SSE — no polling. The server pushes the current
   // set of running session ids whenever any session starts/stops working.
@@ -535,7 +529,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     fetch("/api/home").then((r) => r.json()).then((d: { home?: string }) => {
       if (d.home) setHomeDir(d.home);
     }).catch(() => {});
-  }, []);
+  }, [fetch]);
 
   const restoredRef = useRef(false);
 
@@ -611,7 +605,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         }
       });
     return () => { cancelled = true; };
-  }, [selectedCwd, wtRefreshKey, refreshKey]);
+  }, [selectedCwd, wtRefreshKey, refreshKey, fetch]);
 
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
@@ -640,7 +634,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       });
       return () => { cancelled = true; };
     }
-  }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone]);
+  }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, loadArchivedProjects, archivedProjectPaths]);
 
   const handleCreateWorktree = useCallback(async () => {
     const branch = wtNewBranch.trim();
@@ -676,7 +670,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     } finally {
       setWtBusy(false);
     }
-  }, [wtNewBranch, wtBusy, worktreeState]);
+  }, [wtNewBranch, wtBusy, worktreeState, fetch]);
 
   const handleRemoveWorktree = useCallback(async (path: string, force: boolean) => {
     if (!worktreeState || wtBusy) return;
@@ -706,7 +700,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     } finally {
       setWtBusy(false);
     }
-  }, [worktreeState, wtBusy, selectedCwd]);
+  }, [worktreeState, wtBusy, fetch, selectedCwd]);
 
   // Close the worktree dropdown on outside click.
   useEffect(() => {
@@ -760,7 +754,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     setCreatedSessionReveal({ id: session.id, key: Date.now() });
     handleSelectSessionFromList(session);
     void loadSessions();
-  }, [selectedProject, selectedCwd, handleSelectSessionFromList, loadSessions, selectSessionView]);
+  }, [selectedProject, selectedCwd, createSessionInGroup, selectSessionView, handleSelectSessionFromList, loadSessions]);
   const notifications = useWorkspaceStatusSelector((snapshot) => snapshot.notifications);
   const replySessionIds = useMemo(() => {
     const ids = new Set<string>();
@@ -1344,12 +1338,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       </div>
 
       <nav className="sidebar-module-nav" aria-label="Sidebar modules" style={sidebarModuleNavStyle}>
-        <SidebarModuleButton active={sidebarMode === "sessions"} onClick={() => selectSidebarMode("sessions")} label="Pi" title="Pi sessions" />
-        <SidebarModuleButton active={sidebarMode === "agents"} onClick={() => selectSidebarMode("agents")} label="Agents" title="Agent sessions and terminals" />
+        <SidebarModuleButton active={!filesOnly && sidebarMode === "sessions"} onClick={() => { onMobileModule?.("sessions"); selectSidebarMode("sessions"); }} label="Pi" title="Pi sessions" />
+        <SidebarModuleButton active={!filesOnly && sidebarMode === "agents"} onClick={() => { onMobileModule?.("agents"); selectSidebarMode("agents"); }} label="Agents" title="Agent sessions and terminals" />
+        {onMobileModule && (selectedCwdProp || selectedCwd) && <SidebarModuleButton active={filesOnly} onClick={() => { setExplorerOpen(true); onMobileModule("explorer"); }} label="Files" title="Project files" />}
       </nav>
 
       {/* Session list */}
-      {sidebarMode === "sessions" && <>
+      {!filesOnly && sidebarMode === "sessions" && <>
       <div style={{ ...sidebarSectionHeaderStyle, padding: "4px 7px 4px 0", cursor: "default" }}>
         <button type="button" onClick={() => setSessionsExpanded((value) => !value)} aria-expanded={sessionsExpanded} style={{ minWidth: 0, flex: 1, height: 25, display: "flex", alignItems: "center", gap: 6, padding: "0 0 0 10px", border: 0, background: "none", color: "inherit", cursor: "pointer", font: "inherit", fontWeight: "inherit", letterSpacing: "inherit", textTransform: "inherit", textAlign: "left" }}>
           <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ transform: sessionsExpanded ? "rotate(90deg)" : "none", transition: "transform 0.15s", flexShrink: 0 }}><polyline points="3 2 7 5 3 8" /></svg>
@@ -1364,7 +1359,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           <SessionViewButton view="recent" active={sessionView === "recent"} onClick={() => selectSessionView("recent")} />
         </div>
       </div>
-      {sessionsExpanded && <div style={{ flex: (selectedCwdProp || selectedCwd) && explorerOpen ? `0 1 ${sessionPane.size}px` : "1 1 auto", height: (selectedCwdProp || selectedCwd) && explorerOpen ? sessionPane.size : undefined, overflowY: "auto", padding: "0", minHeight: 80 }}>
+      {sessionsExpanded && <div style={{ flex: (selectedCwdProp || selectedCwd) && splitExplorer ? `0 1 ${sessionPane.size}px` : "1 1 auto", height: (selectedCwdProp || selectedCwd) && splitExplorer ? sessionPane.size : undefined, overflowY: "auto", padding: "0", minHeight: 80 }}>
         <label style={{ display: "flex", alignItems: "center", gap: 6, margin: "0 8px 4px", padding: "4px 8px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)" }}>
           <Search size={13} style={{ flexShrink: 0, opacity: 0.6 }} aria-hidden="true" />
           <input
@@ -1446,18 +1441,18 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       </>}
 
       {/* Optional external agents — separate from the Pi session browser and file explorer. */}
-      {sidebarMode === "agents" && (selectedCwdProp || selectedCwd) && onNewAgent && <>
-        <AgentsPanel cwd={(selectedCwdProp || selectedCwd)!} refreshKey={agentsRefreshKey} style={agentsExpanded && explorerOpen ? { flex: `0 1 ${sessionPane.size}px`, height: sessionPane.size, minHeight: 90 } : agentsExpanded ? { flex: "1 1 0", minHeight: 90 } : { flex: "0 0 auto" }} onExpandedChange={setAgentsExpanded} onNewAgent={onNewAgent} onOpenCodexSession={actions.openCodexChat} onNewCodexChat={actions.newCodexChat} onOpenClaudeChat={actions.openClaudeChat} onNewClaudeChat={actions.newClaudeChat} onForkClaudeChat={actions.forkClaudeChat} onOpenTerminal={actions.openTerminal} onTerminalRemoved={onAgentTerminalRemoved} onCodexSessionChanged={onCodexSessionChanged} active={activeAgent} reveal={agentRevealRequest} onRevealHandled={onAgentRevealHandled} />
+      {!filesOnly && sidebarMode === "agents" && (selectedCwdProp || selectedCwd) && onNewAgent && <>
+        <AgentsPanel cwd={(selectedCwdProp || selectedCwd)!} refreshKey={agentsRefreshKey} style={agentsExpanded && splitExplorer ? { flex: `0 1 ${sessionPane.size}px`, height: sessionPane.size, minHeight: 90 } : agentsExpanded ? { flex: "1 1 0", minHeight: 90 } : { flex: "0 0 auto" }} onExpandedChange={setAgentsExpanded} onNewAgent={onNewAgent} onOpenCodexSession={actions.openCodexChat} onNewCodexChat={actions.newCodexChat} onOpenClaudeChat={actions.openClaudeChat} onNewClaudeChat={actions.newClaudeChat} onForkClaudeChat={actions.forkClaudeChat} onOpenTerminal={actions.openTerminal} onTerminalRemoved={onAgentTerminalRemoved} onCodexSessionChanged={onCodexSessionChanged} active={activeAgent} reveal={agentRevealRequest} onRevealHandled={onAgentRevealHandled} />
       </>}
 
       {/* Shared file explorer — remains mounted below either Pi or Agents. */}
       {(selectedCwdProp || selectedCwd) && (
         <>
-        {explorerOpen && (sidebarMode === "sessions" ? sessionsExpanded : agentsExpanded) && <div className="resize-handle resize-handle--h" onMouseDown={sessionPane.onDragStart} role="separator" aria-orientation="horizontal" aria-label={`Resize ${sidebarMode === "sessions" ? "Pi sessions" : "Agents"} and Explorer`} title="Drag to resize panels" />}
+        {splitExplorer && (sidebarMode === "sessions" ? sessionsExpanded : agentsExpanded) && <div className="resize-handle resize-handle--h" onMouseDown={sessionPane.onDragStart} role="separator" aria-orientation="horizontal" aria-label={`Resize ${sidebarMode === "sessions" ? "Pi sessions" : "Agents"} and Explorer`} title="Drag to resize panels" />}
         <div
           style={{
             borderTop: "1px solid var(--border)",
-            display: "flex",
+            display: requestedModule && !filesOnly ? "none" : "flex",
             flexDirection: "column",
             flex: explorerOpen ? "1 1 0" : "0 0 auto",
             minHeight: 0,
@@ -1847,6 +1842,10 @@ const SessionItem = memo(function SessionItem({
   onToggleCollapse?: () => void;
   listOrigin?: { isFork: boolean; label: string; title: string };
 }) {
+  const scope = useWorkspaceScope();
+  const { useSessionGroupSnapshot } = sessionGroupsFor(scope);
+  const { fetch } = scope;
+
   const rowRef = useRef<HTMLDivElement>(null);
   const replyRequested = useWorkspaceStatusSelector((snapshot) => snapshot.notifications?.find((entry) => entry.kind === "pi" && entry.targetId === session.id && entry.replyPending)?.detail ?? null);
   useEffect(() => {
@@ -1903,7 +1902,7 @@ const SessionItem = memo(function SessionItem({
     } catch (error) {
       setActionError(`Rename failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }, [renameValue, session.id, session.name, onRenamed]);
+  }, [renameValue, session.name, session.id, fetch, onRenamed]);
 
   const toggleArchived = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1923,7 +1922,7 @@ const SessionItem = memo(function SessionItem({
     } catch (error) {
       setActionError(`${archived ? "Archive" : "Restore"} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }, [session.id, session.archived, onRenamed]);
+  }, [session.archived, session.id, fetch, onRenamed]);
 
   const handleDeleteClick = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1945,7 +1944,7 @@ const SessionItem = memo(function SessionItem({
       setDeleting(false);
       setActionError(`Delete failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }, [session.id, onDeleted]);
+  }, [fetch, session.id, onDeleted]);
 
   const handleDeleteCancel = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -2064,6 +2063,7 @@ const SessionItem = memo(function SessionItem({
           )}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div
+              className="pi-session-name"
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -2239,4 +2239,32 @@ const SessionItem = memo(function SessionItem({
       )}
     </div>
   );
+});
+
+const sessionSidebarFor = workspaceService(scope => {
+  const { workspaceStorage } = scope;
+  function loadUnreadSessionIds(): Set<string> {
+    if (typeof window === "undefined") return new Set();
+    try {
+      const raw = workspaceStorage.getItem(UNREAD_SESSIONS_STORAGE_KEY);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) return new Set(parsed.filter((id): id is string => typeof id === "string"));
+      return new Set();
+    } catch {
+      return new Set();
+    }
+  }
+
+  function saveUnreadSessionIds(ids: Set<string>): void {
+    if (typeof window === "undefined") return;
+    try {
+      if (ids.size === 0) workspaceStorage.removeItem(UNREAD_SESSIONS_STORAGE_KEY);
+      else workspaceStorage.setItem(UNREAD_SESSIONS_STORAGE_KEY, JSON.stringify([...ids]));
+    } catch {
+      // ignore storage quota / privacy-mode errors
+    }
+  }
+
+  return { loadUnreadSessionIds, saveUnreadSessionIds };
 });

@@ -140,7 +140,7 @@ async function useHub(t, { args = [], mode = "start", env = {}, home = tempDir(t
     for (const name of ["key", "cert"]) fs.writeFileSync(path.join(home, `${name}.pem`), tls[name]);
     env = { ...env, PI_WEB_HTTPS_CERT: path.join(home, "cert.pem"), PI_WEB_HTTPS_KEY: path.join(home, "key.pem") };
   }
-  const child = spawnHub(t, [mode, "-p", "0", ...args], { PI_WEB_HUB_DIR: dir, HOME: home, PI_WEB_HUB_PASSWORD: password, ...env });
+  const child = spawnHub(t, [mode, "-p", "0", ...args], { PI_WEB_HUB_MACHINE_UI: "frames", PI_WEB_HUB_DIR: dir, HOME: home, PI_WEB_HUB_PASSWORD: password, ...env });
   const ready = /Ready on (https?):\/\/\S*:(\d+)/;
   await until(() => { assert.equal(child.process.exitCode, null, child.output()); return ready.test(child.output()); }, "the hub is ready");
   const [, protocol, port] = ready.exec(child.output());
@@ -756,7 +756,14 @@ test("renaming touches nothing else, and an empty or wrong change is refused", a
   // The name on the page shown while the machine is gone.
   machine.dropConnections();
   await machine.close();
-  assert.match((await hub.get("/", { port, headers: { accept: "text/html" } })).text, /<h1>x<\/h1>/);
+  const options = { port, headers: { accept: "text/html" } };
+  assert.match((await hub.get("/offline", options)).text, /<h1>x<\/h1>/);
+  // A workspace and its chunks still come from this Hub while the machine is down.
+  for (const url of ["/", "/?session=test", "/_next/static/chunks/app.js"]) {
+    const page = await hub.get(url, options);
+    assert.deepEqual(page.body, { next: url });
+    assert.equal(page.headers["x-tianforge-ui"], "hub");
+  }
 });
 
 test("a removed machine is revoked, and its port and connections end", async (t) => {
@@ -951,4 +958,86 @@ for (const secure of [false, true]) test(`the hub ends within seconds with brows
   assert.equal(await hub.stop(secure ? "SIGINT" : "SIGTERM"), 0);
   assert.ok(Date.now() - start < 2000, `${Date.now() - start} ms`);
   await until(() => machine.openStreams === 0 && machine.statusStreams === 0);
+});
+
+test("device QR needs issuer approval and an independent claimant proof, then works once", async t => {
+  const hub = await useHub(t);
+  const phone = hub.anonymous();
+  const path = "/api/hub/pairing";
+  assert.equal((await phone.post(path, { action: "create" })).status, 401);
+  assert.equal((await hub.post(path, { action: "create" }, { headers: { origin: "https://other.example" } })).status, 403);
+  const { token, owner } = (await hub.post(path, { action: "create" })).body;
+  const proof = "x".repeat(48);
+  const claim = () => phone.post("/device-pair", { token, proof });
+  const before = await claim();
+  assert.equal(before.status, 202);
+  assert.match(before.body.pending, /^\d{6}$/);
+  assert.equal(before.headers["set-cookie"], undefined);
+  const code = before.body.pending;
+  assert.equal((await hub.post(path, { token, action: "approve", code })).status, 410);
+  assert.equal((await claim()).status, 202);
+  assert.equal((await hub.post(path, { token, owner, action: "approve", code })).status, 200);
+  assert.equal((await phone.post("/device-pair", { token, proof: "z".repeat(48) })).status, 410);
+  const accepted = await claim();
+  assert.equal(accepted.status, 200);
+  phone.cookies = accepted.headers["set-cookie"][0].split(";")[0];
+  assert.equal((await claim()).status, 410);
+  assert.equal((await phone.get("/api/hub/state")).status, 200);
+  const device = (await hub.get("/api/auth/devices")).body.devices.find(d => d.via === "pair");
+  assert.ok(device);
+  await hub.post("/api/auth/devices/revoke", { id: device.id });
+  assert.equal((await phone.get("/api/hub/state")).status, 401);
+});
+
+test("signing out the issuer invalidates an approved but unclaimed device", async t => {
+  const hub = await useHub(t);
+  const phone = hub.anonymous();
+  const path = "/api/hub/pairing";
+  const { token, owner } = (await hub.post(path, { action: "create" })).body;
+  const claim = () => phone.post("/device-pair", { token, proof: "a".repeat(48) });
+  const { pending: code } = (await claim()).body;
+  assert.equal((await hub.post(path, { token, owner, action: "approve", code })).status, 200);
+  await hub.post("/api/auth/logout", {});
+  assert.equal((await claim()).status, 410);
+});
+
+test("the hub routes HTTP, streams and terminal sockets by node without serving machine pages", async t => {
+  const hub = await useHub(t, { env: { PI_WEB_HUB_MACHINE_UI: "hub" } });
+  const occupied = await listen(net.createServer(), hub.firstPort);
+  t.after(() => closed(occupied));
+  const a = await useMachine(t);
+  const b = await useMachine(t);
+  const first = "/api/hub/nodes/" + (await add(hub, a, { name: "first" })).id;
+  const second = "/api/hub/nodes/" + (await add(hub, b, { name: "second" })).id;
+  await hub.reaches(first.split("/").pop(), "online");
+  const free = await listen(net.createServer(), hub.firstPort + 1);
+  await closed(free);
+  for (const [machine, name] of [[a, "first"], [b, "second"]]) {
+    machine.route("/api/home", (_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json", "Set-Cookie": "other=1", "Clear-Site-Data": '"*"' });
+      res.end(JSON.stringify({ name }));
+    });
+  }
+  const result = await hub.get(first + "/api/home");
+  assert.deepEqual(result.body, { name: "first" });
+  assert.equal(result.headers["set-cookie"], undefined);
+  assert.equal(result.headers["clear-site-data"], undefined);
+  assert.match(result.headers["content-security-policy"], /sandbox/);
+  assert.deepEqual((await hub.get(second + "/api/home")).body, { name: "second" });
+  assert.equal((await hub.anonymous().get(first + "/api/home")).status, 401);
+  assert.equal((await hub.get(first + "/api/home", { headers: { origin: "https://example.com" } })).status, 403);
+  assert.equal((await hub.post(first + "/api/hub-link/create", {})).status, 403);
+  for (const path of [first + "/", first + "/_next/static/test.js", first + "/api/test/../../", "/api/hub/nodes/none/api/home"]) {
+    assert.equal((await hub.get(path)).status, 404);
+  }
+  const post = await hub.post(second + "/api/btw?q=1", { question: "which?" });
+  assert.equal(post.body.url, "/api/btw?q=1");
+  assert.equal(post.body.method, "POST");
+  const stream = await hub.open("GET", first + "/api/stream");
+  stream.on("error", () => {}).resume();
+  assert.equal(stream.statusCode, 200);
+  const socket = hub.webSocket(hub.port, second + "/api/terminals/1/stream");
+  await soon(socket, "message");
+  socket.close();
+  stream.destroy();
 });

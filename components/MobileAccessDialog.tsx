@@ -1,8 +1,10 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QRCodeSVG } from "@rc-component/qrcode";
 import { Check, Copy, ExternalLink, RefreshCw, ShieldCheck, Wifi, X } from "lucide-react";
+import { PairingCode } from "@/components/hub/PairingCode";
 import { copyText } from "@/lib/clipboard";
 import type { AccessAddress, AccessInfo } from "@/lib/access-links";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
@@ -15,6 +17,9 @@ interface PairingInfo {
 const formatTime = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 export function MobileAccessDialog({ open = true, onClose, embedded = false }: { open?: boolean; onClose: () => void; embedded?: boolean }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const { embedded: inHub } = useHubEmbed();
   const [info, setInfo] = useState<AccessInfo | null>(null);
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
@@ -71,7 +76,7 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fetch]);
 
   useEffect(() => {
     if (!embedded && !open) return;
@@ -300,6 +305,7 @@ export function MobileAccessDialog({ open = true, onClose, embedded = false }: {
                       : <span style={{ font: "10.5px var(--font-mono)", overflowWrap: "anywhere" }}>{`${hubOrigin.label} (${hubOrigin.origin})`}</span>}
                   </div>
                   {hubOriginLoopback && <p style={{ margin: "0 0 8px", color: "var(--text-dim)", fontSize: 10.5, lineHeight: 1.5 }}>This address only works for a hub on this computer.</p>}
+                  <PairingCode key={hubOrigin.origin} machineOrigin={hubOrigin.origin} />
                   {hubLinkError && <div role="alert" style={errorStyle}>{hubLinkError}</div>}
                   {hubLinkUrl && !hubLinkExpired ? (
                     <div style={{ display: "grid", gap: 8 }}>

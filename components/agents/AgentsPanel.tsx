@@ -1,5 +1,8 @@
 "use client";
 
+import { taskTemplateRunFor } from "@/components/agents/task-template-run";
+import { activityNotificationsFor } from "@/lib/activity-notifications";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ClaudePermissionMode, CodexPermissionMode, TerminalProvider, TerminalSession } from "@/lib/agents/terminal";
@@ -9,13 +12,13 @@ import { useWorkspaceStatus } from "@/hooks/useWorkspaceStatus";
 import { useClaudeSessions, type ClaudeSession } from "@/hooks/useClaudeSessions";
 import { ProductStatusDot } from "@/components/ProductStatus";
 import { newNotifications } from "@/lib/activity-center";
-import { markNotificationsRead } from "@/lib/activity-notifications";
+
 import type { ActivityNotification } from "@/lib/workspace-status-store";
 import type { ClaudeChatTarget, ClaudeForkTarget, CodexChatTarget } from "@/components/workspace/WorkspaceActions";
 import { permissionLabel, permissionOptions, TASK_TEMPLATES_CHANGED_EVENT, TaskTemplateDialog, type TaskTemplate } from "./TaskTemplateDialog";
 import { TaskTemplateBatchDialog } from "./TaskTemplateBatchDialog";
 import { TaskSchedulesDialog } from "./TaskSchedulesDialog";
-import { runTaskTemplate } from "./task-template-run";
+
 import { useDialogEscape } from "./use-dialog-escape";
 import { ConfirmDialog, dialogButtonStyle, dialogOverlayStyle, dialogStyle } from "./ConfirmDialog";
 import { dangerousPermissionWarning } from "@/lib/chat-permissions";
@@ -72,6 +75,11 @@ interface Props {
 }
 
 export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, style, onExpandedChange, onNewAgent, onOpenCodexSession, onNewCodexChat, onOpenClaudeChat, onNewClaudeChat, onForkClaudeChat, onOpenTerminal, onTerminalRemoved, onCodexSessionChanged }: Props) {
+  const scope = useWorkspaceScope();
+  const { workspaceStorage, fetch } = scope;
+  const { runTaskTemplate } = taskTemplateRunFor(scope);
+  const { markNotificationsRead } = activityNotificationsFor(scope);
+
   const [open, setOpen] = useState(true);
   const [shellOpen, setShellOpen] = useState(false);
   const [codexOpen, setCodexOpen] = useState(false);
@@ -128,7 +136,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
 
   useEffect(() => {
     try {
-      const stored = JSON.parse(window.localStorage.getItem(`pi-web:agent-trees:${encodeURIComponent(cwd)}`) || "null") as { shell?: unknown; codex?: unknown; claude?: unknown } | null;
+      const stored = JSON.parse(workspaceStorage.getItem(`pi-web:agent-trees:${encodeURIComponent(cwd)}`) || "null") as { shell?: unknown; codex?: unknown; claude?: unknown } | null;
       setShellOpen(stored?.shell === true);
       setCodexOpen(stored?.codex === true);
       setClaudeOpen(stored?.claude === true);
@@ -138,7 +146,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
       setClaudeOpen(false);
     }
     setTreesHydratedCwd(cwd);
-  }, [cwd]);
+  }, [cwd, workspaceStorage]);
 
   // Revealing opens the group (clearing its search and archive filter) and,
   // once the row renders, scrolls to it and focuses it.
@@ -160,8 +168,8 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
 
   useEffect(() => {
     if (treesHydratedCwd !== cwd) return;
-    try { window.localStorage.setItem(`pi-web:agent-trees:${encodeURIComponent(cwd)}`, JSON.stringify({ shell: shellOpen, codex: codexOpen, claude: claudeOpen })); } catch { /* storage may be disabled */ }
-  }, [claudeOpen, codexOpen, cwd, shellOpen, treesHydratedCwd]);
+    try { workspaceStorage.setItem(`pi-web:agent-trees:${encodeURIComponent(cwd)}`, JSON.stringify({ shell: shellOpen, codex: codexOpen, claude: claudeOpen })); } catch { /* storage may be disabled */ }
+  }, [claudeOpen, codexOpen, cwd, shellOpen, treesHydratedCwd, workspaceStorage]);
 
   const showTaskCompletion = useCallback(async (terminal: TerminalSession, notification: ActivityNotification) => {
     const taskName = notification.title.slice("Task: ".length) || "Project task";
@@ -183,7 +191,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
       setTaskNotices((current) => current.filter((notice) => notice.terminal.id !== terminal.id));
       taskNoticeTimersRef.current.delete(terminal.id);
     }, 8000));
-  }, []);
+  }, [fetch]);
 
   useEffect(() => () => { taskNoticeTimersRef.current.forEach((timer) => clearTimeout(timer)); taskNoticeTimersRef.current.clear(); }, []);
 
@@ -214,7 +222,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
       .catch(() => { /* Manual/current model selection remains available. */ })
       .finally(() => { if (!cancelled) setModelsLoading(false); });
     return () => { cancelled = true; };
-  }, [cwd, launchTarget]);
+  }, [cwd, fetch, launchTarget]);
 
   const fetchSessionPage = useCallback(async (cursor?: string) => {
     const params = new URLSearchParams({ cwd, archived: String(showArchived), limit: String(SESSION_PAGE_SIZE) });
@@ -224,7 +232,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     if (!response.ok) throw new Error("Unable to load sessions");
     const data = await response.json() as { sessions?: CodexSession[]; nextCursor?: string | null };
     return { page: data.sessions ?? [], cursor: data.nextCursor ?? null };
-  }, [cwd, debouncedSessionQuery, showArchived]);
+  }, [cwd, debouncedSessionQuery, fetch, showArchived]);
 
   // A refresh re-reads as many rows as are on screen, page by page, so rows
   // that moved between pages, were archived or were deleted stay correct.
@@ -357,7 +365,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
       })
       .catch((cause) => { if (!cancelled) setProjectScriptError(cause instanceof Error ? cause.message : "Unable to load project scripts"); });
     return () => { cancelled = true; };
-  }, [cwd, refreshKey]);
+  }, [cwd, fetch, refreshKey]);
 
   const shellTerminals = terminals.filter((terminal) => terminal.provider === "shell");
   const knownTaskTitles = new Set(projectScripts.map((script) => `Task: ${script.name}`));
@@ -424,7 +432,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } finally {
       setBusyId(null);
     }
-  }, [cwd, loadSessions, onCodexSessionChanged]);
+  }, [cwd, fetch, loadSessions, onCodexSessionChanged]);
 
   const configureLaunch = useCallback((session: CodexSession, surface: "chat" | "terminal", mode: "resume" | "fork") => {
     setActionError(null);
@@ -470,7 +478,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } finally {
       setBusyId(null);
     }
-  }, [cwd, launchModel, launchPermission, launchPrompt, launchReasoningEffort, launchServiceTier, launchTarget, launchWebSearch, onOpenCodexSession, onOpenTerminal, setTerminals]);
+  }, [cwd, fetch, launchModel, launchPermission, launchPrompt, launchReasoningEffort, launchServiceTier, launchTarget, launchWebSearch, onOpenCodexSession, onOpenTerminal, setTerminals]);
 
   const startClaudeSession = useCallback(async () => {
     if (!claudeLaunch) return;
@@ -493,7 +501,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } finally {
       setBusyId(null);
     }
-  }, [claudeLaunch, cwd, onOpenTerminal, setTerminals]);
+  }, [claudeLaunch, cwd, fetch, onOpenTerminal, setTerminals]);
 
   // Rows open in Claude Chat when the workspace supports it, else in a terminal.
   const openClaudeSession = useCallback((session: ClaudeSession) => {
@@ -527,7 +535,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } finally {
       setBusyId(null);
     }
-  }, [cwd, reloadClaudeSessions, onCodexSessionChanged]);
+  }, [cwd, fetch, reloadClaudeSessions, onCodexSessionChanged]);
 
   const requestClaudeSessionAction = useCallback((session: ClaudeSession, action: "rename" | "archive" | "unarchive" | "delete") => {
     setRenameValue(session.title);
@@ -544,7 +552,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : "Unable to stop terminal");
     }
-  }, [setTerminals]);
+  }, [fetch, setTerminals]);
 
   const removeTerminalRecord = useCallback(async (terminal: TerminalSession) => {
     setActionError(null);
@@ -557,7 +565,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : "Unable to remove terminal record");
     }
-  }, [onTerminalRemoved, setTerminals]);
+  }, [fetch, onTerminalRemoved, setTerminals]);
 
   const runProjectScript = useCallback(async (script: ProjectScript) => {
     const taskTitle = `Task: ${script.name}`;
@@ -604,7 +612,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } finally {
       setProjectScriptBusy(null);
     }
-  }, [cwd, onOpenTerminal, projectScriptRunner, setTerminals, terminals]);
+  }, [cwd, fetch, onOpenTerminal, projectScriptRunner, setTerminals, terminals]);
 
   const clearEndedTerminalRecords = useCallback(async (provider?: TerminalProvider) => {
     const ended = terminals.filter((terminal) => (!provider || terminal.provider === provider) && terminal.state !== "running");
@@ -622,7 +630,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : "Unable to clear terminal records");
     }
-  }, [cwd, onTerminalRemoved, setTerminals, terminals]);
+  }, [cwd, fetch, onTerminalRemoved, setTerminals, terminals]);
 
   useEffect(() => {
     // Only the newest request may update the list; a slower older one is ignored.
@@ -642,7 +650,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     load();
     window.addEventListener(TASK_TEMPLATES_CHANGED_EVENT, load);
     return () => { request = -1; window.removeEventListener(TASK_TEMPLATES_CHANGED_EVENT, load); };
-  }, [cwd]);
+  }, [cwd, fetch]);
 
   const runTemplate = useCallback(async (template: TaskTemplate) => {
     setTemplateBusyId(template.id);
@@ -657,7 +665,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } finally {
       setTemplateBusyId(null);
     }
-  }, [cwd, onOpenTerminal, setTerminals]);
+  }, [cwd, onOpenTerminal, runTaskTemplate, setTerminals]);
 
   const deleteTemplate = useCallback(async (template: TaskTemplate) => {
     setTemplateError(null);
@@ -668,7 +676,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } catch (cause) {
       setTemplateError(cause instanceof Error ? cause.message : "Unable to delete template");
     }
-  }, []);
+  }, [fetch]);
 
   const runningTerminalCount = terminals.filter((terminal) => terminal.state === "running").length;
   const endedTerminalCount = terminals.length - runningTerminalCount;

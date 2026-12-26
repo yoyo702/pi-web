@@ -96,7 +96,7 @@ function startRevision(base, taskId, version) {
     // A revision pause whose draft is gone (a failed cleanup) does not block a new revision.
     if (list(base).some((draft) => draft.revisionOf === task.id && isOpen(draft))) fail(409, "这个任务已有未完成的需求修订：先确认或放弃它");
     const requirements = read(path.join(tasks.taskDirectory(base, task.id), "requirements.md"), true) ?? TEMPLATE;
-    const draft = createDraft(base, { title: `修订：${task.title}`.slice(0, 120), mainSession: task.mainSession, roles: normalizeRoles(task.roles), revisionOf: task.id }, requirements);
+    const draft = createDraft(base, { title: `Revision · ${task.title}`.slice(0, 120), mainSession: task.mainSession, roles: normalizeRoles(task.roles), revisionOf: task.id }, requirements);
     try {
       const at = new Date().toISOString();
       // The user's or the budget's pause survives the revision (restored when it ends); a stale
@@ -170,7 +170,7 @@ function readAlignment(base, id) {
 // The draft starts with a placeholder title; the chat names it once the goal is clear.
 function setDraftTitle(base, id, version, title) {
   const value = text(title, "draft title", 120);
-  if (placeholderTitle(value)) fail(400, "任务名要具体，不能还是“需求对齐 / 待明确”这类占位名");
+  if (placeholderTitle(value)) fail(400, "Replace the placeholder with a specific task name.");
   return mutate(base, id, version, (current) => {
     if (current.state === "confirmed" || current.state === "abandoned") fail(400, "This draft is closed");
     return { ...current, title: value };
@@ -364,7 +364,7 @@ function validatePlan(plan) {
 const DOCS_ID = /^docs(-[0-9]+)?$/;
 const FIX_ID = /^final-fix(-[0-9]+)?$/;
 const DOCS_ACTIONS = ["create", "modify"];
-const DOCS_TITLE = "更新正式文档";
+const DOCS_TITLE = "Update documentation";
 // The docs sub-specs this module built (never a plan.json object): the only specs recorded as kind docs.
 const DOCS_SPECS = new WeakSet();
 const kindOf = (spec) => DOCS_SPECS.has(spec) ? "docs" : "code";
@@ -387,8 +387,8 @@ function docsPlanSpec(plan, id) {
     position: "所有其他子 Spec 合并之后，按已合并的代码更新正式文档；不写测试。",
     goal: "让正式文档与已合并的代码一致，完成方案中的每一条文档条目。",
     scope: entries.map((item) => `- \`${item.path}\`（${item.action ?? "modify"}）：${item.change}`).join("\n"),
-    acceptance: entries.map((item) => clipText(`已更新 ${item.path}：${item.change}`, 500)),
-    steps: ["阅读已合并的代码与各子 Spec，核对文档要写的事实", "按文档条目逐个更新列出的文档路径（只改这些路径）", "提交文档改动"],
+    acceptance: entries.map((item) => clipText(`Updated ${item.path} — ${item.change}`, 500)),
+    steps: ["Check each spec and the merged code against the documentation", "Update only the documentation files listed in the plan", "Commit documentation changes"],
     files: entries.map((item) => ({ path: item.path, action: item.action ?? "modify" })),
     interfaces: { consumes: [], produces: [] },
     constraints: ["只修改列出的文档路径，不改代码、测试或 dev-tasks/", "依据已合并的代码核对事实，不写未实现的行为", "遵循项目现有的文档写法与 AGENTS.md"],

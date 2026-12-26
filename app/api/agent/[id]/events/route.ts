@@ -95,14 +95,14 @@ export async function GET(
         encode({ type: "extension_ui_state", requests: session.getPendingUiRequests() });
       }
 
-      // Heartbeat every 30s to prevent server/proxy timeout (Next.js default ~120-150s)
+      // Heartbeat every 15s to prevent server/proxy timeout (Next.js default ~120-150s)
       const heartbeat = setInterval(() => {
         try {
-          writer?.heartbeat();
+          writer?.heartbeat(true);
         } catch {
           // controller already closed
         }
-      }, 30_000);
+      }, 15_000);
 
       // Cleanup when client disconnects
       let stopDestroyWatch = () => {};

@@ -1,9 +1,11 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useState } from "react";
 import { LogOut, Monitor, Network, Smartphone } from "lucide-react";
 import { deviceLabel, hubLabel, lastActiveLabel } from "@/lib/device-label";
 import { confirmAction } from "@/lib/confirm-action";
+
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 
 interface Device {
@@ -27,26 +29,31 @@ async function readJson<T>(response: Response): Promise<T> {
 }
 
 /** Settings → Devices: where this TianForge is signed in, with sign-out per device or everywhere else. */
-export function SignedInDevices() {
-  const { embedded } = useHubEmbed();
+export function SignedInDevices({ hub = false }: { hub?: boolean }) {
+  const scope = useWorkspaceScope();
+  const { workspaceMachine, nodeApi, fetch } = scope;
+
+  const embedded = useHubEmbed().embedded && !hub;
+  const machine = workspaceMachine();
+  const devices = !hub && machine ? nodeApi(machine, "/api/auth/devices") : "/api/auth/devices";
   const [state, setState] = useState<{ loading: boolean; error: string; passwordRequired: boolean; devices: Device[] }>({ loading: true, error: "", passwordRequired: true, devices: [] });
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const data = await readJson<{ passwordRequired: boolean; devices: Device[] }>(await fetch("/api/auth/devices", { cache: "no-store" }));
+      const data = await readJson<{ passwordRequired: boolean; devices: Device[] }>(await fetch(devices, { cache: "no-store" }));
       setState({ loading: false, error: "", passwordRequired: data.passwordRequired, devices: data.devices });
     } catch (cause) {
       setState((current) => ({ ...current, loading: false, error: cause instanceof Error ? cause.message : String(cause) }));
     }
-  }, []);
+  }, [devices, fetch]);
   useEffect(() => { void load(); }, [load]);
 
   const signOut = async (device: Device) => {
     if (device.current && !await confirmAction("Sign out of this browser?")) return;
     setBusy(device.id);
     try {
-      const data = await readJson<{ current: boolean }>(await fetch("/api/auth/devices/revoke", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: device.id }) }));
+      const data = await readJson<{ current: boolean }>(await fetch(devices + "/revoke", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: device.id }) }));
       if (data.current) { window.location.assign("/login"); return; }
       await load();
     } catch (cause) {
@@ -63,7 +70,7 @@ export function SignedInDevices() {
     if (!await confirmAction(`Sign out every other device? They will need the password or a new QR code to sign in again.${hubNote}`)) return;
     setBusy("others");
     try {
-      const data = await readJson<{ devices: Device[] }>(await fetch("/api/auth/devices/revoke-others", { method: "POST" }));
+      const data = await readJson<{ devices: Device[] }>(await fetch(devices + "/revoke-others", { method: "POST" }));
       setState((current) => ({ ...current, error: "", devices: data.devices }));
     } catch (cause) {
       // Devices may be signed out although a hub's removal could not be saved.

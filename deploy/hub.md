@@ -38,7 +38,9 @@ Agents must not be able to change what the hub runs. Clone it from your Git host
 
 ## Serve entries
 
-The hub's page finds each machine by its port, so the port numbers outside must be the same as inside. There is **one entry for the hub (30140) and one for every machine**. Machines get their ports in the order in which they are added, from 30151; a port is never used again.
+The default workspace uses only the main Hub entry (30140). Requests for each machine, including event streams and terminal WebSockets, use `/api/hub/nodes/<machine-id>/api/…`. Keep that path intact when proxying.
+
+The additional entries below apply only to legacy `PI_WEB_HUB_MACHINE_UI=frames` or `remote` deployments. In those modes each external port must match its internal port. Machines receive ports starting at 30151.
 
 - **Add an entry only once its machine is connected.** Without the entry the machine shows as online, but its page says that it did not load and names the address with the port you need.
 - **Remove the entry when you remove the machine.**
@@ -75,7 +77,7 @@ journalctl -u pi-web-hub -n 20    # "Ready on http://127.0.0.1:30140 (hub)"
 sudo tailscale serve --bg --https=30140 http://127.0.0.1:30140
 ```
 
-After connecting a machine, and after removing it:
+Legacy frame mode only, after connecting a machine and after removing it
 
 ```bash
 sudo tailscale serve --bg --https=30151 http://127.0.0.1:30151
@@ -169,7 +171,7 @@ sudo docker compose -f hub.compose.yaml exec tailscale tailscale serve --bg --ht
 sudo docker compose -f hub.compose.yaml exec tailscale tailscale serve status
 ```
 
-After connecting a machine, and after removing it:
+Legacy frame mode only, after connecting a machine and after removing it
 
 ```bash
 sudo docker compose -f hub.compose.yaml exec tailscale tailscale serve --bg --https=30151 http://127.0.0.1:30151

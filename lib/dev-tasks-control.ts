@@ -98,7 +98,7 @@ export function abandonRevisionDraft(cwd: unknown, draftId: string | null): bool
 export type RevertOutcome = { task: Task; reverted: { specId: string; sha: string; revertSha: string }[]; stopped?: Stopped & { specId: string }; jobs?: CancelJobs };
 declare global { var __devTasksReverting: Set<string> | undefined }
 type Plan = { specId: string; sha: string; commits: string[] };
-const STALE = "任务已被其他会话修改，请刷新后重试";
+const STALE = "Task changed elsewhere. Refresh and try again.";
 // Merges that landed no commit of their own (dev-tasks-pipeline-tools.ts merge notes): the recorded
 // commitSha is the target HEAD before the merge.
 const emptyMerge = (spec: Spec) => spec.merge?.note === "子 Spec 没有需要合并的改动" || /no new commits to squash/.test(spec.merge?.note ?? "");
@@ -107,20 +107,20 @@ const emptyMerge = (spec: Spec) => spec.merge?.note === "子 Spec 没有需要�
  * `jobs` false skips the running-job check (before the revert stops them).
  */
 function revertable(task: Task, version: unknown, jobs = true): { target: string; branch: string; specs: Spec[] } {
-  if (task.schemaVersion !== 2 || task.legacy) throw new HttpError(400, "只有流水线任务可以整体撤回");
+  if (task.schemaVersion !== 2 || task.legacy) throw new HttpError(400, "Only pipeline tasks can be reverted");
   if (task.version !== version) throw new HttpError(409, STALE);
-  if (task.status === "reverted") throw new HttpError(409, "任务已整体撤回");
-  if (!task.targetPath || !task.targetBranch) throw new HttpError(409, "任务没有锁定的合并目标，无法撤回");
+  if (task.status === "reverted") throw new HttpError(409, "Task already reverted");
+  if (!task.targetPath || !task.targetBranch) throw new HttpError(409, "No locked merge target to revert");
   const busy = task.specs.filter((spec) => spec.status === "merging" || spec.status === "preparing");
-  if (busy.length) throw new HttpError(409, `子 Spec ${busy.map((spec) => spec.id).join("、")} 正在准备或合并，结束后再撤回`);
+  if (busy.length) throw new HttpError(409, `Spec ${busy.map((spec) => spec.id).join(", ")} is preparing or merging. Wait before reverting.`);
   // Small tasks work (and commit) in the target itself: no revert while the record shows one of
   // their jobs running, even one the revert just stopped (its end is recorded before the stop returns).
-  if (jobs && task.size === "small" && runningJobs(task).length) throw new HttpError(409, "小任务的子 Agent 正在目标工作区运行，结束或取消后再撤回");
+  if (jobs && task.size === "small" && runningJobs(task).length) throw new HttpError(409, "A subagent is working in the target workspace. Wait or cancel it before reverting.");
   const done = new Set((task.revert?.commits ?? []).filter((item) => item.revertSha || item.empty).map((item) => item.specId));
   // Every spec with a merge record: merged ones, and merged ones a confirmed revision later dropped.
   const specs = task.specs.filter((spec) => spec.merge && !done.has(spec.id))
     .sort((a, b) => b.merge!.mergedAt.localeCompare(a.merge!.mergedAt));
-  if (!specs.length) throw new HttpError(409, "没有需要撤回的合并提交");
+  if (!specs.length) throw new HttpError(409, "No merge commits to revert");
   return { target: task.targetPath, branch: task.targetBranch, specs };
 }
 const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
@@ -171,7 +171,7 @@ export async function revertTask(cwd: unknown, id: unknown, version: unknown,
   const draftId = revisionDraftOf(first);
   const key = `${real(firstTarget)}\0${first.id}`;
   const running = globalThis.__devTasksReverting ??= new Set();
-  if (running.has(key)) throw new HttpError(409, "这个任务正在撤回，请稍候");
+  if (running.has(key)) throw new HttpError(409, "Revert in progress. Please wait.");
   running.add(key);
   try {
     // Running sub-agents first (they may still commit, or keep costing): stopped like a cancel; one
@@ -180,7 +180,7 @@ export async function revertTask(cwd: unknown, id: unknown, version: unknown,
     if (runningJobs(first).length) {
       try { jobs = await cancelTaskJobs(first, lookup, waitMs); }
       catch { jobs = { cancelled: [], left: runningJobs(first) }; }
-      if (jobs.left.length) throw new HttpError(409, `子 Agent ${jobs.left.join("、")} 仍在运行或未确认结束（主聊天未运行或停止失败），请在主聊天停止它们或刷新后重试撤回`);
+      if (jobs.left.length) throw new HttpError(409, `Subagent ${jobs.left.join(", ")} still running or unconfirmed. Stop them in the main chat or refresh and retry the revert.`);
     }
     // The same queue as pipeline merges into this target (dev-tasks-pipeline-tools.ts): a merge awaiting
     // its post-merge checks is never interleaved with reverts. The task is re-read inside and may
@@ -200,7 +200,7 @@ function doRevert(cwd: unknown, id: unknown, confirmed: Task): RevertOutcome {
   // No own commit is only fine for a merge the pipeline recorded as empty; anything else (an amended
   // message, a commit gone from the repository) is refused before any revert.
   const unknown = plan.filter((item) => !item.commits.length && !emptyMerge(specs.find((spec) => spec.id === item.specId)!));
-  if (unknown.length) throw new HttpError(409, `子 Spec ${unknown.map((item) => `${item.specId}（${item.sha.slice(0, 10)}）`).join("、")} 的合并提交找不到或不带该子 Spec 的 Dev-Task 标记，不能自动撤回：请手动处理`);
+  if (unknown.length) throw new HttpError(409, `Spec ${unknown.map((item) => `${item.specId} (${item.sha.slice(0, 10)})`).join(", ")} has a missing merge commit or Dev-Task marker. Revert manually.`);
   const shas = plan.flatMap((item) => item.commits);
   let result: { reverted: Reverted[]; stopped?: Stopped } = { reverted: [] };
   let failure: unknown;

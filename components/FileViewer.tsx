@@ -1,5 +1,7 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { workspaceService } from "@/lib/workspace-scope";
 import { useEffect, useState, useRef, useCallback, useMemo, type MouseEvent } from "react";
 import {
   PrismAsyncLight as SyntaxHighlighter,
@@ -194,21 +196,6 @@ function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: So
   });
 }
 
-function getFileApiUrl(
-  filePath: string,
-  type: "read" | "write" | "download" | "meta" | "preview" | "watch",
-  sourceSessionId?: string | null,
-  params: Record<string, string | number | undefined> = {},
-): string {
-  const encoded = encodeFilePathForApi(filePath);
-  const searchParams = new URLSearchParams({ type });
-  if (sourceSessionId) searchParams.set("sessionId", sourceSessionId);
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined) searchParams.set(key, String(value));
-  }
-  return `/api/files/${encoded}?${searchParams.toString()}`;
-}
-
 function FavoriteFileButton({ filePath, onToggle }: { filePath: string; onToggle?: () => void }) {
   const starred = isFavoriteFile(useFavoriteFiles(), filePath);
   if (!onToggle) return null;
@@ -228,6 +215,9 @@ function FavoriteFileButton({ filePath, onToggle }: { filePath: string; onToggle
 }
 
 function DownloadLink({ filePath, sourceSessionId }: { filePath: string; sourceSessionId?: string | null }) {
+  const scope = useWorkspaceScope();
+  const { getFileApiUrl } = fileViewerFor(scope);
+
   return (
     <a
       href={getFileApiUrl(filePath, "download", sourceSessionId)}
@@ -252,6 +242,9 @@ function formatSize(bytes: number): string {
 }
 
 function ImageViewer({ filePath, cwd, sourceSessionId, onToggleFavorite }: Props) {
+  const scope = useWorkspaceScope();
+  const { getFileApiUrl } = fileViewerFor(scope);
+
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
@@ -291,7 +284,7 @@ function ImageViewer({ filePath, cwd, sourceSessionId, onToggleFavorite }: Props
       es.close();
       esRef.current = null;
     };
-  }, [filePath, sourceSessionId]);
+  }, [filePath, getFileApiUrl, sourceSessionId]);
 
   const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined);
 
@@ -386,6 +379,9 @@ function formatDuration(seconds: number): string {
 }
 
 function AudioViewer({ filePath, cwd, sourceSessionId, onToggleFavorite }: Props) {
+  const scope = useWorkspaceScope();
+  const { getFileApiUrl } = fileViewerFor(scope);
+
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
@@ -427,7 +423,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId, onToggleFavorite }: Props
       es.close();
       esRef.current = null;
     };
-  }, [filePath, sourceSessionId]);
+  }, [filePath, getFileApiUrl, sourceSessionId]);
 
   const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined);
 
@@ -503,6 +499,10 @@ function AudioViewer({ filePath, cwd, sourceSessionId, onToggleFavorite }: Props
 }
 
 function DocumentViewer({ filePath, cwd, sourceSessionId, onToggleFavorite }: Props) {
+  const scope = useWorkspaceScope();
+  const { getFileApiUrl } = fileViewerFor(scope);
+  const { fetch } = scope;
+
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
@@ -564,7 +564,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, onToggleFavorite }: Pr
       es.close();
       esRef.current = null;
     };
-  }, [filePath, isPdf, sourceSessionId]);
+  }, [fetch, filePath, getFileApiUrl, isPdf, sourceSessionId]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
@@ -638,6 +638,10 @@ export function FileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMenti
 }
 
 function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, onDirtyChange, onToggleFavorite }: Props) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+  const { getFileApiUrl } = fileViewerFor(scope);
+
   const { isDark } = useTheme();
   const [data, setData] = useState<FileData | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
@@ -697,7 +701,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
         setOversized(null);
         return null;
       });
-  }, []);
+  }, [fetch, getFileApiUrl]);
 
   const fetchGitDiff = useCallback(async (targetPath: string) => {
     const requestId = ++gitDiffRequestRef.current;
@@ -715,7 +719,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
     } catch {
       if (requestId === gitDiffRequestRef.current) setGitDiff(null);
     }
-  }, [cwd]);
+  }, [cwd, fetch]);
 
   const startEditing = useCallback(() => {
     if (!data || data.binary || data.truncated || data.editable === false) return;
@@ -763,7 +767,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
     } finally {
       setSaving(false);
     }
-  }, [data, draftContent, filePath, sourceSessionId]);
+  }, [data, draftContent, fetch, filePath, getFileApiUrl, sourceSessionId]);
 
   // Unsaved edits should never vanish silently. `dirty` drives two things:
   // (1) a warning before the browser tab is closed or reloaded, below, and
@@ -847,7 +851,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
       es.close();
       esRef.current = null;
     };
-  }, [filePath, fetchContent, fetchGitDiff, sourceSessionId]);
+  }, [filePath, fetchContent, fetchGitDiff, sourceSessionId, getFileApiUrl]);
 
   useEffect(() => {
     void fetchGitDiff(filePath);
@@ -1294,3 +1298,23 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
     </div>
   );
 }
+
+const fileViewerFor = workspaceService(scope => {
+  const { workspaceApi } = scope;
+  function getFileApiUrl(
+    filePath: string,
+    type: "read" | "write" | "download" | "meta" | "preview" | "watch",
+    sourceSessionId?: string | null,
+    params: Record<string, string | number | undefined> = {},
+  ): string {
+    const encoded = encodeFilePathForApi(filePath);
+    const searchParams = new URLSearchParams({ type });
+    if (sourceSessionId) searchParams.set("sessionId", sourceSessionId);
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined) searchParams.set(key, String(value));
+    }
+    return workspaceApi(`/api/files/${encoded}?${searchParams.toString()}`);
+  }
+
+  return { getFileApiUrl };
+});

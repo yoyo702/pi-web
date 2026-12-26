@@ -15,10 +15,11 @@ const hubGrants = require("./hub-grants.cjs");
 const { readJsonBody } = require("./http-body.cjs");
 const { version } = require("../package.json");
 
+const pairings = require("./confirmed-pairing.cjs").createPairings();
 const PUBLIC_PATHS = new Set(["/api/hub-link/redeem", "/api/hub-link/session"]);
 /** Handled before the login check. */
 function isPublicPath(pathname) { return PUBLIC_PATHS.has(pathname); }
-function isPath(pathname) { return isPublicPath(pathname) || pathname === "/api/hub-link/create" || pathname === "/api/hub-link/grant"; }
+function isPath(pathname) { return isPublicPath(pathname) || pathname === "/api/hub-link/pair" || pathname === "/api/hub-link/create" || pathname === "/api/hub-link/grant"; }
 function send(res, status, body) { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(body)); }
 
 function machine() {
@@ -34,6 +35,7 @@ async function handle(req, res, url) {
 
 async function dispatch(req, res, url) {
   if (req.method !== (url.pathname === "/api/hub-link/grant" ? "DELETE" : "POST")) return send(res, 405, { error: "method not allowed" });
+  if (url.pathname === "/api/hub-link/pair") return pairings.manage(req, res);
   if (isPublicPath(url.pathname)) return handleHubServer(req, res, url);
   if (auth.signInRequired(req)) return send(res, 401, { error: "authentication required" });
   // Also without a password.
@@ -64,7 +66,11 @@ async function handleHubServer(req, res, url) {
     return send(res, 401, answer);
   };
   if (url.pathname === "/api/hub-link/redeem") {
-    const grant = hubGrants.redeemLinkToken(body?.token, { hubName: body?.hubName, address: key });
+    const grant = typeof body?.token === "string" && body.token.length === 37 && body.token.startsWith("pair_")
+      ? pairings.claim(body.token, body.proof, body.hubName, key, ({ name, address }) =>
+        hubGrants.issueGrant({ hubName: name, address }))
+      : hubGrants.redeemLinkToken(body?.token, { hubName: body?.hubName, address: key });
+    if (grant?.pending) return send(res, 202, { pending: grant.pending });
     if (grant) return send(res, 200, { ...grant, ...machine() });
     return refuse({ error: "This hub link has expired or was already used. Create a new one on the machine.", code: "invalid_link" });
   }

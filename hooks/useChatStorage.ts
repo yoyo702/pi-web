@@ -1,8 +1,13 @@
 "use client";
+import { chatStorageFor } from "@/lib/chat-storage";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useSyncExternalStore } from "react";
-import { chatStorageSnapshot, loadChatStorage, subscribeChatStorage } from "@/lib/chat-storage";
+
 const SERVER = { ready: false, error: "" };
 export function useChatStorage() {
-  useEffect(() => { void loadChatStorage(); }, []);
+  const scope = useWorkspaceScope();
+  const { loadChatStorage, subscribeChatStorage, chatStorageSnapshot } = chatStorageFor(scope);
+
+  useEffect(() => { void loadChatStorage(); }, [loadChatStorage]);
   return useSyncExternalStore(subscribeChatStorage, chatStorageSnapshot, () => SERVER);
 }

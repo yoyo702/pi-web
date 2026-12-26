@@ -567,7 +567,7 @@ test("a failed steer keeps the message and shows why", async ({ page }) => {
   const { agentPosts } = await mockRunningSession(page, (body) => (
     body.type === "steer" && failSteer ? { status: 409, json: { error: "agent is compacting" } } : null
   ));
-  const input = page.getByPlaceholder("Steer now / queue follow-up...");
+  const input = page.getByPlaceholder(/Steer now \/ queue follow-up/);
   await input.fill("use the staging database instead");
   await page.getByRole("button", { name: "Steer" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Not sent: agent is compacting" })).toBeVisible();
@@ -1185,4 +1185,240 @@ test("refresh session retries a failed history read without resending the prompt
   await expect(page.getByText("Working on it", { exact: true })).toBeVisible();
   await expect(refresh).toHaveCount(0);
   expect(agentPosts.filter(post => post.type === "prompt")).toHaveLength(0);
+});
+
+test("Pi sync marker distinguishes a pinned position and fetches the latest on demand", async ({ page }) => {
+  await page.addInitScript((id) => {
+    localStorage.setItem(`pi-web:active-leaf:${id}`, "1234abcd");
+    localStorage.setItem(`pi-web:active-leaf:mode:${id}`, "pinned");
+  }, session.id);
+  await mockRunningSession(page, undefined, { busy: false, detailRespond: (url) => {
+    const latest = !url.searchParams.has("leafId") || url.searchParams.get("leafId") === "5678efab";
+    const leafId = latest ? "5678efab" : "1234abcd";
+    return { status: 200, json: {
+      sessionId: session.id, filePath: session.path, leafId, latestLeafId: "5678efab", tree: [],
+      modified: session.modified, size: 200, agentState: { running: false },
+      context: { entryIds: ["u1", leafId], messages: [
+        { role: "user", content: "Start the task", timestamp: 1 },
+        { role: "assistant", content: [{ type: "text", text: latest ? "New answer" : "Working on it" }], stopReason: "stop", timestamp: 2 },
+      ] },
+    } };
+  } });
+  const marker = page.getByRole("group", { name: "Session sync" });
+  await expect(marker).toContainText("History");
+  await expect(marker).toContainText("1234abcd");
+  await expect(marker).toContainText("5678efab");
+  await marker.getByRole("button", { name: "Show latest" }).click();
+  await expect(page.getByText("New answer", { exact: true })).toBeVisible();
+  await expect(marker).toContainText("Synced");
+  await expect(marker).not.toContainText("1234abcd");
+});
+
+test("Pi sync marker reports a failed probe and catches up after a same-time append", async ({ page }) => {
+  await page.clock.install();
+  let offline = true;
+  let size = 100;
+  await page.route(`**/api/sessions/${session.id}/meta`, (route) => {
+    if (offline) return route.fulfill({ status: 503, json: {} });
+    size = 200;
+    return route.fulfill({ json: { modified: session.modified, size } });
+  });
+  await mockRunningSession(page, undefined, { busy: false, detailRespond: () => {
+    const leafId = size === 100 ? "initial" : "updated";
+    return { status: 200, json: {
+      sessionId: session.id, filePath: session.path, leafId, latestLeafId: leafId, tree: [],
+      modified: session.modified, size, agentState: { running: false },
+      context: { entryIds: ["u1", leafId], messages: [
+        { role: "user", content: "Start the task", timestamp: 1 },
+        { role: "assistant", content: [{ type: "text", text: size === 100 ? "Working on it" : "Caught up" }], stopReason: "stop", timestamp: 2 },
+      ] },
+    } };
+  } });
+  const marker = page.getByRole("group", { name: "Session sync" });
+  await expect(marker).toContainText("initial");
+  await page.clock.fastForward(16000);
+  await expect(marker).toContainText("Check failed");
+  offline = false;
+  await page.clock.fastForward(16000);
+  await expect(marker).toContainText("updated");
+  await expect(marker).toContainText("Synced");
+  await expect(page.getByText("Caught up", { exact: true })).toBeVisible();
+});
+
+test("Pi replaces a silent OPEN stream and fills the gap without a page reload", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript((id) => {
+    const Native = window.EventSource;
+    const client = window as unknown as { piSockets: EventTarget[] };
+    client.piSockets = [];
+    class Socket extends EventTarget {
+      readyState = 1;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      constructor() {
+        super();
+        client.piSockets.push(this);
+        queueMicrotask(() => this.onmessage?.(new MessageEvent("message", { data: '{"type":"connected"}' })));
+      }
+      close() { this.readyState = 2; }
+    }
+    window.EventSource = function (url: string | URL, options?: EventSourceInit) {
+      return String(url).endsWith(`/api/agent/${id}/events`) ? new Socket() : new Native(url, options);
+    } as unknown as typeof EventSource;
+    Object.assign(window.EventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
+  }, session.id);
+  let updated = false;
+  await mockRunningSession(page, undefined, { busy: false, detailRespond: () => {
+    const leafId = updated ? "after" : "before";
+    return { status: 200, json: { sessionId: session.id, filePath: session.path, leafId, latestLeafId: leafId,
+      tree: [], agentState: { running: false }, modified: session.modified, size: 100,
+      context: { messages: [{ role: "user", content: "Start the task", timestamp: 1 },
+        { role: "assistant", content: [{ type: "text", text: updated ? "Recovered answer" : "Working on it" }], timestamp: 2 }],
+        entryIds: ["u", leafId] } } };
+  } });
+  await page.route(`**/api/sessions/${session.id}/meta`, (route) => route.fulfill({ json: { modified: session.modified, size: 100 } }));
+  const count = () => page.evaluate(() => (window as unknown as { piSockets: EventTarget[] }).piSockets.length);
+  const initial = await count();
+  await page.clock.fastForward(25000);
+  await page.evaluate(() => (window as unknown as { piSockets: EventTarget[] }).piSockets.at(-1)?.dispatchEvent(new Event("heartbeat")));
+  await page.clock.fastForward(25000);
+  expect(await count()).toBe(initial);
+  updated = true;
+  await page.clock.fastForward(17000);
+  await expect.poll(count).toBe(initial + 1);
+  await expect(page.getByText("Recovered answer", { exact: true })).toBeVisible();
+});
+
+test("phone reading history stays put during a background update and can jump back", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "phone reading control");
+  let updated = false;
+  await mockRunningSession(page, undefined, { busy: false, detailRespond: () => {
+    const messages = Array.from({ length: updated ? 42 : 40 }, (_, index) => index % 2 === 0
+      ? { role: "user", content: "Question " + index, timestamp: index }
+      : { role: "assistant", content: [{ type: "text", text: index === 39 ? "Working on it" : "Reply " + index }], timestamp: index });
+    const leafId = "id" + (messages.length - 1);
+    return { status: 200, json: { sessionId: session.id, filePath: session.path, leafId, latestLeafId: leafId,
+      tree: [], agentState: { running: false }, context: { messages, entryIds: messages.map((_, i) => "id" + i) } } };
+  } });
+  const pane = page.locator(".flex-1.overflow-y-auto.pt-4");
+  await pane.evaluate((node) => {
+    node.dispatchEvent(new Event("touchmove"));
+    node.scrollTop = 180;
+    node.dispatchEvent(new Event("scroll"));
+  });
+  const jump = page.getByRole("button", { name: /Jump to bottom/ });
+  await expect(jump).toBeVisible();
+  updated = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.getByRole("group", { name: "Session sync" })).toContainText("id41");
+  await expect(jump).toBeVisible();
+  await expect(page.getByText("Reply 41", { exact: true })).not.toBeInViewport();
+  const anchor = await pane.evaluate(node => {
+    const top = node.getBoundingClientRect().top;
+    const item = Array.from(node.querySelectorAll<HTMLElement>("[data-entry-id]")).find(el => el.getBoundingClientRect().bottom > top)!;
+    return { id: item.dataset.entryId, offset: item.getBoundingClientRect().top - top };
+  });
+  await page.reload();
+  await expect(page.getByText("Reply 41", { exact: true })).toBeAttached();
+  await expect.poll(() => pane.evaluate((node, saved) => {
+    const item = node.querySelector('[data-entry-id="' + saved.id + '"]')!;
+    return Math.abs(item.getBoundingClientRect().top - node.getBoundingClientRect().top - saved.offset);
+  }, anchor)).toBeLessThan(15);
+  await expect(jump).toBeVisible();
+  await jump.tap();
+  await expect(page.getByText("Reply 41", { exact: true })).toBeInViewport();
+});
+
+test("mobile running actions stay compact and normal sync has no retry warning", async ({ page, isMobile }, testInfo) => {
+  test.skip(!isMobile, "Mobile composer");
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
+  const { agentPosts } = await mockRunningSession(page);
+  const input = page.getByPlaceholder(/Steer now \/ queue follow-up/);
+  await input.fill("Next request");
+  const marker = page.getByRole("group", { name: "Session sync" });
+  await expect(marker).not.toContainText("Resync");
+  await expect(marker.getByRole("button", { name: "Refresh session" })).toBeVisible();
+  for (const label of ["Steer", "Queue"]) {
+    const button = page.getByRole("button", { name: new RegExp(label) });
+    await expect(button).toBeVisible();
+    await expect(button).toHaveText(label);
+    expect((await button.boundingBox())!.width).toBe(44);
+  }
+  expect((await input.boundingBox())!.width).toBeGreaterThan(150);
+  await page.screenshot({ path: testInfo.outputPath("compact.png") });
+  await page.getByRole("button", { name: "Queue follow-up" }).tap();
+  await expect(input).toHaveValue("");
+  expect(agentPosts.some(post => post.type === "follow_up" || post.type === "followUp")).toBeTruthy();
+});
+
+test("legacy node stays idle across comment heartbeats and size-less session details", async ({ page }) => {
+  await page.clock.install();
+  await page.route("**/api/home?capabilities=1", route => route.fulfill({ json: { home: "/tmp" } }));
+  let details = 0;
+  let probes = 0;
+  await page.route(`**/api/sessions/${session.id}/meta`, route => {
+    probes++;
+    return route.fulfill({ json: { modified: session.modified, size: 100 } });
+  });
+  await page.addInitScript(() => {
+    const Native = window.EventSource;
+    const state = window as unknown as { opens: number };
+    state.opens = 0;
+    class Legacy extends EventTarget {
+      readyState = 1;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      constructor() {
+        super();
+        state.opens++;
+        queueMicrotask(() => this.onmessage?.(new MessageEvent("message", { data: '{"type":"connected"}' })));
+      }
+      close() { this.readyState = 2; }
+    }
+    window.EventSource = function (url: string | URL, options?: EventSourceInit) {
+      return String(url).includes("/api/agent/") ? new Legacy() : new Native(url, options);
+    } as unknown as typeof EventSource;
+    Object.assign(window.EventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
+  });
+  await mockRunningSession(page, undefined, { busy: false, detailRespond: () => {
+    details++;
+    return { status: 200, json: { sessionId: session.id, filePath: session.path, leafId: "tip", tree: [],
+      agentState: { running: false }, modified: session.modified,
+      context: { messages: [{ role: "user", content: "Start the task", timestamp: 1 },
+        { role: "assistant", content: [{ type: "text", text: "Working on it" }], timestamp: 2 }], entryIds: ["u", "tip"] } } };
+  } });
+  const opens = () => page.evaluate(() => (window as unknown as { opens: number }).opens);
+  const initial = await opens();
+  const before = details;
+  for (let i = 0; i < 3; i++) {
+    const count = probes;
+    await page.clock.fastForward(45_000);
+    await expect.poll(() => probes).toBeGreaterThan(count);
+  }
+  expect(await opens()).toBe(initial);
+  expect(details).toBe(before);
+});
+
+test("an unconfirmed Pi prompt restores its image and text without automatic resend", async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
+  await mockRunningSession(page, undefined, { busy: false });
+  let count = 0;
+  await page.route(`**/api/agent/${session.id}`, route => {
+    if (route.request().method() !== "POST" || route.request().postDataJSON().type !== "prompt") return route.fallback();
+    count++;
+    return count === 1 ? route.abort() : route.fulfill({ json: { success: true } });
+  });
+  const input = page.getByPlaceholder("Message… Type / for commands, @ for files");
+  await input.fill("Check the image");
+  await page.getByRole("button", { name: "Add to chat" }).click();
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.getByText("Photos", { exact: true }).click()]);
+  await picker.setFiles({ name: "pixel.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFNkAAAAASUVORK5CYII=", "base64") });
+  await expect(page.locator('img[src^="blob:"], img[src^="data:image"]').first()).toBeVisible();
+  await input.press("Enter");
+  await expect(page.getByText("Unconfirmed", { exact: true })).toBeVisible();
+  await expect(input).toHaveValue("Check the image");
+  await expect(page.locator('img[src^="data:image"]').first()).toBeVisible();
+  expect(count).toBe(1);
+  await input.press("Enter");
+  await expect(page.getByText("Accepted", { exact: true })).toBeVisible();
+  expect(count).toBe(2);
 });

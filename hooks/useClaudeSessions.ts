@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** A Claude Code session of one workspace folder, as listed by `/api/claude/sessions`. */
@@ -29,6 +30,9 @@ const MAX_PAGE = 200;
  * started or ended).
  */
 export function useClaudeSessions(cwd: string, { enabled, query, changeKey, refreshKey, archived }: { enabled: boolean; query: string; changeKey: string; refreshKey?: number; archived?: boolean }) {
+  const scope = useWorkspaceScope();
+  const { fetch } = scope;
+
   const [sessions, setSessions] = useState<ClaudeSession[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -45,7 +49,7 @@ export function useClaudeSessions(cwd: string, { enabled, query, changeKey, refr
     if (!response.ok) throw new Error("Unable to load Claude sessions");
     const data = await response.json() as { sessions?: ClaudeSession[]; nextCursor?: string | null };
     return { page: data.sessions ?? [], cursor: data.nextCursor ?? null };
-  }, [cwd, query, archived]);
+  }, [cwd, archived, query, fetch]);
 
   // A refresh re-reads the rows already shown (the cursor is an offset), in
   // pages of up to 200. Only the latest request applies its result; a newer

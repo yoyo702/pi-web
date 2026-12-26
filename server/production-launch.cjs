@@ -54,14 +54,14 @@ function prepareHttps(root, port) {
 }
 
 /** Starts the HTTPS server from the build in `distDir` and ends with it. */
-function launchProduction(root, distDir, { port = process.env.PORT || DEFAULT_PORT } = {}) {
+function launchProduction(root, distDir, { port = process.env.PORT || DEFAULT_PORT, dev = false } = {}) {
   const { cert, key } = prepareHttps(root, port);
   const password = localPassword();
-  const child = spawn(namedNode(), [...serverNodeArgs(process.env, process.execArgv, PRODUCTION_HEAP_MB), path.join(root, "server", "pi-web-server.js"), "start", "-H", "0.0.0.0", "-p", port], {
+  const child = spawn(namedNode(), [...serverNodeArgs(process.env, process.execArgv, dev ? undefined : PRODUCTION_HEAP_MB), path.join(root, "server", "pi-web-server.js"), dev ? "dev" : "start", "-H", "0.0.0.0", "-p", port], {
     cwd: root, stdio: "inherit",
     env: { ...process.env, PI_WEB_PASSWORD: password, PI_WEB_HTTPS_CERT: cert, PI_WEB_HTTPS_KEY: key, PI_WEB_NEXT_DIST_DIR: distDir },
   });
-  endWith(child, root, distDir);
+  endWith(child, root, dev ? null : distDir);
 }
 
 /** mkcert's root certificate, which signs this computer's TianForge. Its server certificate is renewed with every new network address. */
@@ -72,18 +72,18 @@ function localAuthority(home = os.homedir()) {
 }
 
 /** Starts the hub (server/hub/hub-server.cjs), reached like TianForge: from the local network, over HTTPS and with the same password unless it has its own. `args` can change port and host. */
-function launchHub(root, distDir, { port = HUB_PORT, args = [] } = {}) {
+function launchHub(root, distDir, { port = HUB_PORT, args = [], dev = false } = {}) {
   const { cert, key } = prepareHttps(root, port);
   const authority = process.env.NODE_EXTRA_CA_CERTS || localAuthority();
-  const child = spawn(namedNode({ name: HUB_NAME }), [path.join(root, "server", "hub", "hub-server.cjs"), "start", "-H", "0.0.0.0", "-p", port, ...args], {
+  const child = spawn(namedNode({ name: HUB_NAME }), [path.join(root, "server", "hub", "hub-server.cjs"), dev ? "dev" : "start", "-H", "0.0.0.0", "-p", port, ...args], {
     cwd: root, stdio: "inherit",
     env: { ...process.env, PI_WEB_HUB_PASSWORD: process.env.PI_WEB_HUB_PASSWORD || localPassword(), PI_WEB_HTTPS_CERT: cert, PI_WEB_HTTPS_KEY: key, PI_WEB_NEXT_DIST_DIR: distDir, ...(authority && { NODE_EXTRA_CA_CERTS: authority }) },
   });
-  endWith(child, root, distDir);
+  endWith(child, root, dev ? null : distDir);
 }
 
 function endWith(child, root, distDir) {
-  useBuild(root, distDir);
+  if (distDir) useBuild(root, distDir);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { if (child.exitCode === null && child.signalCode === null) child.kill(signal); });
   child.on("error", (error) => { console.error(`TianForge could not start: ${error.message}`); process.exit(1); });
   child.on("exit", (code, signal) => process.exit(code ?? 128 + (os.constants.signals[signal] || 1)));

@@ -143,12 +143,13 @@ for (const width of [320, 412]) test(`the project button opens one panel for all
   await openPanel(page, "dev1");
   // The bottom bar's projects, then the machines, then the rest. Everything the bar says, in words.
   await expect.poll(async () => (await panel(page).getByRole("button").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") ?? item.textContent)))).toEqual([
-    "Close",
+    "Projects", "Recent sessions", "Tasks", "Saved", "Close",
     "dev1 · app. Idle",
     "dev1 · api. Idle · 3 files with uncommitted Git changes",
     `dev1 · ${LONG}. Idle`,
     "dev2 · app. Idle",
     "dev2 · docs. Waiting for approval · 2 waiting for you",
+    "dev3 · three. Running",
     "dev1. Nothing running",
     "dev2. 2 waiting",
     "dev3. 1 working",
@@ -164,12 +165,19 @@ for (const width of [320, 412]) test(`the project button opens one panel for all
   await expectTouchTargets(panel(page), width);
   expect(await panel(page).locator(".hub-switcher-list").evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(true);
 
+  await panel(page).getByRole("button", { name: "Tasks", exact: true }).tap();
+  await panel(page).getByRole("button", { name: "Waiting", exact: true }).tap();
+  await expect(panel(page).getByText(/dev2 · 0 running · 2 waiting/)).toBeVisible();
+  await expect(panel(page).getByText("dev2 · docs", { exact: true })).toBeVisible();
+  await expect(row(page, "dev1 · app")).toHaveCount(0);
+  await panel(page).getByRole("button", { name: "Projects", exact: true }).tap();
+
   // The focus stays in the panel, both ways round.
-  await panel(page).getByRole("button", { name: "Close", exact: true }).focus();
+  await panel(page).getByRole("button", { name: "Projects", exact: true }).focus();
   await page.keyboard.press("Shift+Tab");
   await expect(panel(page).getByRole("button", { name: "Sign out of the hub" })).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(panel(page).getByRole("button", { name: "Close", exact: true })).toBeFocused();
+  await expect(panel(page).getByRole("button", { name: "Projects", exact: true })).toBeFocused();
   // It returns to the page with Escape, with the button and with a tap outside, which the page does not get.
   const clicks = await inPage(page, "dev1", (fake) => fake.clicks);
   await page.keyboard.press("Escape");
@@ -712,15 +720,16 @@ test("a full bar scrolls, and says what is not known", async ({ page }) => {
   expect(await page.evaluate(() => [scrollY, document.body.scrollTop, document.querySelector("main")!.scrollTop])).toEqual([0, 0, 0]);
 });
 
-test("an empty bar says so", async ({ page }) => {
+test("an empty bar still offers searchable projects from every machine", async ({ page }) => {
   for (const { key } of (await hub.api(page.request, "GET", "state")).bar) await hub.api(page.request, "POST", "bar", { action: "remove", key });
   await open(page);
   await openPanel(page, "dev1");
-  await expect(panel(page)).toContainText("No projects in the bottom bar");
-  // Nothing to begin with, but the focus is in the panel.
-  await expect(panel(page).locator("section")).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(panel(page).getByRole("button", { name: "Close", exact: true })).toBeFocused();
+  await expect(row(page, "dev1 · app")).toBeVisible();
+  await panel(page).getByRole("searchbox").fill("three");
+  await expect(row(page, "dev1 · app")).toHaveCount(0);
+  await row(page, "dev3 · three").tap();
+  await expect(inFrame(page, "dev3").locator("#project")).toHaveText("three");
+  expect((await hub.api(page.request, "GET", "state")).bar).toHaveLength(0);
 });
 
 test("the safe areas are left free once", async ({ page }) => {
@@ -758,6 +767,7 @@ async function openReal(page: Page, tabs: object[], run: (real: ReturnType<typeo
     const real = inFrame(page, "real");
     const button = real.getByRole("button", { name: "Switch project" });
     await expect(button).toContainText("real project", { timeout: 30_000 });
+    await expect(button.locator(".project-mobile-machine")).toHaveText("real");
     // The page's own navigation ends at the edge of the screen.
     const navigation = (await real.getByRole("navigation", { name: "Mobile navigation" }).boundingBox())!;
     expect(navigation.y + navigation.height).toBe(839);
@@ -778,6 +788,7 @@ test("pi-web itself works in it: menu, sidebar, Back and the way to another mach
     // Its sidebar, and Back.
     await real.getByRole("navigation", { name: "Mobile navigation" }).getByRole("button", { name: "Files" }).tap();
     await expect(button).toHaveCount(0);
+    await expect(real.locator(".sidebar-machine-name")).toHaveText("real");
     await back(page);
     await expect(button).toBeVisible();
     // Closed by itself, which takes its entry back a moment later: the panel stays.
@@ -836,4 +847,59 @@ test("pi-web's composer and the terminal's keys stay above the keyboard", async 
     await closeKeyboard(page);
     await endsAbove(keys, { top: 0, bottom: 839 }, keysDistance);
   });
+});
+
+test("a second browser scans a Hub QR, needs approval and can be signed out independently", async ({ page, browser }) => {
+  await open(page);
+  await openPanel(page, "dev1");
+  await panel(page).getByRole("button", { name: "Manage machines…" }).tap();
+  await page.getByRole("button", { name: "Hub devices & pairing" }).tap();
+  const devices = page.getByRole("dialog", { name: "Hub devices" });
+  await devices.getByRole("button", { name: "Pair a device" }).tap();
+  const pixels = await devices.locator(".hub-pair svg").evaluate(async svg => {
+    const image = new Image();
+    image.src = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 256;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(image, 0, 0, 256, 256);
+    return [...ctx.getImageData(0, 0, 256, 256).data];
+  });
+  const { default: decode } = await import("jsqr");
+  const url = decode(new Uint8ClampedArray(pixels), 256, 256)!.data;
+  expect(url.startsWith(hub.url + "/device-pair#token=")).toBe(true);
+  const phone = await browser.newContext();
+  try {
+    const visitor = await phone.newPage();
+    await visitor.goto(url);
+    await expect(visitor).toHaveURL(hub.url + "/device-pair");
+    await expect(visitor.locator("strong")).toHaveText(/^\d{6}$/);
+    await expect(devices.getByLabel("Verification code")).toHaveText(await visitor.locator("strong").innerText());
+    expect((await phone.request.get(hub.url + "/api/hub/state")).status()).toBe(401);
+    await devices.getByRole("button", { name: "Approve pairing" }).tap();
+    await expect(visitor).toHaveURL(hub.url + "/hub");
+    const device = devices.locator(".settings-device-row").filter({ hasText: "Signed in with QR code" });
+    await device.getByRole("button").tap();
+    await expect(device).toHaveCount(0);
+    expect((await phone.request.get(hub.url + "/api/hub/state")).status()).toBe(401);
+  } finally { await phone.close(); }
+});
+
+test("closing an offline alert with no other node leaves the mobile switcher usable", async ({ page }) => {
+  const state = await hub.api(page.request, "GET", "state");
+  for (const machine of state.machines) Object.assign(machine, { connection: "offline", reason: "Connection lost", code: "unreachable" });
+  await page.route("**/api/hub/events", route => route.fulfill({ contentType: "text/event-stream", body: `retry: 60000\ndata: ${JSON.stringify({ type: "state", state })}\n\n` }));
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(hub.url + "/hub");
+  await card(page).getByRole("button", { name: "Close" }).tap();
+  await expect(card(page)).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Details" })).toBeVisible();
+  await expect(card(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "Switch project…" }).tap();
+  await expect(panel(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Details" }).tap();
+  await expect(card(page)).toContainText("Connection lost");
 });

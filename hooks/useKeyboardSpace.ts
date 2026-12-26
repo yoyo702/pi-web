@@ -22,11 +22,19 @@ export function useKeyboardSpace() {
       style.setProperty("--covered-bottom", `${space.bottom}px`);
     };
     measure();
-    viewport.addEventListener("resize", measure);
-    viewport.addEventListener("scroll", measure);
+    let frame = 0;
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    };
+    const events = new AbortController();
+    for (const event of ["resize", "scroll"]) viewport.addEventListener(event, schedule, { signal: events.signal });
+    for (const event of ["resize", "pageshow", "focusin", "focusout", "orientationchange"]) {
+      window.addEventListener(event, schedule, { signal: events.signal });
+    }
     return () => {
-      viewport.removeEventListener("resize", measure);
-      viewport.removeEventListener("scroll", measure);
+      events.abort();
+      cancelAnimationFrame(frame);
       style.removeProperty("--covered-top");
       style.removeProperty("--covered-bottom");
     };

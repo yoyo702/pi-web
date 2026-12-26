@@ -8,6 +8,7 @@
 //   PATCH  /api/hub/machines/:id               — { name?, link?, fingerprint?, acceptPlainHttp? }: { machine }
 //   DELETE /api/hub/machines/:id               — { revoked }: false when the user has to revoke the hub on the machine
 //   POST   /api/hub/machines/:id/retry         — { machine }
+//   GET    /api/hub/machines/:id/recent        — on demand only: { sessions, unavailable }
 //   GET    /api/hub/machines/:id/certificate   — { saved, presented }: fingerprints or null
 //   POST   /api/hub/machines/order             — { id, targetId, position: "before" | "after" }
 //   POST   /api/hub/bar                        — { action: "add", machineId, projectRoot, cwd, label } | { action: "update", key, cwd }: { entry }
@@ -16,7 +17,9 @@
 // `certificate_unverified` or `certificate_changed` for the `fingerprint` they
 // carry, `plain_http` for `acceptPlainHttp`. It comes before the link is used,
 // so the same request with the confirmation works.
+const crypto = require("node:crypto");
 const auth = require("../auth.cjs");
+const { recentSessions } = require("./recent.cjs");
 const { readJsonBody } = require("../http-body.cjs");
 const { machine: describeThisMachine } = require("../hub-link-api.cjs");
 const { HubStoreError, cleanLine } = require("./store.cjs");
@@ -24,12 +27,12 @@ const { parseHubLink, inspectAddress, readCertificate, createUpstream, HubUpstre
 
 // Two paths of 4096 characters fit, whatever the script.
 const MAX_BODY_BYTES = 64 * 1024;
-const HEARTBEAT_MS = 30_000;
+const HEARTBEAT_MS = 15_000;
 const REVOKE_TIMEOUT_MS = 5_000;
 const MAX_NAME_LENGTH = 60;
 
 const STATUS_BY_CODE = {
-  machine_not_found: 404,
+  catalog_conflict: 409, pairing_pending: 409, machine_not_found: 404,
   machine_exists: 409, machine_limit: 409, machine_busy: 409, bar_full: 409, plain_http: 409, certificate_unverified: 409, certificate_changed: 409,
   unreachable: 502, unsupported_version: 502, grant_revoked: 502,
   hub_data_unavailable: 503,
@@ -51,7 +54,10 @@ function send(res, status, body) {
 function createHubApi({ store, status, ports }) {
   /** Addresses a link is being used for, and whether for a new machine. Requests that cannot succeed next to these must not use up their link. */
   const connecting = new Map();
+  const pairingKey = crypto.randomBytes(32);
 
+  const draftStreams = new Set();
+  const pendingRecent = new WeakMap();
   const find = (id) => store.snapshot().machines.find((machine) => machine.id === id);
   const shown = (id) => { const machine = status.state().machines.find((entry) => entry.id === id); if (!machine) throw notFound(); return machine; };
 
@@ -104,7 +110,9 @@ function createHubApi({ store, status, ports }) {
   async function redeem(target, token) {
     const upstream = createUpstream(target);
     try {
-      const { status: code, body } = await upstream.json("POST", "/api/hub-link/redeem", { token, hubName: describeThisMachine().machineName });
+      const proof = token.length === 37 && token.startsWith("pair_") ? crypto.createHmac("sha256", pairingKey).update(JSON.stringify([target, token])).digest("base64url") : undefined;
+      const { status: code, body } = await upstream.json("POST", "/api/hub-link/redeem", { token, hubName: describeThisMachine().machineName, proof });
+      if (code === 202 && proof && typeof body?.pending === "string" && /^\d{6}$/.test(body.pending)) throw new HubApiError("pairing_pending", body.pending);
       if (code === 401) throw new HubUpstreamError("invalid_link", "This link has expired or was already used. Create a new one on the machine.");
       if (code === 421) throw new HubUpstreamError("unreachable", "The machine does not accept requests for this address. Add its name to PI_WEB_ALLOWED_HOSTS there.");
       if (code !== 200) throw new HubUpstreamError("unreachable", "The machine cannot connect a hub right now. Try again later, or check its log.");
@@ -203,12 +211,19 @@ function createHubApi({ store, status, ports }) {
     let latest = null;
     let unsubscribe = () => {};
     // Nothing may be written once the stream has ended, and `close` can take a while with a browser that does not read.
-    const stop = () => { clearInterval(heartbeat); unsubscribe(); leave(); latest = null; };
+    let invalidated = false;
+    const invalidate = () => {
+      if (isWaiting) { invalidated = true; return; }
+      invalidated = false;
+      isWaiting = !res.write("event: drafts\ndata: {}\n\n");
+    };
+    draftStreams.add(invalidate);
+    const stop = () => { draftStreams.delete(invalidate); clearInterval(heartbeat); unsubscribe(); leave(); latest = null; };
     const leave = status.viewerJoined();
     const heartbeat = setInterval(() => {
       // The sign-in may have expired since.
       if (!auth.getSessionFromRequest(req)) { stop(); res.destroy(); }
-      else if (!isWaiting) res.write(":\n\n");
+      else if (!isWaiting) isWaiting = !res.write("event: heartbeat\ndata: {}\n\n");
     }, HEARTBEAT_MS);
     res.on("error", stop).once("close", stop);
     const push = (state) => {
@@ -220,6 +235,7 @@ function createHubApi({ store, status, ports }) {
       const state = latest;
       latest = null;
       if (state) push(state);
+      if (invalidated) invalidate();
     });
     push(status.state());
     unsubscribe = status.subscribe(push);
@@ -234,13 +250,39 @@ function createHubApi({ store, status, ports }) {
 
   /** What a path answers to: method to `(req) => body`, or null for an unknown path. */
   function routesOf(pathname) {
-    const machine = /^\/api\/hub\/machines\/([\w-]{1,100})(?:\/(retry|certificate))?$/.exec(pathname);
+    const machine = /^\/api\/hub\/machines\/([\w-]{1,100})(?:\/(retry|certificate|recent))?$/.exec(pathname);
     if (pathname === "/api/hub/state") return { GET: () => status.state() };
     if (pathname === "/api/hub/machines") return { POST: async (req) => addMachine(await readFields(req)) };
     if (pathname === "/api/hub/machines/order") return { POST: async (req) => orderMachines(await readFields(req)) };
+    if (pathname === "/api/hub/drafts") return { POST: async req => {
+      const { machineId, key, base, value, known, stats } = await readFields(req);
+      if (!find(machineId)) throw notFound();
+      if (stats === true) return store.draftStats(machineId);
+      if (typeof key !== "string" || !key || key.length > 1024 ||
+          (value !== undefined && (typeof value !== "string" || typeof base !== "string"))) {
+        throw invalidRequest("Invalid draft.");
+      }
+      const result = store.draft(machineId, key, base, value, known);
+      if (value !== undefined && !result.conflict && result.revision !== base) {
+        for (const notify of draftStreams) notify();
+      }
+      return result;
+    } };
+    if (pathname === "/api/hub/catalog") return { POST: async req => store.changeCatalog(await readFields(req)) };
     if (pathname === "/api/hub/bar") return { POST: async (req) => changeBar(await readFields(req)) };
     if (!machine) return null;
     const [, id, action] = machine;
+    if (action === "recent") return { GET: async () => {
+      const upstream = ports.upstream(id);
+      if (!upstream) throw notFound();
+      // Coalesce simultaneous opens, but let a later refresh fetch fresh data.
+      if (!pendingRecent.has(upstream)) {
+        pendingRecent.set(upstream, recentSessions(upstream).finally(() => pendingRecent.delete(upstream)));
+      }
+      const result = await pendingRecent.get(upstream);
+      if (ports.upstream(id) !== upstream) throw notFound();
+      return result;
+    } };
     if (action === "retry") return { POST: () => retry(id) };
     if (action === "certificate") return { GET: () => certificate(id) };
     return { PATCH: async (req) => changeMachine(id, await readFields(req)), DELETE: () => removeMachine(id) };

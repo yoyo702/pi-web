@@ -81,7 +81,7 @@ function isEventStream(req) {
 }
 
 /** `isAllowedHost(hostHeader)` is the server's check against DNS rebinding. `machine.name` is read when it is shown. */
-function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHost }) {
+function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHost, workspaceUI, gateway = false }) {
   if (typeof isAllowedHost !== "function") throw new TypeError("isAllowedHost is required");
   const machineUrl = new URL(machine.address);
 
@@ -153,7 +153,7 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
       if (referer.host === new URL(site.origin).host) headers.referer = machineUrl.origin + referer.pathname + referer.search;
     } catch { /* none, or not a URL */ }
     const cookies = String(req.headers.cookie || "").split(";").map((cookie) => cookie.trim()).filter((cookie) => cookie && !SESSION_COOKIES.has(cookieName(cookie)));
-    if (cookies.length) headers.cookie = cookies.join("; ");
+    if (!gateway && cookies.length) headers.cookie = cookies.join("; ");
     headers["x-pi-web-hub-origin"] = site.hubOrigin;
     return headers;
   }
@@ -163,6 +163,21 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
     const dropped = connectionHeaders(response.headers);
     const headers = {};
     for (const [name, value] of Object.entries(response.headers)) if (!NOT_RETURNED.has(name) && !dropped.has(name)) headers[name] = value;
+    if (gateway) {
+      // The machine can return data, never executable content, cookies, redirects
+      // or browser policy for the Hub origin. Preserve streams and range reads.
+      const safe = {
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'self'",
+      };
+      for (const key of ["content-type", "content-length", "content-encoding", "content-range", "content-disposition",
+        "accept-ranges", "retry-after", "sec-websocket-accept", "sec-websocket-protocol", "sec-websocket-extensions"]) {
+        if (headers[key] !== undefined) safe[key] = headers[key];
+      }
+      if (/javascript|ecmascript|text\/css/i.test(safe["content-type"] ?? "")) safe["content-type"] = "application/octet-stream";
+      return safe;
+    }
     // A cookie without a name is sent back as its bare value, which can look like any other cookie.
     const cookies = (response.headers["set-cookie"] || []).filter((cookie) => cookieName(cookie.split(";")[0]) && !SESSION_COOKIES.has(cookieName(cookie.split(";")[0])));
     if (cookies.length) headers["set-cookie"] = cookies;
@@ -272,6 +287,7 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
     req.once("error", close);
     req.socket.setKeepAlive(true, KEEP_ALIVE_MS);
 
+    if (workspaceUI?.matches(req)) return workspaceUI.render(req, res, site.hubOrigin);
     const headers = requestHeaders(req, site);
     const hasBody = encoding !== undefined || Number(req.headers["content-length"]) > 0;
     let start = (request) => { if (hasBody) req.pipe(request); else request.end(); };
@@ -339,6 +355,7 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
     if (req.method !== "GET" || String(req.headers.upgrade).toLowerCase() !== "websocket") return refuseSocket(socket, { status: 400, body: { error: "only WebSocket upgrades are supported" } });
 
     const connection = { closed: false, request: null };
+    if (workspaceUI?.isHotReload(req)) return workspaceUI.upgrade(req, socket, head);
     let machineSocket = null;
     const close = () => {
       connection.closed = true;

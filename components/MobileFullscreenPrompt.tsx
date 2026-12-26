@@ -51,6 +51,7 @@ function rememberDismissed(): void {
 
 export function MobileFullscreenPrompt() {
   const { embedded } = useHubEmbed();
+  const [expanded, setExpanded] = useState(false);
   const [kind, setKind] = useState<PromptKind>("hidden");
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
   const [fullscreenAvailable, setFullscreenAvailable] = useState(false);
@@ -132,11 +133,9 @@ export function MobileFullscreenPrompt() {
 
   return (
     <aside className="mobile-fullscreen-prompt" aria-label="Install TianForge on this phone">
-      <span className="mobile-fullscreen-prompt__icon" aria-hidden="true">{icon}</span>
-      <div className="mobile-fullscreen-prompt__copy">
-        <strong>Install TianForge</strong>
-        <span>{instruction}</span>
-      </div>
+      <button type="button" className="mobile-fullscreen-prompt__toggle" aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}>{icon} Install TianForge</button>
+      {expanded && <p className="mobile-fullscreen-prompt__copy">{instruction}</p>}
       <div className="mobile-fullscreen-prompt__actions">
         {kind === "install" && (
           <button type="button" className="mobile-fullscreen-prompt__install" onClick={() => void install()}>
