@@ -599,6 +599,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (!isCurrent()) return null;
         }
       }
+      sessionSnapshotCacheFor(scope).verifiedSession(sid);
       const liveState = agentState?.state;
       const isActivelyAdvancing = sessionAdvancing(agentState);
       // Remember the on-disk signature we just loaded so the focus probe can
@@ -662,7 +663,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       return agentState;
     } catch (e) {
       if (!isCurrent()) return null;
-      if (showLoading && e instanceof Error && e.message === "HTTP 404") {
+      if (e instanceof Error && e.message === "HTTP 404") {
+        snapshotRef.current = null;
+        void sessionSnapshotCacheFor(scope).forgetSessionSnapshot(sid, true).catch(() => {});
         setData(null);
         setActiveLeafId(null);
         setMessages([]);

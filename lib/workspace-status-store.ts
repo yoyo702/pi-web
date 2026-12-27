@@ -3,6 +3,7 @@ import type { RuntimeSubAgent } from "./sub-agents";
 import { readServerMemory, type ServerMemoryStatus } from "./server-memory";
 
 export interface TaskProgress {
+  stopToken?: string;
   startedAt: number;
   updatedAt: number;
   activity: string;

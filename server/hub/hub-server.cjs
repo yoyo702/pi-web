@@ -265,8 +265,9 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
   const push = require("../web-push.cjs");
   const delivery = require("./delivery.cjs").createDelivery({ file: path.join(dir, "delivery.json"), push,
     paired: id => status.state().machines.some(machine => machine.id === id) });
-  const alerts = require("./alerts.cjs").createAlerts({ status, ports, push, delivery });
-  api = createHubApi({ store, status, ports });
+  const alerts = require("./alerts.cjs").createAlerts({ status, ports, push, delivery, forget: store.forgetConversation });
+  const workflows = require("./workflows.cjs").createWorkflows({file:path.join(dir,"workflow.json"),store,status,ports});
+  api = createHubApi({ store, status, ports, workflows });
   void alerts.tick();
 
   if (isOpen) console.warn("WARNING: the hub is reachable from the network over plain HTTP. Unless the network is encrypted, others can read the password and everything the machines send.");
@@ -278,6 +279,7 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
     port: hubPort,
     /** Ends every listener, connection and timer. */
     async close() {
+      workflows.close();
       alerts.stop();
       delivery.close();
       status.stop();

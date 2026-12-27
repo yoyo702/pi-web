@@ -2,6 +2,7 @@
 
 import { taskTemplateRunFor } from "@/components/agents/task-template-run";
 import { activityNotificationsFor } from "@/lib/activity-notifications";
+import { forgetConversation } from "@/lib/forget-conversation";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -425,6 +426,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
       });
       const data = await response.json() as { error?: string };
       if (!response.ok) throw new Error(data.error || `Unable to ${action} session`);
+      if(action==="delete"&&!await forgetConversation(scope,"codex",session.id,cwd))setActionError("Session deleted. Some browser copies could not be cleared.");
       onCodexSessionChanged?.({ id: session.id, action, name: nextName });
       await loadSessions(true);
     } catch (cause) {
@@ -432,7 +434,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } finally {
       setBusyId(null);
     }
-  }, [cwd, fetch, loadSessions, onCodexSessionChanged]);
+  }, [cwd, fetch, scope, loadSessions, onCodexSessionChanged]);
 
   const configureLaunch = useCallback((session: CodexSession, surface: "chat" | "terminal", mode: "resume" | "fork") => {
     setActionError(null);
@@ -528,6 +530,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
       });
       const data = await response.json() as { error?: string };
       if (!response.ok) throw new Error(data.error || `Unable to ${action} session`);
+      if(action==="delete"&&!await forgetConversation(scope,"claude",session.id,cwd))setClaudeError("Session deleted. Some browser copies could not be cleared.");
       await reloadClaudeSessions(true);
       onCodexSessionChanged?.({ id: session.id, action, name: action === "rename" ? requestedName?.trim() : undefined });
     } catch (cause) {
@@ -535,7 +538,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } finally {
       setBusyId(null);
     }
-  }, [cwd, fetch, reloadClaudeSessions, onCodexSessionChanged]);
+  }, [cwd, fetch, scope, reloadClaudeSessions, onCodexSessionChanged]);
 
   const requestClaudeSessionAction = useCallback((session: ClaudeSession, action: "rename" | "archive" | "unarchive" | "delete") => {
     setRenameValue(session.title);
@@ -942,14 +945,14 @@ function actionDialogText(action: PendingAction): { title: string; description: 
       if (action.action === "rename") return { title: "Rename Codex session", description: "Choose a concise name that identifies this session.", confirmLabel: "Rename" };
       if (action.action === "archive") return { title: "Archive Codex session", description: `“${name}” will move out of the active session list.`, confirmLabel: "Archive" };
       if (action.action === "unarchive") return { title: "Restore Codex session", description: `“${name}” will return to the active session list.`, confirmLabel: "Restore" };
-      return { title: "Delete Codex session", description: `“${name}” will be permanently deleted. This cannot be undone.`, confirmLabel: "Remove" };
+      return { title: "Delete Codex session", description: `“${name}” will be permanently deleted. Saved chat copies in this browser will also be removed. This cannot be undone.`, confirmLabel: "Remove" };
     }
     case "claude-session": {
       const title = action.session.title;
       if (action.action === "rename") return { title: "Rename Claude session", description: "Choose a name that identifies this session.", confirmLabel: "Rename" };
       if (action.action === "archive") return { title: "Archive Claude session", description: `“${title}” will move out of the active session list.`, confirmLabel: "Archive" };
       if (action.action === "unarchive") return { title: "Restore Claude session", description: `“${title}” will return to the active session list.`, confirmLabel: "Restore" };
-      return { title: "Delete Claude session", description: `“${title}” and its sub-agent transcripts will be permanently deleted. This cannot be undone.`, confirmLabel: "Remove" };
+      return { title: "Delete Claude session", description: `“${title}” and its sub-agent transcripts will be permanently deleted. Saved chat copies in this browser will also be removed. This cannot be undone.`, confirmLabel: "Remove" };
     }
     case "terminal":
       return action.action === "stop"

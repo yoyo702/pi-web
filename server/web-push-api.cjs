@@ -14,7 +14,7 @@ const push = require("./web-push.cjs");
 const { readBody } = require("./http-body.cjs");
 
 const PATHS = new Set(["/api/push", "/api/push/subscribe", "/api/push/events", "/api/push/unsubscribe"]);
-const HUB_PATHS = new Set(["/api/push/notices", "/api/push/live", "/api/push/history", "/api/push/receipt", "/api/push/test", "/api/push/preferences", "/api/push/view"]);
+const HUB_PATHS = new Set(["/api/push/devices", "/api/push/notices", "/api/push/live", "/api/push/history", "/api/push/receipt", "/api/push/test", "/api/push/preferences", "/api/push/view"]);
 function isPath(pathname) { return PATHS.has(pathname) || (!!globalThis.__piWebHub && HUB_PATHS.has(pathname)); }
 function send(res, status, body) { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(status === 204 ? undefined : JSON.stringify(body)); }
 
@@ -39,6 +39,7 @@ async function handle(req, res, url, delivery) {
       }
       return send(res, result ? 200 : 400, result || { error: "Check the reminder time and conversation." });
     }
+    if (delivery && url.pathname === "/api/push/devices") return send(res, 200, delivery.devices(body?.endpoint));
     if (delivery && url.pathname === "/api/push/history") return send(res, 200, delivery.history(typeof body?.endpoint === "string" ? body.endpoint : ""));
     if (typeof body?.endpoint !== "string") return send(res, 400, { error: "endpoint is required" });
     if (delivery && url.pathname === "/api/push/receipt") {

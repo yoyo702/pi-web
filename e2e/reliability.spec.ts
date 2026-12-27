@@ -1491,3 +1491,67 @@ test("reading a long reply resumes at the same paragraph after a width change", 
   await expect.poll(() => target.evaluate(p => Math.abs(p.getBoundingClientRect().top -
     p.closest(".overflow-y-auto.pt-4")!.getBoundingClientRect().top + 8))).toBeLessThan(4);
 });
+
+test("confirmed Pi deletion clears browser snapshots and saved text without touching another session",async ({page,isMobile})=>{
+ test.skip(isMobile,"desktop session row");
+ const idle={...session,id:"removed-session",firstMessage:"Delete fixture"};
+ let deleted=false;
+ await page.route("**/api/sessions",r=>r.fulfill({json:{sessions:deleted?[]:[idle],runningSessionIds:[]}}));
+ await page.route("**/api/cwd/validate",r=>r.fulfill({json:{success:true,cwd:idle.cwd}}));
+ await page.route("**/api/sessions/"+idle.id+"*",r=>{
+   if(r.request().method()==="DELETE"){deleted=true;return r.fulfill({json:{ok:true}});}
+   return r.fulfill({json:{sessionId:idle.id,tree:[],context:{messages:[],entryIds:[]},agentState:null}});
+ });
+ await page.goto("/?session="+idle.id);
+ const row=page.getByText(idle.firstMessage).first();
+ await expect(row).toBeVisible();
+ const key="pi-web:saved-messages:v1:"+idle.cwd;
+ await page.evaluate(({key,id})=>new Promise<void>((done,fail)=>{
+   localStorage.setItem("history:side:"+id,"private");
+   localStorage.setItem("pi-web:stash:v1:"+id,"private");
+   const unsent=indexedDB.open("pi-web-unsent");
+   unsent.onsuccess=()=>{
+     const tx=unsent.result.transaction("messages","readwrite");
+     for(const prefix of ["draft:", "draft:side:", "sending:", "shared:", "uploading:", "queue:"]) {
+       tx.objectStore("messages").put("private",prefix+id);
+     }
+     tx.objectStore("messages").put("other","draft:keep");
+     tx.oncomplete=()=>unsent.result.close();
+   };
+   localStorage.setItem(key,JSON.stringify([{conversation:id,text:"private"},{conversation:"keep",text:"other"}]));
+   const req=indexedDB.open("pi-web-session-cache",1);
+   req.onupgradeneeded=()=>req.result.createObjectStore("snapshots",{keyPath:"sessionId"});
+   req.onerror=()=>fail(req.error);
+   req.onsuccess=()=>{
+     const tx=req.result.transaction("snapshots","readwrite");
+     tx.objectStore("snapshots").put({sessionId:id,updatedAt:Date.now()});
+     tx.oncomplete=()=>{req.result.close();done();};
+   };
+ }),{key,id:idle.id});
+ await row.hover();
+ await page.getByTitle("Delete",{exact:true}).first().click();
+ await page.getByRole("button",{name:"Delete",exact:true}).click();
+ await expect(row).toBeHidden();
+ expect(deleted).toBeTruthy();
+ expect(await page.evaluate(id=>new Promise((done,fail)=>{
+   const req=indexedDB.open("pi-web-unsent");
+   req.onerror=()=>fail(req.error);
+   req.onsuccess=()=>{
+     const keys=req.result.transaction("messages").objectStore("messages").getAllKeys();
+     keys.onsuccess=()=>{
+       req.result.close();
+       done([keys.result.filter(key=>String(key).endsWith(id)),keys.result.includes("draft:keep"),
+         localStorage.getItem("history:side:"+id),localStorage.getItem("pi-web:stash:v1:"+id)]);
+     };
+   };
+ }),idle.id)).toEqual([[],true,null,null]);
+ expect(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)!),key)).toEqual([{conversation:"keep",text:"other"}]);
+ expect(await page.evaluate(id=>new Promise<boolean>((done,fail)=>{
+   const req=indexedDB.open("pi-web-session-cache");
+   req.onerror=()=>fail(req.error);
+   req.onsuccess=()=>{
+     const read=req.result.transaction("snapshots").objectStore("snapshots").get(id);
+     read.onsuccess=()=>{req.result.close();done(!read.result);};
+   };
+ }),idle.id)).toBeTruthy();
+});

@@ -281,6 +281,12 @@ test("focused tones respect the original push decision, target, quiet hours and 
   c.notes[0].read = true;
   await tick();
   assert.deepEqual(cues().map(c => c.event), ["completed"]);
+  assert.match(cues()[0].project, /^[a-f0-9]{64}$/);
+  const payload = require("../web-push.cjs").payloadFor({}, {
+    hub: true, kind: "pi", event: "completed", targetId: "m:one"
+  }, { project: cues()[0].project, preview: "/project" });
+  assert.equal(payload.project, cues()[0].project);
+  assert.doesNotMatch(JSON.stringify(payload), /\/project/);
   assert.deepEqual(queue.tones(c.sub.endpoint, "another"), []);
   assert.equal(queue.tones(undefined, target).length, 1);
   reason = "quiet";
@@ -310,4 +316,65 @@ test("only an active reply request on an actual notice exposes a Pi reply handle
   assert.equal(item.request.machineId,"m");
   const [later]=queue.notices({action:"schedule",ids:[item.id],due:601000});
   assert.equal(later.request,undefined);
+});
+
+test("registered device diagnostics omit subscription endpoints and private chat data",async t=>{
+  const c=setup(t);
+  c.sub.events=["approval"];
+  c.sub.userAgent="iPhone";
+  const {queue,tick}=c.start();
+  await tick();
+  c.add("secret-chat","approval");
+  await tick();
+  const rows=queue.devices(c.sub.endpoint);
+  assert.equal(rows[0].current,true);
+  assert.match(rows[0].name,/iPhone/);
+  assert.deepEqual(rows[0].events,["approval"]);
+  assert.equal(queue.devices("other")[0].current,false);
+  assert.doesNotMatch(JSON.stringify(rows),/private-subscription|secret-chat|project/);
+});
+
+test("device check uses actual receipt order and retains pending failures across newer deliveries",async t=>{
+  const c=setup(t);
+  const {queue,tick}=c.start();
+  await tick();
+  for(const id of ["first","second"]){
+    c.add(id);
+    await tick();
+    await queue.pump();
+    c.advance(100);
+  }
+  assert.equal(queue.receipt(c.sub.endpoint,c.sent[1].deliveryId,"shown"),true);
+  c.advance(100);
+  assert.equal(queue.receipt(c.sub.endpoint,c.sent[0].deliveryId,"shown"),true);
+  assert.equal(queue.devices()[0].shown,1300);
+  const deliver=c.push.deliver;
+  c.push.deliver=async()=>({status:503});
+  c.add("retry");
+  await tick();
+  await queue.pump();
+  c.advance(100);
+  c.push.deliver=deliver;
+  c.add("accepted");
+  await tick();
+  await queue.pump();
+  const [d]=queue.devices();
+  assert.equal(d.state,"accepted");
+  assert.deepEqual(d.failed,{at:1300,reason:503});
+  assert.equal(d.retryCount,1);
+  assert.equal(d.due,6300);
+});
+
+test("an explicit deletion purges queued completions and titles before retry",async t=>{
+  const c=setup(t);
+  const {queue,tick}=c.start();
+  await tick();
+  c.add("deleted");
+  c.notes[0].title="private title";
+  c.add("other");
+  await tick();
+  queue.sample("m",c.notes.slice(0,1),{notifications:{removed:[{kind:"pi",id:"deleted"}]}},[]);
+  await queue.pump();
+  assert.deepEqual(c.sent.map(row=>row.targetId),["m:other"]);
+  assert.doesNotMatch(fs.readFileSync(c.file,"utf8"),/private title/);
 });

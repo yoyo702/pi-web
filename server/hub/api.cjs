@@ -52,7 +52,7 @@ function send(res, status, body) {
 }
 
 /** `ports`: machine-ports.cjs. */
-function createHubApi({ store, status, ports }) {
+function createHubApi({ store, status, ports, workflows }) {
   /** Addresses a link is being used for, and whether for a new machine. Requests that cannot succeed next to these must not use up their link. */
   const connecting = new Map();
   const pairingKey = crypto.randomBytes(32);
@@ -212,11 +212,11 @@ function createHubApi({ store, status, ports }) {
     let latest = null;
     let unsubscribe = () => {};
     // Nothing may be written once the stream has ended, and `close` can take a while with a browser that does not read.
-    let invalidated = false;
-    const invalidate = () => {
-      if (isWaiting) { invalidated = true; return; }
-      invalidated = false;
-      isWaiting = !res.write("event: drafts\ndata: {}\n\n");
+    const invalidated = new Set();
+    const invalidate = (event = "drafts") => {
+      if (isWaiting) { invalidated.add(event); return; }
+      invalidated.delete(event);
+      isWaiting = !res.write("event: " + event + "\ndata: {}\n\n");
     };
     draftStreams.add(invalidate);
     const stop = () => { draftStreams.delete(invalidate); clearInterval(heartbeat); unsubscribe(); leave(); latest = null; };
@@ -236,7 +236,7 @@ function createHubApi({ store, status, ports }) {
       const state = latest;
       latest = null;
       if (state) push(state);
-      if (invalidated) invalidate();
+      for (const event of [...invalidated]) invalidate(event);
     });
     push(status.state());
     unsubscribe = status.subscribe(push);
@@ -250,7 +250,24 @@ function createHubApi({ store, status, ports }) {
   }
 
   /** What a path answers to: method to `(req) => body`, or null for an unknown path. */
+  const positions = require("./device-positions.cjs").createPositions();
   function routesOf(pathname) {
+    if (workflows && pathname === "/api/hub/workflow") return {
+      GET: () => { try { return workflows.view(); } catch { throw invalidRequest("Workflow storage unavailable"); } },
+      POST: async req => {
+        let body;
+        try { body = await readJsonBody(req, 320 * 1024); } catch { throw invalidRequest("Invalid workflow request"); }
+        if (!body || typeof body !== "object") throw invalidRequest("Invalid workflow request");
+        try { return workflows.action(body); } catch (error) { throw invalidRequest(error.message); }
+      },
+    };
+    if (pathname === "/api/hub/positions") return { POST: async req => {
+      const body = await readFields(req);
+      if (!find(body.machineId)) throw notFound();
+      const result = positions(body.machineId, body, req.headers["user-agent"]);
+      if (!result) throw invalidRequest("Invalid device position");
+      return result;
+    } };
     const machine = /^\/api\/hub\/machines\/([\w-]{1,100})(?:\/(retry|certificate|recent))?$/.exec(pathname);
     if (pathname === "/api/hub/voice-packs") return { GET: () => voicePacks.scan() };
     const clip = /^\/api\/hub\/voice-packs\/([a-f0-9]{64})$/.exec(pathname);
@@ -287,6 +304,17 @@ function createHubApi({ store, status, ports }) {
             typeof base !== "string" || base.length > 64))) throw invalidRequest("Invalid reading position.");
       return store.reading(machineId, key, base, value);
     } };
+    if (pathname === "/api/hub/quick-replies") return {
+      GET: () => store.quickReplies(),
+      POST: async req => {
+        const {base, items} = await readFields(req);
+        if (!Array.isArray(items)) throw invalidRequest("Expected a reply list.");
+        const result = store.quickReplies(base, items);
+        if (!result.conflict && result.revision !== base)
+          for (const notify of draftStreams) notify("quick-replies");
+        return result;
+      },
+    };
     if (pathname === "/api/hub/drafts") return { POST: async req => {
       const { machineId, key, base, value, known, stats } = await readFields(req);
       if (!find(machineId)) throw notFound();

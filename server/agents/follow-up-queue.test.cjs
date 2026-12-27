@@ -92,3 +92,12 @@ test("missing runtime requires explicit resume for this head only", async t => {
   assert.deepEqual(calls, [["A", true]]);
   assert.ok(list().paused);
 });
+
+test("forget drops a persisted queue and its undo without replay",async t=>{
+  const {act,target,queue,start,calls}=fixture(t);
+  act("append",{text:"private"});
+  queue.forget(target);
+  await queue.tick();
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(start().list().items,[]);
+});

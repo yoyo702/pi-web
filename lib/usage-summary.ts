@@ -14,6 +14,8 @@ export const emptyUsageTokens = (): UsageTokens => ({ input: 0, output: 0, cache
 export interface UsageTotals { sessions: number; activeMs: number; tokens: UsageTokens; cost: number }
 
 export interface UsageSession {
+  childTokens?: number;
+  parentSessionId?: string;
   provider: UsageProvider;
   id: string;
   path: string;

@@ -23,7 +23,7 @@ export interface ChatQueue {
 export const EMPTY_CHAT_QUEUE: Readonly<ChatQueue> = Object.freeze({ items: [], failed: false });
 
 export const chatQueueStoreFor = workspaceService(scope => {
-  const { readChatStorage, writeChatStorage } = chatStorageFor(scope);
+  const { readChatStorage, writeChatStorage, isDeleted } = chatStorageFor(scope);
   // Recovered queues always pause, even if their session is still running.
   // The stable memory snapshot also coordinates mounted views in this page.
   const queues = new Map<string, ChatQueue>();
@@ -39,6 +39,7 @@ export const chatQueueStoreFor = workspaceService(scope => {
   }
 
   function updateChatQueue(key: string, update: (queue: ChatQueue) => ChatQueue): void {
+    if (isDeleted("queue:" + key)) return;
     const next = update(getChatQueue(key));
     if (next.items.length === 0) queues.delete(key);
     else queues.set(key, next);
@@ -57,7 +58,7 @@ export const chatQueueStoreFor = workspaceService(scope => {
    * Returns whether anything moved.
    */
   function moveChatQueue(from: string, to: string): boolean {
-    if (from === to) return false;
+    if (from === to || isDeleted("queue:" + to)) return false;
     const queue = getChatQueue(from);
     if (!queue.items.length || getChatQueue(to).items.length) return false;
     queues.delete(from);
@@ -143,7 +144,11 @@ export const chatQueueStoreFor = workspaceService(scope => {
     } };
   }
 
-  return { isSending: (key: string) => sendingKeys.has(key), removeQueued, getChatQueue, updateChatQueue, moveChatQueue, pauseStaleChatQueue, subscribeChatQueues, claimChatQueueSend, releaseChatQueueSend, finishChatQueueSend };
+  function forgetQueue(key: string) {
+    queues.delete(key);
+    notify();
+  }
+  return { forgetQueue, isSending: (key: string) => sendingKeys.has(key), removeQueued, getChatQueue, updateChatQueue, moveChatQueue, pauseStaleChatQueue, subscribeChatQueues, claimChatQueueSend, releaseChatQueueSend, finishChatQueueSend };
 });
 
 export const { getChatQueue, updateChatQueue, moveChatQueue, pauseStaleChatQueue, subscribeChatQueues, claimChatQueueSend, releaseChatQueueSend, finishChatQueueSend } = chatQueueStoreFor(standalone);

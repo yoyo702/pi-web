@@ -1,7 +1,10 @@
 "use client";
 
+import { DevicePositions } from "@/components/hub/DeviceChecks";
 import { InterruptedTurn } from "@/components/ServerRestartNotice";
 
+import { ReadingWindow } from "./ReadingWindow";
+import { useNewReplies } from "@/hooks/useNewReplies";
 import { ActiveTurn, DisplayContext, useDisplayAnchor, useConversationDisplay } from "@/components/ConversationDisplay";
 
 import { createPortal } from "react-dom";
@@ -13,7 +16,7 @@ import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo,
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, CustomMessage, ExtensionUiRequest, ImageContent, SessionInfo, SessionTreeNode, TextContent, ToolResultMessage, UserMessage } from "@/lib/types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
-import { OutlineContext } from "@/components/composer/ConversationTools";
+import { OutlineContext, revealPrompt } from "@/components/composer/ConversationTools";
 import { ReadingMarker } from "@/components/ReadingMarker";
 import { WorkSummary } from "@/components/WorkSummary";
 import { step, type Step } from "@/lib/work-summary";
@@ -390,6 +393,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
     }
   }, [extensionDialog]);
   useDisplayAnchor(scrollContainerRef, session?.id ? "pi:" + session.id : undefined);
+  const newReplies = useNewReplies(scrollContainerRef, session?.id, readingHistory && !loading, entryIds.at(-1));
   const sessionBusy = agentRunning || bashRunning;
 
   // The most recent user turn, for Regenerate: navigating back to its entry
@@ -598,7 +602,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
   const chatInputElement = (
     <OutlineContext.Provider value={() => visibleMessages.flatMap((message, index) => {
       const text = getUserInputText(message);
-      return text ? [{ text, jump: () => messageRefs.current[index]?.scrollIntoView({ block: "start" }) }] : [];
+      return text ? [{ text, jump: done => done(revealPrompt(messageRefs.current[index])) }] : [];
     })}>
     <HubStatusHost.Provider value={active ? footer : null}>
     {active && <InterruptedTurn kind="pi" id={session?.id} disabled={sessionBusy || loading || !!error || !data} send={handleSend} />}
@@ -752,7 +756,10 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
           className="[content-visibility:auto] [contain-intrinsic-size:auto_480px]"
           ref={attachVisibleRef(idx, currentRefIdx)}
         >
-          {view}
+          <ReadingWindow enabled={!display.keepLoaded && messages.length > 250 && idx < messages.length - 12 &&
+              (msg.role === "user" || (msg.role === "assistant" && msg.content.every(block => block.type === "text" && !/[\x60\[<]/.test(block.text))))}>
+            {view}
+          </ReadingWindow>
         </div>
       );
     };
@@ -874,7 +881,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       </>
     );
   }, [
-    compact, messages, entryIds, streamState.isStreaming, sessionBusy, isNew, forkingEntryId, handleFork, handleNavigate,
+    compact, display.keepLoaded, messages, entryIds, streamState.isStreaming, sessionBusy, isNew, forkingEntryId, handleFork, handleNavigate,
     handleEditContent, messageCwd, modelNames, session?.id, hasOlderMessages, loadingOlderMessages, handleOpenFile,
     canRegenerate, lastUserTurn, regenerating, handleRegenerate, loadOlderFailed, handleRetryLoadOlder, sentinelRef, messageRefs,
     lastUserMsgRef, sessionIdRef, isCoarsePointer,
@@ -936,6 +943,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
         <span>Current <code>{activeLeafId ?? "—"}</code></span>
         {differentTip && data.leafId === activeLeafId && data.messagesToTip !== undefined && <span>{data.messagesToTip} newer messages</span>}
         {differentTip && <span>Latest <code>{data.latestLeafId ?? "—"}</code></span>}
+      {active && <DevicePositions open={syncOpen} conversation={session ? "pi:"+session.id : undefined} cursor={()=>activeLeafId ?? ""}/> }
         {syncOpen && session?.id && <SharedReading conversation={"pi:" + session.id} />}
         {syncCheck.ms !== undefined && <span>{syncCheck.reload ? "Session reload" : "Revision check"} · {syncCheck.ms} ms</span>}
         {syncCheck.at && <span>Last checked <time>{new Date(syncCheck.at).toLocaleTimeString("en-GB", { hourCycle: "h23" })}</time></span>}
@@ -1057,7 +1065,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
           </div>
         </div>}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div ref={scrollContainerRef} className="flex-1 overflow-y-auto pt-4 [scrollbar-width:none]">
+        <div ref={scrollContainerRef} data-reading-viewport="" className="flex-1 overflow-y-auto pt-4 [scrollbar-width:none]">
           <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
             <div style={{ maxWidth: 820, margin: "0 auto" }}>
               <ExtensionStatusBar statuses={extensionStatuses} />
@@ -1109,11 +1117,11 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
         </div>
         {active && session?.id && !differentTip && !loading && data && <ReadingMarker key={session.id}
           viewport={scrollContainerRef} conversation={"pi:" + session.id} tail={entryIds.at(-1) ?? undefined} />}
-        {isMobile && readingHistory && (
-          <button type="button" onClick={() => scrollToBottom("instant")}
+        {readingHistory && (
+          <button type="button" aria-label="Jump to bottom" onClick={() => scrollToBottom("instant")}
             className="absolute right-3 bottom-3 min-h-10 rounded-full border border-border px-3 text-xs text-text shadow-sm"
             style={{ background: "var(--bg)" }}>
-            ↓ Jump to bottom
+            ↓ {newReplies > 0 && (newReplies+" new · ")}{extensionDialog ? "Waiting for input" : error ? "Request failed" : sessionBusy ? "Running" : "Jump to bottom"}
           </button>
         )}
         {isMobile ? null : (

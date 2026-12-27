@@ -26,7 +26,6 @@ function searchFolders(roots: SessionRoots): { provider: MessageSearchProvider; 
     { provider: "pi", dir: join(roots.pi, "sessions") },
     { provider: "claude", dir: join(roots.claude, "projects") },
     { provider: "codex", dir: join(roots.codex, "sessions") },
-    { provider: "codex", dir: join(roots.codex, "archived_sessions") },
   ];
 }
 
@@ -127,7 +126,7 @@ async function searchFile(provider: MessageSearchProvider, path: string, mtimeMs
  * first. The newest matching files are read until `limit` sessions match
  * (or for about READ_TIME_LIMIT_MS; `truncated` then says more may match).
  */
-export async function searchMessages(roots: SessionRoots, query: string, options: { signal?: AbortSignal; limit?: number } = {}): Promise<MessageSearchResponse> {
+export async function searchMessages(roots: SessionRoots, query: string, options: { signal?: AbortSignal; limit?: number; accept?: (hit: MessageSearchResult, deadline: number) => Promise<boolean> } = {}): Promise<MessageSearchResponse> {
   const limit = options.limit ?? RESULT_LIMIT;
   const lower = query.trim().toLowerCase();
   // Raw lines hold the text JSON-escaped (quotes, backslashes, newlines).
@@ -142,7 +141,7 @@ export async function searchMessages(roots: SessionRoots, query: string, options
       const file = candidates[next++];
       try {
         const found = await searchFile(file.provider, file.path, file.mtimeMs, lower, needle, options.signal);
-        if (found) results.push(found);
+        if (found && (!options.accept || await options.accept(found, deadline))) results.push(found);
       } catch { /* removed or unreadable since the search began */ }
     }
   }));

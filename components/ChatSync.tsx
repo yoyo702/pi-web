@@ -1,5 +1,6 @@
 "use client";
 
+import { DevicePositions } from "@/components/hub/DeviceChecks";
 import { useChatPosition } from "@/hooks/useChatPosition";
 import { comparePosition, eventsBehind, recoveryResult } from "@/lib/chat-position";
 import { nodeCapabilitiesFor } from "@/lib/node-capabilities";
@@ -117,8 +118,10 @@ export function ChatSync({ conversation, active = true, recover, positionUrl, co
       {tone !== "connected" && <span>{gap && tone === "behind" ? "Catching up…" : status}</span>}
       <span className="sr-only">{revision && "#" + revision.slice(-6)}</span>
     </button>
+    {active && !open && <DevicePositions open={false} conversation={conversation} cursor={readCursor} />}
     {open && <div className="chat-sync-detail" role="group" aria-label="Conversation sync">
       <span>{machineName && <strong>{machineName} · </strong>}{status}</span>
+    {active && <DevicePositions open={open} conversation={conversation} cursor={readCursor} />}
       <SharedReading conversation={conversation} />
       {revision && <span>Last record <code>{revision}</code></span>}
       {local && <div className="chat-position">

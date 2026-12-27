@@ -57,6 +57,7 @@ export const sharedDraftsFor = workspaceService(scope => {
     }
     async function refresh(flush = false) {
       if (disposed) return;
+      if (storage.isDeleted(stamp)) return disposeIfIdle();
       if (busy) { again = true; return; }
       if (issue?.remote || drafts.isSending(key) || (!flush && document.hidden)) return disposeIfIdle();
       const text = local();
@@ -76,6 +77,7 @@ export const sharedDraftsFor = workspaceService(scope => {
           signal: AbortSignal.timeout(8000), keepalive: dirty, redirect: "error",
         });
         const next = await response.json();
+        if (storage.isDeleted(stamp)) return;
         if (!response.ok) {
           if (next?.code === "draft_quota") { report({ message: "Hub drafts full · stored on this device only" }); return; }
           throw new Error();

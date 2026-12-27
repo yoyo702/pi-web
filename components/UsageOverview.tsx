@@ -108,6 +108,7 @@ export function UsageOverview({ workspaces, onSelectWorkspace, onOpen }: {
         <ul aria-label="Usage by CLI" style={{ display: "grid", gap: 1, margin: 0, padding: "0 7px 2px", listStyle: "none", color: "var(--text-muted)", fontSize: 10 }}>
           {USAGE_PROVIDERS.filter((provider) => data.providers[provider].sessions > 0).map((provider) => <li key={provider} title={usageTokensTitle(data.providers[provider].tokens)}>
             {PROVIDER_LABELS[provider]}: {usageLine(data.providers[provider])}
+            {provider !== "pi" && <small> · Cost unavailable</small>}
           </li>)}
         </ul>
         {data.projects.length > 0 && <div role="group" aria-label="Usage by project" style={{ display: "grid", gap: 1 }}>
@@ -132,6 +133,8 @@ export function UsageOverview({ workspaces, onSelectWorkspace, onOpen }: {
               title={`${title}\n${session.cwd}\n${usageTokensTitle(session.tokens)}`} style={rowStyle}>
               <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 2 }}>
                 <span style={ellipsis}>{title}</span>
+                {!!session.childTokens && <small>Includes {formatTokenCount(session.childTokens)} sub-agent tokens</small>}
+                {session.parentSessionId && <small title={session.parentSessionId}>Child of {session.parentSessionId.slice(0,12)}</small>}
                 <small style={{ ...ellipsis, color: "var(--text-dim)", fontSize: 10 }}>{[workspace.label, PROVIDER_LABELS[session.provider], usageLine(session)].join(" · ")}</small>
               </span>
             </button>;

@@ -38,6 +38,7 @@ function load() {
   if (state.entries) return state.entries;
   try {
     const parsed = JSON.parse(fs.readFileSync(file(), "utf8"));
+    state.removed = Array.isArray(parsed?.removed) ? parsed.removed.filter(validRemoval) : [];
     state.entries = Array.isArray(parsed?.notifications) ? parsed.notifications.filter(isEntry) : [];
   } catch (error) {
     if (error?.code !== "ENOENT") console.warn(`[pi-web] Ignoring unreadable notifications file: ${error.message}`);
@@ -46,12 +47,23 @@ function load() {
   return state.entries;
 }
 
+// Send explicit, text-free removal events on Hub samples. A missing entry
+// alone may simply have aged out of the node's bounded notification list.
+function validRemoval(row) {
+  return row && ["pi","claude","codex"].includes(row.kind) && typeof row.id === "string" &&
+    row.id.length <= 200 && Number.isFinite(row.at) && row.at >= Date.now() - MAX_AGE_MS;
+}
+function recordRemoval(kind, id, notificationsOnly = false) {
+  const row = {kind, id, at: Date.now(), ...(notificationsOnly && {notificationsOnly})};
+  if (!validRemoval(row)) return;
+  state.removed = [...(state.removed || []).filter(r => validRemoval(r) && (r.kind !== kind || r.id !== id)), row].slice(-1000);
+}
 function save() {
   const target = file();
   const temp = `${target}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(temp, JSON.stringify({ version: 1, notifications: state.entries }), { mode: 0o600 });
+    fs.writeFileSync(temp, JSON.stringify({ version: 1, notifications: state.entries, ...(state.removed?.length && { removed: state.removed }) }), { mode: 0o600 });
     fs.renameSync(temp, target);
   } catch (error) {
     // The list still works in memory; it just will not survive a restart.
@@ -143,21 +155,56 @@ function markRead({ ids, all = false } = {}) {
   return changed;
 }
 
+// Old builds left notifications behind on delete. Do not infer deletion from
+// an incomplete catalog, an archived chat, or a temporarily unavailable root.
+function pruneMissingPi(root, known) {
+  const entries = load();
+  const remaining = entries.filter(entry => {
+    if (entry.kind !== "pi" || known.has(entry.targetId) || typeof entry.path !== "string" ||
+        !entry.path.endsWith(".jsonl") || path.dirname(path.dirname(entry.path)) !== root) return true;
+    try { fs.lstatSync(entry.path); return true; }
+    catch (cause) {
+      if (cause.code !== "ENOENT") return true;
+      try { return !fs.statSync(path.dirname(entry.path)).isDirectory(); }
+      catch { return true; }
+    }
+  });
+  if (entries.length === remaining.length) return;
+  for (const entry of entries) if (!remaining.includes(entry)) recordRemoval(entry.kind, entry.targetId, true);
+  state.entries = remaining;
+  save();
+  workspaceStatus.notify("notifications");
+}
+
+function removeTarget(kind, targetId, cwd) {
+  if (cwd) {
+    try { global.__piWebForgetQueue?.({ kind, id:targetId, cwd }); }
+    catch { console.warn("[pi-web] Could not clear the deleted conversation queue."); }
+  }
+  const entries = load();
+  const remaining = entries.filter(entry => entry.kind !== kind || entry.targetId !== targetId);
+  recordRemoval(kind, targetId);
+  state.entries = remaining;
+  save();
+  workspaceStatus.notify("notifications");
+}
+
 /** Newest first. */
 function list() {
   if (prune()) save();
   return [...load()].reverse();
 }
 
-function snapshot() {
+function snapshot(options) {
   const notifications = list();
-  return { notifications, unread: notifications.filter((entry) => !entry.read).length };
+  return { notifications, ...(options?.taskDetails && state.removed?.length && { removed: state.removed.filter(validRemoval) }), unread: notifications.filter((entry) => !entry.read).length };
 }
 workspaceStatus.registerProvider("notifications", snapshot);
 
 function _resetForTests() {
   state.entries = null;
+  state.removed = [];
   workspaceStatus.registerProvider("notifications", snapshot);
 }
 
-module.exports = { add, markRead, resolveReplies, list, MAX_AGE_MS, MAX_ENTRIES, _resetForTests };
+module.exports = { pruneMissingPi, removeTarget, add, markRead, resolveReplies, list, MAX_AGE_MS, MAX_ENTRIES, _resetForTests };

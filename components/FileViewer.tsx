@@ -1,6 +1,7 @@
 "use client";
 
 import { FileDraftChanges } from "@/components/FileDraftChanges";
+import { captureOutput,firstConflict } from "@/lib/workbench-files";
 import { editDraft, newDraft, type DraftAction } from "@/lib/file-draft";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { workspaceService } from "@/lib/workspace-scope";
@@ -660,11 +661,23 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
   const [selectedLineRange, setSelectedLineRange] = useState<SelectedLineRange | null>(null);
   const [editBase, setEditBase] = useState<FileData | null>(null);
   const editing = editBase !== null;
+  const [snapshotError,setSnapshotError]=useState<string>();
+  const [follow,setFollow]=useState(false);
+  useEffect(()=>{setFollow(false);},[filePath,editing,displayMode]);
+  useEffect(()=>{
+    if(!follow || editing) return;
+    const frame=requestAnimationFrame(()=>{
+      const el=contentRef.current;
+      if(el)el.scrollTop=el.scrollHeight;
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[follow,editing,data]);
   const readGeneration = useRef(0);
   const pendingRead = useRef(false);
   const [draft, setDraft] = useState(() => newDraft(""));
   const draftContent = draft.text;
   const original = useMemo(() => normalizeLineEndings(editBase?.content ?? ""), [editBase]);
+  const conflict=useMemo(()=>editing?firstConflict(draftContent):undefined,[editing,draftContent]);
   const dirty = editing && data !== null && draftContent !== original;
   const [reviewing, setReviewing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -712,6 +725,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
         };
         setError(null);
         setOversized(null);
+        setSnapshotError(!raw.binary&&!raw.truncated&&typeof raw.content==="string"?captureOutput(scope.workspaceStorage,cwd,filePath,raw.content):undefined);
         setData(next);
         return next;
       })
@@ -727,7 +741,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
       }).finally(() => {
         if (generation === readGeneration.current) pendingRead.current = false;
       });
-  }, [fetch, getFileApiUrl]);
+  }, [fetch, getFileApiUrl,scope,cwd]);
 
   const fetchGitDiff = useCallback(async (targetPath: string) => {
     const requestId = ++gitDiffRequestRef.current;
@@ -796,6 +810,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
       setSavedEdit({ path: filePath, before: original, after: contentToSave });
       resetDraft("");
       void fetchGitDiff(filePath);
+      setSnapshotError(captureOutput(scope.workspaceStorage,cwd,filePath,contentToSave));
       setData({ ...editBase, content: contentToSave, size: next.size ?? contentToSave.length, mtimeMs: next.mtimeMs ?? editBase.mtimeMs });
       setEditBase(null);
       setExternalChangeWhileEditing(false);
@@ -804,7 +819,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
     } finally {
       setSaving(false);
     }
-  }, [editBase, dirty, saving, draftContent, fetch, fetchGitDiff, filePath, getFileApiUrl, original, resetDraft, sourceSessionId]);
+  }, [scope,cwd,editBase, dirty, saving, draftContent, fetch, fetchGitDiff, filePath, getFileApiUrl, original, resetDraft, sourceSessionId]);
 
   function applyEdit(action: DraftAction) {
     if (saving) return;
@@ -1129,6 +1144,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
             }}
           />
         </div>
+        {!editing && displayMode==="source" && <button type="button" className="file-viewer-mode-button" title="Follow the end of this file on live updates. Scroll to pause." aria-pressed={follow} onClick={()=>setFollow(!follow)}>{follow?"Following":"Follow"}</button>}
         {displayModes.length > 1 && (
           <div className="file-viewer-mode-switch" aria-label="File view mode">
             {displayModes.map((mode) => {
@@ -1254,6 +1270,12 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
         </div>
       )}
 
+      {snapshotError&&<div role="alert">{snapshotError}</div>}
+      {conflict&&<details style={{maxHeight:"30%",overflow:"auto",padding:"4px 12px"}}>
+       <summary>Resolve conflict at line {draftContent.slice(0,conflict.start).split("\n").length} · edit draft</summary>
+       <pre>Current{"\n"}{conflict.current}</pre><pre>Incoming{"\n"}{conflict.incoming}</pre>
+       {Object.entries({Current:conflict.current,Incoming:conflict.incoming,Both:conflict.current+conflict.incoming}).map(([label,value])=><button key={label} disabled={saving} className="file-viewer-mode-button" onClick={()=>applyEdit({kind:"edit",input:"restore",time:Date.now(),text:conflict.replace(value),cursor:conflict.start})}>Keep {label}</button>)}
+      </details>}
       {editing && <FileDraftChanges original={original} draft={draftContent} saving={saving}
         undo={draft.past.length ? () => applyEdit({ kind: "undo" }) : undefined}
         redo={draft.future.length ? () => applyEdit({ kind: "redo" }) : undefined}
@@ -1268,7 +1290,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
           </div>
         </div>}
       {/* Content area */}
-      <div hidden={dirty && reviewing} ref={contentRef} className="file-viewer-content" style={{ flex: 1, overflow: "auto", background: "var(--bg)" }}>
+      <div hidden={dirty && reviewing} ref={contentRef} onWheel={()=>setFollow(false)} onPointerDown={()=>setFollow(false)} onKeyDown={()=>setFollow(false)} className="file-viewer-content" style={{ flex: 1, overflow: "auto", background: "var(--bg)" }}>
         {editing ? (
           <textarea
             ref={editor}

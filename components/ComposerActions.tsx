@@ -3,7 +3,9 @@
 import { ChatTemplates } from "@/components/composer/ChatTemplates";
 import { PageFeedback } from "@/components/composer/PageFeedback";
 import { ReviewBoard } from "@/components/composer/ReviewBoard";
-import { ListChecks, Scan, NotebookTabs } from "lucide-react";
+import { VoiceInput } from "./composer/VoiceInput";
+import { QuickReplies } from "./composer/QuickReplies";
+import { MessageSquareText, Mic, ListChecks, Scan, NotebookTabs } from "lucide-react";
 import { ChatFiles, loadedOutputs, type Output } from "@/components/composer/ChatFiles";
 import { ChatTransfer } from "@/components/composer/ChatTransfer";
 import { ChatTab, chatPorts } from "@/components/composer/ChatBridge";
@@ -22,7 +24,7 @@ import "@/app/side-chat.css";
 import { useMessageQuote } from "@/components/composer/MessageQuote";
 import { SideChat, type SideStart } from "@/components/composer/SideChat";
 import { ProjectFilePicker } from "@/components/composer/ProjectFilePicker";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { ArrowLeft, Bookmark, ChevronRight, FolderSearch, History, Minus, Quote, MessageSquarePlus, Plus, SquareSlash, X } from "lucide-react";
 
 export type BtwHandle = { ask: (question: string, mainImages?: boolean) => void };
@@ -52,7 +54,7 @@ interface Props {
   onOpen: () => void;
 }
 
-const titles = { review: "Review comments", templates: "Chat templates", files: "Conversation outputs", transfer: "Hand off to agent", outline: "Conversation outline", stash: "Stashed drafts", saved: "Saved messages", quote: "Quote message", main: "Add to chat", history: "Sent history", project: "Reference project file", commands: "Slash commands", side: "Ask in side chat", upload: "Upload to project" };
+const titles = { voice: "Dictation", replies: "Quick replies", review: "Review comments", templates: "Chat templates", files: "Conversation outputs", transfer: "Hand off to agent", outline: "Conversation outline", stash: "Stashed drafts", saved: "Saved messages", quote: "Quote message", main: "Add to chat", history: "Sent history", project: "Reference project file", commands: "Slash commands", side: "Ask in side chat", upload: "Upload to project" };
 type View = keyof typeof titles;
 
 export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImages, imagesDisabled, onInsert, history, commands, loadCommands, loading, btwRef, onOpen }: Props) {
@@ -66,12 +68,14 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
   const root = () => trigger.current?.closest<HTMLElement>(".pi-chat, .codex-aui-thread");
   const ports = chatPorts(useWorkspaceScope());
   const tab = useContext(ChatTab);
+  const [previewPath,previewFile]=useState("");
   const [files, setFiles] = useState<Output[]>([]);
   const append = useEffectEvent((text: string) => replaceText([draftText, text].filter(Boolean).join("\n\n")));
-  const go = useEffectEvent((id: string) => locate(id));
+  const show = useEffectEvent((next: "files" | "side" | "review") => { onOpen(); open(next); });
+  const go = useEffectEvent((id: string,quiet?:boolean) => locate(id,quiet));
   useEffect(() => {
     if (!draftKey || !cwd) return;
-    const port = { cwd, draft: draftKey, insert: (text: string) => append(text), locate: (id: string) => go(id) };
+    const port = { cwd, draft: draftKey, show: (next: "files" | "side" | "review") => show(next), insert: (text: string) => append(text), locate: (id: string,quiet?:boolean) => go(id,quiet) };
     return ports.register(tab, port);
   }, [tab, cwd, draftKey, ports]);
   function jump(row: HTMLElement) {
@@ -81,10 +85,14 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
       row.animate([{ backgroundColor: "var(--bg-hover)" }, { backgroundColor: "transparent" }], 1100);
     });
   }
-  function locate(id: string) {
+  function locate(id: string,quiet=false) {
     const row = root()?.querySelector<HTMLElement>('[data-entry-id="' + CSS.escape(id) + '"]');
-    if (row) jump(row);
-    else setError("Message is outside the loaded history. Load earlier messages and try again.");
+    if (row) { jump(row); return true; }
+    if(!quiet){
+      if(!view)open("files");
+      setError("Message is outside the loaded history. Load earlier messages and try again.");
+    }
+    return false;
   }
   function adjacent(direction: number) {
     const rows = Array.from(root()?.querySelectorAll<HTMLElement>("[data-entry-id]") ?? []);
@@ -109,18 +117,29 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
       open("side");
     },
   }));
+  const startVoice = useRef<() => void>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
   const attachments = useAttachmentPicker({ cwd, onImages, imagesDisabled, onInsert, close, confirmUpload: () => open("upload"), setError });
   const { pending } = attachments;
 
+  const [jumpNotice, setJumpNotice] = useState("");
+  useEffect(() => {
+    if (!jumpNotice) return;
+    const timer = setTimeout(() => setJumpNotice(""), 2500);
+    return () => clearTimeout(timer);
+  }, [jumpNotice]);
+
   function open(next: View) {
+    setJumpNotice("");
+    previewFile("");
     if (next === "transfer" || next === "files") setFiles(loadedOutputs(root()));
     if (next === "side") setSide(current => current ?? {});
     setError(""); setView(next);
   }
   function close() {
+    previewFile("");
     dialog.current?.close();
     if (view === "side") { setSide(null); setWaiting(false); }
     setView(null); attachments.reset(); setError("");
@@ -132,6 +151,12 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
   }
   const showing = !!view;
   useEffect(() => {
+    if(view!=="files")return;
+    const sheet=dialog.current;
+    sheet?.querySelector("strong")?.focus({preventScroll:true});
+    sheet?.querySelector(".composer-actions-content")?.scrollTo(0,0);
+  },[view,previewPath]);
+  useEffect(() => {
     if (!showing) return;
     const el = dialog.current!;
     el.showModal();
@@ -142,19 +167,27 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
   return <>
     <button ref={trigger} type="button" className="composer-actions-trigger" data-hint="Add to chat · Attach files, use commands or ask in side chat" aria-label="Add to chat" title="Add to chat" aria-haspopup="dialog"
       aria-expanded={showing} onClick={() => { onOpen(); open("main"); }}><Plus size={17} strokeWidth={1.8} /></button>
+    <button type="button" className="composer-actions-trigger" title="Dictate message" aria-label="Dictate message"
+      data-hint="Dictate message" aria-haspopup="dialog" onClick={() => {
+        onOpen();
+        // Start from the user gesture so browsers can request microphone access.
+        flushSync(() => open("voice"));
+        startVoice.current?.();
+      }}><Mic size={18} strokeWidth={1.8} /></button>
     {attachments.input}
     {feedback && cwd && <PageFeedback key={JSON.stringify([cwd,draftKey])} cwd={cwd} imagesDisabled={imagesDisabled} addImages={onImages}
       append={text=>replaceText([draftText,text].filter(Boolean).join("\n\n"))} close={()=>setFeedback(false)} />}
     {side && !view && <button type="button" aria-label="Restore side chat" className="btw-restore" data-hint="Restore side chat" onClick={() => open("side")}>
       <MessageSquarePlus size={16} />{waiting ? "…" : "BTW"}
     </button>}
-    {(view || side) && createPortal(<dialog ref={dialog} className="composer-actions-sheet" aria-label={titles[view ?? "side"]}
-      onCancel={event => { event.preventDefault(); if (!pending) close(); }}
+    {jumpNotice && !view && createPortal(<div className="outline-jump-notice" role="status">{jumpNotice}</div>, document.body)}
+    {(view || side) && createPortal(<dialog ref={dialog} className="composer-actions-sheet" data-view={view} data-outputs={view==="files"?(previewPath?"preview":"list"):undefined} aria-label={titles[view ?? "side"]}
+      onCancel={event => { event.preventDefault(); if (!pending) {if(view==="files"&&previewPath)previewFile("");else close();} }}
       onKeyDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); if (!pending && event.target === event.currentTarget) close(); }}>
       <div className="composer-actions-content">
         <header>
-          {view !== "main" && <button type="button" aria-label="Back" disabled={pending} onClick={() => { attachments.reset(); open("main"); }}><ArrowLeft /></button>}
+          {view !== "main" && view !== "voice" && <button type="button" aria-label={view==="files"&&previewPath?"Back to file list":"Back"} disabled={pending} onClick={() => { if(view==="files"&&previewPath)return previewFile(""); attachments.reset(); open("main"); }}><ArrowLeft />{view==="files"&&previewPath&&"Files"}</button>}
           <strong tabIndex={-1}>{titles[view ?? "side"]}</strong>
           {view === "side" && <button type="button" aria-label="Minimize side chat" title="Minimize" onClick={() => setView(null)}><Minus /></button>}
           <button type="button" aria-label="Close" disabled={pending} onClick={close}><X /></button>
@@ -162,11 +195,12 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
         {view === "main" && <>
           {attachments.media}
           <div className="chat-tool-grid">
-          <button type="button" disabled={pending} onClick={() => open("outline")}><ListTree />{titles.outline}<ChevronRight /></button>
-          {cwd && <button type="button" disabled={pending} onClick={() => open("files")}><Files />{titles.files}<ChevronRight /></button>}
+          <button type="button" disabled={pending} onClick={() => open("outline")}><ListTree /><span><span>{titles.outline}</span><small aria-hidden="true">Jump to a prompt</small></span><ChevronRight /></button>
+          {cwd && <button type="button" disabled={pending} aria-haspopup="dialog" onClick={() => open("files")}><Files /><span><span>{titles.files}</span><small aria-hidden="true">Preview files</small></span><ChevronRight /></button>}
+          <button type="button" disabled={pending} onClick={() => open("replies")}><MessageSquareText/>{titles.replies}<ChevronRight/></button>
+          <button type="button" disabled={pending} onClick={() => { open("side"); }}><MessageSquarePlus />{titles.side}<ChevronRight /></button>
           {cwd && draftKey && <button type="button" disabled={pending} onClick={() => { setSourceId(undefined); setQuote(draftText); open("transfer"); }}><Forward />{titles.transfer}<ChevronRight /></button>}
           {cwd && draftKey && <button type="button" disabled={pending} onClick={() => open("templates")}><NotebookTabs />{titles.templates}<ChevronRight /></button>}
-          {cwd && draftKey && <button type="button" disabled={pending} onClick={()=>{ close(); setFeedback(true); }}><Scan />Page feedback<ChevronRight /></button>}
           {draftKey && !draftKey.startsWith("new:") && <button type="button" disabled={pending} onClick={()=>open("review")}><ListChecks />{titles.review}<ChevronRight /></button>}
           {draftKey && <button type="button" disabled={pending} onClick={() => open("stash")}><Archive />{titles.stash}<ChevronRight /></button>}
           <button type="button" disabled={pending || !cwd} onClick={() => open("project")}><FolderSearch />{titles.project}<ChevronRight /></button>
@@ -176,10 +210,12 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
           }}><SquareSlash />{titles.commands}<ChevronRight /></button>
           <button type="button" disabled={pending} onClick={() => open("history")}><History />Sent history<ChevronRight /></button>
           <button type="button" disabled={pending || !cwd} onClick={() => open("saved")}><Bookmark />{titles.saved}<ChevronRight /></button>
-          <button type="button" disabled={pending} onClick={() => { open("side"); }}><MessageSquarePlus />{titles.side}<ChevronRight /></button>
+          {cwd && draftKey && <button type="button" disabled={pending} onClick={()=>{ close(); setFeedback(true); }}><Scan />Page feedback<ChevronRight /></button>}
 
           </div>
         </>}
+        {view === "replies" && <QuickReplies insert={insert} />}
+        {view === "voice" && <VoiceInput startRef={startVoice} insert={insert}/>}
         {view === "review" && draftKey && <ReviewBoard key={draftKey} draft={draftKey} line="" close={close} insert={text=>{
           replaceText([draftText,text].filter(Boolean).join("\n\n")); close(); return true;
         }}/>}
@@ -187,9 +223,9 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
           replaceText([draftText, text].filter(Boolean).join("\n\n"));
           close();
         }} />}
-        {view === "files" && cwd && <ChatFiles files={files} draft={draftKey} cwd={cwd} locate={locate} close={close} />}
+        {view === "files" && cwd && <ChatFiles previewPath={previewPath} previewFile={previewFile} files={files} draft={draftKey} cwd={cwd} locate={locate} close={close} />}
         {view === "transfer" && cwd && draftKey && <ChatTransfer files={files} draft={draftKey} entry={sourceId} initial={quote} cwd={cwd} close={close} />}
-        {view === "outline" && <ConversationOutline close={close} />}
+        {view === "outline" && <ConversationOutline close={close} notify={setJumpNotice} />}
         {view === "stash" && draftKey && <DraftShelf draftKey={draftKey} value={draftText} replace={replaceText} close={close} />}
         {view === "saved" && cwd && <SavedMessages key={cwd} cwd={cwd} conversation={draftKey} locate={locate} select={item => {
           setSavedOrigin(item);

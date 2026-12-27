@@ -504,9 +504,23 @@ test("conversation outline, stashed text and tool-use prose stay independent of 
   await modal.getByText("Draft one").click();
   await expect(input).toHaveValue("Current\nDraft one");
   await add.click();
+  const grid = modal.locator(".chat-tool-grid");
+  const metrics = await grid.evaluate(el => ({
+    overflow: el.scrollWidth - el.clientWidth,
+    heights: Array.from(el.querySelectorAll("button"), button => button.getBoundingClientRect().height),
+    hints: Array.from(el.querySelectorAll("small"), hint => hint.getBoundingClientRect().top),
+  }));
+  expect(metrics.overflow).toBeLessThanOrEqual(1);
+  expect(Math.min(...metrics.heights)).toBeGreaterThanOrEqual(48);
+  expect(Math.abs(metrics.hints[0] - metrics.hints[1])).toBeLessThan(1);
+  await modal.screenshot({ path: info.outputPath("menu.png"), scale: "css" });
   await modal.getByText("Conversation outline").click();
+  await modal.screenshot({ path: info.outputPath("outline.png"), scale: "css" });
   await modal.getByRole("searchbox").fill("check");
   await modal.getByText("Review the checklist").click();
+  await expect(page.locator("[data-outline-target]")).toContainText("Review the checklist");
+  await expect(page.getByRole("status").filter({ hasText: "Jumped to prompt 1 of 1" })).toBeVisible();
+  await expect(input).toHaveValue("Current\nDraft one");
   await expect(page.locator(".pi-question")).toBeInViewport();
   await page.screenshot({ path: info.outputPath("readable.png") });
   await page.getByRole("button", { name: /Read 1 file/ }).click();
@@ -563,4 +577,186 @@ for (const engine of ["pi","codex","claude"]) test("worktree creation opens a se
   if(engine==="pi") await expect(page).not.toHaveURL(/session=reliability-session/);
   else await expect(page.locator("section").filter({hasText:engine==="codex"?"Codex Chat · New chat":"Claude Chat · New chat"}).first()).toBeVisible();
   expect(agentPosts.some(p=>p.type==="prompt")).toBe(false);
+});
+
+test("quick replies and dictation insert editable text without sending",async({page})=>{
+  await page.addInitScript(()=>{
+    class Speech {
+      onresult?: (event:unknown)=>void;
+      onend?:()=>void;
+      start(){this.onresult?.({results:[[{transcript:"示例"}]]});this.onend?.();}
+      abort(){}
+    }
+    Object.defineProperty(window,"SpeechRecognition",{value:Speech,configurable:true});
+  });
+  const {agentPosts}=await mockRunningSession(page,undefined,{busy:false});
+  await page.getByRole("button", { name: "Dictate message" }).click();
+  await page.getByRole("button",{name:"继续",exact:true}).click();
+  await expect(page.getByLabel("Reply draft")).toHaveValue("示例\n继续");
+  const modal = page.getByRole("dialog");
+  await modal.getByRole("button", { name: "Remove last dictation" }).click();
+  await expect(modal.getByLabel("Reply draft")).toHaveValue("继续");
+  await modal.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(modal.getByLabel("Reply draft")).toHaveValue("示例\n继续");
+  await page.getByText("Insert into draft").click();
+  await expect(page.getByRole("textbox").last()).toHaveValue(/示例\n继续/);
+  expect(agentPosts.some(p=>["prompt","steer","follow_up"].includes(String(p.type)))).toBe(false);
+});
+
+test("dictation explains browser failures and preserves the draft for retry", async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const failures = ["not-allowed", "network", "audio-capture", "no-speech"];
+    class Speech {
+      onerror?: (event: { error: string }) => void;
+      onstart?: () => void;
+      onend?: () => void;
+      start() {
+        this.onstart?.();
+        const error = failures.shift();
+        if (error) this.onerror?.({ error });
+      }
+      stop() { this.onend?.(); }
+      abort() {}
+    }
+    Object.defineProperty(window, "SpeechRecognition", { value: Speech, configurable: true });
+  });
+  await mockRunningSession(page, undefined, { busy: false });
+  await page.getByRole("button", { name: "Dictate message" }).click();
+  const modal = page.getByRole("dialog");
+  await modal.getByLabel("Reply draft").fill("Keep my text");
+  await expect(modal.getByRole("alert")).toContainText("Dictation blocked");
+  for (const message of ["speech service", "Cannot capture audio", "No speech detected"]) {
+    await modal.getByText("Start dictation").click();
+    await expect(modal.getByRole("alert")).toContainText(message);
+    await expect(modal.getByLabel("Reply draft")).toHaveValue("Keep my text");
+  }
+  await modal.screenshot({ path: info.outputPath("voice.png"), scale: "css" });
+  await modal.getByText("Start dictation").click();
+  await expect(modal.getByRole("status")).toContainText("Listening");
+  await modal.getByRole("button", { name: "Remove last dictation" }).click({delay:750});
+  await expect(modal.getByLabel("Reply draft")).toHaveValue("");
+  await modal.getByText("Start dictation").click();
+  await modal.getByText("Stop listening").click();
+  await expect(modal.getByRole("alert")).toContainText("No speech detected");
+});
+
+test("missing browser dictation still permits keyboard input", async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const key of ["SpeechRecognition", "webkitSpeechRecognition"])
+      Object.defineProperty(window, key, { value: undefined, configurable: true });
+  });
+  await mockRunningSession(page, undefined, { busy: false });
+  await page.getByRole("button", { name: "Dictate message" }).click();
+  const modal = page.getByRole("dialog");
+  await expect(modal.getByRole("status")).toContainText("does not offer speech recognition");
+  await modal.getByLabel("Reply draft").fill("Keyboard");
+  await modal.getByText("Insert into draft").click();
+  await expect(page.getByRole("textbox").last()).toHaveValue("Keyboard");
+});
+
+test("direct dictation removes one segment per tap and restores a held clear", async ({ page }, info) => {
+  await page.addInitScript(() => {
+    let n = 0;
+    class Speech {
+      onresult?: (event: unknown) => void;
+      onend?: () => void;
+      start() {
+        this.onresult?.({ results: [[{ transcript: "语音" + ++n }]] });
+        this.onend?.();
+      }
+      abort() {}
+    }
+    Object.defineProperty(window, "SpeechRecognition", { value: Speech, configurable: true });
+  });
+  const { agentPosts } = await mockRunningSession(page, undefined, { busy: false });
+  const main = page.getByRole("textbox").last();
+  await main.fill("Main draft");
+  const mic = page.getByRole("button", { name: "Dictate message", exact: true });
+  await expect(mic).toBeInViewport();
+  await mic.click();
+  const modal = page.getByRole("dialog");
+  const draft = modal.getByLabel("Reply draft");
+  const erase = modal.getByRole("button", { name: "Remove last dictation" });
+  await expect(draft).toHaveValue("语音1");
+  await modal.getByText("Start dictation").click();
+  await modal.getByText("继续", { exact: true }).click();
+  await modal.getByText("Start dictation").click();
+  await draft.fill("手动\n语音1\n语音2\n继续\n语音3");
+  await erase.click();
+  await expect(draft).toHaveValue("手动\n语音1\n语音2\n继续");
+  await erase.click();
+  await expect(draft).toHaveValue("手动\n语音1\n继续");
+  await modal.screenshot({path:info.outputPath("segments.png"),scale:"css"});
+  await erase.click({ delay: 750 });
+  await expect(draft).toHaveValue("");
+  await expect(modal.getByText("Insert into draft")).toBeDisabled();
+  await modal.getByText("Undo", {exact:true}).click();
+  await expect(draft).toHaveValue("手动\n语音1\n继续");
+  await erase.click();
+  await expect(draft).toHaveValue("手动\n继续");
+  await erase.click();
+  await expect(draft).toHaveValue("手动\n继续");
+  await modal.getByRole("button", {name:"Close",exact:true}).click();
+  await expect(main).toHaveValue("Main draft");
+  expect(agentPosts.some(p=>["prompt","steer","follow_up"].includes(String(p.type)))).toBe(false);
+});
+
+test("Pi portrait model stays readable during a turn", async ({page, isMobile}, info) => {
+  test.skip(!isMobile, "portrait");
+  await mockRunningSession(page, undefined, {busy:true});
+  const toolbar = page.locator(".pi-composer-toolbar:visible").first();
+  for (const width of [412, 390, 360, 320]) {
+    await page.setViewportSize({width, height:740});
+    const label = toolbar.locator(".portrait-model > span > span");
+    await expect(label).toHaveText("gpt-5.6-sol");
+    await expect(label).toBeInViewport();
+    expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+    expect(await toolbar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await expect(label).toHaveCSS("font-size", width < 360 ? "11px" : "12px");
+    const gap = await toolbar.locator("button:visible, summary:visible").evaluateAll(controls => {
+      const boxes = controls.map(control => control.getBoundingClientRect()).sort((a,b) => a.left - b.left);
+      return Math.min(...boxes.slice(1).map((box,i) => box.left - boxes[i].right));
+    });
+    expect(gap).toBeGreaterThanOrEqual(width >= 390 ? 8 : 4);
+    await toolbar.screenshot({path:info.outputPath("Pi" + width + ".png"),scale:"css"});
+  }
+});
+
+test("quick replies can be edited and reordered without triggering the microphone or sending", async ({page}, info) => {
+  await page.addInitScript(() => {
+    for (const key of ["SpeechRecognition", "webkitSpeechRecognition"])
+      Object.defineProperty(window, key, { value: undefined, configurable: true });
+  });
+  const {agentPosts} = await mockRunningSession(page, undefined, {busy:false});
+  const modal = page.getByRole("dialog");
+  const open = async () => {
+    await page.getByRole("button", {name:"Add to chat", exact:true}).click();
+    await expect(modal.getByText(/Voice|Dictation/i)).toHaveCount(0);
+    await modal.getByRole("button", {name:"Quick replies",exact:true}).click();
+    await expect(modal.getByLabel("Reply draft")).toHaveCount(0);
+  };
+  await open();
+  await modal.getByLabel("Edit quick replies").click();
+  await modal.getByLabel("Reply 1", {exact:true}).fill("继续实现");
+  await modal.getByLabel("Remove reply 2").click();
+  await modal.getByText("Add reply").click();
+  await modal.getByLabel("Reply 4", {exact:true}).fill("请先运行测试");
+  await modal.getByLabel("Move reply 4 up").click();
+  await modal.screenshot({path:info.outputPath("edit-replies.png"),scale:"css"});
+  await modal.getByText("Save replies").click();
+  await modal.getByRole("button",{name:"Close", exact:true}).click();
+  await page.reload();
+  await open();
+  await expect(modal.locator(".voice-replies button")).toHaveText(["继续实现","先暂停，等我确认","请先运行测试","总结当前进度和剩余任务"]);
+  await modal.getByText("请先运行测试").click();
+  await expect(page.getByRole("textbox").last()).toHaveValue("请先运行测试");
+  await page.getByRole("button",{name:"Dictate message"}).click();
+  await modal.getByText("继续实现").click();
+  await expect(modal.getByLabel("Reply draft")).toHaveValue("继续实现");
+  await modal.getByLabel("Edit quick replies").click();
+  await modal.getByLabel("Remove reply 1").click();
+  await modal.getByText("Cancel").click();
+  await expect(modal.getByText("继续实现",{exact:true}).first()).toBeVisible();
+  await expect(modal.getByLabel("Reply draft")).toHaveValue("继续实现");
+  expect(agentPosts.some(p=>["prompt","steer","follow_up"].includes(String(p.type)))).toBe(false);
 });

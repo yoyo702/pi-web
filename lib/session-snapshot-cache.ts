@@ -80,6 +80,30 @@ export const sessionSnapshotCacheFor = workspaceService(scope => {
   const { workspaceKey } = scope;
   const memorySnapshots = new Map<string, SessionSnapshot>();
 
+  const forgotten = new Set<string>();
+  const missing = new Set<string>();
+  function verifiedSession(id: string) {
+    missing.delete(id);
+  }
+  async function forgetSessionSnapshot(id:string, transient = false) {
+    if (transient) missing.add(id);
+    else forgotten.add(id);
+    memorySnapshots.delete(id);
+    const db=await openDatabase();
+    if(!db){
+      if(typeof indexedDB!=="undefined")throw Error("Session cache unavailable");
+      return;
+    }
+    try {
+      await new Promise<void>((resolve,reject)=>{
+        const tx=db.transaction(STORE_NAME,"readwrite");
+        tx.oncomplete=()=>resolve();
+        tx.onabort=()=>reject(tx.error);
+        tx.objectStore(STORE_NAME).delete(id);
+      });
+    }finally{db.close();}
+  }
+
   function rememberInMemory(snapshot: SessionSnapshot): void {
     snapshot = compactSnapshot(snapshot);
     memorySnapshots.delete(snapshot.sessionId);
@@ -114,6 +138,7 @@ export const sessionSnapshotCacheFor = workspaceService(scope => {
   }
 
   async function getPersistedSessionSnapshot(sessionId: string): Promise<SessionSnapshot | null> {
+    if(forgotten.has(sessionId) || missing.has(sessionId))return null;
     const memory = getMemorySessionSnapshot(sessionId);
     if (memory) return memory;
     const db = await openDatabase();
@@ -122,6 +147,7 @@ export const sessionSnapshotCacheFor = workspaceService(scope => {
       const transaction = db.transaction(STORE_NAME, "readonly");
       const request = transaction.objectStore(STORE_NAME).get(sessionId);
       request.onsuccess = () => {
+        if(forgotten.has(sessionId) || missing.has(sessionId))return resolve(null);
         const snapshot = (request.result as SessionSnapshot | undefined) ?? null;
         if (snapshot) rememberInMemory(snapshot);
         resolve(snapshot);
@@ -135,6 +161,7 @@ export const sessionSnapshotCacheFor = workspaceService(scope => {
   async function persistSessionSnapshot(snapshot: SessionSnapshot): Promise<void> {
     const db = await openDatabase();
     if (!db) return;
+    if (forgotten.has(snapshot.sessionId) || missing.has(snapshot.sessionId)) { db.close(); return; }
     await new Promise<void>((resolve) => {
       const transaction = db.transaction(STORE_NAME, "readwrite");
       const store = transaction.objectStore(STORE_NAME);
@@ -157,12 +184,13 @@ export const sessionSnapshotCacheFor = workspaceService(scope => {
   }
 
   function saveSessionSnapshot(snapshot: SessionSnapshot, options: { persist?: boolean } = {}): void {
+    if(forgotten.has(snapshot.sessionId) || missing.has(snapshot.sessionId))return;
     snapshot = compactSnapshot(snapshot);
     rememberInMemory(snapshot);
     if (options.persist !== false) void persistSessionSnapshot(snapshot).catch(() => {});
   }
 
-  return { getMemorySessionSnapshot, getPersistedSessionSnapshot, saveSessionSnapshot };
+  return { verifiedSession, forgetSessionSnapshot, getMemorySessionSnapshot, getPersistedSessionSnapshot, saveSessionSnapshot };
 });
 
 export const { getMemorySessionSnapshot, getPersistedSessionSnapshot, saveSessionSnapshot } = sessionSnapshotCacheFor(standalone);

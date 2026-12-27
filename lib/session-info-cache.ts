@@ -244,6 +244,17 @@ export function listSessionInfos(sessionsDir: string): Promise<SessionFileInfo[]
   return scan;
 }
 
+// Serialize with scans so an older in-flight save cannot resurrect a deleted title.
+export function forgetSessionInfo(path: string): Promise<void> {
+  const task = (globalThis.__piSessionInfoScan ?? Promise.resolve()).then(async () => {
+    const kept = globalThis.__piSessionInfoCache;
+    const files = kept?.version === VERSION ? kept.files : await loadCache();
+    if (files.delete(path)) await saveCache(files);
+  });
+  globalThis.__piSessionInfoScan = task.catch(() => {});
+  return task;
+}
+
 async function scanSessions(sessionsDir: string): Promise<SessionFileInfo[]> {
   const unreadable: string[] = [];
   const paths = await sessionFiles(sessionsDir, unreadable);

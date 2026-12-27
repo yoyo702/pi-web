@@ -9,7 +9,7 @@ const kinds = new Set(["pi", "codex", "claude", "terminal"]);
 
 // Project and task text is only sent to devices opting into previews.
 // The opaque target is resolved only by a signed-in Hub browser.
-function createAlerts({ status, ports, push, delivery, now = Date.now }) {
+function createAlerts({ status, ports, push, delivery, forget, now = Date.now }) {
   const machines = new Map(), targets = new Map();
   let stopped = false;
   function emit(machine, event, title, row, batch) {
@@ -66,6 +66,21 @@ function createAlerts({ status, ports, push, delivery, now = Date.now }) {
       }
       if (data.inboxReplies === true) for (const item of batch) if (item.reply) item.canReply = true;
       delivery?.sample(machine.id, notes, groups, batch);
+      const removed = groups.notifications.removed;
+      if (Array.isArray(removed) && removed.length) {
+        const current = new Set();
+        for (const entry of removed) {
+          if (!["pi","codex","claude"].includes(entry?.kind) || typeof entry.id !== "string" || !entry.id || entry.id.length > 200) continue;
+          const key = JSON.stringify([entry.kind, entry.id, entry.at]);
+          current.add(key);
+          if (state.removed?.has(key)) continue;
+          for (const [id, {target}] of targets) {
+            if (target.machineId === machine.id && target.kind === entry.kind && target.id === entry.id) targets.delete(id);
+          }
+          if (!entry.notificationsOnly) forget?.(machine.id, entry.kind, entry.id);
+        }
+        state.removed = current;
+      }
       state.seen = ids;
     }
     const stalled = new Set();

@@ -309,7 +309,14 @@ async function fork({ threadId, cwd }, lastTurnId = null) {
     clearTimeout(killTimer);
   }
 }
-async function interrupt(state, fallbackTurnId = null) { await state.ready; const turnId = state.activeTurnId || fallbackTurnId; if (!turnId) throw Object.assign(new Error("No active turn was found"), { code: "no_active_turn" }); return state.request("turn/interrupt", { threadId: state.threadId, turnId }); }
+async function interrupt(state, fallbackTurnId = null, expected) {
+  await state.ready;
+  const turnId = state.activeTurnId || fallbackTurnId;
+  if (!turnId || (expected !== undefined && (sessions.get(state.threadId) !== state || expected !== state.runtimeId + ":" + turnId))) {
+    throw Object.assign(new Error(expected === undefined ? "No active turn was found" : "This turn is no longer active."), { code: "no_active_turn" });
+  }
+  return state.request("turn/interrupt", { threadId: state.threadId, turnId });
+}
 function subscribe(state, listener, afterSeq = 0) {
   cancelIdleShutdown(state);
   if (afterSeq && afterSeq < (state.droppedThrough || 0)) listener({ method: "codex/reset" });
@@ -342,6 +349,7 @@ function listRuntimes(options) {
     projectRoot: state.projectRoot,
     ...runtimeForSession(threadId),
     ...(options?.taskDetails && state.activeTurnId && state.turnStartedAt && { progress: {
+      stopToken: state.runtimeId + ":" + state.activeTurnId,
       startedAt: state.turnStartedAt, updatedAt: state.lastEventAt, activity: state.activity,
       title: state.title?.slice(0, 160),
       question: state.incoming.values().next().value?.params?.questions?.[0]?.question?.slice?.(0, 280),

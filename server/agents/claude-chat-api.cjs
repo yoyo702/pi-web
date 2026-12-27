@@ -14,7 +14,7 @@ const { streamEvents } = require("./event-stream.cjs");
 // Five images at the limit, plus the text.
 const MAX_IMAGE_BASE64 = 5_000_000;
 const MAX_BODY_BYTES = 26 * 1024 * 1024;
-function isPath(pathname) { return pathname === "/api/claude/chat" || pathname === "/api/claude/chat/commands" || /^\/api\/claude\/chat\/[0-9a-f-]+(?:\/(?:sync|events|send|interrupt|respond|permission-mode|claim|agents\/[\w-]+))?$/i.test(pathname); }
+function isPath(pathname) { return pathname === "/api/claude/chat" || pathname === "/api/claude/chat/commands" || /^\/api\/claude\/chat\/[0-9a-f-]+(?:\/(?:sync|events|send|interrupt|stop-turn|respond|permission-mode|claim|agents\/[\w-]+))?$/i.test(pathname); }
 function requestError(message, code = "invalid_request") { return Object.assign(new Error(message), { code }); }
 async function read(req) {
   let text;
@@ -179,6 +179,12 @@ async function handle(req, res, url) {
       return send(res, 202, result);
     }
     const state = chat.get(id);
+    if (action === "stop-turn") {
+      if (!state?.running || !body.stopToken || body.stopToken !== state.stopToken || state.cwd !== cwd) {
+        throw requestError("This turn is no longer active.", "no_active_turn");
+      }
+      return send(res, 200, { result: await chat.interrupt(state) });
+    }
     if (action === "interrupt") {
       if (!state) throw requestError("No active turn was found", "no_active_turn");
       return send(res, 200, { result: await chat.interrupt(state) });

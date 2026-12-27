@@ -28,6 +28,8 @@ export interface SessionUsageDetails {
     autoCompactionEnabled?: boolean;
   };
   lastRequest: RequestUsage | null;
+  trend?: (number | null)[];
+  models?: { name: string; requests: number; tokens: number | null; cost: number | null }[];
   lastTurn: {
     requests: number;
     measuredRequests: number;

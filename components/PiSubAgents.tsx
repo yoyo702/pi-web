@@ -136,6 +136,7 @@ export function PiSubAgents({ sessionId, agents, onChange }: { sessionId: string
           {job.status !== "running" && <button type="button" onClick={() => closeFinished([job.id])} aria-label={`Close ${job.name}`}>Close</button>}
         </div>
         <SubAgentModel info={job} />
+        {job.metering && <small>{job.metering.tokens.toLocaleString()} tokens · ${job.metering.cost.toFixed(4)}{job.metering.partial ? " · incomplete usage" : ""}</small>}
         <small>{job.activity}{job.turns ? ` · ${job.turns} turns` : ""} · {duration(job.startedAt, job.completedAt ?? (job.status === "running" ? now : job.updatedAt))}</small>
         {job.error && <p>{job.error}</p>}
       </li>)}</ul>}

@@ -6,6 +6,7 @@
 
 | 功能 | 入口 | 文档 |
 | --- | --- | --- |
+| 日常开发工作台 | 布局、Git 审查、成果版本、终端输出、Hub 工作流和用量 | [工作台](./workbench.md) |
 | 任务 | Pi 主聊天对齐草稿、作者/评审 Agent 出方案与用例，用户在侧栏确认；Pi 输入框上方卡片，右侧“任务”标签查看历史与文档 | [任务](./development-tasks.md) |
 | Bot：跨项目派活的常驻对话 | 项目栏 Bots、Settings → Bots，Bot 对话输入框上方的卡片 | [Bot](./bots.md) |
 | 自定义指令 | Settings → Custom instructions | [自定义指令](./custom-instructions.md) |

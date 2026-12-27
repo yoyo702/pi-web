@@ -9,7 +9,7 @@ const { readBody } = require("../http-body.cjs");
 const { streamEvents } = require("./event-stream.cjs");
 
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
-function isPath(pathname) { return pathname === "/api/codex/models" || pathname === "/api/codex/chat" || /^\/api\/codex\/chat\/[0-9a-f-]+(?:\/(?:sync|events|approve|command|interrupt|fork|claim|steer))?$/i.test(pathname); }
+function isPath(pathname) { return pathname === "/api/codex/models" || pathname === "/api/codex/chat" || /^\/api\/codex\/chat\/[0-9a-f-]+(?:\/(?:sync|events|approve|command|interrupt|stop-turn|fork|claim|steer))?$/i.test(pathname); }
 function requestError(message, code = "invalid_request") { return Object.assign(new Error(message), { code }); }
 async function read(req) {
   let text;
@@ -163,6 +163,10 @@ async function handle(req, res, url) {
       if (!["compact", "review", "models"].includes(body.name)) return send(res, 400, { error: "unsupported command", code: "invalid_request" });
       if (body.name !== "models") await claim(session, body.terminals);
       return send(res, 200, { result: await appServer.command(runtime(session, url), body.name) });
+    }
+    if (action === "stop-turn") {
+      const current = appServer.inbox(id, terminals.authorizedCwd);
+      return send(res, 200, { result: await appServer.interrupt(current, null, body.stopToken ?? null) });
     }
     if (action === "interrupt") {
       await claim(session, "ignore");

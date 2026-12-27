@@ -16,3 +16,7 @@
 .hub-tones small {display:block;line-height:1.5}
 @media(pointer:coarse){.hub-voice-row select {height:44px}}
 .hub-tones summary {font-size:12px;color:var(--accent);cursor:pointer;padding:8px 0}
+.hub-tones .hub-voice-row {grid-template-columns:minmax(0,1fr) auto auto}
+.hub-voice-row button {grid-column:3}
+.hub-voice-row .hub-star {grid-column:2;font-size:19px}
+.hub-tones label select {flex:1;min-width:0;height:38px;background:var(--bg-selected);color:inherit;border:1px solid var(--border);border-radius:7px}

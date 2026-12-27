@@ -2,6 +2,7 @@
 import { HubNotices, modifyHubNotices } from "./HubNotices";
 import { HubNotificationMachines, HubObscured, useHubDelivery, useHubTitle } from "@/hooks/useHubNotifications";
 import { useHubSwipe } from "@/hooks/useHubSwipe";
+import { HandoffNotice,OpenHubChat } from "./HubLaunch";
 import { HubStatus, MobileLatency, type TaskFilter } from "./HubStatus";
 
 import { useCallback, useEffectEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -132,6 +133,7 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
     });
     if (remaining.length !== dismissed.length) setDismissed(remaining);
   }, [dismissed, hub, pages]);
+  const [handoff,setHandoff]=useState<{message:string;chat?:HubRecent}>();
   const [notice, setNotice] = useState<string | null>(null);
   /** A machine just added here, to be shown once the hub's state has it. */
   const [addedId, setAddedId] = useState<string | null>(null);
@@ -413,6 +415,8 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
         <MachineLinkForm onDone={onConnected} />
         <div className="hub-card-footer"><button type="button" onClick={() => setDialog({ view: "devices" })}>Hub devices & pairing</button><button type="button" onClick={() => void signOut()}>Sign out of the hub</button></div>
       </section></div>}
+      <HandoffNotice.Provider value={(message,chat)=>setHandoff({message,chat})}>
+      <OpenHubChat.Provider value={recent=>go(selectConversation(shellRef.current,recent))}>
       <HubNotificationMachines.Provider value={unified ? machines : null}>
       <HubStatusHost.Provider value={statusHost}>
       {driver.ids.map(id => {
@@ -427,6 +431,8 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
       })}
       </HubStatusHost.Provider>
       </HubNotificationMachines.Provider>
+      </OpenHubChat.Provider>
+      </HandoffNotice.Provider>
     </div>
     </div>
     {retained && <p className="hub-notice" role="alert">{retained.name} was removed. Copy your edits before leaving.
@@ -436,6 +442,9 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
         <button aria-label="Dismiss" onClick={() => setHubNoticeClosed(true)}><X size={13}/></button></p>}
     {!live && !hubNoticeClosed && <p className="hub-notice" role="status"><span>Not connected to the hub. Trying again…</span>
       <button type="button" aria-label="Dismiss" onClick={() => setHubNoticeClosed(true)}><X size={13} /></button></p>}
+    {handoff && !notice && <p className="hub-notice" role="status"><span>{handoff.message}</span>
+      {handoff.chat && <button type="button" onClick={()=>{go(selectConversation(shellRef.current,handoff.chat!));setHandoff(undefined);}}>Open chat</button>}
+      <button type="button" aria-label="Dismiss handoff" onClick={()=>setHandoff(undefined)}><X size={13}/></button></p>}
     {notice && <p className="hub-notice" role="alert"><span>{notice}</span><button type="button" aria-label="Dismiss" title="Dismiss" onClick={() => { setNotice(null); backToPage(); }}><X size={13} /></button></p>}
     {machines.length > 0 && !isMobile && <div className="hub-bar">
       <MachineMenu machines={machines} currentId={currentId} live={live} onSelect={openMachine}
@@ -452,7 +461,7 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
         onMove={(key, targetKey, position) => { orNotice(changeBar({ action: "move", key, targetKey, position })); backToPage(); }} />
         : <p className="hub-bar-empty">Right-click a project in the rail and choose “Add to bottom bar” to keep it here.</p>}
       {unified && <div className="hub-status-host pi-sync-host" ref={setStatusHost}>
-        <HubStatus machines={machines} currentId={currentId} live={live} manage={() => setDialog({ view: "manage" })}
+        <HubStatus open={recent=>go(selectConversation(shellRef.current,recent))} machines={machines} currentId={currentId} live={live} manage={() => setDialog({ view: "manage" })}
           tasks={filter => { setInbox(filter); setIsSwitcherOpen(true); }} />
       </div>}
     </div>}

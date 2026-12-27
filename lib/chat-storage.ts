@@ -73,7 +73,30 @@ export const chatStorageFor = workspaceService(scope => {
 
   function readChatStorage<T>(key: string): T | undefined { return values.get(key) as T | undefined; }
 
+  const deletedKeys = new Set<string>();
+  const isDeleted = (key: string) => deletedKeys.has(key);
+  async function forgetUnsent(draft: string) {
+    const keys = [draft, "side:" + draft].flatMap(id =>
+      ["draft:", "queue:", "sending:", "shared:", "uploading:"].map(prefix => prefix + id));
+    for (const key of keys) {
+      deletedKeys.add(key);
+      changed.add(key);
+      values.delete(key);
+      unwritten.delete(key);
+    }
+    await loadChatStorage();
+    if (!database) throw Error("Cannot clear unsent messages");
+    const tx = database.transaction("messages", "readwrite");
+    const store = tx.objectStore("messages");
+    for (const key of keys) store.delete(key);
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
   function writeChatStorage(key: string, value: unknown) {
+    if (isDeleted(key)) return;
     if (value === undefined) values.delete(key); else values.set(key, value);
     changed.add(key);
     unwritten.set(key, ++changes);
@@ -106,7 +129,7 @@ export const chatStorageFor = workspaceService(scope => {
     database = null;
   }
 
-  return { chatStorageSnapshot, subscribeChatStorage, loadChatStorage, readChatStorage, writeChatStorage, hasUnwrittenChat, closeChatStorage };
+  return { forgetUnsent, isDeleted, chatStorageSnapshot, subscribeChatStorage, loadChatStorage, readChatStorage, writeChatStorage, hasUnwrittenChat, closeChatStorage };
 });
 
 export const { chatStorageSnapshot, subscribeChatStorage, loadChatStorage, readChatStorage, writeChatStorage, hasUnwrittenChat, closeChatStorage } = chatStorageFor(standalone);

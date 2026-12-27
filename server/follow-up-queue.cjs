@@ -156,7 +156,18 @@ function createQueue({ dir, send, state, now = Date.now }) {
       return writeJson(res, error.status || 500, { error: error.status ? error.message : "Queue storage unavailable" });
     }
   }
-  return { handle, apply, tick, stop() { stopped = true; },
+  function forget(target) {
+    const valid = identity(target);
+    const key = createHash("sha256").update(JSON.stringify(valid)).digest("hex");
+    const q = queues.get(key);
+    if (q) {
+      q.undo = null;
+      q.resumeHead = null;
+      q.data = {items:[],revision:randomUUID()};
+    }
+    fs.rmSync(path.join(dir, key + ".json"), { force:true });
+  }
+  return { forget, handle, apply, tick, stop() { stopped = true; },
     pending: () => [...queues.values()].filter(q => q.data.items.length && !q.data.paused && !q.data.failed).length };
 }
 

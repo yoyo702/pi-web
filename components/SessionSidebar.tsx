@@ -1,5 +1,7 @@
 "use client";
 
+import { confirmAction } from "@/lib/confirm-action";
+import { forgetConversation } from "@/lib/forget-conversation";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { sessionNetworkFor } from "@/lib/session-network";
 import { sessionBackgroundSyncFor } from "@/lib/session-background-sync";
@@ -71,6 +73,7 @@ interface Props {
   requestedModule?: "sessions" | "agents" | "explorer";
   onMobileModule?: (module: "sessions" | "agents" | "explorer") => void;
   explorerRevealKey?: number;
+  worktreeRequest?:number;
   explorerRevealRequest?: { path: string; key: number } | null;
   cwdResetKey?: number;
   onOpenSettings?: () => void;
@@ -333,7 +336,7 @@ function TianForgeTitle({ onOpenSettings }: { onOpenSettings?: () => void }) {
   </div>;
 }
 
-export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, onMobileModule, explorerRevealKey, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
+export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, onMobileModule, explorerRevealKey, worktreeRequest, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
   const scope = useWorkspaceScope();
   const { workspaceStorage, fetch } = scope;
   const { loadUnreadSessionIds, saveUnreadSessionIds } = sessionSidebarFor(scope);
@@ -832,6 +835,13 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     && selectedCwd
     && selectedProject === worktreeState.projectRoot
   );
+  const handledWorktrees=useRef(worktreeRequest);
+  useEffect(()=>{
+    if(!showWorktreeSwitcher||!worktreeRequest||handledWorktrees.current===worktreeRequest)return;
+    handledWorktrees.current=worktreeRequest;
+    setWtDropdownOpen(true);
+    wtDropdownRef.current?.scrollIntoView({block:"nearest"});
+  },[worktreeRequest,showWorktreeSwitcher]);
   const worktreeGuide = selectedCwd
     && worktreeState
     && selectedProject === worktreeState.projectRoot
@@ -1978,12 +1988,14 @@ const SessionItem = memo(function SessionItem({
         const body = await res.json().catch(() => ({})) as { error?: string };
         throw new Error(body.error ?? `HTTP ${res.status}`);
       }
+      const cleared = await forgetConversation(scope, "pi", session.id, session.cwd);
       onDeleted?.(session.id);
+      if (!cleared) void confirmAction("Session deleted. Some browser copies could not be cleared.");
     } catch (error) {
       setDeleting(false);
       setActionError(`Delete failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }, [fetch, session.id, onDeleted]);
+  }, [fetch, scope, session.id, session.cwd, onDeleted]);
 
   const handleDeleteCancel = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -2025,7 +2037,7 @@ const SessionItem = memo(function SessionItem({
         /* ── Delete confirmation: same height, two flat buttons ── */
         <>
           <div style={{ flex: 1, minWidth: 0, fontSize: 12, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            Delete <span style={{ fontWeight: 600 }}>&ldquo;{title.slice(0, 22)}{title.length > 22 ? "…" : ""}&rdquo;</span>?
+            Delete chat and saved copies here?<br/><span style={{ fontWeight: 600 }}>&ldquo;{title.slice(0, 22)}{title.length > 22 ? "…" : ""}&rdquo;</span>
           </div>
           <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
             <button

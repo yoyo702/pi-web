@@ -84,7 +84,9 @@ async function handle(req, res, url) {
       throw Object.assign(new Error("This session is open in Claude on this computer. Close it before deleting the session."), { code: "session_busy" });
     }
     assertNotBusy(catalog.requireSession(id, cwd), cwd);
-    return json(res, 200, { session: withRuntime(catalog.remove(id, cwd)) });
+    const removed = catalog.remove(id, cwd);
+    require("../notifications.cjs").removeTarget("claude", id, cwd);
+    return json(res, 200, { session: withRuntime(removed) });
   } catch (cause) {
     const code = cause?.code;
     const status = STATUS[code] || 500;

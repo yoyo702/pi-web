@@ -137,6 +137,9 @@ test("task details expose the current Codex operation only on demand", async (t)
   assert.equal(snapshot().progress, undefined);
   const progress = snapshot({ taskDetails: true }).progress;
   assert.equal(progress.activity, "Running command");
+  assert.ok(progress.stopToken);
+  await assert.rejects(appServer.interrupt(runtime, null, "stale"), {code:"no_active_turn"});
+  assert.equal(runtime.activeTurnId, "turn-1");
   assert.ok(progress.startedAt > 0 && progress.updatedAt >= progress.startedAt);
   assert.ok(!JSON.stringify(progress).includes("private"));
   appServer.handleProtocolMessage(runtime, { method: "turn/completed", params: {} });
@@ -519,4 +522,20 @@ test("Codex queue only starts missing runtimes after explicit resume", async t =
   assert.deepEqual(calls, []);
   await api.sendQueued(ID, "/workspace", { text:"next" }, true);
   assert.deepEqual(calls.map(call => call[0]), ["start","prompt"]);
+});
+
+test("Hub stop rejects an old Codex turn and never launches an idle chat",async t=>{
+  const {dir}=useFakeRuntime(t);
+  stub(t,terminalApi,"authorizedCwd",cwd=>cwd);
+  stub(t,catalog,"requireSession",async()=>({id:ID,cwd:dir,archived:false}));
+  const stop=stopToken=>request("POST","/api/codex/chat/"+ID+"/stop-turn",{stopToken});
+  assert.equal((await stop("old")).status,409);
+  const runtime=appServer.start({threadId:ID,cwd:dir});
+  await appServer.prompt(runtime,"long task");
+  await waitFor(()=>runtime.turnStartedAt);
+  const token=appServer.listRuntimes({taskDetails:true}).find(r=>r.threadId===ID).progress.stopToken;
+  assert.equal((await stop("old")).status,409);
+  assert.equal((await stop(token)).status,200);
+  await waitFor(()=>!runtime.activeTurnId);
+  assert.equal((await stop(token)).status,409);
 });

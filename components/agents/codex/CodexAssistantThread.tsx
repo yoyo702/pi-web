@@ -1,11 +1,13 @@
 "use client";
 
+import { Ellipsis, Shield, ShieldAlert } from "lucide-react";
+import { useNewReplies } from "@/hooks/useNewReplies";
 import { ActiveTurn, DisplayContext, InlineThinking, useDisplayAnchor, useConversationDisplay } from "@/components/ConversationDisplay";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { RunStatus } from "@/components/hub/HubStatus";
 import { HubStatusHost } from "@/components/ChatSync";
 import { Children } from "react";
-import { OutlineContext } from "@/components/composer/ConversationTools";
+import { OutlineContext, revealPrompt } from "@/components/composer/ConversationTools";
 import { RunningSend } from "@/components/composer/RunningSend";
 import { ReadingMarker } from "@/components/ReadingMarker";
 import { WorkSummary } from "@/components/WorkSummary";
@@ -303,12 +305,17 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
       />
       {historyEntries.length > 0 && <button type="button" ref={historyButtonRef} className="codex-aui-attach" title="Input history" aria-label="Input history" aria-haspopup="listbox" aria-expanded={historyMenuOpen} onClick={() => { setSlashMenuOpen(false); setHistoryMenuOpen((open) => !open); }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v5h5" /><path d="M12 7v5l3 2" /></svg></button>}
       <div className="codex-aui-model-control" ref={modelMenuRef}>
-        <button type="button" className="codex-aui-toolbar-button" title={`Model: ${modelLabel}`} aria-haspopup="listbox" aria-expanded={modelMenuOpen} onClick={() => { onModelToggle(); setModelMenuOpen((open) => !open); }}><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /><line x1="9" y1="1" x2="9" y2="4" /><line x1="15" y1="1" x2="15" y2="4" /><line x1="9" y1="20" x2="9" y2="23" /><line x1="15" y1="20" x2="15" y2="23" /><line x1="20" y1="9" x2="23" y2="9" /><line x1="20" y1="14" x2="23" y2="14" /><line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" /></svg><span>{modelLabel}</span></button>
+        <button type="button" className={mobile ? "codex-aui-toolbar-button portrait-model" : "codex-aui-toolbar-button"} title={`Model: ${modelLabel}`} aria-haspopup="listbox" aria-expanded={modelMenuOpen} onClick={() => { onModelToggle(); setModelMenuOpen((open) => !open); }}><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /><line x1="9" y1="1" x2="9" y2="4" /><line x1="15" y1="1" x2="15" y2="4" /><line x1="9" y1="20" x2="9" y2="23" /><line x1="15" y1="20" x2="15" y2="23" /><line x1="20" y1="9" x2="23" y2="9" /><line x1="20" y1="14" x2="23" y2="14" /><line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" /></svg><span>{modelLabel}</span></button>
         {modelMenuOpen && <div className="codex-aui-model-menu" role="listbox"><button type="button" role="option" aria-selected={!modelValue} className={!modelValue ? "is-active" : ""} onClick={() => { onModelChange(""); setModelMenuOpen(false); }}><span className="codex-aui-model-check">{!modelValue ? "✓" : ""}</span><span>Continue with current/default</span></button>{modelOptions.map((model, index) => <div className="codex-aui-model-option" key={model.id}>{model.provider && (index === 0 || modelOptions[index - 1]?.provider !== model.provider) && <small>{model.provider}</small>}<button type="button" role="option" aria-selected={model.id === modelValue} className={model.id === modelValue ? "is-active" : ""} onClick={() => { onModelChange(model.id); setModelMenuOpen(false); }}><span className="codex-aui-model-check">{model.id === modelValue ? "✓" : ""}</span><span>{model.label}</span></button></div>)}{customModel && <form className="codex-aui-model-custom" onSubmit={(event) => { event.preventDefault(); const value = new FormData(event.currentTarget).get("model"); if (typeof value === "string" && value.trim()) { onModelChange(value.trim()); setModelMenuOpen(false); } }}><input name="model" aria-label="Model ID" placeholder="Model ID, e.g. claude-opus-5" defaultValue={modelOptions.some((option) => option.id === modelValue && option.label !== option.id) ? "" : modelValue} pattern="[A-Za-z0-9._:\/\-]+(\[[A-Za-z0-9]+\])?" maxLength={120} autoComplete="off" spellCheck={false} /><button type="submit">Use</button></form>}</div>}
       </div>
       {!mobile && <span className={`codex-aui-compose-state ${running ? "is-running" : ""}`}><i />{statusLabel}</span>}
       <div className="codex-aui-config-control" ref={configMenuRef}>
-        <button type="button" className="codex-aui-compose-status" title="Chat configuration" aria-haspopup="dialog" aria-expanded={configMenuOpen} onClick={() => setConfigMenuOpen((open) => !open)}>{approvalLabel}</button>
+        <button type="button" className="codex-aui-compose-status" title="Chat configuration" aria-haspopup="dialog" aria-expanded={configMenuOpen} onClick={() => setConfigMenuOpen((open) => !open)} data-hint={"Chat configuration · " + approvalLabel}>
+          {mobile && (permissionOptions.some(option => option.value === approvalPolicy && option.danger)
+            ? <ShieldAlert size={18} color="var(--status-failed)" aria-hidden="true" />
+            : <Shield size={18} aria-hidden="true" />)}
+          <span className={mobile ? "sr-only" : undefined}>{approvalLabel}</span>
+        </button>
         {configMenuOpen && <div className="codex-aui-config-menu">
           <strong>Next turn settings</strong>
           <label>Permissions<select value={approvalPolicy} disabled={running && !livePermissions} onChange={(event) => choosePermission(event.target.value)}>{permissionOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
@@ -318,11 +325,11 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
         </div>}
       </div>
       {!mobile && contextLabel && <span className="codex-aui-compose-state" title="Current context usage">{contextLabel}</span>}
-      {(mobile || onFork) && <details className="codex-aui-more"><summary>More</summary><div>
+      {(mobile || onFork) && <details className="codex-aui-more"><summary title="More">{mobile && <Ellipsis size={19} aria-hidden="true" />}<span className={mobile ? "sr-only" : undefined}>More</span></summary><div>
         {mobile && <span className="codex-aui-compose-state">{[statusLabel, contextLabel].filter(Boolean).join(" · ")}</span>}
         {onFork && <button type="button" className="codex-aui-view-toggle" disabled={forkDisabled} onClick={() => onFork()}>Fork chat</button>}
       </div></details>}
-      {running && <button type="button" className="codex-aui-stop" onClick={() => void onStop()}><span aria-hidden="true">■</span> Stop</button>}
+      {running && <button type="button" className="codex-aui-stop" title="Stop" onClick={() => void onStop()}><span aria-hidden="true">■</span><span className={mobile ? "sr-only" : undefined}>Stop</span></button>}
     </div>
     {pendingPermission && createPortal(<ConfirmDialog
       title={`Switch to ${pendingPermission.label}?`}
@@ -399,6 +406,7 @@ export function CodexAssistantThread({ active, contextUsage, startedAt, findingA
   useDisplayAnchor(viewportRef, changeSource ? draftKey : undefined);
   const followRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
+  const newReplies = useNewReplies(viewportRef, draftKey, showJump && loaded, messages.at(-1)?.id);
   useReadingPosition(viewportRef, draftKey, !findingAnchor && loaded && messages.length > 0 && (!anchor || anchorIndex < 0 || messages.some(message => message.id === anchor)), followRef, setShowJump);
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => { const viewport = viewportRef.current; if (!viewport) return; viewport.scrollTo({ top: viewport.scrollHeight, behavior }); followRef.current = true; setShowJump(false); }, []);
   useEffect(() => { if (!followRef.current) { setShowJump(true); return; } const frame = requestAnimationFrame(() => { if (followRef.current && !findingAnchor) scrollToBottom(items.length ? "smooth" : "auto"); }); return () => cancelAnimationFrame(frame); }, [approvals, findingAnchor, items, requestCards, running, scrollToBottom]);
@@ -472,19 +480,20 @@ export function CodexAssistantThread({ active, contextUsage, startedAt, findingA
   const { machineName } = useHubEmbed();
   const outline = () => items.flatMap((item, index) => {
     if (item.kind !== "message" || item.role !== "user" || !item.text) return [];
-    return [{ text: item.text, jump: () => {
+    return [{ text: item.text, jump: (done: (found: boolean) => void) => {
       followRef.current = false;
       setVisibleCount(count => Math.max(count, items.length - index));
       let frames = 0;
       const locate = () => {
         const el = viewportRef.current?.querySelector<HTMLElement>('[data-entry-id="' + CSS.escape(item.id) + '"]');
-        if (el) el.scrollIntoView({ block: "start" });
+        if (el) done(revealPrompt(el));
         else if (viewportRef.current && ++frames < 30) requestAnimationFrame(locate);
+        else done(false);
       };
       locate();
     }}];
   });
-  return <DisplayContext.Provider value={display}><OutlineContext.Provider value={outline}><RecordedTurnsContext.Provider value={recordedTurns}><ChatActionsContext.Provider value={actions}><AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root className="codex-aui-thread"><ThreadPrimitive.Viewport autoScroll={!anchor && !findingAnchor} scrollToBottomOnInitialize={!anchor} scrollToBottomOnThreadSwitch={!anchor} scrollToBottomOnRunStart={!showJump} ref={viewportRef} className="codex-aui-viewport" onScroll={() => { const viewport = viewportRef.current; if (!viewport) return; const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96; followRef.current = nearBottom; setShowJump(!nearBottom); }}>{items.length > shown && <button type="button" className="codex-aui-earlier" onClick={() => setVisibleCount((count) => Math.max(count, shown) + 300)}>Show {Math.min(300, items.length - shown)} earlier items</button>}<ThreadPrimitive.Messages>{() => <StyledMessage />}</ThreadPrimitive.Messages></ThreadPrimitive.Viewport>{showJump && <button type="button" className="codex-aui-jump" onClick={() => scrollToBottom()}>↓ Latest</button>}
+  return <DisplayContext.Provider value={display}><OutlineContext.Provider value={outline}><RecordedTurnsContext.Provider value={recordedTurns}><ChatActionsContext.Provider value={actions}><AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root className="codex-aui-thread"><ThreadPrimitive.Viewport autoScroll={!anchor && !findingAnchor} scrollToBottomOnInitialize={!anchor} scrollToBottomOnThreadSwitch={!anchor} scrollToBottomOnRunStart={!showJump} ref={viewportRef} className="codex-aui-viewport" onScroll={() => { const viewport = viewportRef.current; if (!viewport) return; const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96; followRef.current = nearBottom; setShowJump(!nearBottom); }}>{items.length > shown && <button type="button" className="codex-aui-earlier" onClick={() => setVisibleCount((count) => Math.max(count, shown) + 300)}>Show {Math.min(300, items.length - shown)} earlier items</button>}<ThreadPrimitive.Messages>{() => <StyledMessage />}</ThreadPrimitive.Messages></ThreadPrimitive.Viewport>{showJump && <button type="button" className="codex-aui-jump" onClick={() => scrollToBottom()} aria-label="Latest">↓ {newReplies > 0 && (newReplies+" new · ")}{approvals?.length || Children.count(requestCards) ? "Waiting for input" : running ? "Running" : "Latest"}</button>}
     {active && loaded && changeSessionId && <ReadingMarker key={"reading:" + draftKey} viewport={viewportRef}
       conversation={draftKey} tail={JSON.stringify([messages.at(-1)?.id, running])} />}
     <FollowUps key={followUps.key} model={followUps} />

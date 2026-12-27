@@ -8,7 +8,7 @@ import { CopyTextButton } from "@/components/CopyTextButton";
 
 const modes = { compact: "Compact", thinking: "Thinking", detailed: "Detailed" };
 type Mode = keyof typeof modes;
-type Display = { mode: Mode; live: boolean; fold: boolean };
+type Display = { keepLoaded?: boolean; mode: Mode; live: boolean; fold: boolean };
 const defaults: Display = { mode: "compact", live: true, fold: false };
 const base = "pi-web:conversation-display:v1";
 const changes = new EventTarget();
@@ -119,6 +119,9 @@ export function DisplayOptions({ conversation }: { conversation?: string }) {
     <p>{display.mode === "compact" ? "Keep thinking and finished tools in process details."
       : display.mode === "thinking" ? "Read thinking inline with replies. Tool details stay collapsed."
       : "Show thinking and tool details inline."}</p>
+    {conversation?.startsWith("pi:") && <label title="Use browser Find across all loaded replies. Large sessions use more memory.">
+      <input type="checkbox" checked={display.keepLoaded === true} onChange={e => change({ keepLoaded: e.target.checked })}/> Keep all loaded messages for browser Find
+    </label>}
     {display.mode !== "compact" && <>
       <label><input type="checkbox" checked={display.live} onChange={e => change({ live: e.target.checked })}/> Show thinking as it streams</label>
       <label><input type="checkbox" checked={display.fold} onChange={e => change({ fold: e.target.checked })}/> Collapse thinking after each turn</label>

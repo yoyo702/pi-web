@@ -362,3 +362,27 @@ test("reviews persist independently per conversation and machine and reject stal
   reopened.removeMachine(a.id);
   assert.equal(reopened.review(a.id,key).value,"");
 });
+
+test("Hub quick replies survive restart and reject stale, duplicate and oversized edits", () => {
+  const dir = tmp();
+  const store = openStore(dir);
+  const one = store.quickReplies("", ["First", "Second"]);
+  assert.deepEqual(openStore(dir).quickReplies(),one);
+  assert.equal(store.quickReplies("",["Other"]).conflict,true);
+  for(const invalid of [[""],["a","a"],["x".repeat(401)],Array.from({length:21},(_,i)=>String(i))])
+    assert.throws(()=>store.quickReplies(one.revision,invalid),{code:"invalid_replies"});
+  assert.deepEqual(store.quickReplies(one.revision,[]).items,[]);
+});
+
+test("deletion removes matching Hub drafts and comments only", () => {
+  const store=openStore(tmp());
+  const a=store.addMachine(machine(1)).id, b=store.addMachine(machine(2)).id;
+  const saved=store.draft(a,"codex:id","","private");
+  store.draft(b,"codex:id","","other");
+  store.review(a,"review-v1:codex:id","","private");
+  store.forgetConversation(a,"codex","id");
+  assert.equal(store.draft(a,"codex:id").value,"");
+  assert.equal(store.draft(a,"codex:id",saved.revision,"late").conflict,true);
+  assert.equal(store.review(a,"review-v1:codex:id").value,"");
+  assert.equal(store.draft(b,"codex:id").value,"other");
+});

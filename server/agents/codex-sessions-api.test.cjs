@@ -114,3 +114,20 @@ test("maps errors to status codes", async (t) => {
   stub(t, catalog, "remove", async () => { throw new Error("boom"); });
   assert.equal((await request("POST", `/api/codex/sessions/${ID}/delete`, {})).status, 500);
 });
+
+test("workflow result returns the first turn final tail without preview clipping or later messages", async t => {
+  setup(t);
+  const long = "a".repeat(6500) + "\nFinal conclusion";
+  stub(t, require("./codex-catalog.cjs"), "readThread", async (id, opts) => {
+    assert.equal(opts.includeTurns, true);
+    return {id,cwd:session.cwd,turns:[
+      {status:"completed",items:[
+        {type:"agentMessage",phase:"final_answer",text:long},
+        {type:"agentMessage",phase:"commentary",text:"progress"}]},
+      {status:"completed",items:[{type:"agentMessage",text:"unrelated"}]}]};
+  });
+  const url = "/api/codex/sessions/"+ID+"?workflowResult=1&cwd=";
+  assert.equal((await request("GET",url+"/other")).status,403);
+  assert.deepEqual((await request("GET",url+"/workspace")).body.workflowResult,
+    {text:long.slice(-6000),status:"completed",truncated:true});
+});

@@ -103,7 +103,7 @@ async function display(data, channel) {
       if (url.origin === self.location.origin && url.pathname === "/hub") {
         client.postMessage(test
           ? { type: "hub:test-receipt", shown, ...(data.testId && { testId: data.testId }) }
-          : { type: "hub:system-tone", id: data.deliveryId, event: soundEvent(data), at: Date.now() });
+          : { type: "hub:system-tone", id: data.deliveryId, event: soundEvent(data), machine: data.tag?.split(":")[2], project: data.project, at: Date.now() });
       }
     }
   };
