@@ -1,5 +1,7 @@
 "use client";
 
+import { DisplayMenu } from "@/components/ConversationDisplay";
+
 import { getSessionDisplayTitle } from "@/lib/session-list";
 import { contextUsageExplanation } from "@/lib/context-usage";
 
@@ -114,6 +116,7 @@ export function TopBar({
               </button>
             </div>
           )}
+          {showChat && <DisplayMenu conversation={selectedSession ? "pi:" + selectedSession.id : undefined} />}
           {showChat && (
             <div className="pi-session-tools" style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
               <button

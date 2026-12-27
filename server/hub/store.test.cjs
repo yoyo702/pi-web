@@ -310,3 +310,39 @@ test("draft probes omit unchanged text, expire only old tombstones and purge rem
   assert.equal(fs.readdirSync(path.join(dir, "drafts")).length, 1);
   assert.equal(store.draft(b, "live").value, "other node");
 });
+
+test("reading markers survive restart, isolate machines and reject stale writes", () => {
+  const dir = tmp();
+  const store = openStore(dir);
+  const a = store.addMachine(machine(1)), b = store.addMachine(machine(2));
+  const key = "pi:same";
+  const first = store.reading(a.id, key, "", "entry1");
+  assert.equal(store.reading(b.id, key).value, "");
+  assert.equal(store.draft(a.id, key).value, "");
+  assert.equal(store.reading(a.id, key, "", "stale").conflict, true);
+  assert.equal(openStore(dir).reading(a.id, key).revision, first.revision);
+  store.removeMachine(a.id);
+  assert.equal(store.reading(a.id, key).value, "");
+});
+
+test("only the oldest reading position is retired at capacity, stale writes stay rejected", t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => ++now);
+  const storage = require("./drafts.cjs").createDrafts(tmp(), {
+    readText: file => fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null,
+    writeFile(dir, file, content) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, content);
+    },
+    HubStoreError: Error,
+  }, { readingLimit: 2 });
+  const first = storage.draft("m", "a", "", "1");
+  const second = storage.draft("m", "b", "", "2");
+  storage.draft("m", "a", first.revision, "3");
+  storage.draft("m", "c", "", "4");
+  assert.equal(storage.stats("m").count, 2);
+  assert.equal(storage.draft("m", "a").value, "3");
+  assert.equal(storage.draft("m", "b").value, "");
+  assert.equal(storage.draft("m", "b", second.revision, "late").conflict, true);
+  assert.equal(storage.draft("m", "c").value, "4");
+});

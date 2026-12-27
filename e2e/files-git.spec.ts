@@ -97,6 +97,154 @@ test("a non-UTF-8 text file is readable but not editable, and a stale save is re
   await expect(utf8.json()).resolves.toMatchObject({ editable: true, content: "héllo\n" });
 });
 
+test("file toolbar keeps controls readable as the side panel narrows", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop file-panel test");
+  const workspace = mkdtempSync(join(tmpdir(), `pi-web-e2e-md-edit-${testInfo.project.name}-`));
+  writeFileSync(join(workspace, "README.md"), "# Title\n\nBody text\n");
+  await page.request.post("/api/cwd/validate", { data: { cwd: workspace } });
+  await page.route("**/api/sessions", async (route) => route.fulfill({ json: { sessions: [{
+    id: "pi-session", path: "/tmp/pi-web-e2e/session.jsonl", cwd: workspace, projectRoot: workspace,
+    created: "2026-08-03T00:00:00.000Z", modified: "2026-08-03T00:00:00.000Z", messageCount: 1, firstMessage: "test",
+  }], runningSessionIds: [] } }));
+
+  await page.setViewportSize({ width: 2160, height: 1359 });
+  await page.route("**/api/git/diff?*", route => route.fulfill({ json: { supported: true, patch: "" } }));
+  await page.goto("/");
+  await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeVisible();
+  await page.getByRole("button", { name: "Show file panel" }).click();
+  await page.locator(`[data-file-path="${join(workspace, "README.md")}"]`).click();
+  await expect(page.getByRole("button", { name: "Preview" })).toHaveAttribute("aria-pressed", "true");
+
+  const bar = page.locator(".file-viewer-toolbar");
+  await expect(bar.getByRole("button", { name: "Diff" })).toBeVisible();
+  const checkLayout = async () => {
+    const problems = await bar.evaluate(toolbar => {
+      const bounds = toolbar.getBoundingClientRect();
+      const controls = Array.from(toolbar.querySelectorAll<HTMLElement>("button, a"));
+      return controls.filter((el, i) => {
+        const r = el.getBoundingClientRect();
+        return el.scrollWidth > el.clientWidth + 1 || r.left < bounds.left || r.right > bounds.right ||
+          controls.slice(0, i).some(other => {
+            const o = other.getBoundingClientRect();
+            return r.left < o.right && o.left < r.right && r.top < o.bottom && o.top < r.bottom;
+          });
+      }).map(el => el.getAttribute("aria-label") || el.innerText);
+    });
+    expect(problems).toEqual([]);
+  };
+  await bar.getByRole("button", { name: "Edit file" }).click();
+  await bar.screenshot({ path: testInfo.outputPath("editing.png") });
+  await checkLayout();
+  const shell = page.locator(".file-viewer-shell");
+  for (const width of [720, 510, 390, 320, 280]) {
+    await shell.evaluate((node, w) => { node.style.width = w + "px"; }, width);
+    if (width === 320) await bar.screenshot({ path: testInfo.outputPath("narrow.png") });
+    await checkLayout();
+  }
+  await bar.getByRole("button", { name: "Discard edits" }).click();
+  await checkLayout();
+});
+
+test("draft review shows shared context, expands omitted lines and switches to the full file", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop file-panel test");
+  const workspace = mkdtempSync(join(tmpdir(), `pi-web-e2e-md-edit-${testInfo.project.name}-`));
+  const lines = Array.from({ length: 80 }, (_, i) => "Setting " + (i + 1));
+  writeFileSync(join(workspace, "README.md"), lines.join("\n"));
+  await page.request.post("/api/cwd/validate", { data: { cwd: workspace } });
+  await page.route("**/api/sessions", async (route) => route.fulfill({ json: { sessions: [{
+    id: "pi-session", path: "/tmp/pi-web-e2e/session.jsonl", cwd: workspace, projectRoot: workspace,
+    created: "2026-08-03T00:00:00.000Z", modified: "2026-08-03T00:00:00.000Z", messageCount: 1, firstMessage: "test",
+  }], runningSessionIds: [] } }));
+
+  await page.goto("/");
+  await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeVisible();
+  await page.getByRole("button", { name: "Show file panel" }).click();
+  await page.locator(`[data-file-path="${join(workspace, "README.md")}"]`).click();
+  await expect(page.getByRole("button", { name: "Preview" })).toHaveAttribute("aria-pressed", "true");
+
+  await page.getByRole("button", { name: "Edit file" }).click();
+  const textarea = page.getByRole("textbox", { name: "Edit README.md" });
+  const draft = [...lines];
+  draft[24] = "Updated setting";
+  draft[35] = "Second update";
+  await textarea.fill(draft.join("\n"));
+  const viewer = page.locator(".file-viewer-shell");
+  const action = (name: string) => viewer.getByRole("button", { name, exact: true });
+  await action("Changes").click();
+  const review = viewer.getByRole("region", { name: "Unsaved changes" });
+  const row = (line: number) => review.getByText("Setting " + line, { exact: true });
+  await expect(action("Context")).toHaveAttribute("aria-pressed", "true");
+  await expect(row(21)).toHaveCount(0);
+  await expect(row(22)).toBeVisible();
+  await expect(row(28)).toBeVisible();
+  await expect(row(29)).toHaveCount(0);
+  await viewer.screenshot({ path: testInfo.outputPath("context.png") });
+  await action("Show 4 unchanged lines").click();
+  await expect(row(29)).toBeVisible();
+  await expect(row(1)).toHaveCount(0);
+  const first = review.locator(".draft-change").first();
+  const top = async () => first.evaluate(node => node.getBoundingClientRect().top);
+  const before = await top();
+  await action("Full file").click();
+  await expect(row(1)).toBeAttached();
+  await expect(row(80)).toBeAttached();
+  expect(Math.abs(await top() - before)).toBeLessThan(3);
+  await action("Revert change").first().click();
+  await expect(action("Revert change")).toHaveCount(1);
+  await action("Context").click();
+  await expect(row(1)).toHaveCount(0);
+  await action("Back to edit").click();
+  draft[24] = lines[24];
+  await expect(textarea).toHaveValue(draft.join("\n"));
+});
+
+test("a late disk refresh cannot replace the edit baseline or overwrite external changes", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name.startsWith("mobile"), "desktop file-panel test");
+  const workspace = mkdtempSync(join(tmpdir(), `pi-web-e2e-md-edit-${testInfo.project.name}-`));
+  writeFileSync(join(workspace, "README.md"), "# Title\n\nBody text\n");
+  await page.request.post("/api/cwd/validate", { data: { cwd: workspace } });
+  await page.route("**/api/sessions", async (route) => route.fulfill({ json: { sessions: [{
+    id: "pi-session", path: "/tmp/pi-web-e2e/session.jsonl", cwd: workspace, projectRoot: workspace,
+    created: "2026-08-03T00:00:00.000Z", modified: "2026-08-03T00:00:00.000Z", messageCount: 1, firstMessage: "test",
+  }], runningSessionIds: [] } }));
+
+  await page.goto("/");
+  await expect(page.getByRole("searchbox", { name: "Search Pi sessions" })).toBeVisible();
+  await page.getByRole("button", { name: "Show file panel" }).click();
+  await page.locator(`[data-file-path="${join(workspace, "README.md")}"]`).click();
+  await expect(page.getByRole("button", { name: "Preview" })).toHaveAttribute("aria-pressed", "true");
+
+  await expect(page.getByLabel("Live sync active")).toBeVisible();
+  const file = join(workspace, "README.md");
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const refresh = page.waitForRequest(request => request.url().includes("README.md?type=read"));
+  await page.route("**/README.md?type=read*", async route => {
+    const response = await route.fetch();
+    await hold;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  writeFileSync(file, "External update");
+  await refresh;
+  await page.getByRole("button", { name: "Edit file" }).click();
+  const field = page.getByRole("textbox", { name: "Edit README.md" });
+  await field.fill("My draft");
+  const delivered = page.waitForResponse(response => response.url().includes("README.md?type=read"));
+  release();
+  await delivered;
+  await field.evaluate(el => el.dispatchEvent(new InputEvent("beforeinput", { inputType: "historyUndo", cancelable: true })));
+  await expect(field).toHaveValue("# Title\n\nBody text\n");
+  await page.getByRole("button", { name: "Redo edit" }).click();
+  await expect(field).toHaveValue("My draft");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
+  expect(readFileSync(file, "utf8")).toBe("External update");
+  await expect(field).toHaveValue("My draft");
+  page.once("dialog", dialog => void dialog.accept());
+  await page.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(field).toHaveValue("External update");
+});
+
 test("clicking Edit on a Markdown file (opened in Preview) shows an editable textarea", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.startsWith("mobile"), "desktop file-panel test");
   const workspace = mkdtempSync(join(tmpdir(), `pi-web-e2e-md-edit-${testInfo.project.name}-`));
@@ -117,13 +265,44 @@ test("clicking Edit on a Markdown file (opened in Preview) shows an editable tex
   const textarea = page.getByRole("textbox", { name: "Edit README.md" });
   await expect(textarea).toBeVisible();
   await expect(textarea).toHaveValue("# Title\n\nBody text\n");
-  await textarea.fill("# Title\n\nEdited body\n");
+  const viewer = page.locator(".file-viewer-shell");
+  const action = (name: string) => viewer.getByRole("button", { name, exact: true });
+  const dot = page.getByRole("img", { name: "Unsaved changes" });
+  await expect(action("Save changes")).toBeDisabled();
+  await textarea.fill("# Changed\n\nEdited body\n");
+  await expect(dot).toBeVisible();
+  await expect(viewer.getByText("Unsaved", { exact: true })).toBeVisible();
+  await textarea.press("Control+z");
+  await expect(textarea).toHaveValue("# Title\n\nBody text\n");
+  await expect(dot).toHaveCount(0);
+  await action("Redo edit").click();
+  await action("Changes").click();
+  await expect(action("Revert change")).toHaveCount(2);
+  await viewer.screenshot({ path: testInfo.outputPath("draft-review.png") });
+  await action("Revert change").first().click();
+  await expect(action("Revert change")).toHaveCount(1);
+  await action("Revert all").click();
+  await expect(textarea).toHaveValue("# Title\n\nBody text\n");
+  await action("Undo edit").click();
+  let discarded = "";
+  page.once("dialog", dialog => { discarded = dialog.message(); void dialog.dismiss(); });
+  await action("Discard edits").click();
+  await expect.poll(() => discarded).toContain("Discard unsaved changes");
+  expect(readFileSync(join(workspace, "README.md"), "utf-8")).toBe("# Title\n\nBody text\n");
   await expect(textarea).toHaveValue("# Title\n\nEdited body\n");
   // Switching back to Preview is blocked while editing, so the editor can't disappear.
   await expect(page.getByRole("button", { name: "Preview" })).toBeDisabled();
 
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect.poll(() => readFileSync(join(workspace, "README.md"), "utf-8")).toBe("# Title\n\nEdited body\n");
+  await expect(dot).toHaveCount(0);
+  await action("Undo save").click();
+  await expect(action("Revert change")).toHaveCount(1);
+  expect(readFileSync(join(workspace, "README.md"), "utf-8")).toBe("# Title\n\nEdited body\n");
+  await action("Back to edit").click();
+  await expect(textarea).toHaveValue("# Title\n\nBody text\n");
+  await textarea.press("Control+s");
+  await expect.poll(() => readFileSync(join(workspace, "README.md"), "utf-8")).toBe("# Title\n\nBody text\n");
 });
 
 test("a chat link to the file being edited keeps the unsaved draft", async ({ page }, testInfo) => {

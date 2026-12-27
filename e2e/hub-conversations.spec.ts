@@ -50,6 +50,9 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     const errors: string[] = [];
     page.on("request", request => paths.push(request.url()));
     page.on("pageerror", error => errors.push(error.message));
+    const readPosition = (machineId: string, edit: Record<string, string> = {}) =>
+      hub.api<{value: string}>(page.request, "POST", "reading", { machineId, key: "pi:same-id", ...edit });
+    await readPosition("node1", { base: "", value: "user" });
     await page.goto(hub.url + "/hub");
     await page.getByLabel("Projects and sessions").click();
     const panel = page.getByRole("dialog", { name: "Projects and machines" });
@@ -105,6 +108,9 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await panel.getByText("Title 1", { exact: true }).click();
     await expect(page.locator(".hub-workspace")).toHaveAttribute("data-machine", "node1", { timeout: 20000 });
     await expect(page.getByText("Live answer 1", { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('[data-new-messages]')).toContainText("Live answer 1");
+    await expect.poll(async () => (await readPosition("node1")).value).toBe("tip");
+    expect((await readPosition("node0")).value).toBe("");
     const input = page.getByPlaceholder(/Message… Type|Steer now/);
     const draft = async (edit: Record<string,string> = {}) => {
       const response = await page.request.post(hub.url + "/api/hub/drafts", {
@@ -120,6 +126,7 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     try {
       await hub.signIn(other.request);
       const phone = await other.newPage();
+      const read = phone.waitForResponse(response => response.url().endsWith("/api/hub/reading") && response.ok());
       await phone.goto(hub.url + "/hub");
       await phone.getByLabel("Projects and sessions").click();
       const switcher = phone.getByRole("dialog", { name: "Projects and machines" });
@@ -127,6 +134,14 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
       await switcher.getByText("Title 1", { exact: true }).click();
       const otherInput = phone.getByPlaceholder(/Message… Type|Steer now/);
       await expect(otherInput).toHaveValue("Draft for node 1 only", { timeout: 15000 });
+      expect((await (await read).json()).value).toBe("tip");
+      await expect(phone.locator("[data-new-messages]")).toHaveCount(0);
+      // An already mounted tab must reconcile the boundary on resume, without scrolling.
+      const resumed = page.waitForResponse(response => response.url().endsWith("/api/hub/reading") && response.ok() &&
+        response.request().postDataJSON().value === undefined);
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await resumed;
+      await expect(page.locator("[data-new-messages]")).toHaveCount(0);
       await phone.setViewportSize({ width: 390, height: 812 });
       await otherInput.fill("Live phone edit");
       await expect(input).toHaveValue("Live phone edit", { timeout: 8000 });

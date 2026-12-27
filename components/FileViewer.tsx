@@ -1,8 +1,10 @@
 "use client";
 
+import { FileDraftChanges } from "@/components/FileDraftChanges";
+import { editDraft, newDraft, type DraftAction } from "@/lib/file-draft";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { workspaceService } from "@/lib/workspace-scope";
-import { useEffect, useState, useRef, useCallback, useMemo, type MouseEvent } from "react";
+import { useEffectEvent, useEffect, useState, useRef, useCallback, useMemo, type MouseEvent } from "react";
 import {
   PrismAsyncLight as SyntaxHighlighter,
   createElement as renderSyntaxNode,
@@ -634,7 +636,7 @@ export function FileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMenti
   if (isDocumentPreviewPath(filePath)) {
     return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onToggleFavorite={onToggleFavorite} />;
   }
-  return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} gitRefreshKey={gitRefreshKey} onDirtyChange={onDirtyChange} onToggleFavorite={onToggleFavorite} />;
+  return <TextFileViewer key={filePath} filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} gitRefreshKey={gitRefreshKey} onDirtyChange={onDirtyChange} onToggleFavorite={onToggleFavorite} />;
 }
 
 function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, onDirtyChange, onToggleFavorite }: Props) {
@@ -656,26 +658,43 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
   const gitDiffRequestRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [selectedLineRange, setSelectedLineRange] = useState<SelectedLineRange | null>(null);
-  const [editing, setEditing] = useState(false);
-  const [draftContent, setDraftContent] = useState("");
+  const [editBase, setEditBase] = useState<FileData | null>(null);
+  const editing = editBase !== null;
+  const readGeneration = useRef(0);
+  const pendingRead = useRef(false);
+  const [draft, setDraft] = useState(() => newDraft(""));
+  const draftContent = draft.text;
+  const original = useMemo(() => normalizeLineEndings(editBase?.content ?? ""), [editBase]);
+  const dirty = editing && data !== null && draftContent !== original;
+  const [reviewing, setReviewing] = useState(false);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const [savedEdit, setSavedEdit] = useState<{ path: string; before: string; after: string }>();
+  const resetDraft = useCallback((text: string) => {
+    setDraft(newDraft(text));
+    setReviewing(false);
+  }, []);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [externalChangeWhileEditing, setExternalChangeWhileEditing] = useState(false);
   const editingRef = useRef(false);
   editingRef.current = editing;
-  // The line ending the file used on disk when editing started. Restored
-  // before saving, since the textarea normalizes CRLF/CR to LF as you type.
-  const originalLineEndingRef = useRef<"\r\n" | "\n">("\n");
   // Read through a ref so a chat link that only changes the tab's
   // sourceSessionId doesn't recreate fetchContent and reset the viewer
   // (which would throw away an unsaved draft).
   const sourceSessionIdRef = useRef(sourceSessionId);
   sourceSessionIdRef.current = sourceSessionId;
 
-  const fetchContent = useCallback((filePath: string, options: { truncate?: boolean } = {}) => {
+  const fetchContent = useCallback((filePath: string, options: { truncate?: boolean; reload?: boolean } = {}) => {
+    const generation = ++readGeneration.current;
+    pendingRead.current = true;
     return fetch(getFileApiUrl(filePath, "read", sourceSessionIdRef.current, options.truncate ? { truncate: 1 } : {}))
       .then(async (r) => {
         const raw = await r.json() as Partial<FileData> & { error?: string; canTruncate?: boolean; size?: number };
+        if (generation !== readGeneration.current) return null;
+        if (options.reload && (!r.ok || raw.binary || raw.truncated || raw.editable === false)) {
+          setSaveError("File changed on disk. Reload failed. " + (raw.error ?? raw.notEditableReason ?? ""));
+          return null;
+        }
         if (!r.ok) {
           setError(raw.error ?? `Failed to load file (${r.status})`);
           setOversized(raw.canTruncate ? { size: raw.size ?? 0 } : null);
@@ -697,9 +716,16 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
         return next;
       })
       .catch((e) => {
+        if (generation !== readGeneration.current) return null;
+        if (options.reload) {
+          setSaveError("File changed on disk. Reload failed. " + String(e));
+          return null;
+        }
         setError(String(e));
         setOversized(null);
         return null;
+      }).finally(() => {
+        if (generation === readGeneration.current) pendingRead.current = false;
       });
   }, [fetch, getFileApiUrl]);
 
@@ -721,19 +747,27 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
     }
   }, [cwd, fetch]);
 
-  const startEditing = useCallback(() => {
+  const startEditing = useCallback((restore?: string) => {
     if (!data || data.binary || data.truncated || data.editable === false) return;
     // Preview and Diff don't show the editor; editing always happens in Source.
     setDisplayMode("source");
-    originalLineEndingRef.current = detectLineEnding(data.content);
-    setDraftContent(normalizeLineEndings(data.content));
+    // A disk refresh already in flight must never replace the edit snapshot.
+    readGeneration.current++;
+    editingRef.current = true;
+    const initial = newDraft(normalizeLineEndings(data.content));
+    setDraft(restore === undefined ? initial : editDraft(initial, { kind: "edit", text: restore, cursor: 0, input: "restore", time: Date.now() }));
+    setReviewing(restore !== undefined);
+    setSavedEdit(undefined);
     setSaveError(null);
-    setExternalChangeWhileEditing(false);
-    setEditing(true);
+    setExternalChangeWhileEditing(pendingRead.current);
+    pendingRead.current = false;
+    setEditBase(data);
   }, [data]);
 
-  const cancelEditing = useCallback(() => {
-    setEditing(false);
+  const cancelEditing = useCallback(async () => {
+    if (dirty && !await confirmAction("Discard unsaved changes to " + getFileName(filePath) + "?")) return;
+    resetDraft("");
+    setEditBase(null);
     setSaveError(null);
     // The view was left stale while editing masked an external change
     // notification (see the SSE "change" handler below) — catch it up now.
@@ -741,33 +775,64 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
       setExternalChangeWhileEditing(false);
       void fetchContent(filePath);
     }
-  }, [externalChangeWhileEditing, fetchContent, filePath]);
+  }, [dirty, externalChangeWhileEditing, fetchContent, filePath, resetDraft]);
 
   const saveEdits = useCallback(async () => {
-    if (!data) return;
+    if (!editBase || saving || !dirty) return;
     setSaving(true);
     setSaveError(null);
-    const contentToSave = originalLineEndingRef.current === "\r\n" ? draftContent.replace(/\n/g, "\r\n") : draftContent;
+    const contentToSave = detectLineEnding(editBase.content) === "\r\n" ? draftContent.replace(/\n/g, "\r\n") : draftContent;
     try {
       const response = await fetch(getFileApiUrl(filePath, "write", sourceSessionId), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: contentToSave, mtimeMs: data.mtimeMs, size: data.size }),
+        body: JSON.stringify({ content: contentToSave, mtimeMs: editBase.mtimeMs, size: editBase.size }),
       });
       const next = await response.json() as { error?: string; size?: number; mtimeMs?: number };
       if (!response.ok) {
         setSaveError(next.error ?? `Could not save (${response.status})`);
         return;
       }
-      setData({ ...data, content: contentToSave, size: next.size ?? contentToSave.length, mtimeMs: next.mtimeMs ?? data.mtimeMs });
-      setEditing(false);
+      setSavedEdit({ path: filePath, before: original, after: contentToSave });
+      resetDraft("");
+      void fetchGitDiff(filePath);
+      setData({ ...editBase, content: contentToSave, size: next.size ?? contentToSave.length, mtimeMs: next.mtimeMs ?? editBase.mtimeMs });
+      setEditBase(null);
       setExternalChangeWhileEditing(false);
     } catch (e) {
       setSaveError(String(e));
     } finally {
       setSaving(false);
     }
-  }, [data, draftContent, fetch, filePath, getFileApiUrl, sourceSessionId]);
+  }, [editBase, dirty, saving, draftContent, fetch, fetchGitDiff, filePath, getFileApiUrl, original, resetDraft, sourceSessionId]);
+
+  function applyEdit(action: DraftAction) {
+    if (saving) return;
+    const next = editDraft(draft, action);
+    if (next === draft) return;
+    setDraft(next);
+    if (action.kind === "edit" && action.input !== "restore") return;
+    if (next.text === original) setReviewing(false);
+    if (!reviewing || next.text === original) {
+      requestAnimationFrame(() => {
+        editor.current?.focus({ preventScroll: true });
+        editor.current?.setSelectionRange(next.cursor, next.cursor);
+      });
+    }
+  }
+
+  const handleHistory = useEffectEvent((event: InputEvent) => {
+    if (!event.cancelable || (event.inputType !== "historyUndo" && event.inputType !== "historyRedo")) return;
+    event.preventDefault();
+    applyEdit({ kind: event.inputType === "historyUndo" ? "undo" : "redo" });
+  });
+  useEffect(() => {
+    const field = editor.current;
+    if (!editing || !field) return;
+    const beforeInput = (event: InputEvent) => handleHistory(event);
+    field.addEventListener("beforeinput", beforeInput);
+    return () => field.removeEventListener("beforeinput", beforeInput);
+  }, [editing]);
 
   // Unsaved edits should never vanish silently. `dirty` drives two things:
   // (1) a warning before the browser tab is closed or reloaded, below, and
@@ -776,7 +841,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
   // to another file/Git tab or closing this file's tab. Both are needed:
   // side-panel tabs are not kept mounted the way center-workspace tabs are,
   // so switching away reuses (or unmounts) this component outright.
-  const dirty = editing && data !== null && draftContent !== normalizeLineEndings(data.content);
+
 
   useEffect(() => {
     onDirtyChange?.(filePath, dirty);
@@ -806,15 +871,16 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
     setDisplayMode("source");
     setWrapLines(false);
     setWatching(false);
-    setEditing(false);
-    setDraftContent("");
+    setEditBase(null);
+    resetDraft("");
+    setSavedEdit(undefined);
     setSaveError(null);
     setExternalChangeWhileEditing(false);
 
     fetchContent(filePath).then((d) => {
       if (d?.language === "markdown") setDisplayMode("preview");
     }).finally(() => setLoading(false));
-  }, [filePath, fetchContent]);
+  }, [filePath, fetchContent, resetDraft]);
 
   // SSE watch. Kept separate from the load/reset effect above: re-subscribing
   // with a new sourceSessionId must not reset the viewer or the draft.
@@ -1036,71 +1102,59 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
 
   return (
     <div className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        className="file-viewer-toolbar"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          padding: "5px 12px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span className="file-viewer-path" style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
+      <div className="file-viewer-toolbar file-viewer-text-toolbar">
+        <div className="file-viewer-info">
+          <span className="file-viewer-path" style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
+            {getRelativeFilePath(filePath, cwd)}
+          </span>
 
-        <span className="file-viewer-meta" title={metadata}>{metadata}</span>
-        {data.truncated && (
-          <span style={{ color: "#d6a84b" }} title="Only the first 256 KB is shown. Editing is disabled for truncated files.">
-            Truncated
-          </span>
+          <span className="file-viewer-meta" title={metadata}>{metadata}</span>
+          {data.truncated && (
+            <span className="file-viewer-warning" title="Only the first 256 KB is shown. Editing is disabled for truncated files.">
+              Truncated
+            </span>
+          )}
+          {!data.truncated && data.editable === false && (
+            <span data-testid="file-read-only-reason" className="file-viewer-warning" title={`Editing is disabled: ${data.notEditableReason ?? "this file can't be saved here"}`}>
+              Read-only{data.notEditableReason ? ` · ${data.notEditableReason}` : ""}
+            </span>
+          )}
+          <span
+            title={watching ? "Live sync active" : "Not watching"}
+            aria-label={watching ? "Live sync active" : "Not watching"}
+            className="file-viewer-live-indicator"
+            style={{
+              background: watching ? "#4ade80" : "var(--border)",
+              boxShadow: watching ? "0 0 4px #4ade80" : "none",
+            }}
+          />
+        </div>
+        {displayModes.length > 1 && (
+          <div className="file-viewer-mode-switch" aria-label="File view mode">
+            {displayModes.map((mode) => {
+              const active = displayMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setDisplayMode(mode)}
+                  disabled={editing && mode !== "source"}
+                  title={editing && mode !== "source" ? "Save or cancel your edits to switch views" : mode === "diff" ? "Compare working tree with HEAD" : undefined}
+                  aria-pressed={active}
+                  className="file-viewer-mode-button"
+                  style={{
+                    background: active ? "var(--bg-selected)" : "transparent",
+                    color: active ? "var(--text)" : "var(--text-muted)",
+                  }}
+                >
+                  {DISPLAY_MODE_LABELS[mode]}
+                </button>
+              );
+            })}
+          </div>
         )}
-        {!data.truncated && data.editable === false && (
-          <span data-testid="file-read-only-reason" style={{ color: "#d6a84b" }} title={`Editing is disabled: ${data.notEditableReason ?? "this file can't be saved here"}`}>
-            Read-only{data.notEditableReason ? ` · ${data.notEditableReason}` : ""}
-          </span>
-        )}
-        <span
-          title={watching ? "Live sync active" : "Not watching"}
-          aria-label={watching ? "Live sync active" : "Not watching"}
-          className="file-viewer-live-indicator"
-          style={{
-            background: watching ? "#4ade80" : "var(--border)",
-            boxShadow: watching ? "0 0 4px #4ade80" : "none",
-          }}
-        />
 
         <div className="file-viewer-controls">
-          {displayModes.length > 1 && (
-            <div className="file-viewer-mode-switch" aria-label="File view mode">
-              {displayModes.map((mode) => {
-                const active = displayMode === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setDisplayMode(mode)}
-                    disabled={editing && mode !== "source"}
-                    title={editing && mode !== "source" ? "Save or cancel your edits to switch views" : mode === "diff" ? "Compare working tree with HEAD" : undefined}
-                    aria-pressed={active}
-                    className="file-viewer-mode-button"
-                    style={{
-                      background: active ? "var(--bg-selected)" : "transparent",
-                      color: active ? "var(--text)" : "var(--text-muted)",
-                    }}
-                  >
-                    {DISPLAY_MODE_LABELS[mode]}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
           <div className="file-viewer-actions">
             {displayMode === "source" && (
               <>
@@ -1139,21 +1193,21 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
             {!data.binary && !data.truncated && (
               editing ? (
                 <>
-                  <button type="button" onClick={() => void saveEdits()} disabled={saving} title="Save changes" aria-label="Save changes" className="file-viewer-icon-button">
+                  <button type="button" onClick={() => void saveEdits()} disabled={saving || !dirty} title="Save changes" aria-label="Save changes" className="file-viewer-text-button is-primary">
                     {saving ? "Saving…" : "Save"}
                   </button>
-                  <button type="button" onClick={cancelEditing} disabled={saving} title="Discard edits" aria-label="Discard edits" className="file-viewer-icon-button">
+                  <button type="button" onClick={cancelEditing} disabled={saving} title="Discard edits" aria-label="Discard edits" className="file-viewer-text-button">
                     Cancel
                   </button>
                 </>
               ) : (
                 <button
                   type="button"
-                  onClick={startEditing}
+                  onClick={() => startEditing()}
                   disabled={data.editable === false}
                   title={data.editable === false ? `Editing is disabled: ${data.notEditableReason ?? "this file can't be saved here"}` : "Edit file"}
                   aria-label="Edit file"
-                  className="file-viewer-icon-button"
+                  className="file-viewer-text-button"
                 >
                   Edit
                 </button>
@@ -1172,15 +1226,20 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
           {saveError.includes("changed on disk") && (
             <button
               type="button"
+              disabled={saving}
               onClick={async () => {
                 if (!await confirmAction("Discard your unsaved changes and reload the file from disk?")) return;
-                setSaveError(null);
+                setSaving(true);
                 setExternalChangeWhileEditing(false);
-                void fetchContent(filePath).then((d) => {
+                try {
+                  const d = await fetchContent(filePath, { reload: true });
                   if (!d) return;
-                  originalLineEndingRef.current = detectLineEnding(d.content);
-                  setDraftContent(normalizeLineEndings(d.content));
-                });
+                  setSaveError(null);
+                  setEditBase(d);
+                  resetDraft(normalizeLineEndings(d.content));
+                } finally {
+                  setSaving(false);
+                }
               }}
               style={{ marginLeft: 8, textDecoration: "underline", background: "none", border: "none", color: "inherit", cursor: "pointer", font: "inherit" }}
             >
@@ -1195,12 +1254,36 @@ function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionL
         </div>
       )}
 
+      {editing && <FileDraftChanges original={original} draft={draftContent} saving={saving}
+        undo={draft.past.length ? () => applyEdit({ kind: "undo" }) : undefined}
+        redo={draft.future.length ? () => applyEdit({ kind: "redo" }) : undefined}
+        reviewing={reviewing} onReview={setReviewing}
+        onRestore={(text, cursor) => applyEdit({ kind: "edit", input: "restore", time: Date.now(), text, cursor })} />}
+      {!editing && savedEdit?.path === filePath && data.content === savedEdit.after &&
+        <div className="file-draft-bar">
+          <span role="status">Saved</span>
+          <div>
+            <button type="button" title="Review the previous version as a draft before saving" onClick={() => startEditing(savedEdit.before)}>Undo save</button>
+            <button type="button" aria-label="Dismiss saved notice" onClick={() => setSavedEdit(undefined)}>×</button>
+          </div>
+        </div>}
       {/* Content area */}
-      <div ref={contentRef} className="file-viewer-content" style={{ flex: 1, overflow: "auto", background: "var(--bg)" }}>
+      <div hidden={dirty && reviewing} ref={contentRef} className="file-viewer-content" style={{ flex: 1, overflow: "auto", background: "var(--bg)" }}>
         {editing ? (
           <textarea
+            ref={editor}
             value={draftContent}
-            onChange={(event) => setDraftContent(event.target.value)}
+            onChange={event => applyEdit({ kind: "edit", input: (event.nativeEvent as InputEvent).inputType,
+              text: event.target.value, cursor: event.target.selectionStart, time: Date.now() })}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.altKey || !(event.metaKey || event.ctrlKey)) return;
+              const key = event.key.toLowerCase();
+              if (key !== "z" && key !== "y" && key !== "s") return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (key === "s") void saveEdits();
+              else applyEdit({ kind: key === "y" || event.shiftKey ? "redo" : "undo" });
+            }}
             readOnly={saving}
             spellCheck={false}
             aria-label={`Edit ${getRelativeFilePath(filePath, cwd)}`}

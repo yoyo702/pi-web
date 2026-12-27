@@ -19,7 +19,7 @@ const jiti = createJiti(import.meta.url, {
   jsx: { runtime: "automatic" },
   tsconfigPaths: true,
 });
-const { stableMessageKey, turnAnswerIndices } = await jiti.import("./ChatWindow.tsx");
+const { emptyCompletedReply, stableMessageKey, turnAnswerIndices } = await jiti.import("./ChatWindow.tsx");
 
 test("keys a persisted message by its entry id", () => {
   assert.equal(stableMessageKey(0, ["user-1", "assistant-1"]), "user-1");
@@ -83,4 +83,14 @@ test("keeps an earlier answer visible across retries and a terminal failure", ()
     { role: "assistant", content: [{ type: "image" }] }, error, error,
   ];
   assert.deepEqual(turnAnswerIndices(messages, 0, 4), [1, 3]);
+});
+
+test("only a completed turn without any visible answer offers the empty reply hint", () => {
+  const user = { role: "user" };
+  const empty = { role: "assistant", stopReason: "stop", content: [{ type: "thinking", thinking: "..." }] };
+  assert.equal(emptyCompletedReply([user, empty], 0), true);
+  for (const item of [{ ...empty, stopReason: "aborted" }, { ...empty, errorMessage: "failed" },
+    { ...empty, content: [{ type: "image" }] }]) assert.equal(emptyCompletedReply([user, item], 0), false);
+  const reply = { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "Already answered" }] };
+  assert.equal(emptyCompletedReply([user, reply, empty], 0), false);
 });

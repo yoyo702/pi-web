@@ -259,7 +259,9 @@ export function AppShell() {
   // every action that would drop the active tab's editor. Permission alone
   // clears nothing: the editor reports that when it really goes.
   const dirtyFileTabsRef = useRef<Set<string>>(new Set());
+  const [dirtyTabId, setDirtyTabId] = useState<string>();
   const handleFileTabDirtyChange = useCallback((tabId: string, dirty: boolean) => {
+    setDirtyTabId(current => dirty ? tabId : current === tabId ? undefined : current);
     if (dirty) dirtyFileTabsRef.current.add(tabId);
     else dirtyFileTabsRef.current.delete(tabId);
   }, []);
@@ -2184,6 +2186,7 @@ export function AppShell() {
             <TabBar
               ariaLabel="File and tool tabs"
               tabs={fileTabs}
+              dirtyTabId={dirtyTabId}
               activeTabId={activeFileTabId ?? ""}
               onSelectTab={async (id) => {
                 if (activeFileTabId && id !== activeFileTabId && dirtyFileTabsRef.current.has(activeFileTabId) && !await confirmDiscardFileTab(activeFileTabId)) return;

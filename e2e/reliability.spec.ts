@@ -782,7 +782,8 @@ test("a failed 'load earlier messages' shows one notice and does not auto-retry"
   // view and fire the IntersectionObserver, the same way a user scrolling up
   // through history would.
   const sentinel = page.getByText("Scroll up to load earlier messages");
-  await expect(sentinel).toBeVisible();
+  // On a tall viewport the observer may already have requested the page.
+  await expect(sentinel.or(page.getByText("Could not load earlier messages: disk read failed"))).toBeVisible();
   await page.evaluate(() => {
     document.querySelector(".flex-1.overflow-y-auto.pt-4")?.scrollTo({ top: 0 });
   });
@@ -862,11 +863,12 @@ async function mockResumableCodexChat(page: Page, id: string) {
     id, name: "Queue test", cwd: "/tmp/pi-web-e2e", updatedAt: "2026-08-03T00:00:00.000Z", lastUserMessage: "hi", archived: false, runtime: null,
   }], nextCursor: null } }));
   const sent: Array<Record<string, unknown>> = [];
-  const control = { failNextSend: false };
+  const control = { failNextSend: false, hold: Promise.resolve() };
   await page.route(`**/api/codex/chat/${id}*`, async (route) => {
     if (route.request().method() !== "POST") return route.fulfill({ json: { thread: { thread: { id, turns: [] } }, history: [], events: [] } });
     const body = route.request().postDataJSON() as Record<string, unknown>;
     sent.push(body);
+    await control.hold;
     if (control.failNextSend) { control.failNextSend = false; return route.fulfill({ status: 500, json: { error: "internal error" } }); }
     return route.fulfill({ status: 202, json: { turn: { turn: { id: "turn-2" } } } });
   });
@@ -929,9 +931,31 @@ test("a queued Codex chat message survives a failed send and retries", async ({ 
   await chat.getByRole("button", { name: "Queue" }).click();
   await expect(chat.getByText("1 queued")).toBeVisible();
 
-  // 2. The turn ends; the queued send fails.
+  await chat.getByRole("button", { name: "Remove queued message 1" }).click();
+  await chat.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(chat.getByText("1 queued")).toBeVisible();
+  expect(sent).toHaveLength(0);
+
+  // 2. While the head is in flight, only pending messages can be removed.
+  for (const text of ["third task", "fourth task"]) {
+    await running.fill(text);
+    await chat.getByRole("button", { name: "Queue", exact: true }).click();
+  }
+  let release!: () => void;
+  control.hold = new Promise<void>(resolve => { release = resolve; });
   control.failNextSend = true;
   await emitCodexEvent(page, { method: "turn/completed", params: { turn: { id: "turn-1", status: "completed", error: null } }, piSeq: 2, piRuntime: "run1" });
+  try {
+    await expect(chat.getByRole("button", { name: "Clear pending" })).toBeVisible();
+    await expect(chat.getByRole("button", { name: "Remove queued message 1" })).toHaveCount(0);
+    await chat.getByRole("button", { name: "Remove queued message 2" }).click();
+    await expect(chat.locator(".codex-aui-queue")).not.toContainText("third task");
+    await chat.getByRole("button", { name: "Clear pending" }).click();
+    await expect(chat.locator(".codex-aui-queue-list li")).toHaveCount(1);
+    await expect(chat.locator(".codex-aui-queue-list")).toContainText("second task");
+  } finally {
+    release();
+  }
   await expect(chat.getByRole("alert").filter({ hasText: "sending failed" })).toBeVisible();
   await expect(chat.getByRole("button", { name: "Retry" })).toBeVisible();
   await expect.poll(() => sent.length).toBe(1);
@@ -1183,7 +1207,8 @@ test("refresh session retries a failed history read without resending the prompt
   fail = false;
   await refresh.click();
   await expect(page.getByText("Working on it", { exact: true })).toBeVisible();
-  await expect(refresh).toHaveCount(0);
+  await expect(page.getByRole("alert").filter({ hasText: "HTTP 503" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Copy error" })).toHaveCount(0);
   expect(agentPosts.filter(post => post.type === "prompt")).toHaveLength(0);
 });
 
@@ -1425,4 +1450,44 @@ test("an unconfirmed Pi prompt restores its image and text without automatic res
   await input.press("Enter");
   await expect(page.getByText("Accepted", { exact: true })).toBeVisible();
   expect(count).toBe(2);
+});
+
+test("mixed assistant text stays visible before a collapsed successful tool", async ({ page }) => {
+  await mockRunningSession(page, undefined, { busy: false, entryIds: ["q", "a", "result", "tip"], messages: [
+    { role: "user", content: "Start the task", timestamp: 1 },
+    { role: "assistant", stopReason: "toolUse", timestamp: 2, content: [
+      { type: "text", text: "Working on it" },
+      { type: "toolCall", toolCallId: "inspect", toolName: "read", input: { path: "README.md" } },
+    ] },
+    { role: "toolResult", toolCallId: "inspect", toolName: "read", isError: false, content: [{ type: "text", text: "file contents" }], timestamp: 3 },
+    { role: "assistant", stopReason: "stop", timestamp: 4, content: [{ type: "text", text: "Inspection complete" }] },
+  ] });
+  const details = page.getByRole("button", { name: /Process details · Read 1 file/ });
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByText("Inspection complete", { exact: true })).toBeVisible();
+  await details.click();
+  await expect(page.locator(".pi-process")).not.toContainText("Working on it");
+  await expect(page.getByText("Working on it", { exact: true })).toHaveCount(1);
+});
+
+test("reading a long reply resumes at the same paragraph after a width change", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  const text = Array.from({ length: 40 }, (_, i) => "Paragraph " + i + " " + "A long line of text. ".repeat(8)).join("\n\n");
+  await mockRunningSession(page, undefined, { busy: false, entryIds: ["q", "a", "tip"], messages: [
+    { role: "user", content: "Start the task", timestamp: 1 },
+    { role: "assistant", stopReason: "stop", content: [{ type: "text", text }], timestamp: 2 },
+    { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Working on it" }], timestamp: 3 },
+  ] });
+  const target = page.locator(".message-quote-source p").filter({ hasText: /^Paragraph 20 / });
+  await target.evaluate(p => {
+    const pane = p.closest(".overflow-y-auto.pt-4")!;
+    pane.dispatchEvent(new Event("touchmove"));
+    pane.scrollTop += p.getBoundingClientRect().top - pane.getBoundingClientRect().top + 8;
+    pane.dispatchEvent(new Event("scroll"));
+  });
+  await expect(page.getByRole("button", { name: /Jump to bottom/ })).toBeVisible();
+  await page.reload();
+  await page.setViewportSize({ width: 560, height: 760 });
+  await expect.poll(() => target.evaluate(p => Math.abs(p.getBoundingClientRect().top -
+    p.closest(".overflow-y-auto.pt-4")!.getBoundingClientRect().top + 8))).toBeLessThan(4);
 });

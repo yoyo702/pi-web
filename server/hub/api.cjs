@@ -254,6 +254,14 @@ function createHubApi({ store, status, ports }) {
     if (pathname === "/api/hub/state") return { GET: () => status.state() };
     if (pathname === "/api/hub/machines") return { POST: async (req) => addMachine(await readFields(req)) };
     if (pathname === "/api/hub/machines/order") return { POST: async (req) => orderMachines(await readFields(req)) };
+    if (pathname === "/api/hub/reading") return { POST: async req => {
+      const { machineId, key, value, base } = await readFields(req);
+      if (!find(machineId)) throw notFound();
+      if (typeof key !== "string" || !/^(pi|codex|claude):.{1,512}$/.test(key) ||
+          (value !== undefined && (typeof value !== "string" || !value || value.length > 512 ||
+            typeof base !== "string" || base.length > 64))) throw invalidRequest("Invalid reading position.");
+      return store.reading(machineId, key, base, value);
+    } };
     if (pathname === "/api/hub/drafts") return { POST: async req => {
       const { machineId, key, base, value, known, stats } = await readFields(req);
       if (!find(machineId)) throw notFound();

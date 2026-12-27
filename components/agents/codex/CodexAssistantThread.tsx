@@ -1,17 +1,20 @@
 "use client";
+
+import { ActiveTurn, DisplayContext, InlineThinking, useDisplayAnchor, useConversationDisplay } from "@/components/ConversationDisplay";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { RunStatus } from "@/components/hub/HubStatus";
 import { HubStatusHost } from "@/components/ChatSync";
 import { Children } from "react";
 import { OutlineContext } from "@/components/composer/ConversationTools";
 import { RunningSend } from "@/components/composer/RunningSend";
+import { ReadingMarker } from "@/components/ReadingMarker";
 import { WorkSummary } from "@/components/WorkSummary";
 import { finishedStep, type Step } from "@/lib/work-summary";
 import { readingAnchor, useReadingPosition } from "@/hooks/useReadingPosition";
 import { DraftSync } from "@/components/composer/DraftSync";
 import { draftStoreFor } from "@/lib/draft-store";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { chatQueueStoreFor } from "@/lib/chat-queue-store";
+import { chatQueueStoreFor, type ChatQueue } from "@/lib/chat-queue-store";
 /* eslint-disable @next/next/no-img-element -- local data-URL attachment previews do not benefit from Next Image */
 
 import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useAuiState, useExternalStoreRuntime, useMessagePartText, type AppendMessage, type ThreadMessage } from "@assistant-ui/react";
@@ -26,7 +29,6 @@ import { EMPTY_CHAT_QUEUE } from "@/lib/chat-queue-store";
 import { type ChatDraftImage } from "@/lib/draft-store";
 import type { AgentMessage, AssistantMessage, BashExecutionMessage, ToolResultMessage, UserMessage } from "@/lib/types";
 import { CODEX_CHAT_PERMISSION_OPTIONS, type PermissionOption } from "@/lib/chat-permissions";
-import { MarkdownBody } from "../../MarkdownBody";
 import { MessageView } from "../../MessageView";
 import { useCoarsePointer, useIsMobile } from "@/hooks/useIsMobile";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -35,42 +37,30 @@ import { CodexRequestCard, type CodexRequestAnswer, type CodexServerRequest } fr
 
 type ModelOption = { id: string; label: string; provider?: string; defaultReasoningEffort?: string; reasoningEfforts?: { id: string; description?: string }[]; defaultServiceTier?: string; serviceTiers?: { id: string; label: string; description?: string }[] };
 function dateFor(messageDates: Map<string, Date>, id: string) { let value = messageDates.get(id); if (!value) { value = new Date(); messageDates.set(id, value); } return value; }
-const ChatActionsContext = createContext<{ cwd?: string; expandDetails: boolean; detailOverrides: Record<string, boolean>; onToggleDetail: (id: string, current: boolean) => void; onRetry: (text: string) => void; onQuote: (text: string) => void; onEdit: (text: string) => void; onOpenFile?: (path: string) => void; forkTargets?: Map<string, string>; onForkFrom?: (itemId: string) => void; toolDetail?: (item: CodexConversationItem) => ReactNode }>({ expandDetails: false, detailOverrides: {}, onToggleDetail: () => undefined, onRetry: () => undefined, onQuote: () => undefined, onEdit: () => undefined });
+const ChatActionsContext = createContext<{ cwd?: string; expandDetails: boolean; liveThinking?: string; activeThoughts?: Set<string>; onRetry: (text: string) => void; onQuote: (text: string) => void; onEdit: (text: string) => void; onOpenFile?: (path: string) => void; forkTargets?: Map<string, string>; onForkFrom?: (itemId: string) => void; toolDetail?: (item: CodexConversationItem) => ReactNode }>({ expandDetails: false, onRetry: () => undefined, onQuote: () => undefined, onEdit: () => undefined });
 
 type ChangeSource = { provider: "codex" | "claude"; sessionId: string };
 const RecordedTurnsContext = createContext<(ChangeSource & { cwd: string; summaries: Map<string, TurnFileChange[]> }) | null>(null);
 
-function messagesFrom(messageDates: Map<string, Date>, items: CodexConversationItem[], summaries?: Map<string, TurnFileChange[]>): readonly ThreadMessage[] {
-  const seenReasoning = new Set<string>();
-  const deduplicated = [...items].reverse().filter((item) => {
-    if (item.kind !== "reasoning") return true;
-    const key = (item.summary || item.content).replace(/\s+/g, " ").trim();
-    if (!key || [...seenReasoning].some((newer) => newer === key || newer.startsWith(key))) return false;
-    seenReasoning.add(key);
-    return true;
-  }).reverse();
-  const seenAssistantText = new Set<string>();
-  const turnDeduplicated = deduplicated.filter((item) => {
-    if (item.kind === "message" && item.role === "user") { seenAssistantText.clear(); return true; }
-    if (item.kind !== "message" || item.role !== "assistant") return true;
-    const key = item.text.replace(/\s+/g, " ").trim();
-    if (!key || (seenAssistantText.has(key) && !summaries?.has(item.id))) return false;
-    seenAssistantText.add(key);
-    return true;
-  });
-  const visibleItems = turnDeduplicated.filter((item, index, all) => {
-    if (index === 0 || item.kind === "command" || item.kind === "fileChange" || item.kind === "tool" || item.kind === "toolCall" || item.kind === "notice" || item.kind === "review" || item.kind === "agents" || item.kind === "message" && item.role === "user") return true;
+function messagesFrom(messageDates: Map<string, Date>, items: CodexConversationItem[], compact: boolean, summaries?: Map<string, TurnFileChange[]>): readonly ThreadMessage[] {
+  const seenMessages = new Set<string>();
+  const visibleItems = [...items].reverse().filter(item => {
+    // Text is not an identity. Two valid replies can differ only in code
+    // indentation. Only coalesce replay of the same message id.
+    if (item.kind === "message") {
+      if ((item.role === "assistant" && !item.text.trim()) || seenMessages.has(item.id)) return false;
+      seenMessages.add(item.id);
+      return true;
+    }
+    return item.kind !== "reasoning" || !!(item.summary || item.content).trim();
+  }).reverse().filter((item, index, all) => {
     const previous = all[index - 1];
-    if (item.kind !== previous.kind) return true;
-    if (item.kind === "reasoning" && previous.kind === "reasoning") return (item.summary || item.content).trim() !== (previous.summary || previous.content).trim();
-    if (item.kind === "plan" && previous.kind === "plan") return item.text.trim() !== previous.text.trim();
-    if (item.kind === "message" && previous.kind === "message") return item.role !== previous.role || item.text.trim() !== previous.text.trim();
-    return true;
+    return item.kind !== "plan" || previous?.kind !== "plan" || item.text.trim() !== previous.text.trim();
   });
   const groups = new Map<string, { items: CodexConversationItem[]; steps: Step[] }>();
   let group: { items: CodexConversationItem[]; steps: Step[] } | undefined;
   const rows = visibleItems.filter(item => {
-    const action = summaries?.has(item.id) ? null : finishedStep(item);
+    const action = summaries?.has(item.id) || (!compact && item.kind === "reasoning") ? null : finishedStep(item);
     if (!action) { group = undefined; return true; }
     if (!group) {
       group = { items: [], steps: [] };
@@ -101,7 +91,7 @@ function StyledText() {
 }
 function ItemView({ role, text, item }: { role: string; text: string; item?: CodexConversationItem }) {
   const isCoarsePointer = useCoarsePointer();
-  const { cwd, expandDetails, detailOverrides, onToggleDetail, onEdit, onOpenFile, forkTargets, onForkFrom, toolDetail } = useContext(ChatActionsContext);
+  const { cwd, expandDetails, liveThinking, activeThoughts, onEdit, onOpenFile, forkTargets, onForkFrom, toolDetail } = useContext(ChatActionsContext);
   if (item?.kind === "command") {
     const message: BashExecutionMessage = { role: "bashExecution", command: item.command, output: item.output ?? "", exitCode: item.exitCode ?? undefined, cancelled: item.status === "cancelled" };
     return <div className="codex-aui-pi-message"><MessageView isCoarsePointer={isCoarsePointer} message={message} cwd={cwd} onOpenFile={onOpenFile} /></div>;
@@ -109,8 +99,9 @@ function ItemView({ role, text, item }: { role: string; text: string; item?: Cod
   if (item?.kind === "reasoning") {
     const thinking = item.summary || item.content;
     if (!thinking.trim()) return null;
-    const isExpanded = detailOverrides[item.id] ?? expandDetails;
-    return <CodexThinking text={thinking} expanded={isExpanded} onToggle={() => onToggleDetail(item.id, isExpanded)} />;
+    return <ActiveTurn.Provider value={!!activeThoughts?.has(item.id)}>
+      <InlineThinking text={thinking} live={liveThinking === item.id} />
+    </ActiveTurn.Provider>;
   }
   if (item?.kind === "plan" || item?.kind === "review") {
     const message: AssistantMessage = { role: "assistant", content: [{ type: "text", text: item.text }], model: "", provider: "" };
@@ -159,10 +150,7 @@ function StyledMessage() {
   const custom = useAuiState((state) => state.message.metadata.custom) as { codexItem?: CodexConversationItem };
   const item = custom.codexItem;
   const files = item && source?.summaries.get(item.id);
-  return <MessagePrimitive.Root data-entry-id={item?.id} className="codex-aui-message"><MessagePrimitive.Parts components={{ Text: StyledText }} />{files && source && item && <TurnChanges files={files} provider={source.provider} sessionId={source.sessionId} replyEntryId={item.id} cwd={source.cwd} />}</MessagePrimitive.Root>;
-}
-function CodexThinking({ text, expanded, onToggle }: { text: string; expanded: boolean; onToggle: () => void }) {
-  return <div className="codex-aui-pi-thinking"><button type="button" className="codex-aui-pi-thinking-title" aria-expanded={expanded} onClick={onToggle}><span>Thinking</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="2 3.5 5 6.5 8 3.5" /></svg></button>{expanded && <div className="codex-aui-pi-thinking-body"><MarkdownBody>{text}</MarkdownBody></div>}</div>;
+  return <MessagePrimitive.Root data-entry-id={item?.id} data-readable={item?.kind === "message" && !item.pending && !item.streaming ? "" : undefined} className="codex-aui-message"><MessagePrimitive.Parts components={{ Text: StyledText }} />{files && source && item && <TurnChanges files={files} provider={source.provider} sessionId={source.sessionId} replyEntryId={item.id} cwd={source.cwd} />}</MessagePrimitive.Root>;
 }
 const CODEX_SLASH_COMMANDS = ["/model", "/review", "/compact"];
 /** A command as typed (`"/model"`), or one described by the agent (name without the slash). */
@@ -179,7 +167,7 @@ function slashEntries(commands: SlashCommand[]): SlashEntry[] {
 const NO_FORK_TARGETS = new Map<string, string>();
 const INPUT_HISTORY_LIMIT = 50;
 export type { PermissionOption };
-function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashCommands, permissionOptions, sentHistory, modelLabel, modelValue, modelOptions, modelMenuRequest, customModel, livePermissions, reasoningEffort, serviceTier, approvalPolicy, approvalLabel, statusLabel, activityLabel, activityDetail, noticeLabel, contextLabel, expandDetails, forkDisabled, onModelToggle, onModelChange, onReasoningEffortChange, onServiceTierChange, onApprovalPolicyChange, onExpandDetails, onFork, onSend, onSteer, onQueue, onStop }: { draftKey: string; maxImageBytes: number; running: boolean; canSteer: boolean; slashCommands: SlashCommand[]; permissionOptions: PermissionOption[]; sentHistory: string[]; modelLabel: string; modelValue: string; modelOptions: ModelOption[]; modelMenuRequest: number; /** Adds a field for typing any model ID. */ customModel?: boolean; /** The permission mode can change during a turn. */ livePermissions?: boolean; reasoningEffort: string; serviceTier: string; approvalPolicy: string; approvalLabel: string; statusLabel: string; activityLabel?: string; activityDetail?: ReactNode; noticeLabel?: string; contextLabel?: string; expandDetails: boolean; forkDisabled: boolean; onModelToggle: () => void; onModelChange: (model: string) => void; onReasoningEffortChange: (effort: string) => void; onServiceTierChange: (tier: string) => void; onApprovalPolicyChange: (policy: string) => void; onExpandDetails: () => void; onFork?: () => void; onSend: (text: string, images?: ChatDraftImage[]) => Promise<boolean>; onSteer: (text: string, images: ChatDraftImage[]) => Promise<"steered" | "queue" | "failed">; onQueue: (message: { text: string; images: ChatDraftImage[] }) => void; onStop: () => Promise<void> }) {
+function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashCommands, permissionOptions, sentHistory, modelLabel, modelValue, modelOptions, modelMenuRequest, customModel, livePermissions, reasoningEffort, serviceTier, approvalPolicy, approvalLabel, statusLabel, activityLabel, activityDetail, noticeLabel, contextLabel, forkDisabled, onModelToggle, onModelChange, onReasoningEffortChange, onServiceTierChange, onApprovalPolicyChange, onFork, onSend, onSteer, onQueue, onStop }: { draftKey: string; maxImageBytes: number; running: boolean; canSteer: boolean; slashCommands: SlashCommand[]; permissionOptions: PermissionOption[]; sentHistory: string[]; modelLabel: string; modelValue: string; modelOptions: ModelOption[]; modelMenuRequest: number; /** Adds a field for typing any model ID. */ customModel?: boolean; /** The permission mode can change during a turn. */ livePermissions?: boolean; reasoningEffort: string; serviceTier: string; approvalPolicy: string; approvalLabel: string; statusLabel: string; activityLabel?: string; activityDetail?: ReactNode; noticeLabel?: string; contextLabel?: string; forkDisabled: boolean; onModelToggle: () => void; onModelChange: (model: string) => void; onReasoningEffortChange: (effort: string) => void; onServiceTierChange: (tier: string) => void; onApprovalPolicyChange: (policy: string) => void; onFork?: () => void; onSend: (text: string, images?: ChatDraftImage[]) => Promise<boolean>; onSteer: (text: string, images: ChatDraftImage[]) => Promise<"steered" | "queue" | "failed">; onQueue: (message: { text: string; images: ChatDraftImage[] }) => void; onStop: () => Promise<void> }) {
   const scope = useWorkspaceScope();
   const { getDraft, setDraft, clearDraft, beginSend } = draftStoreFor(scope);
 
@@ -330,12 +318,8 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
         </div>}
       </div>
       {!mobile && contextLabel && <span className="codex-aui-compose-state" title="Current context usage">{contextLabel}</span>}
-      {!mobile && <button type="button" className="codex-aui-view-toggle codex-aui-details-toggle" aria-pressed={expandDetails} onClick={onExpandDetails}>Details</button>}
       {(mobile || onFork) && <details className="codex-aui-more"><summary>More</summary><div>
-        {mobile && <>
-          <span className="codex-aui-compose-state">{[statusLabel, contextLabel].filter(Boolean).join(" · ")}</span>
-          <button type="button" className="codex-aui-view-toggle" aria-pressed={expandDetails} onClick={onExpandDetails}>Details</button>
-        </>}
+        {mobile && <span className="codex-aui-compose-state">{[statusLabel, contextLabel].filter(Boolean).join(" · ")}</span>}
         {onFork && <button type="button" className="codex-aui-view-toggle" disabled={forkDisabled} onClick={() => onFork()}>Fork chat</button>}
       </div></details>}
       {running && <button type="button" className="codex-aui-stop" onClick={() => void onStop()}><span aria-hidden="true">■</span> Stop</button>}
@@ -350,14 +334,44 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
     />, document.body)}
   </form>;
 }
+function QueueControls({ draftKey, queue, running }: { draftKey: string; queue: ChatQueue; running: boolean }) {
+  const { removeQueued, updateChatQueue, subscribeChatQueues, isSending } = chatQueueStoreFor(useWorkspaceScope());
+  const sending = useSyncExternalStore(subscribeChatQueues, () => isSending(draftKey), () => false);
+  const [undo, setUndo] = useState<ReturnType<typeof removeQueued>>();
+  useEffect(() => {
+    if (!undo) return;
+    if (queue !== undo.remaining) { setUndo(undefined); return; }
+    const timer = window.setTimeout(() => setUndo(undefined), 8000);
+    return () => clearTimeout(timer);
+  }, [queue, undo]);
+  const canUndo = undo && queue === undo.remaining;
+  if (!queue.items.length && !canUndo) return null;
+  return <div className="codex-aui-queue" role={queue.failed ? "alert" : undefined}>
+    <div className="codex-aui-queue-head">
+      <span>{queue.items.length ? queue.items.length + " queued" + (sending ? " · sending…" : queue.failed ? " · sending failed" : queue.paused ? " · paused" : " · sends after this reply") : "Queue cleared"}</span>
+      {canUndo && <button type="button" onClick={() => { undo.restore(running); setUndo(undefined); }}>Undo</button>}
+      {(queue.failed || queue.paused) && <button type="button" onClick={() => updateChatQueue(draftKey, current => ({ ...current, failed: false, paused: false }))}>Retry</button>}
+      {queue.items.length > (sending ? 1 : 0) && <button type="button" onClick={() => setUndo(removeQueued(draftKey, queue))}>{sending ? "Clear pending" : "Clear"}</button>}
+    </div>
+    {queue.items.length > 0 && <ol className="codex-aui-queue-list" aria-label="Queued messages">
+      {queue.items.map((item, index) => <li key={index} title={item.text}>
+        <span>{item.text || "Image"}{item.images.length > 0 && item.text ? " · " + item.images.length + " image" + (item.images.length === 1 ? "" : "s") : ""}</span>
+        {sending && index === 0 ? <small role="status">Sending…</small> : <button type="button" aria-label={"Remove queued message " + (index + 1)} title="Remove" onClick={() => setUndo(removeQueued(draftKey, queue, index))}>×</button>}
+      </li>)}
+    </ol>}
+  </div>;
+}
+
 export function CodexAssistantThread({ active, contextUsage, startedAt, findingAnchor = false, changeSource, aboveComposer, items, maxImageBytes = 5 * 1024 * 1024, running, loaded = true, approvals, requestCards, canSteer = true, slashCommands = CODEX_SLASH_COMMANDS, permissionOptions = CODEX_CHAT_PERMISSION_OPTIONS, cwd, draftKey, modelLabel, modelValue, modelOptions, modelMenuRequest, customModel, livePermissions, reasoningEffort, serviceTier, approvalPolicy, approvalLabel, statusLabel, activityLabel, activityDetail, noticeLabel, contextLabel, forkDisabled, turnOrder, forkPoints, toolDetail, onModelToggle, onModelChange, onReasoningEffortChange, onServiceTierChange, onApprovalPolicyChange, onFork, onForkFrom, onSend, onSteer, onStop, onApproval, onOpenFile }: { active?: boolean; contextUsage?: { used: number; limit?: number } | null; startedAt?: number | null; findingAnchor?: boolean; changeSource?: ChangeSource; aboveComposer?: ReactNode; items: CodexConversationItem[]; /** Largest image file the composer attaches. */ maxImageBytes?: number; running: boolean; /** Whether `running` is known yet; queued messages wait until it is. */ loaded?: boolean; approvals?: CodexServerRequest[]; /** Rendered after the messages, like `approvals`. */ requestCards?: ReactNode; canSteer?: boolean; slashCommands?: SlashCommand[]; permissionOptions?: PermissionOption[]; cwd?: string; draftKey: string; modelLabel: string; modelValue: string; modelOptions: ModelOption[]; modelMenuRequest: number; customModel?: boolean; livePermissions?: boolean; reasoningEffort: string; serviceTier: string; approvalPolicy: string; approvalLabel: string; statusLabel: string; /** What the running turn is doing; shortened until clicked. */ activityLabel?: string; /** Shown after it, never cut off (e.g. how long the turn has run). */ activityDetail?: ReactNode; noticeLabel?: string; contextLabel?: string; forkDisabled: boolean; /** The thread's turn ids in order; a user message that starts a later turn can be forked from. */ turnOrder?: string[]; /** Instead of `turnOrder`: the user messages that can be forked from, by item id, and their fork targets. */ forkPoints?: Map<string, string>; /** Shown under a tool call (Claude's sub-agent steps). */ toolDetail?: (item: CodexConversationItem) => ReactNode; onModelToggle: () => void; onModelChange: (model: string) => void; onReasoningEffortChange: (effort: string) => void; onServiceTierChange: (tier: string) => void; onApprovalPolicyChange: (policy: string) => void; onFork?: () => void; /** Forks the turns through `lastTurnId` (or a `forkPoints` target); `text` is the message forked from. */ onForkFrom?: (lastTurnId: string, text: string) => void; onSend: (text: string, images?: ChatDraftImage[]) => Promise<boolean>; onSteer: (text: string, images: ChatDraftImage[]) => Promise<"steered" | "queue" | "failed">; onStop: () => Promise<void>; onApproval?: (requestId: string, answer: CodexRequestAnswer) => void; onOpenFile?: (path: string) => void }) {
   const scope = useWorkspaceScope();
   const { subscribeChatQueues, getChatQueue, moveChatQueue, pauseStaleChatQueue, claimChatQueueSend, finishChatQueueSend, updateChatQueue } = chatQueueStoreFor(scope);
-  const { workspaceStorage } = scope;
+  const { display } = useConversationDisplay(changeSource ? draftKey : undefined);
+  const compact = display.mode === "compact";
+  const expandDetails = display.mode === "detailed";
+  const last = items.at(-1);
+  const liveThinking = running && last?.kind === "reasoning" ? last.id : undefined;
 
   const [visibleCount, setVisibleCount] = useState(300);
-  const [expandDetails, setExpandDetails] = useState(false);
-  const [detailOverrides, setDetailOverrides] = useState<Record<string, boolean>>({});
   const host = useContext(HubStatusHost);
   const anchor = useMemo(() => readingAnchor(scope.workspaceTabStorage, draftKey), [scope, draftKey]);
   const anchorIndex = useMemo(() => anchor && loaded ? items.findIndex(item => item.id === anchor) : -1, [anchor, loaded, items]);
@@ -366,14 +380,14 @@ export function CodexAssistantThread({ active, contextUsage, startedAt, findingA
   const changeProvider = changeSource?.provider, changeSessionId = changeSource?.sessionId;
   const recordedTurns = useMemo(() => changeProvider && changeSessionId && cwd && loaded ? { provider: changeProvider, sessionId: changeSessionId, cwd, summaries: agentTurnSummaries(items, cwd, running) } : null, [changeProvider, changeSessionId, cwd, loaded, items, running]);
   const messageDates = useMemo(() => new Map<string, Date>(), []);
-  const sourceMessages = useMemo(() => messagesFrom(messageDates, visibleItems, recordedTurns?.summaries), [messageDates, visibleItems, recordedTurns]);
+  const sourceMessages = useMemo(() => messagesFrom(messageDates, visibleItems, compact, recordedTurns?.summaries), [messageDates, visibleItems, compact, recordedTurns]);
   const [messages, setMessages] = useState<readonly ThreadMessage[]>(sourceMessages);
   const queue = useSyncExternalStore(subscribeChatQueues, () => getChatQueue(draftKey), () => EMPTY_CHAT_QUEUE);
   useEffect(() => setMessages(sourceMessages), [sourceMessages]);
-  useEffect(() => { setExpandDetails(workspaceStorage.getItem("pi-codex-expand-details") === "1"); }, [workspaceStorage]);
   const onNew = useCallback(async (message: AppendMessage) => { const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim(); if (text) await onSend(text); }, [onSend]);
   const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, isRunning: running, onNew, setMessages });
   const viewportRef = useRef<HTMLDivElement>(null);
+  useDisplayAnchor(viewportRef, changeSource ? draftKey : undefined);
   const followRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
   useReadingPosition(viewportRef, draftKey, !findingAnchor && loaded && messages.length > 0 && (!anchor || anchorIndex < 0 || messages.some(message => message.id === anchor)), followRef, setShowJump);
@@ -434,7 +448,17 @@ export function CodexAssistantThread({ active, contextUsage, startedAt, findingA
     const item = current.find((candidate) => candidate.id === itemId);
     if (lastTurnId && item?.kind === "message") fork?.(lastTurnId, item.text);
   }, []);
-  const actions = useMemo(() => ({ cwd, expandDetails, detailOverrides, onToggleDetail: (id: string, current: boolean) => setDetailOverrides((overrides) => ({ ...overrides, [id]: !current })), onRetry: (text: string) => { if (running) updateChatQueue(draftKey, (current) => ({ ...current, items: [...current.items, { text, images: [] }] })); else void onSend(text); }, onQuote: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text } })), onEdit: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text, replace: true } })), onOpenFile, forkTargets, onForkFrom: onForkItem, toolDetail }), [cwd, detailOverrides, draftKey, expandDetails, forkTargets, onForkItem, onOpenFile, onSend, running, toolDetail, updateChatQueue]);
+  const activeThoughts = useMemo(() => {
+    if (!running || !display.fold) return;
+    const ids = new Set<string>();
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (item.kind === "message" && item.role === "user") break;
+      if (item.kind === "reasoning") ids.add(item.id);
+    }
+    return ids;
+  }, [running, display.fold, items]);
+  const actions = useMemo(() => ({ cwd, expandDetails, liveThinking, activeThoughts, onRetry: (text: string) => { if (running) updateChatQueue(draftKey, (current) => ({ ...current, items: [...current.items, { text, images: [] }] })); else void onSend(text); }, onQuote: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text } })), onEdit: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text, replace: true } })), onOpenFile, forkTargets, onForkFrom: onForkItem, toolDetail }), [cwd, liveThinking, activeThoughts, draftKey, expandDetails, forkTargets, onForkItem, onOpenFile, onSend, running, toolDetail, updateChatQueue]);
   const sentHistory = useMemo(() => items.flatMap((item) => item.kind === "message" && item.role === "user" && !item.pending ? [item.text] : []), [items]);
   const { machineName } = useHubEmbed();
   const outline = () => items.flatMap((item, index) => {
@@ -451,12 +475,16 @@ export function CodexAssistantThread({ active, contextUsage, startedAt, findingA
       locate();
     }}];
   });
-  return <OutlineContext.Provider value={outline}><RecordedTurnsContext.Provider value={recordedTurns}><ChatActionsContext.Provider value={actions}><AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root className="codex-aui-thread"><ThreadPrimitive.Viewport autoScroll={!anchor && !findingAnchor} scrollToBottomOnInitialize={!anchor} scrollToBottomOnThreadSwitch={!anchor} scrollToBottomOnRunStart={!showJump} ref={viewportRef} className="codex-aui-viewport" onScroll={() => { const viewport = viewportRef.current; if (!viewport) return; const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96; followRef.current = nearBottom; setShowJump(!nearBottom); }}>{items.length > shown && <button type="button" className="codex-aui-earlier" onClick={() => setVisibleCount((count) => Math.max(count, shown) + 300)}>Show {Math.min(300, items.length - shown)} earlier items</button>}<ThreadPrimitive.Messages>{() => <StyledMessage />}</ThreadPrimitive.Messages></ThreadPrimitive.Viewport>{showJump && <button type="button" className="codex-aui-jump" onClick={() => scrollToBottom()}>↓ Latest</button>}{queue.items.length > 0 && <div className="codex-aui-queue" role={queue.failed ? "alert" : undefined}><div className="codex-aui-queue-head"><span>{queue.items.length} queued{queue.failed ? " · sending failed" : queue.paused ? " · paused" : " · sends after this reply"}</span>{(queue.failed || queue.paused) && <button type="button" onClick={() => updateChatQueue(draftKey, (current) => ({ ...current, failed: false, paused: false }))}>Retry</button>}<button type="button" onClick={() => updateChatQueue(draftKey, () => EMPTY_CHAT_QUEUE)}>Clear</button></div><ol className="codex-aui-queue-list" aria-label="Queued messages">{queue.items.map((item, index) => <li key={index} title={item.text}><span>{item.text || "Image"}{item.images.length > 0 && item.text ? ` · ${item.images.length} image${item.images.length === 1 ? "" : "s"}` : ""}</span><button type="button" aria-label={`Remove queued message ${index + 1}`} title="Remove" onClick={() => updateChatQueue(draftKey, (current) => ({ ...current, items: current.items.filter((queued) => queued !== item) }))}>×</button></li>)}</ol></div>}{aboveComposer}
+  return <DisplayContext.Provider value={display}><OutlineContext.Provider value={outline}><RecordedTurnsContext.Provider value={recordedTurns}><ChatActionsContext.Provider value={actions}><AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root className="codex-aui-thread"><ThreadPrimitive.Viewport autoScroll={!anchor && !findingAnchor} scrollToBottomOnInitialize={!anchor} scrollToBottomOnThreadSwitch={!anchor} scrollToBottomOnRunStart={!showJump} ref={viewportRef} className="codex-aui-viewport" onScroll={() => { const viewport = viewportRef.current; if (!viewport) return; const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96; followRef.current = nearBottom; setShowJump(!nearBottom); }}>{items.length > shown && <button type="button" className="codex-aui-earlier" onClick={() => setVisibleCount((count) => Math.max(count, shown) + 300)}>Show {Math.min(300, items.length - shown)} earlier items</button>}<ThreadPrimitive.Messages>{() => <StyledMessage />}</ThreadPrimitive.Messages></ThreadPrimitive.Viewport>{showJump && <button type="button" className="codex-aui-jump" onClick={() => scrollToBottom()}>↓ Latest</button>}
+    {active && loaded && changeSessionId && <ReadingMarker key={"reading:" + draftKey} viewport={viewportRef}
+      conversation={draftKey} tail={JSON.stringify([messages.at(-1)?.id, running])} />}
+    <QueueControls key={draftKey} draftKey={draftKey} queue={queue} running={running} />
+    {aboveComposer}
     {(!!approvals?.length || Children.toArray(requestCards).length > 0) && <aside className="approval-tray" aria-label="Pending requests">
       <div className="approval-origin">{[machineName, cwd].filter(Boolean).join(" · ")}</div>
       {approvals?.map((approval, index) => <CodexRequestCard key={approval.id} request={approval} position={index + 1} total={approvals.length} onAnswer={onApproval} />)}{requestCards}
     </aside>}
     <HubStatusHost.Provider value={active ? host : null}>
     <RunStatus running={running} queued={queue.items.length} start={startedAt} context={contextLabel} usage={contextUsage} />
-    <DraftComposer draftKey={draftKey} maxImageBytes={maxImageBytes} running={running} canSteer={canSteer} slashCommands={slashCommands} permissionOptions={permissionOptions} sentHistory={sentHistory} modelLabel={modelLabel} modelValue={modelValue} modelOptions={modelOptions} modelMenuRequest={modelMenuRequest} customModel={customModel} livePermissions={livePermissions} reasoningEffort={reasoningEffort} serviceTier={serviceTier} approvalPolicy={approvalPolicy} approvalLabel={approvalLabel} statusLabel={statusLabel} activityLabel={activityLabel} activityDetail={activityDetail} noticeLabel={noticeLabel} contextLabel={active && host && contextUsage ? undefined : contextLabel} expandDetails={expandDetails} forkDisabled={forkDisabled} onModelToggle={onModelToggle} onModelChange={onModelChange} onReasoningEffortChange={onReasoningEffortChange} onServiceTierChange={onServiceTierChange} onApprovalPolicyChange={onApprovalPolicyChange} onExpandDetails={() => { setDetailOverrides({}); setExpandDetails((value) => { const next = !value; workspaceStorage.setItem("pi-codex-expand-details", next ? "1" : "0"); return next; }); }} onFork={onFork} onSend={onSend} onSteer={onSteer} onQueue={(message) => updateChatQueue(draftKey, (current) => ({ ...current, items: [...current.items, message] }))} onStop={onStop} /></HubStatusHost.Provider></ThreadPrimitive.Root></AssistantRuntimeProvider></ChatActionsContext.Provider></RecordedTurnsContext.Provider></OutlineContext.Provider>;
+    <DraftComposer draftKey={draftKey} maxImageBytes={maxImageBytes} running={running} canSteer={canSteer} slashCommands={slashCommands} permissionOptions={permissionOptions} sentHistory={sentHistory} modelLabel={modelLabel} modelValue={modelValue} modelOptions={modelOptions} modelMenuRequest={modelMenuRequest} customModel={customModel} livePermissions={livePermissions} reasoningEffort={reasoningEffort} serviceTier={serviceTier} approvalPolicy={approvalPolicy} approvalLabel={approvalLabel} statusLabel={statusLabel} activityLabel={activityLabel} activityDetail={activityDetail} noticeLabel={noticeLabel} contextLabel={active && host && contextUsage ? undefined : contextLabel} forkDisabled={forkDisabled} onModelToggle={onModelToggle} onModelChange={onModelChange} onReasoningEffortChange={onReasoningEffortChange} onServiceTierChange={onServiceTierChange} onApprovalPolicyChange={onApprovalPolicyChange} onFork={onFork} onSend={onSend} onSteer={onSteer} onQueue={(message) => updateChatQueue(draftKey, (current) => ({ ...current, items: [...current.items, message] }))} onStop={onStop} /></HubStatusHost.Provider></ThreadPrimitive.Root></AssistantRuntimeProvider></ChatActionsContext.Provider></RecordedTurnsContext.Provider></OutlineContext.Provider></DisplayContext.Provider>;
 }

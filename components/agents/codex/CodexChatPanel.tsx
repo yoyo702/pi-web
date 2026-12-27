@@ -1,5 +1,7 @@
 "use client";
 
+import { DisplayMenu } from "@/components/ConversationDisplay";
+
 import { streamFailureFor } from "@/lib/agents/stream-failure";
 import { draftStoreFor } from "@/lib/draft-store";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
@@ -527,6 +529,7 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
   return <section style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)" }}>
     <header style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
       <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><strong style={{ color: "var(--text)" }}>Codex Chat{sessionName ? ` · ${sessionName}` : !threadId ? " · New chat" : ""}</strong><span title={terminal.cwd}> · {terminal.cwd}</span></span>
+      <DisplayMenu conversation={threadId ? "codex:" + threadId : undefined} />
       <ChatSync active={active} positionUrl={active && positionSupported && threadId ? `/api/codex/chat/${encodeURIComponent(threadId)}/sync` : undefined}
         readCursor={readCursor} connection={connection} checked={checked} delivery={delivery} revision={turnOrder.at(-1)}
         disabled={sending || connection === "loading"} refresh={threadId ? () => setReloadKey(key => key + 1) : undefined} />

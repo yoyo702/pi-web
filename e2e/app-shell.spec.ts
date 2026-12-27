@@ -2070,6 +2070,8 @@ test("shows Codex file diffs and task lists, and forks a chat from a message int
     ] },
     { id: "turn-2", status: "completed", items: [
       { type: "userMessage", id: "u2", content: [{ type: "text", text: "rename b" }] },
+      { type: "reasoning", id: "r2", summary: ["Check **rename** first."] },
+      { type: "agentMessage", id: "a2-before", text: "Renamed." },
       { type: "agentMessage", id: "a2", text: "Renamed." },
     ] },
   ];
@@ -2091,7 +2093,13 @@ test("shows Codex file diffs and task lists, and forks a chat from a message int
   await page.getByRole("menuitem", { name: "Open in Chat…" }).click();
   await page.getByRole("button", { name: "Resume in Chat" }).click();
   const chat = page.locator("section").filter({ hasText: "Codex Chat · Diff work" });
-  await expect(chat.getByText("Renamed.")).toBeVisible();
+  await expect(chat.getByText("Renamed.", { exact: true })).toHaveCount(2);
+  await expect(chat.getByText("rename", { exact: true })).toHaveCount(0);
+  await chat.getByRole("button", { name: "Conversation display" }).click();
+  await page.getByRole("dialog", { name: "Conversation display" }).getByRole("button", { name: "Thinking", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(chat.locator(".thinking-text strong")).toHaveText("rename");
+  await expect(chat.getByText("Renamed.", { exact: true })).toHaveCount(2);
   // Expand the work summary, then inspect the original recorded patch.
   await chat.getByRole("button", { name: /Process details · Edited 1 file/ }).click();
   await chat.getByRole("button", { name: "edit /tmp/pi-web-e2e/notes.txt" }).click();
@@ -2231,7 +2239,8 @@ test("opens a Claude session in Claude Chat, answers permissions and stops a ter
     session: { id, title: "Refactor login" },
     history: [
       { type: "user", uuid: "h1", message: { role: "user", content: "Refactor login" } },
-      { type: "assistant", uuid: "h2", piBlockIndex: 0, message: { id: "m0", role: "assistant", content: [{ type: "text", text: "Done refactoring." }] } },
+      { type: "assistant", uuid: "h2", piBlockIndex: 0, message: { id: "m0", role: "assistant", content: [{ type: "thinking", thinking: "Review **login**." }] } },
+      { type: "assistant", uuid: "h3", piBlockIndex: 1, message: { id: "m0", role: "assistant", content: [{ type: "text", text: "Done refactoring." }] } },
     ],
     cursor: null, events: [], runtime: null, terminal: terminalOwns ? { terminalId: "term-1" } : null,
   } }));
@@ -2250,6 +2259,10 @@ test("opens a Claude session in Claude Chat, answers permissions and stops a ter
   await page.getByText("Refactor login", { exact: true }).click();
   const chat = page.locator("section").filter({ hasText: "Claude Chat · Refactor login" });
   await expect(chat.getByText("Done refactoring.")).toBeVisible();
+  await chat.getByRole("button", { name: "Conversation display" }).click();
+  await page.getByRole("dialog", { name: "Conversation display" }).getByRole("button", { name: "Thinking", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(chat.locator(".thinking-text strong")).toHaveText("login");
   // The list marks the session open in the workspace.
   await expect(page.locator("button[aria-current=\"true\"]").filter({ hasText: "Refactor login" })).toBeVisible();
   // The tab menu finds the session in the Agents list from another sidebar module.
@@ -2308,7 +2321,12 @@ test("opens a Claude session in Claude Chat, answers permissions and stops a ter
   await expect(chat.locator(".codex-aui-queue")).toContainText("1 queued · sends after this reply");
   await expect(queued.getByText("then update the changelog")).toBeVisible();
   await queued.getByRole("button", { name: "Remove queued message 1" }).click();
-  await expect(chat.locator(".codex-aui-queue")).toHaveCount(0);
+  await expect(queued).toHaveCount(0);
+  await chat.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(queued.getByText("then update the changelog")).toBeVisible();
+  await chat.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(queued).toHaveCount(0);
+  await expect(chat.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
   await emit({ type: "user", uuid: "a2", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tool-1", content: "12 passing" }] }, piSeq: 4, piRuntime: "r1" });
   await emit({ type: "assistant", uuid: "a3", piBlockIndex: 1, message: { id: "m1", role: "assistant", content: [{ type: "text", text: "All tests pass." }] }, piSeq: 5, piRuntime: "r1" });
   // A replayed event is ignored.

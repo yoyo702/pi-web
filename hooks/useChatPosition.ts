@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { comparePosition, type Position } from "@/lib/chat-position";
+import { positionGap, type Position } from "@/lib/chat-position";
 import { subscribePageResume } from "@/lib/page-resume";
 
 type Sample = { url: string; cursor: string; server?: Position; at: number; ms: number };
@@ -34,21 +34,31 @@ export function useChatPosition(url: string | undefined, open: boolean, readCurs
       finally { inFlight = false; }
       if (controller.signal.aborted) return;
       const at = Date.now();
+      if (cursor.split(":")[0] !== readCursor().split(":")[0]) return;
       setSample({ url, cursor, at, server, ms: Math.round(performance.now() - start) });
       window.clearTimeout(recovery);
-      if (!server || !["behind", "replaced", "expired"].includes(comparePosition(server, cursor))) return;
-      // Give normal SSE replay a chance to close the gap before reloading.
-      recovery = window.setTimeout(() => {
-        if (document.hidden || cursor !== readCursor() || !retry.current) return;
+      if (!server || !positionGap(server, cursor, readCursor())) return;
+      // Wait for replay to stall, even if it advanced partway during the
+      // probe. Never reload a newer runtime or interrupt an advancing stream.
+      let previous = readCursor();
+      const settle = () => {
+        const current = readCursor();
+        if (document.hidden || !retry.current || !positionGap(server, cursor, current)) return;
+        if (previous !== current) {
+          previous = current;
+          recovery = window.setTimeout(settle, 1200);
+          return;
+        }
         if (lastRecovery.current.url === url && Date.now() - lastRecovery.current.at < 15000) return;
         lastRecovery.current = { url, at: Date.now() };
         retry.current();
-      }, 1200);
+      };
+      recovery = window.setTimeout(settle, 1200);
     };
     void probe();
     const stop = subscribePageResume(() => void probe(), document, window, false);
     const timer = window.setInterval(() => void probe(), open ? 5000 : 30000);
     return () => { controller.abort(); stop(); clearInterval(timer); clearTimeout(recovery); };
   }, [url, fetch, readCursor, open, tick]);
-  return { sample: sample?.url === url ? sample : undefined, check: () => check(value => value + 1) };
+  return { sample: sample && sample.url === url && sample.cursor.split(":")[0] === readCursor().split(":")[0] ? sample : undefined, check: () => check(value => value + 1) };
 }

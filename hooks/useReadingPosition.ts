@@ -9,6 +9,24 @@ export function readingAnchor(storage: { getItem: (key: string) => string | null
   return null;
 }
 
+// Markdown wraps differently on a phone. Keep the paragraph at the
+// viewport edge stable without storing any of its contents.
+function readingBlocks(entry: HTMLElement) {
+  return entry.querySelectorAll<HTMLElement>(".message-quote-source > *");
+}
+
+function blockAtTop(entry: HTMLElement, top: number) {
+  const blocks = readingBlocks(entry);
+  let low = 0, high = blocks.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (blocks[mid].getBoundingClientRect().bottom <= top) low = mid + 1;
+    else high = mid;
+  }
+  const rect = blocks[low]?.getBoundingClientRect();
+  if (rect && rect.top <= top) return { index: low, offset: rect.top - top };
+}
+
 // Per-tab reading progress. Persist only a position, never message text.
 export function useReadingPosition(ref: RefObject<HTMLElement | null>, id: string | undefined,
   ready: boolean, follow: RefObject<boolean>, setReading: (reading: boolean) => void, initial?: RefObject<boolean>) {
@@ -36,6 +54,7 @@ export function useReadingPosition(ref: RefObject<HTMLElement | null>, id: strin
           }
           const anchor = messages[start];
           storage.setItem(key, JSON.stringify({ top: el.scrollTop, id: anchor?.dataset.entryId,
+            block: anchor && blockAtTop(anchor, top),
             offset: anchor ? anchor.getBoundingClientRect().top - top : 0 }));
         }
       } catch { /* Browser storage may be disabled. */ }
@@ -52,7 +71,10 @@ export function useReadingPosition(ref: RefObject<HTMLElement | null>, id: strin
         const restore = () => {
           const anchor = selector && el.querySelector<HTMLElement>(selector);
           if (anchor) {
-            const delta = anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
+            const block = Number.isSafeInteger(saved.block?.index) && Number.isFinite(saved.block.offset)
+              ? readingBlocks(anchor)[saved.block.index] : undefined;
+            const delta = (block ?? anchor).getBoundingClientRect().top - el.getBoundingClientRect().top
+              - (block ? saved.block.offset : saved.offset);
             if (Math.abs(delta) > 1) el.scrollTo({ top: el.scrollTop + delta, behavior: "instant" });
           } else if (!selector) el.scrollTop = saved.top;
           if (--remaining) frame = requestAnimationFrame(restore);

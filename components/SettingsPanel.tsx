@@ -1,5 +1,7 @@
 "use client";
 
+import { DisplayOptions } from "@/components/ConversationDisplay";
+
 import { useEffect, useRef, useState } from "react";
 import { NetworkDiagnostics } from "./NetworkDiagnostics";
 import { Activity, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
@@ -73,6 +75,7 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
         <main className={`settings-content${embedded || section === "instructions" ? " is-embedded" : ""}`}>
           {section === "general" && <>
             <div className="settings-title"><h2>Appearance</h2><p>Changes apply immediately across TianForge.</p></div>
+            <section className="settings-section"><h3>Conversation display</h3><DisplayOptions /></section>
             <section className="settings-section"><h3>Theme</h3><button type="button" className="settings-action-row" onClick={onToggleTheme}>{isDark ? <Moon size={16} /> : <Sun size={16} />}<span><strong>Color theme</strong><small>{isDark ? "Dark" : "Light"}</small></span><span className="settings-value">Switch to {isDark ? "light" : "dark"}</span></button></section>
             <section className="settings-section"><h3>Notifications</h3><button type="button" className="settings-action-row" onClick={onSoundToggle}>{soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}<span><strong>Completion sound</strong><small>Play a tone when an agent finishes</small></span><span className="settings-value">{soundEnabled ? "On" : "Off"}</span></button></section>
           </>}

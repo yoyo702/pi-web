@@ -10,6 +10,7 @@ import { tabAgent, type Tab } from "@/lib/workspace/tabs";
 interface Props {
   tabs: Tab[];
   activeTabId: string;
+  dirtyTabId?: string;
   onSelectTab: (id: string) => void;
   onCloseTab: (id: string) => void;
   onCloseTabs?: (ids: string[]) => void;
@@ -57,7 +58,7 @@ function isTabClosable(tab: Tab): boolean {
   return tab.closable !== false && !tab.locked;
 }
 
-export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onCloseTabs, onToggleTabLocked, onReorderTabs, onRevealFile, onRevealAgent, ariaLabel = "Open tabs" }: Props) {
+export function TabBar({ tabs, activeTabId, dirtyTabId, onSelectTab, onCloseTab, onCloseTabs, onToggleTabLocked, onReorderTabs, onRevealFile, onRevealAgent, ariaLabel = "Open tabs" }: Props) {
   const [hoveredClose, setHoveredClose] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<TabContextMenu | null>(null);
   const [copiedFilePath, setCopiedFilePath] = useState<string | null>(null);
@@ -269,6 +270,7 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onCloseTabs
               >
                 {tab.kind === "pi" ? <ProductBrand size={12} mutedPi={false} style={{ fontWeight: isActive ? 650 : 550 }} /> : tab.label}
               </span>
+              {tab.kind === "file" && dirtyTabId === tab.id && <span role="img" aria-label="Unsaved changes" title="Unsaved changes" className="file-unsaved-dot" />}
               {tab.status && <ProductStatusDot status={tab.status} size={6} />}
               {tab.locked && (
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-label="Locked" style={{ flexShrink: 0, color: "var(--text-dim)" }}>

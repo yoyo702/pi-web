@@ -24,13 +24,11 @@ export function splitFinalAssistantBlocks(
   options: DisplayOptions = {},
 ): { answerBlocks: AssistantContentBlock[]; processBlocks: AssistantContentBlock[] } {
   const blocks = getDisplayableAssistantBlocks(message, options);
-  const lastProcessIndex = blocks.findLastIndex((block) => !isFinalAnswerBlock(block));
-  if (lastProcessIndex === -1) {
-    return { answerBlocks: blocks, processBlocks: [] };
-  }
+  // Tool ordering is not a visibility signal. Preserve all user-facing
+  // blocks, even when an extension continues the turn after an answer.
   return {
-    answerBlocks: blocks.slice(lastProcessIndex + 1),
-    processBlocks: blocks.slice(0, lastProcessIndex + 1),
+    answerBlocks: blocks.filter(isFinalAnswerBlock),
+    processBlocks: blocks.filter(block => !isFinalAnswerBlock(block)),
   };
 }
 

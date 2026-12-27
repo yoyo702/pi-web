@@ -1,7 +1,7 @@
 "use client";
 
 import { useChatPosition } from "@/hooks/useChatPosition";
-import { comparePosition } from "@/lib/chat-position";
+import { comparePosition, eventsBehind } from "@/lib/chat-position";
 import { nodeCapabilitiesFor } from "@/lib/node-capabilities";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { createPortal } from "react-dom";
@@ -77,6 +77,7 @@ export function ChatSync({ active = true, recover, positionUrl, connection, revi
   const local = open && cursor ? cursor : readCursor();
   const server = sample?.server;
   const progress = server ? comparePosition(server, local) : "unknown";
+  const remaining = server && eventsBehind(server, local);
   const gap = progress === "behind" || progress === "expired" || progress === "replaced";
   const status = checked < 0 ? "Check failed" : connection === "connected" ? "Connected" : connection;
   const tone = checked < 0 || connection === "failed" ? "failed" : gap ? "behind" :
@@ -98,6 +99,7 @@ export function ChatSync({ active = true, recover, positionUrl, connection, revi
         {connection === "connected" && <strong>{!positionUrl ? "Live comparison unavailable" : !sample ? "Checking…" : !server ? "Check failed"
           : progress === "replaced" ? "Runtime changed" : progress === "expired" ? "Replay expired" : progress === "synced" ? "Synced"
           : progress === "newer" ? "New events since check" : progress === "behind" ? "Catching up…" : "Position unknown"}</strong>}
+        {remaining !== undefined && <span>Events behind <b>{remaining}</b></span>}
         {progress === "behind" && sample?.cursor === local && server?.missingMessages !== undefined &&
           <span>Missing messages <b>{server.missingMessages}</b></span>}
         {sample && server && <span>Checked {new Date(sample.at).toLocaleTimeString("en-GB", { hourCycle: "h23" })} <b>{sample.ms} ms</b></span>}

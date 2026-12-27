@@ -109,7 +109,6 @@ export async function mockRunningSession(
     return route.fulfill({ json: { success: true, data: [] } });
   });
   await page.goto(`/?session=${session.id}`);
-  // The reply is visible, or folded into "Process details" when a later message (a failure) ends the turn.
-  await expect(page.getByText("Working on it", { exact: true }).or(page.getByRole("button", { name: /^Process details/ })).first()).toBeVisible();
+  await expect(page.getByText("Working on it", { exact: true }).first()).toBeVisible();
   return { agentPosts };
 }

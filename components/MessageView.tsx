@@ -1,8 +1,10 @@
 "use client";
 
+import { InlineThinking, useDisplay } from "@/components/ConversationDisplay";
+
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { workspaceService } from "@/lib/workspace-scope";
-import { memo, useState, useRef, useEffect, useMemo, type FocusEvent } from "react";
+import { useCallback, memo, useState, useRef, useEffect, useMemo, type FocusEvent } from "react";
 import { QuoteButton } from "@/components/composer/MessageQuote";
 import { MarkdownBody } from "./MarkdownBody";
 import { copyText } from "@/lib/clipboard";
@@ -650,7 +652,7 @@ function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCal
     return /^https?:\/\//i.test(src) ? <a href={src} target="_blank" rel="noreferrer">Open attached image</a> : <span>Image unavailable</span>;
   }
   if (block.type === "thinking") {
-    return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
+    return <ThinkingBlock live={isStreaming} block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
   }
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
@@ -665,7 +667,8 @@ function TextBlock({ block, isStreaming, cwd, onOpenFile }: { block: TextContent
   return <MarkdownBody className="message-quote-source" isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{block.text}</MarkdownBody>;
 }
 
-function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
+function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex, live }: {
+  live?: boolean;
   block: ThinkingContent;
   duration?: number;
   sessionId?: string;
@@ -675,82 +678,18 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
   const scope = useWorkspaceScope();
   const { loadThinkingContent } = messageViewFor(scope);
 
-  const [expanded, setExpanded] = useState(false);
-  const [content, setContent] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const toggle = async () => {
-    const nextExpanded = !expanded;
-    setExpanded(nextExpanded);
-    if (!nextExpanded || !block.deferred || content !== null) return;
-    if (!sessionId || !entryId) {
-      setError("Thinking content unavailable");
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    try {
-      setContent(await loadThinkingContent(sessionId, entryId, block.sourceBlockIndex ?? blockIndex));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div
-      style={{
-        border: "1px solid var(--border)",
-        borderRadius: 6,
-        overflow: "hidden",
-        fontSize: 13,
-      }}
-    >
-      <button
-        onClick={() => void toggle()}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 6,
-          width: "100%",
-          padding: "6px 10px",
-          background: "var(--bg-panel)",
-          border: "none",
-          color: "var(--text-muted)",
-          cursor: "pointer",
-          fontSize: 12,
-          textAlign: "left",
-        }}
-      >
-        <span>Thinking</span>
-        {duration !== undefined && (
-          <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums" }}>{duration}s</span>
-        )}
-      </button>
-      {expanded && (
-        <div
-          style={{
-            padding: "8px 10px",
-            color: error ? "#f87171" : "var(--text-muted)",
-            fontSize: 12,
-            lineHeight: 1.6,
-            whiteSpace: "pre-wrap",
-            background: "var(--bg-panel)",
-            borderTop: "1px solid var(--border)",
-          }}
-        >
-          {loading ? "Loading thinking..." : error ?? (block.deferred ? content : block.thinking)}
-        </div>
-      )}
-    </div>
-  );
+  const index = block.sourceBlockIndex ?? blockIndex;
+  const load = useCallback(async () => {
+    if (!sessionId || !entryId) throw new Error("Thinking content unavailable");
+    return loadThinkingContent(sessionId, entryId, index);
+  }, [sessionId, entryId, index, loadThinkingContent]);
+  return <InlineThinking text={block.thinking} duration={duration} live={live} load={block.deferred ? load : undefined} />;
 }
 
 function ToolCallBlock({ block, result, duration }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number }) {
-  const [expanded, setExpanded] = useState(false);
+  const { mode } = useDisplay();
+  const [manual, setManual] = useState<{ mode: string; open: boolean }>();
+  const expanded = manual?.mode === mode ? manual.open : mode === "detailed";
   const isEditTool = isEditToolName(block.toolName);
   const resultDiff = result && !result.isError ? getResultDiff(result) : null;
 
@@ -773,7 +712,7 @@ function ToolCallBlock({ block, result, duration }: { block: ToolCallContent; re
     >
       {/* ── Tool call header ── */}
       <button
-        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded} onClick={() => setManual({ mode, open: !expanded })}
         style={{
           display: "flex",
           alignItems: "center",

@@ -91,8 +91,8 @@ export const chatQueueStoreFor = workspaceService(scope => {
   // The in-flight lock lives here, not on the ChatQueue snapshot: workspace tabs
   // can stay mounted while hidden, so more than one CodexAssistantThread instance
   // can share a draftKey. Keying the lock by queue key (instead of a per-component
-  // ref) stops both instances from sending the same head item at once. It's kept
-  // out of the snapshot so claiming/releasing it doesn't trigger a re-render.
+  // ref) stops both instances from sending the same head item at once. Only controls subscribe
+  // to lock changes. The queue snapshot stays stable.
   const sendingKeys = new Set<string>();
 
   // Where a send claimed on one key went after moveChatQueue(); kept only until
@@ -103,11 +103,12 @@ export const chatQueueStoreFor = workspaceService(scope => {
   function claimChatQueueSend(key: string): boolean {
     if (sendingKeys.has(key)) return false;
     sendingKeys.add(key);
+    notify();
     return true;
   }
 
   function releaseChatQueueSend(key: string): void {
-    sendingKeys.delete(key);
+    if (sendingKeys.delete(key)) notify();
   }
 
   /**
@@ -125,7 +126,24 @@ export const chatQueueStoreFor = workspaceService(scope => {
     updateChatQueue(target, update);
   }
 
-  return { getChatQueue, updateChatQueue, moveChatQueue, pauseStaleChatQueue, subscribeChatQueues, claimChatQueueSend, releaseChatQueueSend, finishChatQueueSend };
+  // Undo is valid only while the exact remaining queue is unchanged.
+  // A claimed head may already be on the wire and must never be restored.
+  function removeQueued(key: string, snapshot: ChatQueue, index?: number) {
+    const sending = sendingKeys.has(key);
+    if (getChatQueue(key) !== snapshot || (sending && index === 0)) return;
+    const items = index === undefined ? snapshot.items.slice(0, sending ? 1 : 0) : snapshot.items.filter((_, i) => i !== index);
+    if (items.length === snapshot.items.length) return;
+    const remaining = items.length ? { ...snapshot, items } : EMPTY_CHAT_QUEUE;
+    updateChatQueue(key, () => remaining);
+    const expires = Date.now() + 8000;
+    return { remaining, restore(running: boolean) {
+      if (Date.now() >= expires || sendingKeys.has(key) !== sending || getChatQueue(key) !== remaining) return false;
+      updateChatQueue(key, () => running || sending ? snapshot : { ...snapshot, paused: true });
+      return true;
+    } };
+  }
+
+  return { isSending: (key: string) => sendingKeys.has(key), removeQueued, getChatQueue, updateChatQueue, moveChatQueue, pauseStaleChatQueue, subscribeChatQueues, claimChatQueueSend, releaseChatQueueSend, finishChatQueueSend };
 });
 
 export const { getChatQueue, updateChatQueue, moveChatQueue, pauseStaleChatQueue, subscribeChatQueues, claimChatQueueSend, releaseChatQueueSend, finishChatQueueSend } = chatQueueStoreFor(standalone);

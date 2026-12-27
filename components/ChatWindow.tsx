@@ -1,5 +1,7 @@
 "use client";
 
+import { ActiveTurn, DisplayContext, useDisplayAnchor, useConversationDisplay } from "@/components/ConversationDisplay";
+
 import { createPortal } from "react-dom";
 import { RefreshCw } from "lucide-react";
 import type { ContextUsage } from "@/lib/context-usage";
@@ -10,9 +12,10 @@ import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecuti
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { OutlineContext } from "@/components/composer/ConversationTools";
+import { ReadingMarker } from "@/components/ReadingMarker";
 import { WorkSummary } from "@/components/WorkSummary";
 import { step, type Step } from "@/lib/work-summary";
-import { getDisplayableAssistantBlocks, splitFinalAssistantBlocks } from "@/lib/message-display";
+import { splitFinalAssistantBlocks } from "@/lib/message-display";
 import { MessageView } from "./MessageView";
 import { SubAgentModels } from "./SubAgentModel";
 import { DevTaskCard } from "@/components/DevTaskCard";
@@ -152,6 +155,18 @@ export function turnAnswerIndices(messages: AgentMessage[], userIdx: number, end
   return answers;
 }
 
+export function emptyCompletedReply(messages: AgentMessage[], userIndex: number) {
+  const last = messages.at(-1);
+  if (last?.role !== "assistant" || last.stopReason !== "stop") return false;
+  for (let i = userIndex + 1; i < messages.length; i++) {
+    const item = messages[i];
+    if (item.role !== "assistant") continue;
+    if (item.errorMessage || item.content?.some(block => block.type === "image" ||
+      (block.type === "text" && block.text.trim()))) return false;
+  }
+  return true;
+}
+
 // Stable per-message React key across "load earlier" prepends.
 //
 // `entryIds` is always a prefix that lines up 1:1 with the front of
@@ -219,9 +234,8 @@ const presentation = new WeakMap<AssistantMessage, { body: AssistantMessage | nu
 function visibleParts(message: AssistantMessage) {
   const cached = presentation.get(message);
   if (cached) return cached;
-  const blocks = getDisplayableAssistantBlocks(message);
-  const body = blocks.filter(b => b.type === "text" || b.type === "image");
-  const work = blocks.filter(b => b.type === "toolCall" || b.type === "thinking")
+  const { answerBlocks: body, processBlocks } = splitFinalAssistantBlocks(message);
+  const work = processBlocks
     .map(b => b.type === "thinking" && b.deferred ? { ...b, sourceBlockIndex: message.content.indexOf(b) } : b);
   const value = {
     body: !work.length ? message : body.length || message.errorMessage ? withAssistantBlocks(message, body) : null,
@@ -236,6 +250,8 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
   const isMobile = useIsMobile();
   const footer = useContext(HubStatusHost);
   const statusHost = footer ?? syncHost;
+  const { display } = useConversationDisplay(session?.id ? "pi:" + session.id : undefined);
+  const compact = display.mode === "compact";
   const [syncOpen, setSyncOpen] = useState(false);
   const syncRoot = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -361,6 +377,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       extensionSelectReferenceTimerRef.current = null;
     }
   }, [extensionDialog]);
+  useDisplayAnchor(scrollContainerRef, session?.id ? "pi:" + session.id : undefined);
   const sessionBusy = agentRunning || bashRunning;
 
   // The most recent user turn, for Regenerate: navigating back to its entry
@@ -373,7 +390,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       if (message.role !== "user") continue;
       const entryId = entryIds[i];
       if (!entryId) return null;
-      return { entryId, message: message as UserMessage };
+      return { entryId, message: message as UserMessage, index: i };
     }
     return null;
   }, [messages, entryIds]);
@@ -686,6 +703,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       }
       if (options.showTimestamp !== undefined) showTimestamp = options.showTimestamp;
       const view = (
+        <ActiveTurn.Provider key={keyPrefix + "-turn-" + stableKey} value={sessionBusy && idx > lastAnchorIdx}>
         <MessageView
           isCoarsePointer={isCoarsePointer}
           key={`${keyPrefix}-view-${stableKey}`}
@@ -704,12 +722,14 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
           prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
           sessionId={session?.id ?? sessionIdRef.current ?? undefined}
         />
+        </ActiveTurn.Provider>
       );
       if (!isVisible || options.attachRef === false || currentRefIdx === undefined) return view;
       return (
         <div
           key={`${keyPrefix}-${stableKey}`}
           data-entry-id={entryIds[idx] ?? undefined}
+          data-readable={messages[idx].role === "user" || messages[idx].role === "assistant" ? "" : undefined}
           className="[content-visibility:auto] [contain-intrinsic-size:auto_480px]"
           ref={attachVisibleRef(idx, currentRefIdx)}
         >
@@ -755,7 +775,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       for (let i = userIdx + 1; i < endIdx; i++) {
         const item = messages[i];
         if (item.role === "toolResult") continue; // rendered with the call
-        if (item.role !== "assistant" || item.errorMessage || (item.content ?? []).some(b =>
+        if (!compact || item.role !== "assistant" || item.errorMessage || (item.content ?? []).some(b =>
           b.type === "toolCall" && (!toolResultsMap.has(b.toolCallId) || toolResultsMap.get(b.toolCallId)?.isError))) {
           flush();
           rendered.push(renderMessage(i));
@@ -792,6 +812,12 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
           </div>
         )}
         {rendered}
+        {canRegenerate && lastUserTurn && !streamState.isStreaming &&
+          emptyCompletedReply(messages, lastUserTurn.index) && (
+          <div role="status" className="my-2 text-center text-xs text-text-muted">
+            This turn ended without a reply. Check any tool results before retrying.
+          </div>
+        )}
         {canRegenerate && (
           <div style={{ display: "flex", justifyContent: "center", margin: "4px 0 12px" }}>
             <button
@@ -817,9 +843,9 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       </>
     );
   }, [
-    messages, entryIds, streamState.isStreaming, sessionBusy, isNew, forkingEntryId, handleFork, handleNavigate,
+    compact, messages, entryIds, streamState.isStreaming, sessionBusy, isNew, forkingEntryId, handleFork, handleNavigate,
     handleEditContent, messageCwd, modelNames, session?.id, hasOlderMessages, loadingOlderMessages, handleOpenFile,
-    canRegenerate, regenerating, handleRegenerate, loadOlderFailed, handleRetryLoadOlder, sentinelRef, messageRefs,
+    canRegenerate, lastUserTurn, regenerating, handleRegenerate, loadOlderFailed, handleRetryLoadOlder, sentinelRef, messageRefs,
     lastUserMsgRef, sessionIdRef, isCoarsePointer,
   ]);
 
@@ -1003,11 +1029,13 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
               <ExtensionStatusBar statuses={extensionStatuses} />
               <ExtensionWidgets widgets={aboveEditorWidgets} />
 
+            <DisplayContext.Provider value={display}>
             {renderedMessages}
             {!isCompacting && streamState.isStreaming && streamState.streamingMessage && (
               <MessageView message={streamState.streamingMessage as AgentMessage} isStreaming modelNames={modelNames} cwd={messageCwd} onOpenFile={handleOpenFile} isCoarsePointer={isCoarsePointer} />
             )}
 
+            </DisplayContext.Provider>
             {!isCompacting && agentRunning && !streamState.streamingMessage && agentPhase?.kind === "running_tools" && (
               <RunningToolsStatus tools={agentPhase.tools} />
             )}
@@ -1045,6 +1073,8 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
             </div>
           </div>
         </div>
+        {active && session?.id && !differentTip && !loading && data && <ReadingMarker key={session.id}
+          viewport={scrollContainerRef} conversation={"pi:" + session.id} tail={entryIds.at(-1) ?? undefined} />}
         {isMobile && readingHistory && (
           <button type="button" onClick={() => scrollToBottom("instant")}
             className="absolute right-3 bottom-3 min-h-10 rounded-full border border-border px-3 text-xs text-text shadow-sm"
