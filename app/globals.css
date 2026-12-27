@@ -2367,8 +2367,8 @@ html.dark .draft-count b:last-child, html.dark .draft-removed span { color: #ff8
 .composer-actions-sheet select, .chat-preview { flex:none; background:var(--bg-panel); border:1px solid var(--border); padding:10px; border-radius:10px; color:var(--text); }
 .chat-preview { max-height:22dvh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }
 .turn-quote-help { padding:6px 12px; font-size:12px; color:var(--text-muted); }
-.turn-changes-panel button[aria-label^="Quote "] { border-radius:0; border:0; color:var(--accent) !important; padding-block:0; }
-.turn-changes-panel button[aria-label^="Quote "]:hover { text-decoration:underline; }
+.turn-changes-panel button.diff-quote-line { border-radius:0; border:0; color:var(--accent) !important; padding-block:0; }
+.turn-changes-panel button.diff-quote-line:hover { text-decoration:underline; }
 .chat-source-link { flex:none; color:var(--accent); padding:5px 7px; font-size:12px; cursor:pointer; }
 @media (pointer:coarse) {
   .turn-changes-panel .file-diff-line { min-height:40px; align-items:center; }
@@ -2383,4 +2383,4 @@ html.dark .draft-count b:last-child, html.dark .draft-removed span { color: #ff8
 .template-list { max-height:18dvh; overflow:auto; flex:none; }
 .template-list .saved-message { display:flex; }
 .template-list .saved-message button:first-child { flex:1; min-width:0; }
-.turn-changes-panel button[aria-label^="Quote "]:disabled { color:var(--text-dim) !important; cursor:default; }
+.turn-changes-panel button.diff-quote-line:disabled { color:var(--text-dim) !important; cursor:default; }

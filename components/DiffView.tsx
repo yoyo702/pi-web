@@ -167,7 +167,7 @@ export function DiffView({ patch, quote, quoteReady = true }: { patch: string; q
                   : "3px solid transparent",
               }}
             >
-              {quote ? <button type="button" disabled={!quoteReady} style={FILE_LINE_NUMBER_STYLE}
+              {quote ? <button type="button" className="diff-quote-line" disabled={!quoteReady} style={FILE_LINE_NUMBER_STYLE}
                 aria-label={`Quote ${line.type} line ${line.newLineNo ?? line.oldLineNo}`}
                 title="Quote line in original chat" onClick={() => quote(line)}>
                 {line.newLineNo ?? line.oldLineNo}
