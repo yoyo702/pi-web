@@ -7,7 +7,7 @@ import { PushNotificationsToggle } from "@/components/PushNotificationsToggle";
 import { HubNotificationMachines } from "@/hooks/useHubNotifications";
 import { useContext, useEffect, useRef, useState } from "react";
 import { NetworkDiagnostics } from "./NetworkDiagnostics";
-import { Activity, Bell, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
+import { Activity, Bell, Bot, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
 import { useAudio } from "@/hooks/useAudio";
 import { MobileAccessDialog } from "./MobileAccessDialog";
 import { ModelsConfig } from "./ModelsConfig";
@@ -17,11 +17,14 @@ import { ServerMemoryDiagnostics } from "./ServerMemoryDiagnostics";
 import { SignedInDevices } from "./SignedInDevices";
 import { SkillsConfig } from "./SkillsConfig";
 import { CustomInstructions } from "./CustomInstructions";
+import { BotsSettings } from "./bots/BotsSettings";
 import { SETTINGS_SECTIONS, type SettingsSection } from "@/lib/settings-sections";
 import { confirmAction } from "@/lib/confirm-action";
 
 interface Props {
   initialSection?: SettingsSection;
+  /** Opens this Bot's settings right away. */
+  botId?: string;
   isDark: boolean;
   cwd: string | null;
   sessionId: string | null;
@@ -31,15 +34,16 @@ interface Props {
   onPluginsReloaded?: () => void;
 }
 
-const sectionIcons = { general: Settings, notifications: Bell, access: Wifi, network: Activity, devices: MonitorSmartphone, models: Box, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
+const sectionIcons = { general: Settings, notifications: Bell, access: Wifi, network: Activity, devices: MonitorSmartphone, models: Box, bots: Bot, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
 const sections = SETTINGS_SECTIONS.map((section) => ({ ...section, projectRequired: "projectRequired" in section && section.projectRequired, icon: sectionIcons[section.id] }));
 
 const UNSAVED_MODELS_WARNING = "You have unsaved changes to Models. Discard them?";
 
-export function SettingsPanel({ initialSection = "general", isDark, cwd, sessionId, onClose, onToggleTheme, onModelsChanged, onPluginsReloaded }: Props) {
+export function SettingsPanel({ initialSection = "general", botId, isDark, cwd, sessionId, onClose, onToggleTheme, onModelsChanged, onPluginsReloaded }: Props) {
   const machines = useContext(HubNotificationMachines);
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [modelsDirty, setModelsDirty] = useState(false);
+  const [botDirty, setBotDirty] = useState(false);
   const [instructionsDirty, setInstructionsDirty] = useState(false);
   const [instructionsSaving, setInstructionsSaving] = useState(false);
   const { soundEnabled, onSoundToggle } = useAudio();
@@ -51,6 +55,7 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
   const whenDiscardable = (proceed: () => void) => {
     if (instructionsSaving) return;
     const warning = section === "models" && modelsDirty ? UNSAVED_MODELS_WARNING
+      : section === "bots" && botDirty ? "You have unsaved changes to this Bot. Discard them?"
       : section === "instructions" && instructionsDirty ? "You have unsaved custom instructions. Discard them?" : null;
     if (warning === null) { proceed(); return; }
     void confirmAction(warning).then((ok) => { if (ok && !instructionsSavingRef.current) proceed(); });
@@ -61,7 +66,7 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onClose, section, modelsDirty, instructionsDirty, instructionsSaving]);
+  }, [onClose, section, modelsDirty, botDirty, instructionsDirty, instructionsSaving]);
 
   const closeChild = () => setSection("general");
   const embedded = section === "access" || section === "models" || section === "skills" || section === "plugins";
@@ -69,7 +74,7 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
   const requestClose = () => whenDiscardable(onClose);
   const requestSection = (id: SettingsSection) => { if (id !== section) whenDiscardable(() => setSection(id)); };
 
-  return <div className="settings-backdrop" role="dialog" aria-modal="true" aria-label="Settings" data-unsaved={modelsDirty || undefined} onMouseDown={(event) => { if (event.target === event.currentTarget) whenDiscardable(onClose); }}>
+  return <div className="settings-backdrop" role="dialog" aria-modal="true" aria-label="Settings" data-unsaved={modelsDirty || botDirty || undefined} onMouseDown={(event) => { if (event.target === event.currentTarget) whenDiscardable(onClose); }}>
     <section className={`settings-panel${section === "instructions" ? " is-instructions" : ""}`}>
       <header className="settings-header"><Settings size={16} /><strong>Settings</strong><button type="button" aria-label="Close settings" disabled={instructionsSaving} onClick={requestClose}><X size={15} /></button></header>
       <div className="settings-layout">
@@ -91,6 +96,7 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
           {section === "network" && <NetworkDiagnostics sessionId={sessionId} />}
           {section === "devices" && <SignedInDevices />}
           {section === "models" && <ModelsConfig embedded onClose={() => { onModelsChanged?.(); closeChild(); }} onDirtyChange={setModelsDirty} />}
+          {section === "bots" && <BotsSettings initialId={botId} onDirtyChange={setBotDirty} onOpened={onClose} />}
           {section === "instructions" && <CustomInstructions cwd={cwd} sessionId={sessionId} onDirtyChange={setInstructionsDirty} onSavingChange={setInstructionsSaving} />}
           {section === "skills" && cwd && <SkillsConfig embedded cwd={cwd} onClose={closeChild} />}
           {section === "plugins" && cwd && <PluginsConfig embedded cwd={cwd} sessionId={sessionId} onClose={closeChild} onReloaded={onPluginsReloaded} />}

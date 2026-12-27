@@ -1,5 +1,6 @@
 import { createHubStatusStream, createHubStatusTracker } from "@/lib/hub-status";
 import { createBoundedSseWriter, SSE_QUEUE_BYTES } from "@/lib/bounded-sse";
+import { botView, listBots } from "@/lib/bot-store";
 import { getProjectCatalog } from "@/lib/project-catalog";
 import { archivedProjects } from "@/lib/pi-web-archive";
 import { getRunningRpcSessionIds, subscribeRunningSessions } from "@/lib/rpc-manager";
@@ -36,6 +37,7 @@ function sharedTracker(workspaceStatus: WorkspaceStatusBus, machine: () => { mac
     listSessions: listAllSessions,
     catalogProjects: () => getProjectCatalog().projects,
     archivedRoots: () => new Set(archivedProjects().map((project) => project.path)),
+    bots: () => listBots().map(botView),
     machine: () => ({ name: machine().machineName, version: machine().version }),
     onError: (input, error) => console.error(`[hub-link] status input ${input} failed: ${bounded(error)}`),
   });

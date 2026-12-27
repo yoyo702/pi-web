@@ -7,7 +7,7 @@ import { projectGroupsFor } from "@/hooks/useProjectGroups";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, Folder, FolderOpen, FolderPlus, GitBranch, GripVertical, History, PanelLeftClose, PanelLeftOpen, Pencil, PanelBottom, Pin, PinOff, Plus, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
+import { Activity, Archive, ArchiveRestore, Bell, Bot as BotIcon, ChevronDown, Clipboard, Folder, FolderOpen, FolderPlus, GitBranch, GripVertical, History, PanelLeftClose, PanelLeftOpen, Pencil, PanelBottom, Pin, PinOff, Plus, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { ActivityItemButton, activityDefinition } from "./ActivityCenter";
@@ -27,13 +27,18 @@ import { groupedProjects, type ProjectGroup } from "@/lib/project-groups";
 import { useProjectGroupCollapse, useProjectGroups } from "@/hooks/useProjectGroups";
 import { ProjectGroupEditor, ProjectGroupPicker } from "./ProjectGroups";
 import { RecentProjects } from "./RecentProjects";
+import { BotSection } from "./bots/BotSection";
+import { botStatus, type BotView } from "@/lib/bot-types";
+import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { confirmAction } from "@/lib/confirm-action";
 
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { MachineMark, MobileHubConnection } from "@/components/ChatSync";
 
 interface Props {
+  /** Projects only; Bots come apart. */
   workspaces: ProjectWorkspace[];
+  bots: BotView[];
   gitRefreshKey?: number;
   /** From useProjectGitStatus (shared with the bottom bar). */
   statusById: Record<string, ProjectGitStatus>;
@@ -89,7 +94,7 @@ function initials(label: string): string {
 
 const contextMenuButtonStyle: CSSProperties = { minHeight: 32, display: "flex", alignItems: "center", gap: 9, padding: "0 9px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer", font: "12px/1.2 inherit", textAlign: "left" };
 
-export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarIds, bottomBarFull, onToggleBottomBar, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false, mobileStartControl, mobileEndControls }: Props) {
+export function ProjectRail({ workspaces, bots, gitRefreshKey, statusById, bottomBarIds, bottomBarFull, onToggleBottomBar, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false, mobileStartControl, mobileEndControls }: Props) {
   const scope = useWorkspaceScope();
   const { workspaceMachine, workspaceStorage } = scope;
   const { onRailCommand } = railCommandFor(scope);
@@ -97,6 +102,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
   const { toggleFavoriteProject } = favoriteProjectsFor(scope);
   const { changeProjectGroups } = projectGroupsFor(scope);
 
+  const { manageBots, openBot } = useWorkspaceActions();
   const connection = useContext(MobileHubConnection);
   const { embedded, machineName } = useHubEmbed();
   const unified = !!workspaceMachine();
@@ -139,6 +145,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
       if (action === "activity") onOpenActivityCenter();
       if (action === "add") setPickerOpen(true);
       if (action === "recent") setRecentProjectsOpen(true);
+      if (action === "bots") manageBots(root);
       const project = workspaces.find(w => w.projectRoot === root);
       if (!project) return;
       if (action === "rename") { setRenameTarget(project); setRenameValue(project.label); }
@@ -278,7 +285,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
     setRecentlyClosedArchived(true);
   };
 
-  const activeWorkspace = workspaces.find((workspace) => workspace.id === activeId) ?? null;
+  const activeLabel = workspaces.find((workspace) => workspace.id === activeId)?.label ?? bots.find((bot) => bot.workspace === activeId)?.name ?? "Projects";
   const normalizedProjectQuery = projectQuery.trim().toLocaleLowerCase();
   // Archived projects, newest first; choosing one restores and opens it.
   const archivedWorkspaces = archivedProjects
@@ -384,9 +391,15 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
       {isOpen(workspace) && <><button type="button" aria-label={`Archive ${workspace.label}`} onClick={() => archiveWorkspace(workspace)}><Archive size={13} /></button><button type="button" aria-label={`Close ${workspace.label}`} onClick={() => closeWorkspace(workspace)}><X size={13} /></button></>}
     </div>
   </Fragment>;
+  const botSection = (mobile = false) => <BotSection folded={collapsedGroups.has("bots")} onFold={(folded) => setGroupCollapsed("bots", folded)}
+    rows={bots.map((bot) => ({ key: bot.id, name: bot.name, active: bot.workspace === activeId, ...botStatus(bot, activityById[bot.workspace]) }))}
+    onOpen={(id) => { if (mobile) setMobileOpen(false); openBot(bots.find((bot) => bot.id === id)!); }}
+    onNew={() => { if (mobile) setMobileOpen(false); manageBots("new"); }}
+    onSettings={(id) => { if (mobile) setMobileOpen(false); manageBots(id); }} />;
   const projectActions = (mobile = false) => <div role="toolbar" aria-label="Project actions" className="project-rail-actions">
     <button type="button" aria-label="Open project" title="Open project (⌘⇧O)" onClick={() => { if (mobile) setMobileOpen(false); setPickerError(null); setPickerOpen(true); }}><Plus size={16} />{mobile && "Open"}</button>
     {!unified && <button type="button" aria-label="New project group" title="New project group" onClick={() => { if (mobile) setMobileOpen(false); setGroupEditor({}); }}><FolderPlus size={16} />{mobile && "Group"}</button>}
+    <button type="button" aria-label="Bots" title="Bots" onClick={() => { if (mobile) setMobileOpen(false); manageBots(); }}><BotIcon size={16} />{mobile && "Bots"}</button>
     <button type="button" aria-label="Recent projects" title="Recently opened projects" onClick={() => { if (mobile) setMobileOpen(false); setRecentProjectsOpen(true); }}><History size={16} />{mobile && "Recent"}</button>
   </div>;
 
@@ -397,6 +410,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
         <button type="button" className="project-rail-collapse" aria-label={collapsed ? "Expand project bar" : "Collapse project bar"} title={collapsed ? "Expand project bar" : "Collapse project bar"} onClick={toggleCollapsed}>{collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}</button>
       </div>
       <div className="project-rail-list">
+        {botSection()}
         {groupError && <div role="alert" className="project-group-error">{groupError}<button type="button" onClick={() => setGroupError(null)}>Dismiss</button></div>}
         {sections.map((section) => <section key={section.id} className="project-rail-group" aria-label={projectGroups.length ? `Project group ${section.name}` : undefined}>
           {projectGroups.length > 0 && projectGroupHeading(section)}
@@ -487,16 +501,17 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
     <header className="project-mobile-switcher" aria-label="Mobile workspace header" ref={mobileRef}>
       {!hideMobileSwitcher && <>
       {mobileStartControl}
-      <button type="button" className="project-mobile-trigger" aria-label="Switch project" aria-expanded={mobileOpen} onClick={() => { if (embedded) { setMobileOpen(false); sendToHub({ type: "open-switcher" }); } else if (mobileOpen) setMobileOpen(false); else openMobileMenu(); }} title={machineName ? `${machineName} · ${activeWorkspace?.label ?? "Projects"}` : undefined}>
+      <button type="button" className="project-mobile-trigger" aria-label="Switch project" aria-expanded={mobileOpen} onClick={() => { if (embedded) { setMobileOpen(false); sendToHub({ type: "open-switcher" }); } else if (mobileOpen) setMobileOpen(false); else openMobileMenu(); }} title={machineName ? `${machineName} · ${activeLabel}` : undefined}>
         <span className="project-mobile-location">
           {machineName && <small className="project-mobile-machine"><MachineMark name={machineName} />{machineName}</small>}
-          <span>{activeWorkspace?.label ?? "Projects"}</span>
+          <span>{activeLabel}</span>
         </span>
         <ChevronDown size={13} />
       </button>
       {connection}
       {mobileEndControls}
       {mobileOpen && <div className="project-mobile-menu" role="menu" aria-label="Project workspaces">
+        {botSection(true)}
         <ProjectTabs tab={mobileTab} counts={tabCounts} onChange={setMobileTab} className="project-mobile-tabs" />
         {mobileTab === "archived"
           ? archivedWorkspaces.map((workspace) => <div key={workspace.id} className="project-mobile-row">

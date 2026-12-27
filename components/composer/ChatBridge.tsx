@@ -33,7 +33,8 @@ export const chatPorts = workspaceService(() => {
 });
 
 export type Handoff = {
-  target: "codex" | "claude" | "pi";
+  /** `bot:<folder of its chats>` puts the draft into a new chat of that Bot. */
+  target: "codex" | "claude" | "pi" | `bot:${string}`;
   cwd: string;
   text: string;
   from: string;

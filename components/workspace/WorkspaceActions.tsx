@@ -44,6 +44,12 @@ export interface WorkspaceActions {
   insertPiDraft(prompt: string, sessionId?: string): Promise<string | null>;
   /** Opens the project's dev-tasks side tab on a task, a draft, or the list; activates `cwd`'s project first. */
   openDevelopmentTask(cwd: string, target?: import("@/lib/workspace/tabs").DevTasksTarget): void;
+  /** Opens a session of any project, adding the project to the rail when it is closed. */
+  openSession(target: { kind: "pi" | "claude" | "codex"; sessionId: string; cwd: string; projectRoot: string; title: string }): void;
+  /** Opens a Bot's folder with its last chat, or an empty one. */
+  openBot(bot: { workspace: string; name: string }): void;
+  /** Settings → Bots, or the settings of one. */
+  manageBots(id?: string): void;
   isFileDirty(filePath: string): boolean;
   openTurnChanges(target: import("@/lib/turn-changes").TurnChangesTarget): void;
   openFile(filePath: string, options?: { sourceSessionId?: string | null }): void;

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { APIRequestContext, Frame, Page } from "@playwright/test";
-import type { HubProjectStatus } from "../../lib/hub-status";
+import type { HubBotStatus, HubProjectStatus } from "../../lib/hub-status";
 import type { HubState } from "../../lib/hub-shell";
 import { createServer } from "./server";
 
@@ -25,7 +25,7 @@ export interface FakeMachine {
   /** Answers for the hub link endpoints instead, when set. */
   sessionAnswer: ((req: IncomingMessage, res: ServerResponse) => void) | null;
   accepted(method: string, url: string): number;
-  setSummary(fields: { projects?: HubProjectStatus[]; other?: { working: number; approval: number } }): void;
+  setSummary(fields: { projects?: HubProjectStatus[]; bots?: HubBotStatus[]; other?: { working: number; approval: number } }): void;
   route(path: string, handler: (req: IncomingMessage, res: ServerResponse) => void): void;
   revoke(grantId: string): void;
   /** Path to the fields of its Git overview entry. */

@@ -10,7 +10,7 @@ import { groupedProjects } from "@/lib/project-groups";
 import type { BottomBarTab } from "@/components/BottomBarTabs";
 import { activitySummary } from "@/lib/activity-center";
 import type { HubConversation } from "@/lib/hub-protocol";
-import type { HubProjectStatus } from "@/lib/hub-status";
+import type { HubBotStatus, HubProjectStatus } from "@/lib/hub-status";
 import type { WorkspaceActivityState } from "@/lib/rail-activity";
 
 /** As GET /api/hub/state answers (server/hub/status.cjs). */
@@ -29,6 +29,7 @@ export interface HubMachine {
   working: number;
   approval: number;
   projects: HubProjectStatus[];
+  bots?: HubBotStatus[];
 }
 export interface HubRecent extends HubConversation { machineId: string; cwd: string; projectRoot: string; updatedAt: number }
 export interface HubBarEntry { key: string; machineId: string; projectRoot: string; cwd: string; label: string; changedFiles: number }
@@ -65,6 +66,14 @@ export function catalogSections(catalog: HubCatalog) {
   const groups = catalog.groups.map((g, order) => ({ ...g, order }));
   return groupedProjects(catalog.projects.filter(p => !p.hidden && (!p.closed || p.favorite))
     .map(project => ({ projectRoot: project.key, project })), groups);
+}
+
+/** The Bots of every machine, listed apart from the projects. Of a machine that is away only the last known state is there. */
+export function hubBots({ machines }: HubState): (HubBarEntry & Pick<HubBotStatus, "state" | "text"> & { machine: string })[] {
+  return machines.flatMap(({ id: machineId, name, connection, bots = [] }) => bots.map(({ projectRoot, label, state, text }) => ({
+    key: projectKey(machineId, projectRoot), machineId, machine: name, projectRoot, cwd: projectRoot, label, changedFiles: 0,
+    ...(connection === "online" ? { state, text } : { state: "idle" as const, text: connection === "offline" ? "Offline" : "Connecting" }),
+  })));
 }
 
 /** Pinned projects first, then the remaining catalog across all machines. */

@@ -9,6 +9,8 @@ import { QuoteButton } from "@/components/composer/MessageQuote";
 import { MarkdownBody } from "./MarkdownBody";
 import { copyText } from "@/lib/clipboard";
 import { CopyTextButton } from "./CopyTextButton";
+import { BotMessage } from "./bots/BotMessage";
+import { botMessage } from "@/lib/bot-types";
 import { SubAgentModels } from "./SubAgentModel";
 import { piSubAgentModels } from "@/lib/sub-agent-model";
 import { FailedRequestButton } from "./FailedRequestButton";
@@ -187,6 +189,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
       : message.content.filter((b): b is ImageContent => b.type === "image");
 
   const time = formatTime(message.timestamp);
+  const sent = botMessage(content);
   const canFork = !!entryId && !!onFork;
   const canNavigate = !!prevAssistantEntryId && !!onNavigate;
 
@@ -196,6 +199,8 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
       setTimeout(() => setCopied(false), 1500);
     });
   };
+
+  if (sent) return <BotMessage {...sent} text={content} time={time} cwd={cwd} onOpenFile={onOpenFile} />;
 
   return (
     <div

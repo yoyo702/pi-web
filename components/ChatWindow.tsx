@@ -24,6 +24,7 @@ import { DevTaskCard } from "@/components/DevTaskCard";
 import { ChatDock } from "@/components/ChatDock";
 import type { DevTaskRoleModel } from "@/lib/dev-tasks-types";
 import { PiSubAgents } from "./PiSubAgents";
+import { BotCard } from "./bots/BotCard";
 import { currentPiSubAgentModels } from "@/lib/sub-agent-model";
 import { TurnChanges } from "./TurnChanges";
 import { collectTurnChanges } from "@/lib/turn-changes";
@@ -1040,6 +1041,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
             <CompactionFailure error={compactError} progress={recoveryProgress} />
             <NoticeShelf notices={notices} onDismiss={dismissNotice} onClear={clearNotices} />
             <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
+            {active && <BotCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} />}
             {active && devTaskCwd && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
             <DeliveryStatus value={delivery} />
             {chatInputElement}
@@ -1135,6 +1137,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
           <div style={{ maxWidth: 820, margin: "0 auto" }}>
             <ExtensionWidgets widgets={belowEditorWidgets} />
             <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
+            {active && <BotCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} />}
             <PiSubAgents key={sessionIdRef.current} sessionId={sessionIdRef.current} agents={subAgents} onChange={setSubAgents} />
             {subAgentModels.length > 0 && <section className="pi-subagent-models" aria-label="Pi sub-agent models"><strong>Sub-agents</strong><SubAgentModels rows={subAgentModels} /></section>}
             <PiReplyNotice sessionId={sessionIdRef.current} messages={messages} busy={agentRunning || isCompacting || bashRunning} onView={() => void showLatestMessages()} />

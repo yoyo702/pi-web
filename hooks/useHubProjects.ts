@@ -26,6 +26,8 @@ interface Options {
   shown: ProjectWorkspace | null;
   isDark: boolean;
   activate: (workspace: ProjectWorkspace, onActivated: (activation: { token: number; cwd: string }) => void) => Promise<ActivationResult>;
+  /** The same workspace with the chat it opens in, or null when another one was chosen meanwhile. */
+  resume: (workspace: ProjectWorkspace) => Promise<ProjectWorkspace | null>;
   /** The hub's project takes the place of the conversation in the page's address. */
   onChosen: () => void;
   onConversation: (conversation: NonNullable<OpenProjectMessage["conversation"]>, projectRoot: string, activation: { token: number; cwd: string }) => void;
@@ -34,7 +36,7 @@ interface Options {
 }
 
 /** The project side of a page in the hub's frame: opens what the hub asks for and tells it what is open. Does nothing outside the hub. */
-export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDark, activate, onChosen, onConversation, unsavedFiles }: Options) {
+export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDark, activate, resume, onChosen, onConversation, unsavedFiles }: Options) {
   const scope = useWorkspaceScope();
   const { sendToHub, onOpenProject } = hubEmbedFor(scope);
 
@@ -48,7 +50,8 @@ export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDa
       sendToHub({ type: "open-result", requestId, ok: true });
     };
     const { workspace } = bottomBarWorkspace({ id: projectRoot, projectRoot, cwd, label }, workspaces ?? []);
-    let result = await activate(conversation ? { ...workspace, cwd, sessionId: null } : workspace, opened);
+    const target = conversation ? { ...workspace, cwd, sessionId: null } : await resume(workspace);
+    let result: ActivationResult = target ? await activate(target, opened) : { ok: false, reason: "superseded" };
     // A worktree that was removed: its conversations are listed under the project.
     if (!conversation && !result.ok && result.folderMissing && workspace.cwd !== projectRoot) {
       result = await activate({ ...workspace, cwd: projectRoot, sessionId: null }, opened);
@@ -58,7 +61,7 @@ export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDa
       sendToHub({ type: "open-result", requestId, ok: false, reason });
     }
     end(requestId);
-  }, [activate, begin, end, onChosen, onConversation, sendToHub, workspaces]);
+  }, [activate, begin, end, onChosen, onConversation, resume, sendToHub, workspaces]);
   const isLoaded = workspaces !== null;
   useEffect(() => isLoaded ? onOpenProject(open) : undefined, [isLoaded, onOpenProject, open]);
 

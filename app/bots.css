@@ -1,0 +1,98 @@
+/* Bots: their section above the projects, what is sent for them, the work card above the composer and Settings → Bots. */
+.bot-card { margin: 6px 0; border: 1px solid var(--border); border-radius: 8px; font-size: 11px; max-height: min(320px, 40vh); overflow: auto; }
+.bot-card-header { display: flex; align-items: center; }
+.bot-card-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.bot-card-toggle span { min-width: 0; overflow: hidden; color: var(--text-dim); text-overflow: ellipsis; white-space: nowrap; }
+.bot-card-settings { flex-shrink: 0; width: 32px; height: 32px; margin-right: 4px; display: grid; place-items: center; border: 0; border-radius: 5px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.bot-card-settings:hover { background: var(--bg-hover); color: var(--text); }
+.bot-card ul { list-style: none; margin: 0; padding: 0 10px; }
+.bot-card li { display: grid; gap: 3px; min-width: 0; padding: 7px 0; border-top: 1px solid var(--border); }
+.bot-card p { margin: 0; padding: 0 10px 8px; color: var(--text-muted); overflow-wrap: anywhere; }
+.bot-card li p { padding: 0; }
+.bot-card p[role="alert"], .bot-error { color: var(--status-failed); }
+.bot-card small { color: var(--text-dim); overflow-wrap: anywhere; }
+.bot-work-line { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.bot-work-line strong { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.bot-work-actions { display: flex; flex-shrink: 0; gap: 5px; }
+.bot-work-actions button, .bot-row button, .bot-new, .bot-editor button { min-height: 28px; padding: 3px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-hover); color: var(--text); font: inherit; cursor: pointer; }
+.bot-card button:disabled, .bot-editor button:disabled { opacity: .5; cursor: default; }
+.bot-work-actions button.is-primary, .bot-row button.is-primary, .bot-editor button.is-primary { border-color: var(--accent); background: var(--accent); color: white; }
+
+.bot-section { padding-bottom: 5px; border-bottom: 1px solid var(--border); }
+.bot-section .project-rail-icon { position: relative; }
+.bot-section .project-rail-icon > span { position: absolute; top: -2px; right: -2px; box-shadow: 0 0 0 2px var(--bg-panel); }
+.bot-section [data-state="approval"] .project-rail-branch { color: color-mix(in srgb, var(--status-approval) 75%, var(--text)); }
+.project-mobile-menu .bot-section { margin-bottom: 5px; }
+.project-mobile-menu .bot-section .project-rail-close { width: 40px; height: 40px; opacity: 1; }
+.project-mobile-menu .bot-section .project-rail-select { padding-right: 46px; }
+
+.bot-identity { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 4px 0; }
+.bot-identity > span { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.bot-identity strong { overflow: hidden; color: var(--text); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.bot-identity small { overflow: hidden; color: var(--text-dim); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+
+.bot-message { margin-bottom: 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); color: var(--text-muted); font-size: 12px; }
+.bot-message summary { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; list-style: none; cursor: pointer; }
+.bot-message summary::-webkit-details-marker { display: none; }
+.bot-message summary > svg { flex-shrink: 0; align-self: center; }
+.bot-message summary > strong { flex-shrink: 0; color: var(--text); font-weight: 600; }
+.bot-message summary > span { flex: 1; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.bot-message time { flex-shrink: 0; color: var(--text-dim); font-size: 10px; }
+.bot-message-text { padding: 6px 12px 10px; border-top: 1px solid var(--border); }
+
+.bot-list { display: grid; gap: 8px; font-size: 12px; }
+.bot-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.bot-row > svg { flex-shrink: 0; }
+.bot-row > span { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.bot-row small { overflow: hidden; color: var(--text-dim); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.bot-finished { justify-self: start; padding: 2px 0; border: 0; background: none; color: var(--text-dim); font: inherit; cursor: pointer; }
+.bot-finished:hover { color: var(--text); }
+.bot-checks { display: flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; font: 10px/1.5 var(--font-mono); }
+.bot-checks span[data-ok] { color: var(--text-muted); overflow-wrap: anywhere; }
+.bot-checks details { flex-basis: 100%; min-width: 0; color: var(--status-failed); }
+.bot-checks summary { cursor: pointer; overflow-wrap: anywhere; }
+.bot-ask { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 7px; }
+.bot-ask pre { flex: 1 1 220px; }
+.bot-ask pre, .bot-checks pre { max-height: 160px; margin: 5px 0 0; padding: 7px; overflow: auto; border-radius: 5px; background: var(--bg-hover); color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.bot-new { justify-self: start; display: flex; align-items: center; gap: 6px; min-height: 34px; }
+
+.bot-editor { display: grid; gap: 14px; font-size: 12px; }
+.bot-editor label { display: grid; gap: 5px; min-width: 0; }
+.bot-editor input, .bot-editor textarea, .bot-editor select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 34px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+.bot-editor textarea { resize: vertical; line-height: 1.5; }
+.bot-editor fieldset { min-width: 0; display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+.bot-editor legend { margin-bottom: 6px; padding: 0; color: var(--text-dim); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; }
+.bot-editor p { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.bot-grant { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 190px) 32px; align-items: center; gap: 8px; }
+.bot-grant > span { min-width: 0; display: grid; gap: 2px; }
+.bot-grant small { overflow: hidden; color: var(--text-dim); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.bot-grant > button { width: 32px; display: grid; place-items: center; padding: 0; }
+.bot-grant-group, .bot-schedule { display: grid; gap: 7px; min-width: 0; padding-bottom: 9px; border-bottom: 1px solid var(--border); }
+.bot-schedule .bot-grant { grid-template-columns: minmax(0, 1fr) auto 32px; }
+.bot-editor .bot-toggle { display: flex; align-items: center; gap: 6px; }
+.bot-editor .bot-toggle input { width: auto; min-height: 0; }
+.bot-service { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 2fr) 32px; gap: 6px; margin: 7px 0; }
+.bot-examples { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--text-dim); font-size: 11px; }
+.bot-memory > label { margin-top: 8px; }
+.bot-add, .bot-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.bot-memory { padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; }
+.bot-memory summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.bot-memory summary span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bot-memory p { margin-top: 7px; white-space: pre-wrap; }
+.bot-editor footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.bot-editor footer > span { flex: 1; }
+.bot-editor button.is-danger { color: var(--status-failed); }
+
+@media (max-width: 767px) {
+  .bot-card { max-height: 32vh; }
+  .bot-row { flex-wrap: wrap; }
+  .bot-row > span { flex-basis: calc(100% - 32px); }
+  .bot-grant { grid-template-columns: minmax(0, 1fr) 32px; }
+  .bot-grant > select { grid-column: 1; grid-row: 2; }
+  .bot-schedule .bot-grant { grid-template-columns: minmax(0, 1fr) auto 32px; }
+  .bot-service { grid-template-columns: minmax(0, 1fr) 32px; }
+  .bot-service input { grid-column: 1; }
+  .bot-service button { grid-column: 2; grid-row: 1; }
+  .bot-card button, .bot-row button, .bot-editor button { min-height: 34px; }
+}

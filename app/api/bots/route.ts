@@ -1,0 +1,79 @@
+import { NextResponse } from "next/server";
+import { existsSync } from "node:fs";
+import { allowFileRoot } from "@/lib/allowed-roots";
+import { stopService, stopServices } from "@/lib/bot-commands";
+import { botServices, botWork, botsChanged, heldReports, retryBotReports, startBotService } from "@/lib/bots";
+import { botView, createBot, deleteBot, deleteMemory, ensureWorkspace, listBots, requireBot, updateBot, type BotInput } from "@/lib/bot-store";
+import { BOT_WORK_ENDED, botWorkDeliverable, type BotGrant, type BotWork } from "@/lib/bot-types";
+import { badRequest, errorResponse, HttpError } from "@/lib/http-error";
+
+export const dynamic = "force-dynamic";
+const NO_STORE = { headers: { "Cache-Control": "no-store" } };
+
+const RECENT = 40;
+/** Open work and changes to decide on always, else the newest; long texts are cut, the session has them in full. */
+const shown = (works: BotWork[]) => works.filter((work, index) => index < RECENT || !BOT_WORK_ENDED.has(work.status) || botWorkDeliverable(work))
+  .map((work) => ({ ...work, prompt: work.prompt.slice(0, 500), inbox: undefined, ...(work.result ? { result: work.result.slice(0, 1500) } : {}) }));
+const listed = () => ({ bots: listBots().map((bot) => { const view = botView(bot); return { ...view, works: shown(view.works), services: botServices(bot.id), heldReports: heldReports(bot.id) }; }) });
+
+/** Every Bot with its role, memory, work and why reports are kept back. Starts no session. */
+export async function GET() {
+  try { return NextResponse.json(listed(), NO_STORE); }
+  catch (error) { return errorResponse(error); }
+}
+
+type Body = { action?: string; id?: string; workId?: string; memoryId?: string; serviceId?: string; askId?: string; allow?: boolean; projectRoot?: string; name?: string; revision?: number; bot?: BotInput };
+
+function assertFolders(input: BotInput | undefined, known: BotGrant[] = []): void {
+  if (!Array.isArray(input?.grants)) return;
+  for (const { projectRoot } of input.grants as BotGrant[]) {
+    if (known.some((grant) => grant.projectRoot === projectRoot)) continue;
+    if (typeof projectRoot !== "string" || !existsSync(projectRoot)) throw badRequest(`Folder does not exist: ${projectRoot}`);
+  }
+}
+
+/**
+ * PATCH {action: create, bot} · {action: update, id, revision, bot} · {action: pause|resume|delete, id}
+ *   · {action: stop-work|merge-work|discard-work, id, workId} · {action: delete-memory, id, memoryId}
+ *   · {action: answer-work, id, workId, askId, allow} · {action: start-service, id, projectRoot, name, workId?} · {action: stop-service, id, serviceId}
+ * → the new list, with `id` of a created Bot. Only the user's pages call it; a Bot has no path to it.
+ */
+export async function PATCH(request: Request) {
+  try {
+    const origin = request.headers.get("origin");
+    const host = request.headers.get("host") || new URL(request.url).host;
+    if ((origin && new URL(origin).host !== host) || request.headers.get("sec-fetch-site") === "cross-site") throw new HttpError(403, "Cross-origin Bot changes are not allowed");
+    if (!request.headers.get("content-type")?.startsWith("application/json")) throw new HttpError(415, "Expected application/json");
+    const body = await request.json().catch(() => { throw badRequest("Invalid JSON request"); }) as Body;
+    if (body.action === "create") {
+      assertFolders(body.bot);
+      const bot = createBot(body.bot ?? {});
+      allowFileRoot(ensureWorkspace(bot.id));
+      botsChanged();
+      return NextResponse.json({ ...listed(), id: bot.id }, NO_STORE);
+    }
+    const { id } = requireBot(String(body.id ?? ""));
+    const workId = String(body.workId ?? "");
+    switch (body.action) {
+      case "update":
+        if (!Number.isSafeInteger(body.revision)) throw badRequest("revision is required");
+        assertFolders(body.bot, requireBot(id).grants);
+        updateBot(id, body.revision!, body.bot ?? {});
+        retryBotReports(id);
+        break;
+      case "pause": updateBot(id, null, { paused: true }); break;
+      case "resume": updateBot(id, null, { paused: false }); retryBotReports(id); break;
+      case "delete": deleteBot(id); await stopServices((service) => service.botId !== id); break;
+      case "stop-work": await botWork().stop(id, workId); break;
+      case "answer-work": await botWork().answer(id, workId, String(body.askId ?? ""), body.allow === true); break;
+      case "merge-work": await botWork().merge(id, workId); break;
+      case "discard-work": await botWork().discard(id, workId); break;
+      case "start-service": await startBotService(id, String(body.projectRoot ?? ""), String(body.name ?? ""), body.workId); break;
+      case "stop-service": if (botServices(id).some((service) => service.id === body.serviceId)) await stopService(body.serviceId!); break;
+      case "delete-memory": deleteMemory(id, String(body.memoryId ?? "")); break;
+      default: throw badRequest("Unknown Bot action");
+    }
+    botsChanged();
+    return NextResponse.json(listed(), NO_STORE);
+  } catch (error) { return errorResponse(error); }
+}

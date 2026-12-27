@@ -1,0 +1,197 @@
+// The process-wide side of Bots: the work manager, the dispatcher that wakes a Bot's chats, schedules and
+// services, wired to real sessions. All of it lives on globalThis, so hot reloads and API routes share one.
+//
+// Reports use the development tasks' dispatcher (dev-tasks-wake.ts) with a store and texts of their own:
+// persisted, retried, sent once the chat is free, and held after the user's Stop until they write again.
+// Unlike there, a chat that asked the user something still hears of its other work.
+/* eslint-disable @typescript-eslint/no-require-imports */
+import { randomUUID } from "node:crypto";
+import { botIdOfCwd, botWakesFile, ensureWorkspace, getBot, listBots, markSchedule, patchWork, readWorks, roundsOf, setRounds } from "./bot-store";
+import { BOT_REPORT_PREFIX, botReport } from "./bot-context";
+import { listServices, startService, stopServices } from "./bot-commands";
+import { openWorker, piSessions } from "./bot-engines";
+import { createBotWorkManager, type BotWorkManager } from "./bot-work";
+import { BOT_WORK_ENDED, type BotSchedule, type BotWork } from "./bot-types";
+import { createWakeDispatcher, type WakeDispatcher, type WakeSession, type WakeStore, type WakeTask } from "./dev-tasks-wake";
+
+const TICK = 30_000;
+const bus = () => require("../server/workspace-status.cjs") as { registerProvider(kind: string, provider: () => object): void; notify(kind: string): void };
+
+type Shared = { manager: BotWorkManager; wakes: WakeDispatcher; store: WakeStore; revision: number;
+  /** Before the server stops its sessions: nothing new starts, and what they were doing is kept for the next start. */
+  close(): void };
+declare global { var __tianforgeBots: Shared | undefined }
+
+/** Pi's dialogs raise no notification of their own, and a Bot's come up while nobody looks. Never throws. */
+export function notifyAsking(entry: { kind?: "pi" | "claude" | "codex"; targetId: string; cwd: string; projectRoot?: string; title: string; detail: string }): void {
+  try { (require("../server/notifications.cjs") as { add(entry: object): unknown }).add({ kind: "pi", event: "approval", ...entry }); }
+  catch (error) { console.warn(`[bots] cannot notify: ${error instanceof Error ? error.message : String(error)}`); }
+}
+
+/** Pages reload GET /api/bots when the revision moves. */
+export function botsChanged(): void {
+  const shared = globalThis.__tianforgeBots;
+  if (shared) shared.revision++;
+  bus().notify("bots");
+}
+
+const workById = (id: string): BotWork | undefined => {
+  for (const bot of listBots()) { const work = readWorks(bot.id).find((item) => item.id === id); if (work) return work; }
+  return undefined;
+};
+/** Tells one outcome of a piece of work from its later ones. */
+const outcomeOf = (work: BotWork) => work.quietSince ? `quiet ${work.quietSince}` : `${work.status} ${work.endedAt}`;
+const roundsUsedUp = (work: BotWork) => roundsOf(work.botId, work.chatId) >= (getBot(work.botId)?.limits.maxRounds ?? 0);
+
+/** Sends a schedule's message to a chat of its own, so that runs do not pile up in one conversation. */
+async function runSchedule(botId: string, schedule: BotSchedule): Promise<void> {
+  try {
+    const { session } = await (await piSessions()).startRpcSession(`__bot__${randomUUID()}`, "", ensureWorkspace(botId));
+    await session.send({ type: "set_session_name", name: `${schedule.title} · ${new Date().toLocaleString("sv-SE", { timeZone: schedule.timing.timeZone }).slice(0, 16)}` });
+    await session.send({ type: "prompt", message: `【定时】${schedule.title}\n\n${schedule.prompt}` });
+    markSchedule(botId, schedule.id, {});
+  } catch (error) {
+    console.warn(`[bots] schedule ${schedule.id} did not run: ${error instanceof Error ? error.message : String(error)}`);
+    markSchedule(botId, schedule.id, { error: error instanceof Error ? error.message : String(error) });
+  }
+  botsChanged();
+}
+
+function create(): Shared {
+  const { createWakeStore } = require("../server/dev-tasks-wakes-store.cjs") as { createWakeStore(file: () => string): WakeStore };
+  const store = createWakeStore(botWakesFile);
+  const disabled = () => process.env.TIANFORGE_BOT_REPORTS_DISABLED === "1";
+  const wakes = createWakeDispatcher({
+    store, disabled,
+    prefix: BOT_REPORT_PREFIX,
+    core: () => ({
+      // A wake names one piece of work; "completed" drops it, since its outcome is known or was withdrawn.
+      show(_cwd: string, id: string): WakeTask {
+        const work = workById(id);
+        if (!work) throw Object.assign(new Error("Work no longer exists"), { status: 404 });
+        return { id, title: work.title, status: work.reportPending ? "pending" : "completed", mainSession: { id: work.chatId } };
+      },
+      canProceed(task: unknown): string[] {
+        const work = workById((task as WakeTask).id);
+        return !work || getBot(work.botId)?.paused || roundsUsedUp(work) ? ["held"] : [];
+      },
+    }),
+    message(groups) {
+      const works = groups.flatMap(({ task }) => workById(task.id) ?? []);
+      const chat = works[0], told = new Set(works.map((work) => work.id));
+      return botReport(works, chat ? readWorks(chat.botId).filter((work) => work.chatId === chat.chatId && !BOT_WORK_ENDED.has(work.status) && !told.has(work.id)) : []);
+    },
+    delivered(chatId, entries) {
+      let botId: string | undefined;
+      for (const entry of entries) {
+        const work = workById(entry.taskId);
+        if (!work) continue;
+        botId = work.botId;
+        // The Bot may have sent it on already and it may have ended again: that outcome is still to come.
+        if (entry.reasons.includes(outcomeOf(work))) patchWork(work.botId, work.id, { reportPending: undefined });
+      }
+      if (botId) setRounds(botId, chatId, roundsOf(botId, chatId) + 1);
+      botsChanged();
+    },
+    async live(id) { const wrapper = (await piSessions()).getRpcSession(id); return wrapper?.isAlive() ? wrapper as unknown as WakeSession : undefined; },
+    async start(id) { return await (await piSessions()).getOrStartRpcSession(id) as unknown as WakeSession; },
+    async subscribeChanges(listener) { return (await piSessions()).subscribeRunningSessions(listener); },
+    warn: (message) => console.warn(`[bots] ${message}`),
+  });
+  const manager = createBotWorkManager({
+    open: openWorker,
+    asking(work) {
+      // Claude and Codex notify of their own approvals.
+      if (work.engine === "pi") notifyAsking({ targetId: work.sessionId!, cwd: work.cwd ?? work.projectRoot, projectRoot: work.projectRoot, title: work.title, detail: work.ask?.text ?? "Waiting for your answer in its session" });
+    },
+    report(work) { wakes.enqueue({ cwd: botWakesFile(), taskId: work.id, sessionId: work.chatId, reason: outcomeOf(work) }); },
+    changed: botsChanged,
+  });
+  const starting = new Set<string>();
+  const timer = setInterval(() => {
+    try {
+      manager.tick();
+      if (disabled()) return;
+      for (const bot of listBots()) for (const schedule of bot.schedules) {
+        if (!schedule.enabled || !schedule.nextAt || Date.parse(schedule.nextAt) > Date.now() || starting.has(schedule.id)) continue;
+        // Missed by more than a quarter of an hour (the computer slept, the Bot was paused): wait for the next time.
+        if (bot.paused || Date.now() - Date.parse(schedule.nextAt) > 15 * 60_000) { markSchedule(bot.id, schedule.id, { skipped: true, error: bot.paused ? "Skipped: the Bot was paused" : "Skipped: TianForge was not running at that time" }); botsChanged(); continue; }
+        starting.add(schedule.id);
+        void runSchedule(bot.id, schedule).finally(() => starting.delete(schedule.id));
+      }
+    } catch (error) { console.error("[bots] tick failed:", error); }
+  }, TICK);
+  timer.unref?.();
+  return { manager, wakes, store, revision: 0, close() { clearInterval(timer); manager.close(); wakes.stop(); void stopServices(); } };
+}
+
+function shared(): Shared {
+  if (!globalThis.__tianforgeBots) {
+    const created = globalThis.__tianforgeBots = create();
+    const boot = Date.now().toString(36);
+    bus().registerProvider("bots", () => ({ revision: `${boot}:${globalThis.__tianforgeBots?.revision ?? 0}` }));
+    created.wakes.start();
+    created.manager.recover();
+  }
+  return globalThis.__tianforgeBots;
+}
+
+export const botWork = (): BotWorkManager => shared().manager;
+/** Called after listen when Bots have work, reports or schedules. */
+export function startBots(): void { shared(); }
+
+/** Starts a configured service of a project, in its folder or in that of a piece of work. */
+export async function startBotService(botId: string, projectRoot: string, name: string, workId?: string): Promise<Awaited<ReturnType<typeof startService>>> {
+  shared();
+  const grant = getBot(botId)?.grants.find((item) => item.projectRoot === projectRoot), config = grant?.services?.find((item) => item.name === name);
+  if (!grant || !config) throw new Error(`这个项目没有配置叫「${name}」的服务`);
+  const work = workId ? readWorks(botId).find((item) => item.id === workId) : undefined;
+  if (workId && (!work?.cwd || work.projectRoot !== projectRoot || work.delivery)) throw new Error(`${workId} 不是这个项目里还保留着目录的活`);
+  return startService({ botId, projectRoot, projectLabel: grant.label, config, cwd: work?.cwd ?? projectRoot, workId, changed: botsChanged });
+}
+export const botServices = listServices;
+
+/** The user's Stop, or a message of theirs, in any chat (rpc-manager). Never throws. */
+export function noteBotUserAction(chatId: string, cwd: string, kind: "abort" | "prompt"): void {
+  try {
+    const botId = botIdOfCwd(cwd);
+    if (!botId || !getBot(botId)) return;
+    // A message of the user starts a new count of unattended reports.
+    if (kind === "prompt") setRounds(botId, chatId, 0);
+    const { wakes } = shared();
+    wakes.userAction(chatId, kind);
+    if (kind === "prompt") for (const work of readWorks(botId)) if (work.chatId === chatId && work.reportPending) wakes.retryWakes(work.id);
+    botsChanged();
+  } catch (error) { console.warn(`[bots] ${error instanceof Error ? error.message : String(error)}`); }
+}
+
+/** After the Bot was resumed or its limits changed. */
+export function retryBotReports(botId: string): void {
+  const { wakes, manager } = shared();
+  for (const work of readWorks(botId)) if (work.reportPending) wakes.retryWakes(work.id);
+  void manager.pump();
+}
+
+/** Why outcomes a chat has not heard of are kept back; null when none are. */
+export function heldReports(botId: string): Record<string, "stopped" | "limit"> {
+  const { store } = shared(), held: Record<string, "stopped" | "limit"> = {};
+  for (const work of readWorks(botId)) {
+    if (!work.reportPending) continue;
+    if (store.isHeld(work.chatId)) held[work.chatId] = "stopped";
+    else if (roundsUsedUp(work)) held[work.chatId] = "limit";
+  }
+  return held;
+}
+
+/**
+ * Whether the end of a run nobody typed is worth a notification: a work session's reply is for its Bot,
+ * and a Bot's reply to a report only once nothing it handed out from that chat is left. The outcomes the
+ * run answered are still marked as pending here, so only newer ones count.
+ */
+export function botRunNotice(chatId: string, cwd: string, runStartedAt: number): "skip" | "notify" | null {
+  try {
+    const botId = botIdOfCwd(cwd);
+    if (botId) return readWorks(botId).some((work) => work.chatId === chatId && (!BOT_WORK_ENDED.has(work.status) || (work.reportPending && (work.endedAt ?? 0) > runStartedAt))) ? "skip" : "notify";
+    return listBots().some((bot) => readWorks(bot.id).some((work) => work.sessionId === chatId)) ? "skip" : null;
+  } catch { return null; }
+}

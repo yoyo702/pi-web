@@ -80,6 +80,8 @@ export interface WorkspaceStatusSnapshot {
     interrupted: { kind: string; id: string; token: string; at: number; activity: string }[] };
   serverMemory: ServerMemoryStatus | null;
   taskSchedulesRevision: string | null;
+  /** Moves when a Bot, its work or its memory changed. */
+  botsRevision: string | null;
 }
 
 export interface WorkspaceStatusStore {
@@ -104,6 +106,7 @@ const EMPTY_SNAPSHOT: WorkspaceStatusSnapshot = {
   serverCodeChanged: null,
   serverMemory: null,
   taskSchedulesRevision: null,
+  botsRevision: null,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -175,6 +178,10 @@ export function createWorkspaceStatusStore(): WorkspaceStatusStore {
         }
         case "task_schedules": {
           if (typeof message.revision === "string" && message.revision.length < 100 && message.revision !== snapshot.taskSchedulesRevision) notify({ ...snapshot, taskSchedulesRevision: message.revision });
+          return;
+        }
+        case "bots": {
+          if (typeof message.revision === "string" && message.revision.length < 100 && message.revision !== snapshot.botsRevision) notify({ ...snapshot, botsRevision: message.revision });
           return;
         }
         default:

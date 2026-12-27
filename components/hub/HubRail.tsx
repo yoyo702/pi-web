@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Activity, Check, CircleAlert, Clock3, Unplug, WifiOff, Bell, Inbox, ChevronDown, Folder, FolderPlus, History, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, Star } from "lucide-react";
+import { Activity, Check, CircleAlert, Clock3, Unplug, WifiOff, Bell, Bot as BotIcon, Inbox, ChevronDown, Folder, FolderPlus, History, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, Star } from "lucide-react";
 import { ProjectGroupEditor, ProjectGroupPicker } from "@/components/ProjectGroups";
 import { hubRequest } from "@/lib/hub-client";
 import type { HubBarEntry, HubCatalog, HubProject, HubState } from "@/lib/hub-shell";
-import { catalogSections } from "@/lib/hub-shell";
+import { catalogSections, hubBots } from "@/lib/hub-shell";
+import { BotSection } from "@/components/bots/BotSection";
 import type { ProjectGroup } from "@/lib/project-groups";
 import type { RailCommand } from "@/lib/rail-command";
 import styles from "./HubRail.module.css";
@@ -50,6 +51,7 @@ export function HubRail({ managing, close, hub, currentId, selected, open, switc
     id: p.key, projectRoot: p.key, label: machines.get(p.machineId)?.name + " · " + p.label,
     cwd: p.cwd, sessionId: null, lastActive: 0,
   });
+  const bots = hubBots(hub);
   const sections = catalog ? catalogSections(catalog) : [];
   const ordered = sections.flatMap(s => s.projects.map(item => item.project));
   const activeGroup = sections.find(s => s.projects.some(p => p.projectRoot === selected))?.id;
@@ -112,6 +114,8 @@ export function HubRail({ managing, close, hub, currentId, selected, open, switc
       </div>}
       {error && <button role="alert" className="project-group-error" onClick={() => setError("")}>{error}</button>}
       <div className="project-rail-list" ref={list}>
+        <BotSection folded={folded.has("bots")} onFold={value => fold("bots", value)} rows={bots.map(bot => ({ ...bot, name: bot.label, active: selected === bot.key }))}
+          onOpen={id => open(bots.find(bot => bot.key === id)!)} onNew={() => command("bots", "new")}/>
         {sections.map(section => {
           const expanded = !groups.length || !folded.has(section.id);
           return <section key={section.id} className="project-rail-group" aria-label={`Project group ${section.name}`}>
@@ -171,6 +175,7 @@ export function HubRail({ managing, close, hub, currentId, selected, open, switc
       <div className="project-rail-actions">
         <button title="Open project" onClick={() => command("add")}><Plus size={16}/></button>
         <button title="New project group" onClick={() => setEditing({base: revision})}><FolderPlus size={16}/></button>
+        <button title="Bots" onClick={() => command("bots")}><BotIcon size={16}/></button>
         <button title="Recent projects" onClick={() => command("recent")}><History size={16}/></button>
       </div>
     </nav>

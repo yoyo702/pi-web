@@ -1,5 +1,5 @@
 import { workspaceService, standalone } from "@/lib/workspace-scope";
-export type RailCommand = "settings" | "activity" | "add" | "recent" | "rename" | "terminal" | "archive" | "close";
+export type RailCommand = "settings" | "activity" | "add" | "recent" | "bots" | "rename" | "terminal" | "archive" | "close";
 type Handler = (command: RailCommand, root?: string) => void;
 
 export const railCommandFor = workspaceService(() => {

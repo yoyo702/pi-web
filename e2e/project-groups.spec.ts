@@ -35,9 +35,9 @@ test("organizes project rail and mobile switcher with persistent collapsible gro
     await page.goto("/");
     await openList();
     const toolbar = host().getByRole("toolbar", { name: "Project actions", exact: true });
-    await expect(toolbar.getByRole("button")).toHaveCount(3);
+    await expect(toolbar.getByRole("button")).toHaveCount(4);
     const buttons = await toolbar.getByRole("button").all();
-    expect(buttons.length).toBe(3);
+    expect(buttons.length).toBe(4);
     const boxes = await Promise.all(buttons.map((button) => button.boundingBox()));
     expect(new Set(boxes.map((box) => Math.round(box!.y))).size).toBe(1);
     await toolbar.getByRole("button", { name: "Recent projects", exact: true }).click();

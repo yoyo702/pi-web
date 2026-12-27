@@ -9,6 +9,7 @@ import type { SessionInfo } from "@/lib/types";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
 import { notificationOpenWorkspace } from "@/lib/activity-notifications";
+import { isBotWorkspace } from "@/lib/bot-types";
 import { ArrowUpRight, Search, Settings, Star, Zap } from "lucide-react";
 import { findQuickActions, type QuickAction, type QuickActionId } from "@/lib/quick-actions";
 import { matchConversations, resolveFavorites, sessionFileConversation, type ConversationKind, type RecentConversation } from "@/lib/recent-conversations";
@@ -126,7 +127,7 @@ export function QuickSwitcher({ open, onClose, onRunAction, projects, activeProj
   useEffect(() => {
     if (fileQuery.length < FILE_QUERY_MIN) return;
     const controller = new AbortController();
-    const ordered = [...projects].sort((a, b) => Number(b.id === activeProjectId) - Number(a.id === activeProjectId)).slice(0, FILE_SEARCH_PROJECTS);
+    const ordered = projects.filter((workspace) => !isBotWorkspace(workspace.id)).sort((a, b) => Number(b.id === activeProjectId) - Number(a.id === activeProjectId)).slice(0, FILE_SEARCH_PROJECTS);
     const timer = setTimeout(() => {
       void Promise.all(ordered.map(async (workspace) => {
         try {
@@ -315,7 +316,7 @@ export function QuickSwitcher({ open, onClose, onRunAction, projects, activeProj
                 color: "var(--text)", cursor: "pointer", font: "13px inherit",
               }}
             >
-              <span style={{ fontSize: 10, textTransform: "uppercase", color: "var(--text-dim)", flexShrink: 0, width: 52 }}>{entry.kind === "action" ? entry.action.kind : entry.kind === "conversation" || entry.kind === "message" ? KIND_LABELS[entry.conversation.kind] : entry.kind}</span>
+              <span style={{ fontSize: 10, textTransform: "uppercase", color: "var(--text-dim)", flexShrink: 0, width: 52 }}>{entry.kind === "action" ? entry.action.kind : entry.kind === "conversation" || entry.kind === "message" ? KIND_LABELS[entry.conversation.kind] : entry.kind === "project" && isBotWorkspace(entry.workspace.id) ? "bot" : entry.kind}</span>
               {entry.kind === "action" && (entry.action.kind === "setting" ? <Settings size={13} aria-hidden="true" /> : <Zap size={13} aria-hidden="true" />)}
               {entry.kind === "file" && getFileIcon(entry.label, 13)}
               {(entry.kind === "conversation" || entry.kind === "file") && entry.favorite && <Star size={11} aria-label="Favorite" fill="currentColor" style={{ flexShrink: 0, color: FAVORITE_COLOR }} />}

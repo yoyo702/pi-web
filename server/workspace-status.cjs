@@ -19,6 +19,7 @@ const EMPTY = {
   server_memory: () => ({ memory: null }),
   projects: () => ({ catalog: null }),
   task_schedules: () => ({ revision: "0:0" }),
+  bots: () => ({ revision: "0" }),
 };
 
 function freshState() {

@@ -22,7 +22,7 @@ import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import { hubRequest } from "@/lib/hub-client";
 import { type ToHub, type ToMachine } from "@/lib/hub-protocol";
 import {
-  activeKey, applyActive, applyOpenResult, applyReady, applySent, hubBarTabs, hubProjectEntries, projectKey,
+  activeKey, applyActive, applyOpenResult, applyReady, applySent, hubBarTabs, hubBots, hubProjectEntries, projectKey,
   selectConversation, selectMachine, selectTab, syncMachines, unsentRequest, type HubBarEntry, type HubRecent, type HubMachine, type HubState, type ShellState,
 } from "@/lib/hub-shell";
 import { forgetSaved } from "@/lib/hub-saved";
@@ -395,6 +395,7 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
   if (!hub) return <main className="hub-shell"><p className="hub-page-loading" role="status">{live ? "Opening the hub…" : "Not connected to the hub. Trying again…"}</p></main>;
   const { machines, bar } = hub;
   const projects = isSwitcherOpen ? hubProjectEntries(hub) : [];
+  const bots = isSwitcherOpen && unified ? hubBots(hub) : [];
   return <main className="hub-shell">
     {unified && <HubNotices open={navigateAlert} />}
     <div className={styles.body}>
@@ -455,9 +456,9 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
           tasks={filter => { setInbox(filter); setIsSwitcherOpen(true); }} />
       </div>}
     </div>}
-    {isSwitcherOpen && machines.length > 0 && <HubSwitcher inbox={inbox} catalog={hub.catalog} unified={unified} tabs={hubBarTabs({ machines, bar: projects }, live)} activeKey={activeKey(shell)} machines={machines} currentId={currentId} live={live}
+    {isSwitcherOpen && machines.length > 0 && <HubSwitcher inbox={inbox} catalog={hub.catalog} unified={unified} bots={bots} tabs={hubBarTabs({ machines, bar: projects }, live)} activeKey={activeKey(shell)} machines={machines} currentId={currentId} live={live}
       onConversation={fromSwitcher((recent: HubRecent) => go(selectConversation(shellRef.current, recent)))}
-      onSelect={fromSwitcher((key: string) => openEntry(projects.find((entry) => entry.key === key)))} onSelectMachine={fromSwitcher(openMachine)}
+      onSelect={fromSwitcher((key: string) => openEntry([...projects, ...bots].find((entry) => entry.key === key)))} onSelectMachine={fromSwitcher(openMachine)}
       onAllProjects={unified ? fromSwitcher(() => setManaging(true)) : currentId && !isCovered && pages[currentId] === "ready" ? fromSwitcher(() => post(currentId, { type: "open-project-menu" })) : null}
       onAdd={fromSwitcher(() => setDialog({ view: "add" }))} onManage={fromSwitcher(() => setDialog({ view: "manage" }))} onSignOut={fromSwitcher(() => void signOut())} onClose={closeSwitcher} />}
     {dialog && <MachineDialog sharedDrafts={hub.sharedDrafts} unified={unified} live={live} view={dialog} machines={machines} onView={setDialog} onRetry={retry} onRemove={removeMachine} onClose={closeDialog} onConnected={onConnected} />}

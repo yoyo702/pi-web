@@ -85,6 +85,13 @@ if (!process.env.PI_WEB_DEV_TASKS_WAKES_FILE) {
   diagnosticTempDirs.push(dir);
 }
 
+if (inherited) delete process.env.TIANFORGE_BOTS_DIR;
+if (!process.env.TIANFORGE_BOTS_DIR) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-bots-"));
+  process.env.TIANFORGE_BOTS_DIR = dir;
+  diagnosticTempDirs.push(dir);
+}
+
 if (inherited) delete process.env.PI_WEB_TASK_SCHEDULES_FILE;
 if (!process.env.PI_WEB_TASK_SCHEDULES_FILE) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-schedules-"));

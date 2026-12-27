@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { randomUUID } from "node:crypto";
+import { isBotWorkspace } from "./bot-types";
 import { badRequest } from "./http-error";
 import { archivedProjects } from "./pi-web-archive";
 import type { ProjectCatalog, ProjectCatalogChange, SharedProject } from "./project-catalog-sync";
@@ -47,9 +48,10 @@ function read(): StoredCatalog {
   }
 }
 
+/** Bots are not projects, on no device and in no Hub: they have a list of their own (GET /api/bots). */
 function visible(value: StoredCatalog): ProjectCatalog {
   const archived = new Set(archivedProjects().map((project) => project.path));
-  return { id: value.id, revision: value.revision, projects: value.projects.filter((project) => !archived.has(project.projectRoot)) };
+  return { id: value.id, revision: value.revision, projects: value.projects.filter((project) => !archived.has(project.projectRoot) && !isBotWorkspace(project.projectRoot)) };
 }
 
 export function getProjectCatalog(): ProjectCatalog { return visible(read()); }

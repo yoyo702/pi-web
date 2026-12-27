@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState, type SetStateAction } from "r
 import { PROJECT_WORKSPACES_STORAGE_KEY, RECENT_PROJECTS_STORAGE_KEY, parseProjectWorkspaceSnapshot, parseRecentProjects, recoverProjectWorkspaceSnapshot, updateRecentProjects, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { createProjectCatalogClient } from "@/lib/project-catalog-client";
 import { projectCatalogChanges } from "@/lib/project-catalog-sync";
+import { isBotWorkspace } from "@/lib/bot-types";
 
 import { useWorkspaceStatusMessages } from "./useWorkspaceStatus";
 
@@ -67,7 +68,7 @@ export function useProjectWorkspaces() {
       recover: async () => {
         const [data] = await Promise.all([readSessionListWithin(10_000), loadArchivedProjects()]);
         const archived = archivedProjectPaths();
-        return recoverProjectWorkspaceSnapshot(data.sessions.filter((session) => !session.archived && !archived.has(session.projectRoot || session.cwd))).workspaces;
+        return recoverProjectWorkspaceSnapshot(data.sessions.filter((session) => !session.archived && !isBotWorkspace(session.cwd) && !archived.has(session.projectRoot || session.cwd))).workspaces;
       },
     });
     client.current = sync;
@@ -75,8 +76,9 @@ export function useProjectWorkspaces() {
     void sync.refresh().finally(() => {
       if (cancelled) return;
       // Only initial hydration chooses a default. Later pushes never switch a device.
-      if (!local.current.activeId && local.current.workspaces.length) {
-        local.current.activeId = local.current.workspaces[0].id;
+      const first = local.current.workspaces.find((workspace) => !isBotWorkspace(workspace.id));
+      if (!local.current.activeId && first) {
+        local.current.activeId = first.id;
         setActiveId(local.current.activeId);
       }
       setHydrated(true);
@@ -105,6 +107,7 @@ export function useProjectWorkspaces() {
   }, [activeProjectId, projectWorkspaces, hydrated, workspaceStorage]);
 
   const rememberRecentProject = useCallback((workspace: ProjectWorkspace) => {
+    if (isBotWorkspace(workspace.id)) return;
     try {
       const recent = parseRecentProjects(workspaceStorage.getItem(RECENT_PROJECTS_STORAGE_KEY));
       workspaceStorage.setItem(RECENT_PROJECTS_STORAGE_KEY, JSON.stringify(updateRecentProjects(recent, workspace.projectRoot, workspace.label)));

@@ -57,7 +57,9 @@
     ".next-hub-conversations-e2e/types/**/*.ts",
     ".next-hub-conversations-e2e/dev/types/**/*.ts",
     ".next-hub-real/native/types/**/*.ts",
-    ".next-hub-real/native/dev/types/**/*.ts"
+    ".next-hub-real/native/dev/types/**/*.ts",
+    ".next-hub-real/bots/types/**/*.ts",
+    ".next-hub-real/bots/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

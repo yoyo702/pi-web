@@ -14,7 +14,10 @@ const { appendEvent, filterEvents } = require("./event-replay.cjs");
 // The process starts on the first message, not when the chat opens: reading
 // the transcript needs no process. It stays up while a viewer is connected
 // or a turn or background sub-agent runs, and stops `idleMs` after all end.
-const sessions = new Map();
+// On global: Next's bundle (lib/bot-engines.ts) loads a copy of this module, and
+// two copies with sessions of their own would run two processes on one session.
+const sessions = global.__piWebClaudeChatSessions || new Map();
+global.__piWebClaudeChatSessions = sessions;
 const PROTOCOL_ARGS = [
   "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
   // Without it, permission prompts are denied automatically.
@@ -336,7 +339,8 @@ function finishTurn(state, result) {
   if (state.turnStartedAt) base.elapsedMs = Date.now() - state.turnStartedAt;
   if (state.editFiles) base.editFiles = [...state.editFiles];
   if (failed) notifications.add({ ...base, event: "failed", detail });
-  else if (!interrupted) notifications.add({ ...base, event: "completed" });
+  // `quiet`: a Bot's work, whose Bot tells the user (lib/bot-engines.ts).
+  else if (!interrupted && !state.quiet) notifications.add({ ...base, event: "completed" });
   workspaceStatus.notify("claude_runtimes");
   scheduleIdleShutdown(state);
 }

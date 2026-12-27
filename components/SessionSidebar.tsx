@@ -9,6 +9,8 @@ import { workspaceService } from "@/lib/workspace-scope";
 import { memo, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
+import { useBots } from "@/hooks/useBots";
+import { botStatus, isBotWorkspace } from "@/lib/bot-types";
 import type { TerminalProvider } from "@/lib/agents/terminal";
 import { AgentsPanel, type ActiveAgent, type AgentRevealRequest } from "./agents/AgentsPanel";
 import { type BackgroundAgentEvent } from "@/lib/session-background-sync";
@@ -19,7 +21,7 @@ import { useWorkspaceStatusMessages, useWorkspaceStatusSelector } from "@/hooks/
 
 import { isFavoriteConversation, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
 import { FAVORITE_COLOR, FavoriteButton } from "./FavoriteButton";
-import { Archive, ArchiveRestore, ChevronDown, Folder, FolderPlus, Search, Settings, Star, X } from "lucide-react";
+import { Archive, ArchiveRestore, Bot as BotIcon, ChevronDown, Folder, FolderPlus, Search, Settings, Star, X } from "lucide-react";
 import { GroupedSessionList, SessionGroupAction, SessionGroupEditor } from "./SessionGroups";
 import { useSessionGroups } from "@/hooks/useSessionGroups";
 import { sessionGroupFor, sessionProjectLabel, type SessionGroup } from "@/lib/session-groups";
@@ -350,10 +352,10 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
   const sessionPane = useVerticalPaneSize("pi-sidebar-sessions-h", 280, 100, 640);
   const [sessionsExpanded, setSessionsExpanded] = useState(true);
   const [sessionSearch, setSessionSearch] = useState("");
-  const [sessionView, setSessionView] = useState<"tree" | "recent" | "groups">("groups");
+  const [chosenView, setSessionView] = useState<"tree" | "recent" | "groups">("groups");
   const [showArchivedSessions, setShowArchivedSessions] = useState(false);
   const [agentsExpanded, setAgentsExpanded] = useState(true);
-  const [sidebarMode, setSidebarMode] = useState<"sessions" | "agents">("sessions");
+  const [chosenMode, setSidebarMode] = useState<"sessions" | "agents">("sessions");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedCwd, setSelectedCwd] = useState<string | null>(null);
@@ -399,8 +401,14 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
   const wtDropdownRef = useRef<HTMLDivElement>(null);
   const wtNewInputRef = useRef<HTMLInputElement>(null);
   const [explorerOpen, setExplorerOpen] = useState(true);
-  const filesOnly = requestedModule === "explorer" && Boolean(selectedCwdProp || selectedCwd);
-  const splitExplorer = !requestedModule && explorerOpen;
+  // A Bot is its chats: it has no path, branches, agents or files of its own to look after.
+  const botFolder = isBotWorkspace(selectedCwdProp || selectedCwd || "");
+  const bots = useBots();
+  const bot = botFolder ? bots.find((item) => item.workspace === (selectedCwdProp || selectedCwd)) : undefined;
+  const sidebarMode = botFolder ? "sessions" : chosenMode;
+  const sessionView = botFolder ? "recent" : chosenView;
+  const filesOnly = !botFolder && requestedModule === "explorer" && Boolean(selectedCwdProp || selectedCwd);
+  const splitExplorer = !botFolder && !requestedModule && explorerOpen;
   const [explorerKey, setExplorerKey] = useState(0);
   const [explorerUploadBusy, setExplorerUploadBusy] = useState(false);
   const [sessionRefreshDone, setSessionRefreshDone] = useState(false);
@@ -981,7 +989,10 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
         </div>
 
         {/* Current project path — workspace switching lives in ProjectRail. */}
-        <button
+        {botFolder ? <div className="bot-identity"><BotIcon size={18} aria-hidden="true" />
+          <span><strong>{bot?.name ?? "Bot"}</strong>{bot && <small>{botStatus(bot).text}</small>}</span>
+          {bot && <button type="button" className="bot-card-settings" aria-label={`Settings of ${bot.name}`} title="Bot settings" onClick={() => actions.manageBots(bot.id)}><Settings size={14} /></button>}
+        </div> : <button
           type="button"
           onClick={() => void copyProjectPath()}
           disabled={!displayedProjectPath}
@@ -1035,7 +1046,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
               </svg>
             )
           )}
-        </button>
+        </button>}
         {/* Worktree switcher — shown only for git projects at a checkout top
             level (repo subdirs keep their own project identity, so switching
             from them would jump projects). Rendered whenever the selected cwd
@@ -1043,7 +1054,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
             switching between worktrees of one project keeps the row mounted
             instead of flickering while data refetches: all worktrees of a
             project share the same list anyway. */}
-        {showWorktreeSwitcher && (() => {
+        {!botFolder && showWorktreeSwitcher && (() => {
           if (!worktreeState) return null;
           const currentWt = worktreeState.worktrees.find((w) => w.path === selectedCwd)
             ?? worktreeState.worktrees.find((w) => w.isMain);
@@ -1327,7 +1338,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
             </div>
           );
         })()}
-        {inactiveWorktreeSelector && (
+        {!botFolder && inactiveWorktreeSelector && (
           <button
             type="button"
             aria-disabled="true"
@@ -1365,27 +1376,27 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
         )}
       </div>
 
-      <nav className="sidebar-module-nav" aria-label="Sidebar modules" style={sidebarModuleNavStyle}>
+      {!botFolder && <nav className="sidebar-module-nav" aria-label="Sidebar modules" style={sidebarModuleNavStyle}>
         <SidebarModuleButton active={!filesOnly && sidebarMode === "sessions"} onClick={() => { onMobileModule?.("sessions"); selectSidebarMode("sessions"); }} label="Pi" title="Pi sessions" />
         <SidebarModuleButton active={!filesOnly && sidebarMode === "agents"} onClick={() => { onMobileModule?.("agents"); selectSidebarMode("agents"); }} label="Agents" title="Agent sessions and terminals" />
         {onMobileModule && (selectedCwdProp || selectedCwd) && <SidebarModuleButton active={filesOnly} onClick={() => { setExplorerOpen(true); onMobileModule("explorer"); }} label="Files" title="Project files" />}
-      </nav>
+      </nav>}
 
       {/* Session list */}
       {!filesOnly && sidebarMode === "sessions" && <>
       <div style={{ ...sidebarSectionHeaderStyle, padding: "4px 7px 4px 0", cursor: "default" }}>
         <button type="button" onClick={() => setSessionsExpanded((value) => !value)} aria-expanded={sessionsExpanded} style={{ minWidth: 0, flex: 1, height: 25, display: "flex", alignItems: "center", gap: 6, padding: "0 0 0 10px", border: 0, background: "none", color: "inherit", cursor: "pointer", font: "inherit", fontWeight: "inherit", letterSpacing: "inherit", textTransform: "inherit", textAlign: "left" }}>
           <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ transform: sessionsExpanded ? "rotate(90deg)" : "none", transition: "transform 0.15s", flexShrink: 0 }}><polyline points="3 2 7 5 3 8" /></svg>
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Pi Sessions</span>
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{botFolder ? "Chats" : "Pi Sessions"}</span>
         </button>
-        <button type="button" aria-label="New session group" title={selectedProject ? "Group conversations for a feature" : "Select a project first"} disabled={!selectedProject}
+        {!botFolder && <><button type="button" aria-label="New session group" title={selectedProject ? "Group conversations for a feature" : "Select a project first"} disabled={!selectedProject}
           onClick={() => { if (selectedProject) setGroupEditor({ projectRoot: selectedProject }); }}
           style={{ display: "grid", placeItems: "center", width: 26, height: 25, padding: 0, border: 0, background: "none", color: "var(--text-muted)", opacity: selectedProject ? 1 : .4, cursor: selectedProject ? "pointer" : "default" }}><FolderPlus size={14} /></button>
         <div role="group" aria-label="Session display" style={{ display: "flex", flexShrink: 0, padding: 2, border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)" }}>
           <SessionViewButton view="groups" active={sessionView === "groups"} onClick={() => selectSessionView("groups")} />
           <SessionViewButton view="tree" active={sessionView === "tree"} onClick={() => selectSessionView("tree")} />
           <SessionViewButton view="recent" active={sessionView === "recent"} onClick={() => selectSessionView("recent")} />
-        </div>
+        </div></>}
       </div>
       {sessionsExpanded && <div style={{ flex: (selectedCwdProp || selectedCwd) && splitExplorer ? `0 1 ${sessionPane.size}px` : "1 1 auto", height: (selectedCwdProp || selectedCwd) && splitExplorer ? sessionPane.size : undefined, overflowY: "auto", padding: "0", minHeight: 80 }}>
         <label style={{ display: "flex", alignItems: "center", gap: 6, margin: "0 8px 4px", padding: "4px 8px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)" }}>
@@ -1474,7 +1485,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
       </>}
 
       {/* Shared file explorer — remains mounted below either Pi or Agents. */}
-      {(selectedCwdProp || selectedCwd) && (
+      {!botFolder && (selectedCwdProp || selectedCwd) && (
         <>
         {splitExplorer && (sidebarMode === "sessions" ? sessionsExpanded : agentsExpanded) && <div className="resize-handle resize-handle--h" onMouseDown={sessionPane.onDragStart} role="separator" aria-orientation="horizontal" aria-label={`Resize ${sidebarMode === "sessions" ? "Pi sessions" : "Agents"} and Explorer`} title="Drag to resize panels" />}
         <div
@@ -2110,10 +2121,10 @@ const SessionItem = memo(function SessionItem({
               </span>
               {isSelected && <svg role="img" aria-label="Current session" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginLeft: "auto" }}><path d="m5 12 4 4L19 6" /></svg>}
             </div>
-            <div title={`Project: ${session.projectRoot ?? session.cwd}\nWorking directory: ${session.cwd}${sessionGroup ? `\nGroup: ${sessionGroup.name}` : ""}`}
+            {!isBotWorkspace(session.cwd) && <div title={`Project: ${session.projectRoot ?? session.cwd}\nWorking directory: ${session.cwd}${sessionGroup ? `\nGroup: ${sessionGroup.name}` : ""}`}
               style={{ marginTop: 2, fontSize: 10, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {sessionProjectLabel(session.projectRoot ?? session.cwd)}{sessionGroup ? ` · ${sessionGroup.name}` : ""}
-            </div>
+            </div>}
             {actionError ? (
               <div role="alert" title={actionError} style={{ marginTop: 2, color: "#f87171", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{actionError}</div>
             ) : (
@@ -2156,7 +2167,7 @@ const SessionItem = memo(function SessionItem({
             )}
           </div>
 
-          <SessionGroupAction session={session} sessions={groupCandidates} groups={sessionGroups} />
+          {!isBotWorkspace(session.cwd) && <SessionGroupAction session={session} sessions={groupCandidates} groups={sessionGroups} />}
           {/* Collapse toggle — always visible when has children */}
           {hasChildren && (
             <button

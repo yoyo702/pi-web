@@ -275,6 +275,7 @@ async function shutdown(code = 0) {
   try { require("./task-scheduler.cjs").defaultScheduler().stop(); } catch { /* Scheduler may not have loaded. */ }
   global.__piDevTaskWakesEnabled = false;
   try { global.__piDevTaskWakes?.stop(); } catch { /* Wakes stay persisted for the next start. */ }
+  try { global.__tianforgeBots?.close(); } catch { /* Their work and reports stay persisted too. */ }
   let terminalsStopped = Promise.resolve();
   let piStopped = Promise.resolve();
   try { piStopped = global.__piShutdownSessions?.() ?? piStopped; } catch { /* runtime may not have loaded */ }

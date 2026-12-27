@@ -32,13 +32,16 @@ import { createContextRecoveryBackup } from "./context-recovery-backup";
 import { recoveryCheckpointPath } from "./context-recovery-checkpoint";
 import { readRecoveryStatus, saveRecoveryStatus } from "./context-recovery-status-store";
 import { createRequestDiagnostics } from "./request-diagnostics";
-import { installTrackedWrite } from "./tracked-write";
+import { installTrackedWrite, installWriteScope } from "./tracked-write";
 import { createUsageRecordingExtension } from "./usage-recording";
 import { createSubAgentConfigExtension } from "./sub-agent-config";
 import { createPiSubagentExtension, createPiSubagentRuntime } from "./pi-subagent-extension";
 import { createDevTasksExtension } from "./dev-tasks-extension";
 import { isGatedDevTaskTool } from "./dev-tasks-tools";
 import { noteWakeUserAction } from "./dev-tasks-wake";
+import { botRunNotice, noteBotUserAction } from "./bots";
+import { botIdOfCwd, botWorkspace, getBot } from "./bot-store";
+import { createBotExtension } from "./bot-extension";
 import type { PiSubagentRuntime } from "./pi-subagent-runtime";
 import { beginOperation, traceOperation } from "./memory-attribution";
 import { installAccountModelDiscovery } from "./account-model-discovery";
@@ -250,6 +253,7 @@ export class AgentSessionWrapper {
   get usageRecordingVersion(): number { return 2; }
   get contextMeterVersion(): number { return 2; }
   get devTasksVersion(): number { return 14; }
+  get botsVersion(): number { return 1; }
 
   get sessionId(): string {
     return this.inner.sessionId;
@@ -399,9 +403,13 @@ export class AgentSessionWrapper {
     const record = async () => {
       const outcome = piRunOutcome(event.messages);
       if (!outcome) return;
-      if (wakeRun && outcome.event === "completed" && !outcome.replyPending) return;
       const manager = this.inner.sessionManager;
       const cwd = manager.getCwd();
+      if (wakeRun && outcome.event === "completed") {
+        // A Bot's work session answers its Bot, even when it ends in a question; the Bot's own last word counts.
+        const notice = botRunNotice(this.sessionId, cwd, this.runStartedAt);
+        if (notice === "skip" || (notice === null && !outcome.replyPending)) return;
+      }
       const entry = {
         kind: "pi" as const,
         ...outcome,
@@ -418,6 +426,12 @@ export class AgentSessionWrapper {
       notifications.add({ ...entry, projectRoot });
     };
     record().catch((error) => console.warn("[pi-web] Unable to record a Pi notification:", error));
+  }
+
+  /** The user's Stop, or a message of theirs, for the dispatchers that wake this chat. */
+  private noteUserAction(kind: "abort" | "prompt"): void {
+    noteWakeUserAction(this.sessionId, kind);
+    noteBotUserAction(this.sessionId, this.inner.sessionManager.getCwd(), kind);
   }
 
   // Record the current on-disk mtime as "ours", so subsequent external edits
@@ -784,7 +798,7 @@ export class AgentSessionWrapper {
         else if (owner) { this.wakeRun = true; this.wakeMark = promptSequence; }
         // A wake is not the user's answer: it never clears a pending-reply reminder.
         if (!wake && !String(command.message ?? "").trimStart().startsWith("/")) notifications.resolveReplies?.({ kind: "pi", targetId: this.sessionId });
-        if (!wake) noteWakeUserAction(this.sessionId, "prompt");
+        if (!wake) this.noteUserAction("prompt");
         notifyRunningChange();
         traceOperation("session.prompt", () => this.inner.prompt(command.message as string, {
           ...(promptImages?.length ? { images: promptImages } : {}),
@@ -828,7 +842,7 @@ export class AgentSessionWrapper {
       case "abort": {
         // Before the run settles: an in-flight dev-task wake is then consumed, not re-sent, and the
         // chat's wakes wait for the user's next prompt or card action.
-        noteWakeUserAction(this.sessionId, "abort");
+        this.noteUserAction("abort");
         const wasPromptRunning = this.promptRunning;
         try {
           await this.withFinalRunningNotification(() => this.inner.abort());
@@ -1049,7 +1063,7 @@ export class AgentSessionWrapper {
       case "steer": {
         this.wakeRun = false;
         this.runByWake = false;
-        noteWakeUserAction(this.sessionId, "prompt");
+        this.noteUserAction("prompt");
         const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         await this.inner.steer(command.message as string, steerImages?.length ? steerImages : undefined);
         return null;
@@ -1058,7 +1072,7 @@ export class AgentSessionWrapper {
       case "follow_up": {
         this.wakeRun = false;
         this.runByWake = false;
-        noteWakeUserAction(this.sessionId, "prompt");
+        this.noteUserAction("prompt");
         const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         await this.inner.followUp(command.message as string, followImages?.length ? followImages : undefined);
         return null;
@@ -1659,7 +1673,7 @@ export async function getOrStartRpcSession(sessionId: string): Promise<AgentSess
   // Next HMR keeps the old registry and wrapper class alive. Reopen an idle
   // pre-fix wrapper so Recover context and the next prompt actually use the
   // guard; never replace a wrapper that is still running a foreground turn.
-  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 16 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 14)
+  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 16 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 14 || existing.botsVersion !== 1)
     && !existing.getPendingUiRequests?.().length && !(existing.inner.pendingMessageCount > 0)) {
     await stopRpcSession(sessionId);
     return getOrStartRpcSession(sessionId);
@@ -1798,6 +1812,8 @@ export async function startRpcSession(
     // Build services first so extension-registered providers are available
     // before the SDK restores the saved model from the session file.
     let wrapperRef: AgentSessionWrapper | null = null;
+    const folderBot = botIdOfCwd(cwd);
+    const botId = folderBot && getBot(folderBot) ? folderBot : null;
     const subagents = createPiSubagentRuntime(sessionManager.getSessionId(), () => wrapperRef?.inner ?? null, assertMemoryCapacity);
     const services = await traceOperation("resources.load", () => createAgentSessionServices({
       cwd,
@@ -1811,6 +1827,7 @@ export async function startRpcSession(
           createSubAgentConfigExtension(),
           createPiSubagentExtension(subagents, () => wrapperRef?.publishSubagents()),
           createDevTasksExtension(subagents, () => sessionManager.getSessionId()),
+          ...(botId ? [createBotExtension(botId, () => sessionManager.getSessionId())] : []),
           createEmptySystemPromptExtension(() => wrapperRef?.forcesEmptySystemPrompt ?? toolNames?.length === 0),
         ],
       },
@@ -1843,6 +1860,8 @@ export async function startRpcSession(
       wrapper.setForceEmptySystemPrompt(true);
     }
     wrapper.start();
+    // A Bot changes projects through its work sessions only.
+    if (botId) installWriteScope(inner, botWorkspace(botId));
 
     const realSessionId = inner.sessionId as string;
     const realSessionFile = inner.sessionFile as string | undefined;

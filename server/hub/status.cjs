@@ -36,6 +36,7 @@ const MAX_FRAME_LENGTH = 1024 * 1024;
 const MAX_PROJECTS = 1000;
 const MAX_PATH_LENGTH = 4096;
 const MAX_LABEL_LENGTH = 200;
+const MAX_BOTS = 100;
 const MAX_COUNT = 1_000_000;
 const PROJECT_STATES = ["approval", "failed", "working", "completed", "idle"];
 
@@ -62,7 +63,10 @@ function readSummary(value) {
   }
   const list = [...projects.values()];
   const total = (field) => list.reduce((sum, project) => sum + project[field], value.other[field]);
-  return { projects: list, working: total("working"), approval: total("approval") };
+  const bots = (Array.isArray(value.bots) ? value.bots : []).slice(0, MAX_BOTS)
+    .filter((bot) => bot && isPath(bot.projectRoot) && typeof bot.label === "string" && typeof bot.text === "string" && PROJECT_STATES.includes(bot.state))
+    .map(({ projectRoot, label, state, text }) => ({ projectRoot, label: label.slice(0, MAX_LABEL_LENGTH), state, text: text.slice(0, MAX_LABEL_LENGTH) }));
+  return { projects: list, working: total("working"), approval: total("approval"), ...(bots.length > 0 && { bots }) };
 }
 
 /** A POST that changes nothing on the machine, so unlike others it is repeated after an expired session. */
@@ -103,6 +107,7 @@ function createHubStatus({ store, unified = false, upstreamFor, now = Date.now, 
           ...(unified && summary.version && { version: summary.version }),
           ...(unified && { catalogSync: machines.get(id).catalogSync ?? { state: "pending" } }),
           working: summary.working, approval: summary.approval, projects: summary.projects.map((project) => ({ ...project })),
+          ...(summary.bots && { bots: summary.bots }),
         };
       }),
       bar: bar.map((entry) => ({ ...entry, changedFiles: changedFiles.get(entry.key) ?? 0 })),

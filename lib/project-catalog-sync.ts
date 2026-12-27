@@ -1,3 +1,4 @@
+import { isBotWorkspace } from "./bot-types";
 import { projectLabel, type ProjectWorkspace } from "./project-workspaces";
 
 export interface SharedProject { projectRoot: string; label: string }
@@ -12,15 +13,19 @@ export function projectCatalogChanges(before: ProjectWorkspace[], after: Project
   const next = new Set(after.map((project) => project.id));
   return [
     ...after.flatMap((project): ProjectCatalogChange[] => {
+      if (isBotWorkspace(project.id)) return [];
       const known = previous.get(project.id);
       if (!known) return [{ type: "add", projectRoot: project.projectRoot, label: project.label }];
       return known.label !== project.label ? [{ type: "rename", projectRoot: project.projectRoot, label: project.label }] : [];
     }),
-    ...before.filter((project) => !next.has(project.id)).map((project): ProjectCatalogChange => ({ type: "remove", projectRoot: project.projectRoot })),
+    ...before.filter((project) => !next.has(project.id) && !isBotWorkspace(project.id)).map((project): ProjectCatalogChange => ({ type: "remove", projectRoot: project.projectRoot })),
   ];
 }
 
-/** Keep local worktrees, sessions, pins and ordering; remote changes never select a project. */
+/**
+ * Keep local worktrees, sessions, pins and ordering; remote changes never select a project.
+ * The entries of Bots stay local: they only remember the chat last open in each.
+ */
 export function reconcileProjectCatalog(local: ProjectWorkspace[], catalog: ProjectCatalog, activeId: string | null, pending: ProjectCatalogChange[] = []): ProjectWorkspace[] {
   const projects = new Map(catalog.projects.map((project) => [project.projectRoot, project]));
   for (const change of pending) {
@@ -32,7 +37,7 @@ export function reconcileProjectCatalog(local: ProjectWorkspace[], catalog: Proj
   }
   const result = local.flatMap((project) => {
     const shared = projects.get(project.id);
-    if (!shared) return project.id === activeId ? [project] : [];
+    if (!shared) return project.id === activeId || isBotWorkspace(project.id) ? [project] : [];
     projects.delete(project.id);
     return [{ ...project, label: shared.label }];
   });

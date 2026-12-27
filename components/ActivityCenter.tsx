@@ -10,6 +10,7 @@ import { RecentNotifications } from "./RecentNotifications";
 import { ReplyQuestion } from "./ReplyQuestion";
 import { PushNotificationsToggle } from "./PushNotificationsToggle";
 import { SubAgentList } from "./SubAgentList";
+import { isBotWorkspace } from "@/lib/bot-types";
 import { getProductStatus, type ProductStatusId } from "@/lib/product-status";
 import { activityCenterSections, activityCounts, activitySummary, type ActivitySection } from "@/lib/activity-center";
 import { notificationOpenWorkspace } from "@/lib/activity-notifications";
@@ -114,7 +115,7 @@ export function ActivityCenter({ workspaces, activeId, activityById, closedProje
           {closedSections.map((section) => <WorkspaceSection key={section.workspace.id} section={section} current={false} onSelectWorkspace={selectWorkspace} onOpen={open} />)}
         </div>}
         {!current && others.length === 0 && closedSections.length === 0 && <div style={{ padding: 30, textAlign: "center", color: "var(--text-dim)", fontSize: 12 }}>No active, failed, or recently completed tasks</div>}
-        <GitOverview workspaces={workspaces} onOpenGit={(workspace) => { onClose(); onOpenGit(workspace); }} />
+        <GitOverview workspaces={workspaces.filter((workspace) => !isBotWorkspace(workspace.id))} onOpenGit={(workspace) => { onClose(); onOpenGit(workspace); }} />
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentConversations workspaces={workspaces} onOpen={open} /></div>
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentNotifications workspaces={workspaces} onOpen={open} /></div>
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><UsageOverview workspaces={workspaces} onSelectWorkspace={selectWorkspace} onOpen={open} /></div>

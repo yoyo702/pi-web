@@ -15,7 +15,7 @@ export async function GET(request: Request) {
     const taskDetails = !!request && new URL(request.url).searchParams.get("tasks") === "1";
     const runningSessionIds = getRunningRpcSessionIds();
     const messages: Array<{ type: string; [key: string]: unknown }> = [{ type: "running", runningSessionIds }];
-    for (const kind of ["terminals", "codex_runtimes", "claude_runtimes", "notifications", "server_code", "server_memory", "projects"]) {
+    for (const kind of ["terminals", "codex_runtimes", "claude_runtimes", "notifications", "server_code", "server_memory", "projects", "bots"]) {
       try { messages.push(bus.snapshot(kind, taskDetails ? { taskDetails } : undefined)); }
       catch (error) { console.error(`[workspace-status] ${kind} snapshot failed:`, error); }
     }

@@ -52,7 +52,7 @@ export type WakeStore = {
   release(sessionId: string): boolean;
   isHeld(sessionId: string): boolean;
 };
-type WakeTask = { id: string; title?: string; status?: string; autoAdvance?: boolean; mainSession?: { id?: string } };
+export type WakeTask = { id: string; title?: string; status?: string; autoAdvance?: boolean; mainSession?: { id?: string } };
 export type WakeCore = { show(cwd: string, id: string): unknown; canProceed(task: unknown): string[] };
 type WakeEvent = { type: string; closed?: boolean; promptSequence?: number; message?: { role?: string; content?: unknown }; [DEV_TASK_WAKE]?: unknown };
 /** The part of a live AgentSessionWrapper the dispatcher uses. */
@@ -87,6 +87,15 @@ export type WakeDeps = {
   outcomeTimeoutMs?: number;
   now?(): number;
   warn?(message: string): void;
+  // Another owner of wakes (lib/bot-wakes.ts) replaces what is specific to development tasks.
+  /** Start of every wake message, by which its user message is recognized (default WAKE_PREFIX). */
+  prefix?: string;
+  /** The wake message, given each entry's record from `core().show` (default wakeMessage). */
+  message?(groups: { task: WakeTask; reasons: string[] }[]): string;
+  /** Holds every delivery while true (default PI_WEB_DEV_TASKS_WAKES_DISABLED=1). */
+  disabled?(): boolean;
+  /** The message with these entries reached the chat and its run settled. */
+  delivered?(sessionId: string, entries: WakeEntry[]): void;
 };
 export type WakeDispatcher = {
   enqueue(input: WakeInput): void;
@@ -138,7 +147,8 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
   const recheckMs = deps.recheckMs ?? 30_000, recheckMax = deps.recheckMax ?? 20, outcomeTimeoutMs = deps.outcomeTimeoutMs ?? 30 * 60_000;
   const now = () => deps.now?.() ?? Date.now();
   const warn = (message: string) => (deps.warn ?? console.warn)(`[dev-tasks wakes] ${message}`);
-  const disabled = () => process.env.PI_WEB_DEV_TASKS_WAKES_DISABLED === "1";
+  const disabled = deps.disabled ?? (() => process.env.PI_WEB_DEV_TASKS_WAKES_DISABLED === "1");
+  const prefix = deps.prefix ?? WAKE_PREFIX;
   const timers = new Map<string, { handle: ReturnType<typeof setTimeout>; at: number }>();
   const inflight = new Map<string, Promise<void>>();
   const again = new Set<string>();
@@ -247,7 +257,7 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
     };
     off.push(session.onEvent((event) => {
       if (event.type === "message_end" && event.message?.role === "user") {
-        if (textOf(event.message.content).startsWith(WAKE_PREFIX)) accepted = true;
+        if (textOf(event.message.content).startsWith(prefix)) accepted = true;
         else if (event[DEV_TASK_WAKE] !== undefined) { marked.push(event[DEV_TASK_WAKE]); if (markedOurs()) accepted = true; }
       }
       if (event.type === "prompt_error") {
@@ -316,7 +326,7 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
     try {
       try {
         outcome.sent(await session.send({ type: "prompt", streamingBehavior: "followUp", [DEV_TASK_WAKE]: true,
-          message: wakeMessage(ready.map(({ entry, task }) => ({ task: { id: task.id ?? entry.taskId, title: task.title }, reasons: entry.reasons }))) }));
+          message: (deps.message ?? wakeMessage)(ready.map(({ entry, task }) => ({ task: { ...task, id: task.id ?? entry.taskId }, reasons: entry.reasons }))) }));
       } catch (error) { outcome.cancel(); failed(sessionId, entries, error); return; }
       result = await outcome.promise;
     } finally { tracking.delete(sessionId); }
@@ -335,6 +345,7 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
     }
     failures.delete(sessionId);
     for (const entry of entries) deps.store.consume(entry.id, entry.reasons);
+    deps.delivered?.(sessionId, entries);
   }
 
   function deliver(sessionId: string): Promise<void> {

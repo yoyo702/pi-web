@@ -1,0 +1,48 @@
+"use client";
+
+import { useEffect } from "react";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
+import { serverListStoreFor } from "@/hooks/server-list-store";
+import { fetchJsonFor } from "@/lib/fetch-json";
+import { workspaceService } from "@/lib/workspace-scope";
+import type { BotView } from "@/lib/bot-types";
+
+/**
+ * Every Bot with its work; read once the status stream is up, so it does not compete with what a page needs
+ * first, and again when the stream says that something changed. Never polled.
+ */
+export function useBots(): BotView[] {
+  const { store, follow } = botsFor(useWorkspaceScope());
+  const revision = useWorkspaceStatusSelector((snapshot) => snapshot.botsRevision);
+  const bots = store.useItems(revision !== null);
+  useEffect(() => { if (revision) follow(revision); }, [follow, revision]);
+  return bots;
+}
+
+export const botsFor = workspaceService((scope) => {
+  const { fetchJsonWithTimeout } = fetchJsonFor(scope);
+  const store = serverListStoreFor(scope).createServerListStore<BotView>("/api/bots", "bots");
+  let seen: string | null = null;
+  return {
+    store,
+    /** Several components follow the same revision; one reload is enough. */
+    follow(revision: string) {
+      if (seen === revision) return;
+      const first = seen === null;
+      seen = revision;
+      // The first one belongs to the read that useItems starts.
+      if (!first) void store.refresh();
+    },
+    /** Changes a Bot or its work; a refusal is thrown with the server's reason. Merging can take a while. */
+    async changeBots(body: Record<string, unknown>): Promise<{ id?: string }> {
+      const change = store.begin();
+      const { response, body: result } = await fetchJsonWithTimeout<{ bots: BotView[]; id?: string; error?: string }>("/api/bots", {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      }, 120_000);
+      if (!response.ok) throw new Error(result.error || "Could not change this Bot");
+      store.set(result.bots, change);
+      return { id: result.id };
+    },
+  };
+});

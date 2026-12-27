@@ -3,10 +3,10 @@
 import { useProjectPress } from "@/hooks/useProjectPress";
 import { Fragment, useState } from "react";
 import { HubConversations, type SwitcherResults } from "./HubConversations";
-import { Check, ListChecks, GitBranch, LayoutList, LogOut, Plus, Settings2, X } from "lucide-react";
+import { Bot as BotIcon, Check, ListChecks, GitBranch, LayoutList, LogOut, Plus, Settings2, X } from "lucide-react";
 import { activityDefinition } from "@/components/ActivityCenter";
 import { bottomBarTabDetails, type BottomBarTab } from "@/components/BottomBarTabs";
-import type { HubCatalog, HubMachine, HubRecent } from "@/lib/hub-shell";
+import type { HubCatalog, HubMachine, HubRecent, hubBots } from "@/lib/hub-shell";
 import { HubOverlay } from "./HubOverlay";
 import { machineStatus } from "./MachineMenu";
 
@@ -16,6 +16,7 @@ interface Props {
   unified: boolean;
   onConversation: (recent: HubRecent) => void;
   tabs: BottomBarTab[];
+  bots: ReturnType<typeof hubBots>;
   activeKey: string | null;
   machines: HubMachine[];
   currentId: string | null;
@@ -30,7 +31,7 @@ interface Props {
   onClose: () => void;
 }
 
-export function HubSwitcher({ inbox, catalog, unified, onConversation, tabs, activeKey, machines, currentId, live, onSelect, onSelectMachine, onAllProjects, onAdd, onManage, onSignOut, onClose }: Props) {
+export function HubSwitcher({ inbox, catalog, unified, onConversation, tabs, bots, activeKey, machines, currentId, live, onSelect, onSelectMachine, onAllProjects, onAdd, onManage, onSignOut, onClose }: Props) {
   // Keep only the default lists while this dialog is open. Hidden tabs never poll.
   const [previousLists] = useState(() => new Map<string, SwitcherResults>());
   const projectPress = useProjectPress();
@@ -45,6 +46,7 @@ export function HubSwitcher({ inbox, catalog, unified, onConversation, tabs, act
   const [starsOnly, setStarsOnly] = useState(false);
   const section = (key: string) => names.get(key) ?? (catalog?.groups.length ? "Ungrouped" : "");
   const filtered = tabs.filter(tab => (!starsOnly || favorites.has(tab.key)) && `${section(tab.key)} ${tab.prefix} ${tab.label} ${tab.title}`.toLowerCase().includes(query));
+  const shownBots = starsOnly ? [] : bots.filter((bot) => `Bots ${bot.machine} ${bot.label}`.toLowerCase().includes(query));
   const current = machines.find(({ id }) => id === currentId);
   return <HubOverlay label="Projects and machines" switcher onClose={onClose}>
     <header className="hub-switcher-header">
@@ -56,6 +58,13 @@ export function HubSwitcher({ inbox, catalog, unified, onConversation, tabs, act
     <div className="hub-switcher-list" key={view}>
       {view !== "Projects" ? <HubConversations previousLists={previousLists} projects={tabs} initialMachine={machineFilter} initialProject={project} initialFilter={typeof inbox === "string" && inbox !== "recent" ? inbox : "All"} unified={unified} onSelect={onSelect} view={view} machines={machines} search={search} onConversation={onConversation} onSelectMachine={onSelectMachine} /> : <>
       {(favorites.size > 0 || starsOnly) && <button type="button" aria-pressed={starsOnly} onClick={() => setStarsOnly(!starsOnly)}>★ Favorites</button>}
+      {shownBots.length > 0 && <><h2>Bots</h2><ul aria-label="Bots">{shownBots.map((bot) => <li key={bot.key}>
+        <button type="button" aria-current={bot.key === activeKey ? "page" : undefined} aria-label={`${bot.machine} · ${bot.label}. ${bot.text}`} onClick={() => onSelect(bot.key)}>
+          <BotIcon size={15} aria-hidden="true" style={{ flexShrink: 0, color: bot.state === "idle" ? "var(--text-dim)" : activityDefinition(bot.state).color }} />
+          <span className="hub-switcher-text"><span>{bot.machine} · <strong>{bot.label}</strong></span><small>{bot.text}</small></span>
+          {bot.key === activeKey && <Check size={16} aria-hidden="true" />}
+        </button></li>)}</ul></>}
+      {shownBots.length > 0 && filtered.length > 0 && !section(filtered[0].key) && <h2>Projects</h2>}
       {filtered.length ? <ul aria-label="Projects">{filtered.map((tab,index) => {
         const { key, label, prefix, state, waiting, changed, open } = tab;
         const isActive = key === activeKey;
@@ -75,7 +84,7 @@ export function HubSwitcher({ inbox, catalog, unified, onConversation, tabs, act
         {unified && <button type="button" aria-label={`View tasks for ${prefix} · ${label}`} title="View project tasks"
           onClick={openTasks}><ListChecks size={17} /></button>}
         </li></Fragment>;
-      })}</ul> : <p>{query ? "No matching projects." : "No projects in the bottom bar or connected catalogs yet."}</p>}
+      })}</ul> : shownBots.length === 0 && <p>{query ? "No matching projects." : "No projects in the bottom bar or connected catalogs yet."}</p>}
       </>}
       {view === "Projects" && !query && <>
       <h2>Machines</h2>

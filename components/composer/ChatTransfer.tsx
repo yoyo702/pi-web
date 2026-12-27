@@ -2,6 +2,7 @@
 
 import { useContext, useState } from "react";
 import { ChatTab, Transfer, type Handoff } from "./ChatBridge";
+import { useBots } from "@/hooks/useBots";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { getRelativeFilePath } from "@/lib/file-paths";
 import { useProjectFileLookup } from "@/components/ProjectFileLookup";
@@ -14,6 +15,7 @@ export function ChatTransfer({ cwd, draft, entry, initial, files, close }: {
   const { machineName } = useHubEmbed();
   const from = useContext(ChatTab);
   const transfer = useContext(Transfer);
+  const bots = useBots().filter((bot) => bot.workspace !== cwd);
   const [target, setTarget] = useState<Handoff["target"]>(draft.startsWith("codex:") ? "claude" : "codex");
   const [summary, setSummary] = useState(initial.slice(0, 16000));
   const { find, picker } = useProjectFileLookup();
@@ -26,12 +28,13 @@ export function ChatTransfer({ cwd, draft, entry, initial, files, close }: {
     <ProjectFilePicker cwd={cwd} rawPath select={path => { setPaths([...new Set([...paths, path])]); setAdding(false); }} />
   </>;
   const source = (from === "pi" ? "pi:" : "") + draft + (entry ? " #" + entry : "");
-  const text = ["Handoff from " + source, summary.trim(), paths.length ? "Files in scope\n" + paths.map(path => "- " + path).join("\n") : ""].filter(Boolean).join("\n\n");
+  const text = ["Handoff from " + source, target.startsWith("bot:") ? "Project " + cwd : "", summary.trim(), paths.length ? "Files in scope\n" + paths.map(path => "- " + path).join("\n") : ""].filter(Boolean).join("\n\n");
   return <>
     <p>{machineName || "This machine"} · {cwd}</p>
     <select aria-label="Target agent" value={target} onChange={e => setTarget(e.target.value as Handoff["target"])}>
       <option value="codex">New Codex chat</option><option value="claude">New Claude chat</option>
       {from !== "pi" && <option value="pi">Current Pi chat</option>}
+      {bots.map((bot) => <option key={bot.id} value={`bot:${bot.workspace}`}>Bot · {bot.name}</option>)}
     </select>
     <textarea rows={4} maxLength={16000} aria-label="Handoff summary" placeholder="Goal, progress and next steps" value={summary} onChange={e => setSummary(e.target.value)} />
     {initial.length > 16000 && <p>Prefilled with the first 16,000 characters.</p>}

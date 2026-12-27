@@ -389,7 +389,9 @@ test("what does not fit in a summary is ignored", async (t) => {
   hub.start();
   await hub.online(machine);
   const good = project("/good", { state: "working", working: 1 });
+  const bot = { projectRoot: "/bots/lead", label: "Lead", state: "approval", text: "1 needs you" };
   machine.setSummary({
+    bots: [null, { ...bot, state: "constructor" }, { ...bot, text: 5 }, { ...bot, projectRoot: "" }, { ...bot, extra: "x" }],
     projects: [
       null, 7, project("/", { projectRoot: "" }), project("/a", { state: "constructor" }), project("/b", { working: -1 }), project("/c", { approval: 1.5 }), project("/d", { failed: "1" }),
       project(`/${"x".repeat(5000)}`), project("/e", { cwd: 5 }), project("/f", { label: null }), { ...good, extra: "x" }, { ...good, working: 5 }, project("/long", { label: "l".repeat(5000) }),
@@ -398,6 +400,7 @@ test("what does not fit in a summary is ignored", async (t) => {
   await until(() => hub.of(machine).projects.length);
   assert.deepEqual(hub.of(machine).projects, [good, project("/long", { label: "l".repeat(200) })]);
   assert.equal(hub.of(machine).working, 1);
+  assert.deepEqual(hub.of(machine).bots, [bot]);
 
   const before = hub.of(machine);
   machine.sendStatus('data: 7\n\ndata: null\n\nevent: x\n\ndata: {"type":"other"}\n\n');

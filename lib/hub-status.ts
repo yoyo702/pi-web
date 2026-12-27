@@ -1,4 +1,5 @@
 import { computeRailActivity, groupClosedProjectActivity, groupRailActivity, RECENTLY_COMPLETED_MS, type RailActivityInput, type RailActivityItem, type RailCompletedEntry, type WorkspaceActivityState } from "./rail-activity";
+import { botStatus, type BotView } from "./bot-types";
 import type { ProjectWorkspace } from "./project-workspaces";
 import type { SessionInfo } from "./types";
 
@@ -15,12 +16,17 @@ export interface HubProjectStatus {
   failed: number;
 }
 
+/** A Bot, listed apart from the projects; `text` says what it is doing (botStatus). */
+export interface HubBotStatus { projectRoot: string; label: string; state: WorkspaceActivityState; text: string }
+
 export interface HubMachineSummary {
   type: "summary";
   protocol: 1;
   name: string;
   version: string;
   projects: HubProjectStatus[];
+  /** Absent without Bots, and from machines that know none. Their chats count in `other`. */
+  bots?: HubBotStatus[];
   /** Activity of projects that are not in the catalog, and running sessions whose project is not known yet. */
   other: { working: number; approval: number };
 }
@@ -40,6 +46,7 @@ export interface HubStatusDeps {
   notifications(): NonNullable<Inputs["notifications"]>;
   catalogProjects(): { projectRoot: string; label: string }[];
   archivedRoots(): ReadonlySet<string>;
+  bots?(): Pick<BotView, "workspace" | "name" | "paused" | "works" | "description" | "grants">[];
   listSessions(): Promise<SessionInfo[]>;
   machine(): { name: string; version: string };
   /** A failed input, at most once per 5 s each. Log only a bounded description: the error can quote file contents. */
@@ -116,6 +123,7 @@ export function createHubStatusTracker(deps: HubStatusDeps) {
     const notifications = input("notifications", deps.notifications);
     const catalogProjects = input("catalogProjects", deps.catalogProjects);
     const archivedRoots = input("archivedRoots", deps.archivedRoots);
+    const bots = input("bots", () => deps.bots?.() ?? []) ?? [];
     const time = now();
     if (!runningSessionIds || !terminals || !codexRuntimes || !claudeRuntimes || !notifications || !catalogProjects || !archivedRoots) {
       expiry = time + RETRY_MS;
@@ -141,7 +149,8 @@ export function createHubStatusTracker(deps: HubStatusDeps) {
     }));
     const activities = groupRailActivity(result.items, workspaces);
     const other = { working: unplaced.size, approval: 0 };
-    for (const closed of groupClosedProjectActivity(result.items, workspaces, archivedRoots)) {
+    const elsewhere = groupClosedProjectActivity(result.items, workspaces, archivedRoots);
+    for (const closed of elsewhere) {
       other.working += closed.activity.working;
       other.approval += closed.activity.approval;
     }
@@ -152,6 +161,10 @@ export function createHubStatusTracker(deps: HubStatusDeps) {
         const { state, working, approval, failed } = activities[workspace.id];
         return { projectRoot: workspace.projectRoot, cwd: workspace.cwd, label: workspace.label, state, working, approval, failed };
       }),
+      ...(bots.length && { bots: bots.map((bot) => {
+        const { state, text } = botStatus(bot, elsewhere.find((closed) => closed.root === bot.workspace)?.activity);
+        return { projectRoot: bot.workspace, label: bot.name, state, text };
+      }) }),
       other,
     };
   }
@@ -279,7 +292,7 @@ export interface HubStatusStreamOptions {
 }
 
 // The kinds that change a summary; server_code, server_memory and schedules do not.
-const STATUS_KINDS = new Set(["terminals", "codex_runtimes", "claude_runtimes", "notifications", "projects"]);
+const STATUS_KINDS = new Set(["terminals", "codex_runtimes", "claude_runtimes", "notifications", "projects", "bots"]);
 
 /** One hub connection: viewer count, subscriptions, the send loop and the heartbeat. `close()` releases them all, once. */
 export function createHubStatusStream(options: HubStatusStreamOptions) {

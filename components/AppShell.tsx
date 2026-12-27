@@ -27,6 +27,8 @@ import { SessionSidebar } from "./SessionSidebar";
 import { ProjectRail } from "./ProjectRail";
 import { ProjectBottomBar } from "./ProjectBottomBar";
 import { useBottomBar } from "@/hooks/useBottomBar";
+import { useBots } from "@/hooks/useBots";
+import { isBotWorkspace } from "@/lib/bot-types";
 import { HubObscured, useHubPresence } from "@/hooks/useHubNotifications";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { useHubChoice, useHubProjects } from "@/hooks/useHubProjects";
@@ -137,6 +139,12 @@ export function AppShell() {
     renameProjectWorkspace: handleRenameProjectWorkspace,
     togglePinnedProjectWorkspace: handleTogglePinnedProjectWorkspace,
   } = useProjectWorkspaces();
+  // Bots are no projects: only what looks across everything (activity, conversations, search) gets both.
+  const bots = useBots();
+  const projects = useMemo(() => projectWorkspaces.filter((workspace) => !isBotWorkspace(workspace.id)), [projectWorkspaces]);
+  const places = useMemo(() => [...projects, ...bots.map((bot): ProjectWorkspace => ({
+    id: bot.workspace, projectRoot: bot.workspace, cwd: bot.workspace, sessionId: null, lastActive: 0, ...projectWorkspaces.find((workspace) => workspace.id === bot.workspace), label: bot.name,
+  }))], [bots, projects, projectWorkspaces]);
   const [projectSelectionDismissed, setProjectSelectionDismissed] = useState(false);
   const [sidebarCwdResetKey, setSidebarCwdResetKey] = useState(0);
   const { isDark, toggleTheme } = useTheme();
@@ -153,6 +161,7 @@ export function AppShell() {
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsBot, setSettingsBot] = useState<string>();
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [syncHost, setSyncHost] = useState<HTMLDivElement | null>(null);
@@ -282,6 +291,8 @@ export function AppShell() {
   // this instead, passing the switch's token. What then leaves the project
   // clears the set, together with the project change.
   const projectSwitchTokenRef = useRef(0);
+  /** Token of the switch whose folder the server is still checking; 0 for none. */
+  const projectCheckRef = useRef(0);
   const [confirmLeavingProject] = useState(() => createDiscardQuestion({ unsaved: () => dirtyFileTabsRef.current.size, latest: () => projectSwitchTokenRef.current }));
   const setRightPanelOpen = useCallback((open: boolean) => dispatchSide({ type: "setOpen", open }), []);
   const setTerminalSplit = useCallback((split: TerminalSplit | null | ((current: TerminalSplit | null) => TerminalSplit | null)) => dispatchCenter({ type: "setSplit", split }), []);
@@ -597,6 +608,7 @@ export function AppShell() {
     // sync instead of trusting stale client memory.
     // Supersede earlier requests at click time, not in response order.
     const token = ++projectSwitchTokenRef.current;
+    projectCheckRef.current = token;
     projectValidation.current?.abort();
     const controller = new AbortController();
     projectValidation.current = controller;
@@ -624,6 +636,7 @@ export function AppShell() {
       return { ok: false, reason: superseded() ? "superseded" : "unavailable" };
     } finally {
       clearTimeout(deadline);
+      if (projectCheckRef.current === token) projectCheckRef.current = 0;
     }
     const authorizedWorkspace = authorizedCwd === workspace.cwd
       ? workspace
@@ -686,6 +699,19 @@ export function AppShell() {
     return { ok: true };
   }, [confirmLeavingProject, persistCurrentProjectPanels, rememberRecentProject, setActiveProjectId, setProjectWorkspaces, restoreArchivedProject, activateWorkspaceTab, replaceProjectUrl, fetch, readSessionList, recordProjectWorkspace]);
 
+  /** A Bot opens in its latest chat, also in a browser that has not been there; null when another place was chosen meanwhile. */
+  const withLatestChat = useCallback(async (workspace: ProjectWorkspace): Promise<ProjectWorkspace | null> => {
+    if (!isBotWorkspace(workspace.id) || workspace.sessionId) return workspace;
+    const token = projectSwitchTokenRef.current;
+    const { sessions = [] } = await readSessionList().catch(() => ({ sessions: [] }));
+    if (token !== projectSwitchTokenRef.current) return null;
+    const latest = sessions.filter((session) => session.cwd === workspace.cwd && !session.archived).sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified))[0];
+    return latest ? { ...workspace, sessionId: latest.id } : workspace;
+  }, [readSessionList]);
+  const openWorkspace = useCallback((workspace: ProjectWorkspace) => {
+    void withLatestChat(workspace).then((target) => { if (target) void activateProjectWorkspace(target); });
+  }, [activateProjectWorkspace, withLatestChat]);
+
   const handleAddProjectWorkspace = useCallback(async (path: string) => {
     const workspace: ProjectWorkspace = { id: path, projectRoot: path, cwd: path, label: projectLabel(path), sessionId: null, lastActive: Date.now() };
     await activateProjectWorkspace(workspace);
@@ -694,7 +720,7 @@ export function AppShell() {
   /** `mayDiscard`: the user agreed to lose its unsaved files. */
   const closeProject = useCallback((workspace: ProjectWorkspace, mayDiscard = false): boolean => {
     if (workspace.id === activeProjectId) persistCurrentProjectPanels();
-    const remaining = projectWorkspaces.filter((candidate) => candidate.id !== workspace.id);
+    const remaining = projectWorkspaces.filter((candidate) => candidate.id !== workspace.id && !isBotWorkspace(candidate.id));
     setProjectWorkspaces((current) => current.filter((candidate) => candidate.id !== workspace.id));
     if (workspace.id !== activeProjectId) return true;
     const next = remaining[0];
@@ -713,6 +739,13 @@ export function AppShell() {
     }
     return true;
   }, [activeProjectId, persistCurrentProjectPanels, projectWorkspaces, setProjectWorkspaces, activateProjectWorkspace, setActiveProjectId, workspaceMachine, router]);
+  // A Bot is deleted from its settings, here or on another device; its page goes with it.
+  const knownBots = useRef(bots);
+  useEffect(() => {
+    const gone = knownBots.current.filter((bot) => !bots.some(({ id }) => id === bot.id));
+    knownBots.current = bots;
+    for (const workspace of projectWorkspaces) if (gone.some((bot) => bot.workspace === workspace.id)) closeProject(workspace);
+  }, [bots, closeProject, projectWorkspaces]);
   /** False when the project stays open: the user kept unsaved files, or chose another project meanwhile. */
   const handleCloseProjectWorkspace = useCallback((workspace: ProjectWorkspace): boolean | Promise<boolean> => {
     // Closing the active project clears or hands off its entire side-panel
@@ -743,6 +776,9 @@ export function AppShell() {
 
   useEffect(() => {
     if (!projectWorkspacesHydrated || activeCwd || !activeProjectId || initialSessionId || isOpeningForHub) return;
+    // While the restored project cannot be opened, every change of the list from another device comes
+    // through here: it must not take the place of a project the user just clicked.
+    if (projectCheckRef.current) return;
     const workspace = projectWorkspaces.find((candidate) => candidate.id === activeProjectId);
     if (workspace) void activateProjectWorkspace(workspace);
   }, [activeCwd, activeProjectId, activateProjectWorkspace, initialSessionId, isOpeningForHub, projectWorkspaces, projectWorkspacesHydrated]);
@@ -1404,12 +1440,12 @@ export function AppShell() {
     }
   }, [activeCwd, centerHydratedCwd, restartUnavailableTerminal, terminalList, terminalSplit, terminalsLoaded, workspaceTabs]);
 
-  const workspaceActivity = useWorkspaceActivity(projectWorkspaces);
-  const projectGitStatus = useProjectGitStatus(projectWorkspaces, explorerRefreshKey);
+  const workspaceActivity = useWorkspaceActivity(places);
+  const projectGitStatus = useProjectGitStatus(projects, explorerRefreshKey);
   const bottomBar = useBottomBar();
   const bottomBarIds = useMemo(() => new Set(inHub ? hubBarProjects : bottomBar.entries.map((entry) => entry.id)), [bottomBar.entries, hubBarProjects, inHub]);
   const { add: addToBottomBar, remove: removeFromBottomBar, sync: syncBottomBar } = bottomBar;
-  useEffect(() => { syncBottomBar(projectWorkspaces); }, [projectWorkspaces, syncBottomBar]);
+  useEffect(() => { syncBottomBar(projects); }, [projects, syncBottomBar]);
   const handleSelectBottomBar = useCallback(async (workspace: ProjectWorkspace) => { await activateProjectWorkspace(workspace); }, [activateProjectWorkspace]);
   const handleToggleBottomBar = useCallback((workspace: ProjectWorkspace) => {
     if (inHub) sendToHub({ type: "toggle-bar", projectRoot: workspace.projectRoot, cwd: workspace.cwd, label: workspace.label });
@@ -1445,11 +1481,12 @@ export function AppShell() {
   const handleChosenByHub = useCallback(() => setInitialSessionRestored(true), []);
   useHubProjects({
     choice: hubChoice,
-    workspaces: projectWorkspacesHydrated ? projectWorkspaces : null,
+    workspaces: projectWorkspacesHydrated ? places : null,
     // The rail's entry changes project and folder together. Nothing is open before there is a folder.
-    shown: (activeCwd && projectWorkspaces.find((workspace) => workspace.id === activeProjectId)) || null,
+    shown: (activeCwd && places.find((workspace) => workspace.id === activeProjectId)) || null,
     isDark,
     activate: activateProjectWorkspace,
+    resume: withLatestChat,
     onConversation: openHubConversation,
     onChosen: handleChosenByHub,
     unsavedFiles: dirtyFileTabsRef,
@@ -1620,8 +1657,8 @@ export function AppShell() {
     // Pruned from the log: the activity center lists what is left.
     if (!notification) { openActivityCenter(); return; }
     // A closed project is reopened (activation adds it back to the rail).
-    handleOpenActivityItem(notificationOpenWorkspace(notification, projectWorkspaces).workspace, notificationTarget(notification));
-  }, [activeCwd, activeProjectId, closeActivityCenter, handleOpenActivityItem, markNotificationsRead, notificationLog, openActivityCenter, pendingNotificationId, projectWorkspaces, projectWorkspacesHydrated]);
+    handleOpenActivityItem(notificationOpenWorkspace(notification, places).workspace, notificationTarget(notification));
+  }, [activeCwd, activeProjectId, closeActivityCenter, handleOpenActivityItem, markNotificationsRead, notificationLog, openActivityCenter, pendingNotificationId, places, projectWorkspacesHydrated]);
 
   // Notifications about the tab being looked at are read: when they arrive
   // while the window has focus, and when the tab or the window gets it (on a
@@ -1668,6 +1705,13 @@ export function AppShell() {
       if (isMobile) setRightPanelOpen(false);
       return true;
     },
+    openSession: ({ kind, sessionId, cwd, projectRoot, title }) => {
+      const target = { kind, targetId: sessionId, cwd, projectRoot, title };
+      handleOpenActivityItem(notificationOpenWorkspace(target, places).workspace, notificationTarget(target));
+    },
+    openBot: ({ workspace, name }) => openWorkspace(places.find((item) => item.id === workspace)
+      ?? { id: workspace, projectRoot: workspace, cwd: workspace, label: name, sessionId: null, lastActive: Date.now() }),
+    manageBots: (id) => { setSettingsBot(id); setSettingsSection("bots"); setSettingsOpen(true); },
     refreshFiles: handleExplorerRefresh,
     insertPiDraft,
     isFileDirty: (path) => dirtyFileTabsRef.current.has(fileTabId(path)),
@@ -1695,6 +1739,9 @@ export function AppShell() {
   const workspaceActions = useMemo<WorkspaceActions>(() => ({
     openDevelopmentTask: (cwd, target) => workspaceActionsRef.current.openDevelopmentTask(cwd, target),
     quoteRecordedLine: (draft, text) => workspaceActionsRef.current.quoteRecordedLine!(draft, text),
+    openSession: (target) => workspaceActionsRef.current.openSession(target),
+    openBot: (bot) => workspaceActionsRef.current.openBot(bot),
+    manageBots: (id) => workspaceActionsRef.current.manageBots(id),
     refreshFiles: () => workspaceActionsRef.current.refreshFiles(),
     insertPiDraft: (prompt, sessionId) => workspaceActionsRef.current.insertPiDraft(prompt, sessionId),
     isFileDirty: (path) => workspaceActionsRef.current.isFileDirty(path),
@@ -1737,6 +1784,13 @@ export function AppShell() {
     if (!chatStorage.ready || origin?.draft !== draft || origin.cwd !== cwd || activeWorkspaceTabId !== from)
       return "The source chat changed. Reopen the handoff.";
     let id: string;
+    if (target.startsWith("bot:")) {
+      const folder = target.slice(4), key = "new:" + folder, previous = getDraft(key);
+      setDraft(key, { value: [text, previous?.value].filter((part) => part?.trim()).join("\n\n"), images: previous?.images ?? [] });
+      const open = places.find((item) => item.id === folder);
+      void activateProjectWorkspace({ id: folder, projectRoot: folder, cwd: folder, label: open?.label ?? "Bot", lastActive: Date.now(), ...open, sessionId: null });
+      return null;
+    }
     if (target === "pi") {
       const pi = ports.get("pi");
       if (!pi || pi.cwd !== cwd) return "Open a Pi chat in this directory first.";
@@ -1755,7 +1809,7 @@ export function AppShell() {
     setSources(old => Object.fromEntries([...Object.entries(old).filter(([k]) => k !== targetKey).slice(-49), [targetKey, { from, draft, entry }]]));
     if (isMobile) { setSidebarOpen(false); setRightPanelOpen(false); }
     return null;
-  }, [ports, chatStorage.ready, activeWorkspaceTabId, activateWorkspaceTab, setDraft, isMobile, setRightPanelOpen]);
+  }, [ports, chatStorage.ready, activeWorkspaceTabId, activateWorkspaceTab, getDraft, setDraft, isMobile, setRightPanelOpen, places, activateProjectWorkspace]);
   const source = sources[activeWorkspaceTabId === "pi" ? selectedSession?.id ?? "new:" + activeCwd : activeWorkspaceTabId];
   const [splitChats, setSplitChats] = useState<{ cwd: string | null; pair: ChatPair } | null>(null);
   const chats = workspaceTabs.filter(tab => tab.kind === "pi" ? showChat : tab.kind !== "terminal");
@@ -1770,7 +1824,7 @@ export function AppShell() {
   const topRightControls = <div style={{ display: "flex", alignSelf: "stretch", flexShrink: 0, marginLeft: "auto", marginRight: isMobile || rightPanelOpen ? 0 : 36 }}>
     {activityControl}
   </div>;
-  const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
+  const activeCwdName = bots.find((bot) => bot.workspace === activeCwd)?.name ?? (activeCwd ? getFileName(activeCwd) || activeCwd : null);
   const unreadNotifications = useWorkspaceStatusSelector((snapshot) => snapshot.unreadNotifications);
   const documentTitle = windowTitle({ cwdName: activeCwdName, approvals: approvalCount, unread: unreadNotifications });
 
@@ -1907,7 +1961,7 @@ export function AppShell() {
     <div style={{ height: inHub ? "100%" : "100dvh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
     <ServerRestartNotice />
     <ServerMemoryNotice />
-    <PendingRepliesNotice currentSessionId={viewedTab?.kind === "pi" ? viewedPiSessionId : null} workspaces={projectWorkspaces} onOpen={handleOpenActivityItem} onViewAll={openActivityCenter} />
+    <PendingRepliesNotice currentSessionId={viewedTab?.kind === "pi" ? viewedPiSessionId : null} workspaces={places} onOpen={handleOpenActivityItem} onViewAll={openActivityCenter} />
     {chatStorage.error && <div role="alert" style={{ flexShrink: 0, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text)" }}>{chatStorage.error}</div>}
     {projectSyncError && <div role="alert" style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 12, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}><span style={{ flex: 1 }}>{projectSyncError}</span><button type="button" onClick={() => void refreshProjects()} style={{ flexShrink: 0, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer" }}>Retry project sync</button></div>}
     <div
@@ -1938,7 +1992,8 @@ export function AppShell() {
       />
 
       <ProjectRail
-        workspaces={projectWorkspaces}
+        workspaces={projects}
+        bots={bots}
         gitRefreshKey={explorerRefreshKey}
         statusById={projectGitStatus}
         bottomBarIds={bottomBarIds}
@@ -1969,12 +2024,12 @@ export function AppShell() {
         mobileEndControls={<>{topRightControls}{!rightPanelOpen && <button type="button" className="project-mobile-control" aria-label="Show file panel" onClick={() => setRightPanelOpen(true)}><PanelRightOpen size={18} /></button>}</>}
       />
       {activityCenterOpen && <ActivityCenter
-        workspaces={projectWorkspaces}
+        workspaces={places}
         activeId={activeProjectId}
         activityById={workspaceActivity.activityById}
         closedProjects={workspaceActivity.closedProjects}
         onClose={closeActivityCenter}
-        onSelectWorkspace={(workspace) => void activateProjectWorkspace(workspace)}
+        onSelectWorkspace={openWorkspace}
         onOpen={handleOpenActivityItem}
         onOpenGit={handleOpenProjectGit}
       />}
@@ -1995,9 +2050,9 @@ export function AppShell() {
           }
         }}
         onClose={() => setQuickSwitcherOpen(false)}
-        projects={projectWorkspaces}
+        projects={places}
         activeProjectId={activeProjectId}
-        onSelectProject={(workspace) => void activateProjectWorkspace(workspace)}
+        onSelectProject={openWorkspace}
         tabs={workspaceTabs.map((tab) => ({ id: tab.id, label: tab.label }))}
         onSelectTab={handleSelectWorkspaceTab}
         activeCwd={activeCwd}
@@ -2343,8 +2398,8 @@ export function AppShell() {
     </div>
     </div>
     {!isMobile && inHub && activeCwd && <WorkspaceGitStatus cwd={activeCwd} refresh={explorerRefreshKey} open={openGitReview} />}
-    {!isMobile && !inHub && <ProjectBottomBar entries={bottomBar.entries} workspaces={projectWorkspaces} activeId={activeProjectId} statusById={projectGitStatus} activityById={workspaceActivity.activityById} onSelect={handleSelectBottomBar} onRemove={removeFromBottomBar} onMove={bottomBar.move} />}
-    {isMobile && !rightPanelFullscreen && <nav className="mobile-main-nav" aria-label="Mobile navigation">
+    {!isMobile && !inHub && <ProjectBottomBar entries={bottomBar.entries} workspaces={projects} activeId={activeProjectId} statusById={projectGitStatus} activityById={workspaceActivity.activityById} onSelect={handleSelectBottomBar} onRemove={removeFromBottomBar} onMove={bottomBar.move} />}
+    {isMobile && !rightPanelFullscreen && !isBotWorkspace(activeCwd ?? "") && <nav className="mobile-main-nav" aria-label="Mobile navigation">
       <button type="button" aria-label="Workspace" title="Workspace" data-hint="Workspace · Return to the current chat" aria-pressed={!sidebarOpen && !rightPanelOpen} onClick={() => { setSidebarOpen(false); setRightPanelOpen(false); }}><PanelsTopLeft size={20} aria-hidden="true" /></button>
       <button type="button" aria-label="Agents" title="Agents" data-hint="Agents · Open the agent list" aria-pressed={sidebarOpen && mobileSidebarModule === "agents"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("agents"); setRightPanelOpen(false); setSidebarOpen(true); }}><Bot size={20} aria-hidden="true" /></button>
       <button type="button" aria-label="Files" title="Files" data-hint="Files · Browse project files" aria-pressed={sidebarOpen && mobileSidebarModule === "explorer"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("explorer"); setMobileExplorerRevealKey((key) => key + 1); setRightPanelOpen(false); setSidebarOpen(true); }}><Files size={20} aria-hidden="true" /></button>
@@ -2384,10 +2439,11 @@ export function AppShell() {
     {!settingsOpen && <NetworkNotice onOpen={() => { setSettingsSection("network"); setSettingsOpen(true); }} />}
     {settingsOpen && <SettingsPanel
       initialSection={settingsSection}
+      botId={settingsBot}
       isDark={isDark}
       cwd={activeCwd ?? selectedSession?.cwd ?? newSessionCwd}
       sessionId={selectedSession?.id ?? null}
-      onClose={() => { setSettingsOpen(false); setSettingsSection("general"); setModelsRefreshKey((key) => key + 1); }}
+      onClose={() => { setSettingsOpen(false); setSettingsBot(undefined); setSettingsSection("general"); setModelsRefreshKey((key) => key + 1); }}
       onToggleTheme={() => toggleTheme()}
       onModelsChanged={() => setModelsRefreshKey((key) => key + 1)}
       onPluginsReloaded={() => setSessionKey((key) => key + 1)}

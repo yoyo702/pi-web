@@ -1,0 +1,294 @@
+// One interface over a work session in Pi, Claude or Codex: start or resume it, send a turn, stop it, and
+// hear when it is active, asks the user something, or ends its turn. Claude and Codex go through the same
+// runtimes as their chats, so the user can open the session and watch or take over.
+/* eslint-disable @typescript-eslint/no-require-imports */
+import { randomUUID } from "node:crypto";
+import { DEV_TASK_WAKE } from "./dev-tasks-wake";
+import { installWriteScope } from "./tracked-write";
+import type { BotAsk, BotEngine, BotWork } from "./bot-types";
+
+export type WorkerEvent =
+  | { type: "activity" }
+  /** Null when nothing is open any more. */
+  | { type: "asking"; ask: BotAsk | null }
+  | { type: "end"; status: "done" | "failed" | "stopped" | "interrupted"; text?: string; error?: string };
+
+export interface WorkerSession {
+  id: string;
+  /** Starts a turn; the session must be idle. */
+  send(message: string): Promise<void>;
+  stop(): Promise<void>;
+  busy(): boolean;
+  /** Allows or refuses what the session asked. */
+  answer(askId: string, allow: boolean): Promise<void>;
+  watch(listener: (event: WorkerEvent) => void): () => void;
+}
+/** What decides how a session may work. */
+export type WorkerSetup = Pick<BotWork, "engine" | "access" | "model" | "title"> & { cwd: string; approvals: "ask" | "auto"; /** Edit tools stay inside it (Pi). */ root?: string };
+
+export const BOT_READ_TOOLS = ["read", "grep", "find", "ls"];
+export const BOT_WRITE_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+const MODEL_ERROR = "模型请求失败";
+const CLOSED = "会话在完成前被关闭了；可以用 bot_send_work 让它继续";
+const READ_ONLY = "这个活是只读的：不要修改文件，也不要运行会改东西的命令。换一种只读的方式，或把结论写进最后一条回复。";
+const NO_USER = "没有人在这个会话里等着回答。把问题和你的建议写进最后一条回复，然后结束这一轮，Bot 会回答你。";
+
+const clip = (value: unknown, max = 600) => { const line = (Array.isArray(value) ? value.join(" ") : String(value ?? "")).trim(); return line.length > max ? `${line.slice(0, max)}…` : line; };
+const text = (content: unknown): string => typeof content === "string" ? content.trim()
+  : Array.isArray(content) ? content.map((block) => block?.type === "text" ? String(block.text ?? "") : "").join("\n").trim() : "";
+
+// Pi
+
+type PiWrapper = {
+  sessionId: string; inner: object; isAlive(): boolean; wakeState(): "idle" | "streaming" | "busy";
+  send(command: Record<PropertyKey, unknown>): Promise<unknown>;
+  getPendingUiRequests(): { id?: string; method?: string; title?: string; message?: string }[];
+  onEvent(listener: (event: { type: string; messages?: unknown; errorMessage?: string }) => void): () => void;
+  onDestroy(listener: () => void): () => void;
+};
+// Loaded on use: rpc-manager imports the Bot extension, which leads back here.
+export const piSessions = () => import("./rpc-manager") as unknown as Promise<{
+  getRpcSession(id: string): PiWrapper | undefined;
+  getOrStartRpcSession(id: string): Promise<PiWrapper>;
+  startRpcSession(id: string, file: string, cwd: string, toolNames?: string[]): Promise<{ session: PiWrapper }>;
+  subscribeRunningSessions(listener: () => void): () => void;
+}>;
+
+async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerSession> {
+  const toolNames = setup.access === "read" ? BOT_READ_TOOLS : BOT_WRITE_TOOLS;
+  let wrapper: PiWrapper;
+  if (id) {
+    wrapper = await (await piSessions()).getOrStartRpcSession(id);
+    // A session opened again starts with every tool.
+    await wrapper.send({ type: "set_tools", toolNames });
+  } else {
+    wrapper = (await (await piSessions()).startRpcSession(`__bot__${randomUUID()}`, "", setup.cwd, toolNames)).session;
+    if (setup.model?.provider) {
+      await wrapper.send({ type: "set_model", provider: setup.model.provider, modelId: setup.model.modelId });
+      if (setup.model.thinkingLevel) await wrapper.send({ type: "set_thinking_level", level: setup.model.thinkingLevel });
+    }
+    await wrapper.send({ type: "set_session_name", name: setup.title });
+  }
+  if (setup.root) installWriteScope(wrapper.inner as Parameters<typeof installWriteScope>[0], setup.root);
+  const open = (): BotAsk | null => {
+    const [request] = wrapper.getPendingUiRequests();
+    return request ? { id: request.id ?? "", text: clip([request.title, request.message].filter(Boolean).join("\n")) || "Question", answerable: request.method === "confirm" } : null;
+  };
+  return {
+    id: wrapper.sessionId,
+    // The symbol keeps it from counting as the user: no reminder is resolved, a plain end is not notified.
+    async send(message) { await wrapper.send({ type: "prompt", message, [DEV_TASK_WAKE]: true }); },
+    async stop() { await wrapper.send({ type: "abort" }); },
+    busy: () => wrapper.wakeState() !== "idle",
+    async answer(id, allow) { await wrapper.send({ type: "extension_ui_response", id, confirmed: allow }); },
+    watch(listener) {
+      let messages: unknown;
+      const end = () => {
+        const last = Array.isArray(messages) ? messages.findLast((message) => message?.role === "assistant") as { content?: unknown; stopReason?: string; errorMessage?: string } | undefined : undefined;
+        messages = undefined;
+        if (last?.stopReason === "aborted") listener({ type: "end", status: "stopped", text: text(last.content) });
+        else if (!last || last.stopReason === "error") listener({ type: "end", status: "failed", text: text(last?.content), error: last?.errorMessage || MODEL_ERROR });
+        else listener({ type: "end", status: "done", text: text(last.content) });
+      };
+      const offEvent = wrapper.onEvent((event) => {
+        if (event.type === "agent_end") messages = event.messages;
+        if (event.type === "extension_ui_request" || event.type === "extension_ui_closed") listener({ type: "asking", ask: open() });
+        else if (event.type === "prompt_error") { messages = undefined; listener({ type: "end", status: "failed", error: event.errorMessage || MODEL_ERROR }); }
+        else if ((event.type === "agent_settled" || event.type === "prompt_done") && messages !== undefined && wrapper.wakeState() !== "streaming") end();
+        else listener({ type: "activity" });
+      });
+      const offDestroy = wrapper.onDestroy(() => listener({ type: "end", status: "interrupted", error: CLOSED }));
+      return () => { offEvent(); offDestroy(); };
+    },
+  };
+}
+
+// Claude
+
+type ClaudeRequest = { tool_name?: string; input?: { command?: unknown; file_path?: unknown; url?: unknown }; description?: string };
+type ClaudeRecord = { type: string; subtype?: string; is_error?: boolean; interrupted?: boolean; result?: string; error?: string; request_id?: string; request?: ClaudeRequest; parentToolUseId?: string; message?: { content?: unknown } };
+type ClaudeState = { sessionId: string; running: boolean; starting?: boolean; quiet?: boolean; nextEventSeq: number; incoming: Map<string, { request?: ClaudeRequest }>; tasks: Map<string, unknown> };
+type ClaudeRuntime = {
+  open(id: string, cwd: string, options?: { title?: string }): ClaudeState;
+  get(id: string): ClaudeState | null;
+  send(state: ClaudeState, input: { text: string; model: string; permissionMode: string }): Promise<unknown>;
+  interrupt(state: ClaudeState): Promise<unknown>;
+  respond(state: ClaudeState, id: string, answer: { decision: "allow" | "deny"; message?: string }): void;
+  subscribe(state: ClaudeState, listener: (record: ClaudeRecord) => void, after: number): () => void;
+};
+const claude = () => require("../server/agents/claude-chat-runtime.cjs") as ClaudeRuntime;
+/** Tools with which Claude asks the user, which only a person at the chat could answer. */
+const ASKING_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
+async function claudeSession(setup: WorkerSetup, id: string | null): Promise<WorkerSession> {
+  const runtime = claude();
+  if (id) {
+    const { requireSession } = require("../server/agents/claude-sessions.cjs") as { requireSession(id: string, cwd: string): unknown };
+    const terminals = require("../server/agents/terminal-manager.cjs") as { runtimeForSession(id: string): unknown };
+    if (!runtime.get(id)) requireSession(id, setup.cwd);
+    if (terminals.runtimeForSession(id)) throw new Error("这个会话正在 Claude 终端里打开：先关掉那个终端");
+  }
+  const state = runtime.open(id ?? randomUUID(), setup.cwd, { title: setup.title });
+  const open = (): BotAsk | null => {
+    const [first] = state.incoming;
+    if (!first) return null;
+    const { tool_name: tool = "Tool", input, description } = first[1].request ?? {};
+    return { id: first[0], text: `${tool}: ${clip(input?.command ?? input?.file_path ?? input?.url ?? description)}`, answerable: !ASKING_TOOLS.has(tool) };
+  };
+  // The title of the work instead of the start of its instructions; possible once Claude wrote the session.
+  let named = !!id;
+  const name = () => {
+    if (named) return;
+    named = true;
+    try { (require("../server/agents/claude-sessions.cjs") as { rename(id: string, cwd: string, name: string): unknown }).rename(state.sessionId, setup.cwd, setup.title); } catch { /* It keeps its own title. */ }
+  };
+  const permissionMode = setup.access === "read" ? "default" : setup.approvals === "auto" ? "bypassPermissions" : "acceptEdits";
+  return {
+    id: state.sessionId,
+    async send(message) { state.quiet = true; await runtime.send(state, { text: message, model: setup.model?.provider ? "" : setup.model?.modelId ?? "", permissionMode }); },
+    async stop() { if (state.running || state.tasks.size) await runtime.interrupt(state); },
+    busy: () => !!(state.running || state.starting || state.tasks.size),
+    async answer(id, allow) { runtime.respond(state, id, { decision: allow ? "allow" : "deny" }); },
+    watch(listener) {
+      let reply = "", ended: Extract<WorkerEvent, { type: "end" }> | null = null, timer: ReturnType<typeof setTimeout> | undefined;
+      // Background agents outlive the turn that started them, and Claude goes on when they finish.
+      const settle = () => {
+        clearTimeout(timer);
+        if (!ended || state.running || state.tasks.size) return;
+        timer = setTimeout(() => { if (ended && !state.running && !state.tasks.size) { const event = ended; ended = null; listener(event); } }, 1500);
+      };
+      const off = runtime.subscribe(state, (record) => {
+        listener({ type: "activity" });
+        if (record.type === "assistant" && !record.parentToolUseId) reply = text(record.message?.content) || reply;
+        else if (record.type === "control_request") {
+          const asks = ASKING_TOOLS.has(record.request?.tool_name ?? "");
+          if (asks || setup.access === "read") runtime.respond(state, String(record.request_id), { decision: "deny", message: asks ? NO_USER : READ_ONLY });
+          else listener({ type: "asking", ask: open() });
+        } else if (record.type === "pi/resolved") listener({ type: "asking", ask: open() });
+        else if (record.type === "result") {
+          ended = record.interrupted ? { type: "end", status: "stopped", text: reply } : record.is_error ? { type: "end", status: "failed", text: reply, error: record.result || MODEL_ERROR } : { type: "end", status: "done", text: reply };
+          reply = "";
+          name();
+          settle();
+        } else if (record.type === "system" && record.subtype === "task_notification") settle();
+        else if (record.type === "pi/closed" || record.type === "pi/stopped") {
+          if (ended) { ended = null; clearTimeout(timer); }
+          listener({ type: "end", status: "interrupted", error: record.error ? `Claude 退出了：${record.error}` : CLOSED });
+        }
+      }, state.nextEventSeq - 1);
+      return () => { clearTimeout(timer); off(); state.quiet = false; };
+    },
+  };
+}
+
+// Codex
+
+type CodexMessage = { id?: number | string; method: string; params?: { item?: { id?: string; type?: string; text?: string; changes?: { path?: string }[] }; turn?: { status?: string; error?: { message?: string } }; error?: string | { message?: string } } };
+type CodexRequest = { method: string; params?: { itemId?: string; command?: unknown; reason?: string | null; message?: string; questions?: { question?: string }[] } };
+type CodexState = { threadId: string; activeTurnId: string | null; quiet?: boolean; nextEventSeq: number; incoming: Map<string, CodexRequest>; request(method: string, params: object): Promise<unknown> };
+type CodexRuntime = {
+  start(input: { threadId: string; cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): CodexState & { ready: Promise<unknown> };
+  create(input: { cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): Promise<CodexState>;
+  prompt(state: CodexState, text: string, model: string | null, approvalPolicy: string): Promise<unknown>;
+  interrupt(state: CodexState): Promise<unknown>;
+  respond(state: CodexState, id: string, answer: object): void;
+  subscribe(state: CodexState, listener: (message: CodexMessage) => void, after: number): () => void;
+};
+const codex = () => require("../server/agents/codex-app-server.cjs") as CodexRuntime;
+
+async function codexSession(setup: WorkerSetup, id: string | null): Promise<WorkerSession> {
+  const runtime = codex();
+  const model = setup.model?.provider ? null : setup.model?.modelId || null;
+  // Reading runs freely in a sandbox that cannot write; writing asks only for what lies outside its folder.
+  const sandbox = setup.access === "read" ? "read-only" : "workspace-write";
+  const approvalPolicy = setup.access === "read" || setup.approvals === "auto" ? "never" : "on-request";
+  const files = new Map<string, string>();
+  let state: CodexState;
+  if (id) {
+    const terminals = require("../server/agents/terminal-manager.cjs") as { runtimeForSession(id: string): unknown };
+    if (terminals.runtimeForSession(id)) throw new Error("这个会话正在 Codex 终端里打开：先关掉那个终端");
+    const started = runtime.start({ threadId: id, cwd: setup.cwd, model, approvalPolicy, sandbox });
+    await started.ready;
+    state = started;
+  } else state = await runtime.create({ cwd: setup.cwd, model, approvalPolicy, sandbox });
+  const open = (): BotAsk | null => {
+    const [first] = state.incoming;
+    if (!first) return null;
+    const [id, { method, params }] = first;
+    const what = method.includes("commandExecution") ? `Command: ${clip(params?.command)}` : method.includes("fileChange") ? `Edit files: ${files.get(params?.itemId ?? "") || "see its chat"}` : params?.questions?.[0]?.question ?? params?.message ?? method;
+    return { id, text: clip([what, params?.reason].filter(Boolean).join("\n")), answerable: /(?:commandExecution|fileChange)\/requestApproval$/.test(method) };
+  };
+  return {
+    id: state.threadId,
+    async send(message) {
+      state.quiet = true;
+      await runtime.prompt(state, message, model, approvalPolicy);
+      if (!id) void state.request("thread/name/set", { threadId: state.threadId, name: setup.title }).catch(() => undefined);
+    },
+    async stop() { if (state.activeTurnId) await runtime.interrupt(state); },
+    busy: () => !!state.activeTurnId,
+    async answer(id, allow) { runtime.respond(state, id, { decision: allow ? "accept" : "decline" }); },
+    watch(listener) {
+      let reply = "";
+      const off = runtime.subscribe(state, (message) => {
+        listener({ type: "activity" });
+        if (message.id != null) {
+          if (setup.access === "read" && /requestApproval$/.test(message.method)) {
+            try { runtime.respond(state, String(message.id), { decision: "decline" }); return; } catch { /* Then the user decides. */ }
+          }
+          listener({ type: "asking", ask: open() });
+        } else if (message.method === "serverRequest/resolved") listener({ type: "asking", ask: open() });
+        else if (message.method === "item/started" && message.params?.item?.type === "fileChange") files.set(message.params.item.id ?? "", clip(message.params.item.changes?.map((change) => change.path).join(", ")));
+        else if (message.method === "item/completed" && message.params?.item?.type === "agentMessage") reply = message.params.item.text?.trim() || reply;
+        else if (message.method === "turn/completed") {
+          const turn = message.params?.turn, result = reply;
+          reply = "";
+          if (turn?.error || turn?.status === "failed") listener({ type: "end", status: "failed", text: result, error: turn?.error?.message || MODEL_ERROR });
+          else listener({ type: "end", status: turn?.status === "interrupted" ? "stopped" : "done", text: result });
+        } else if (message.method === "codex/closed") {
+          const error = message.params?.error;
+          listener({ type: "end", status: "interrupted", error: `Codex 退出了：${typeof error === "string" ? error : error?.message ?? "未知原因"}` });
+        }
+      }, state.nextEventSeq - 1);
+      return () => { off(); state.quiet = false; };
+    },
+  };
+}
+
+const ENGINES: Record<BotEngine, (setup: WorkerSetup, id: string | null) => Promise<WorkerSession>> = { pi: piSession, claude: claudeSession, codex: codexSession };
+/** `id` null starts a new session. */
+export const openWorker = (setup: WorkerSetup, id: string | null): Promise<WorkerSession> => ENGINES[setup.engine](setup, id);
+
+/** Whether a session is in the middle of something, whoever started it. Starts nothing. */
+export function sessionState(engine: BotEngine, id: string): "running" | "waiting" | "idle" {
+  if (engine === "pi") {
+    const wrapper = (globalThis as unknown as { __piSessions?: Map<string, PiWrapper> }).__piSessions?.get(id);
+    if (!wrapper?.isAlive()) return "idle";
+    return wrapper.getPendingUiRequests().length ? "waiting" : wrapper.wakeState() === "idle" ? "idle" : "running";
+  }
+  const runtime = (engine === "claude" ? claude() : codex()) as unknown as { runtimeForSession(id: string): { state: string } | null };
+  const state = runtime.runtimeForSession(id)?.state;
+  if (state === "approval") return "waiting";
+  if (state === "running") return "running";
+  const terminal = (require("../server/agents/terminal-manager.cjs") as { runtimeForSession(id: string): { state?: string } | null }).runtimeForSession(id);
+  return terminal ? "running" : "idle";
+}
+
+/** When a refused request may work again, for errors about a usage limit; null for every other error. */
+export function limitResetAt(error: string, now = Date.now()): number | null {
+  if (!/usage limit|rate.?limit|hit your limit|limit reached|too many requests|\b429\b|quota|insufficient_quota|限额|额度|限流/i.test(error)) return null;
+  // A quota that needs money or a new key does not come back by waiting.
+  if (/billing|insufficient_quota|payment|余额|欠费|充值/i.test(error)) return null;
+  const epoch = error.match(/\b(1[6-9]\d{8})(\d{3})?\b/);
+  if (epoch) { const at = Number(epoch[1]) * 1000; if (at > now) return at + 60_000; }
+  const relative = error.match(/(?:in|after|retry)\D{0,12}(\d+)\s*(second|minute|hour|秒|分|小时|s\b|m\b|h\b)/i);
+  if (relative) return now + Number(relative[1]) * (/^(?:h|小)/i.test(relative[2]) ? 3_600_000 : /^(?:m|分)/i.test(relative[2]) ? 60_000 : 1000) + 30_000;
+  const clock = error.match(/resets?\s*(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  if (clock) {
+    const hour = (Number(clock[1]) % 12) + (/pm/i.test(clock[3] ?? "") ? 12 : 0), at = new Date(now);
+    at.setHours(clock[3] ? hour : Number(clock[1]), Number(clock[2] ?? 0), 0, 0);
+    if (at.getTime() <= now) at.setDate(at.getDate() + 1);
+    return at.getTime() + 60_000;
+  }
+  return now + 15 * 60_000;
+}
