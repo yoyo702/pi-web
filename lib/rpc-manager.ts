@@ -211,6 +211,16 @@ export class AgentSessionWrapper {
   private runByWake = false;
   /** An agent_start was seen and its agent_settled not yet. */
   private runOpen = false;
+  private runStartedAt = 0;
+  private lastRunEventAt = 0;
+
+  taskProgress() {
+    if (!this.runOpen) return;
+    const tool = Array.from(this.activeToolCalls.values()).at(-1);
+    return { startedAt: this.runStartedAt, updatedAt: this.lastRunEventAt,
+      activity: tool ? "Using " + tool.name.slice(0, 64) : "Generating response" };
+  }
+
   /** The sequence of a wake that started the current run, until its user message is marked. */
   private wakeMark: number | undefined;
   private memoryPressureReleased = false;
@@ -305,8 +315,9 @@ export class AgentSessionWrapper {
       }
       if (event.type === "agent_start") {
         this.deferredContextFailure = [];
-        if (!this.runOpen) { this.runOpen = true; this.runByWake = this.wakeRun; this.wakeRun = false; }
+        if (!this.runOpen) { this.runStartedAt = Date.now(); this.runOpen = true; this.runByWake = this.wakeRun; this.wakeRun = false; }
       }
+      if (this.runOpen) this.lastRunEventAt = Date.now();
       if (event.type === "tool_execution_start") {
         const id = typeof event.toolCallId === "string" ? event.toolCallId : "";
         if (id) {

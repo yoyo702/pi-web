@@ -167,12 +167,13 @@ function useSplit(storageKey: string, defaultSize: number, min: number, max: num
   return { size, onDragStart };
 }
 
-export function GitReviewPanel({ cwd, refreshKey = 0, onRepoChanged }: { cwd: string | null; refreshKey?: number; onRepoChanged?: () => void }) {
+export function GitReviewPanel({ target, cwd, refreshKey = 0, onRepoChanged }: { target?: { tab: PanelTab }; cwd: string | null; refreshKey?: number; onRepoChanged?: () => void }) {
   const scope = useWorkspaceScope();
   const { fetch, workspaceStorage } = scope;
   const { loadGitFileDiff } = gitReviewPanelFor(scope);
 
-  const [tab, setTab] = useState<PanelTab>("changes");
+  const [tab, setTab] = useState<PanelTab>(target?.tab ?? "changes");
+  useEffect(() => { if (target) setTab(target.tab); }, [target]);
   const changesSplit = useSplit("pi-git-changes-split", 240, 150, 520);
   const isMobile = useIsMobile();
   const [nonce, setNonce] = useState(0);

@@ -3,7 +3,9 @@
 import { getSessionDisplayTitle } from "@/lib/session-list";
 import { contextUsageExplanation } from "@/lib/context-usage";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { HubStatusHost } from "@/components/ChatSync";
+import { createPortal } from "react-dom";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { BranchNavigator } from "../BranchNavigator";
 import { SessionFileCheck } from "./SessionFileCheck";
 import { SessionUsageDetails } from "./SessionUsageDetails";
@@ -12,6 +14,7 @@ import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { SessionInfo, SessionTreeNode } from "@/lib/types";
 
 export interface TopBarProps {
+  syncRef?: (host: HTMLDivElement | null) => void;
   activeWorkspaceTabId: string;
   showWorkspaceTabBar: boolean;
   handleSidebarToggle: () => void;
@@ -42,6 +45,7 @@ export interface TopBarProps {
  * plus the dropdown panel it positions. Hidden (display: none) when the active workspace tab
  * isn't "pi", so its state stays mounted across tab switches. */
 export function TopBar({
+  syncRef,
   activeWorkspaceTabId,
   showWorkspaceTabBar,
   handleSidebarToggle,
@@ -67,6 +71,8 @@ export function TopBar({
   handleCopySessionField,
   topRightControls,
 }: TopBarProps) {
+  const host = useContext(HubStatusHost);
+  const inFooter = host && activeWorkspaceTabId === "pi";
   const topBarRef = useRef<HTMLDivElement>(null);
   const [topPanelPos, setTopPanelPos] = useState<{ top: number; left: number; width: number } | null>(null);
 
@@ -98,6 +104,7 @@ export function TopBar({
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" /></svg>
             )}
           </button>}
+          {showChat && !isMobile && <div className="pi-sync-host" ref={syncRef} />}
           {showChat && isMobile && (
             <div className="pi-mobile-title" role="group" aria-label="Message destination">
               <button type="button" onClick={onRevealSession} disabled={!selectedSession}
@@ -274,7 +281,7 @@ export function TopBar({
               </button>
             </div>
           )}
-          {/* Session stats — right-aligned in top bar */}
+          {/* Session stats */}
           {showChat && (sessionStats || contextUsage) && (() => {
             const t = sessionStats?.tokens;
             const c = sessionStats?.cost ?? 0;
@@ -305,13 +312,13 @@ export function TopBar({
             }
             const tooltip = tooltipParts.join("  |  ");
 
-            return (
+            const control = (
               <button
                 type="button"
                 onClick={() => toggleTopPanel("session")}
                 title={tooltip || "Session info"}
                 aria-label="Session info" data-hint="Session info · View context usage and session details"
-                className={isMobile && ctxStr ? "pi-mobile-context" : undefined}
+                className={inFooter ? "hub-session" : isMobile && ctxStr ? "pi-mobile-context" : undefined}
                 aria-pressed={activeTopPanel === "session"}
                 style={{
                   marginLeft: "auto",
@@ -330,7 +337,7 @@ export function TopBar({
                 onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.color = activeTopPanel === "session" ? "var(--text)" : "var(--text-muted)"; }}
               >
-                {isMobile && !ctxStr && (
+                {(isMobile || inFooter) && !ctxStr && (
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <circle cx="12" cy="12" r="10" /><line x1="12" y1="16" x2="12" y2="12" /><line x1="12" y1="8" x2="12.01" y2="8" />
                   </svg>
@@ -369,17 +376,19 @@ export function TopBar({
                     <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M1 9 L1 5 Q1 1 5 1 Q9 1 9 5 L9 9" /><line x1="1" y1="9" x2="9" y2="9" />
                     </svg>
-                    {ctxStr}
+                    {inFooter ? ctxStr.split(" / ")[0] : ctxStr}
                   </span>
                 )}
               </button>
             );
+            return inFooter ? createPortal(control, host) : control;
           })()}
           {/* Top panel dropdown — shared, only one active at a time */}
           {activeTopPanel && topPanelPos && (
             <div style={{
               position: "fixed",
-              top: topPanelPos.top,
+              top: inFooter && activeTopPanel === "session" ? undefined : topPanelPos.top,
+              bottom: inFooter && activeTopPanel === "session" ? 0 : undefined,
               left: topPanelPos.left,
               width: topPanelPos.width,
               maxHeight: `calc(100dvh - ${topPanelPos.top}px)`,
@@ -422,7 +431,7 @@ export function TopBar({
                   boxShadow: "0 10px 28px rgba(0,0,0,0.10)",
                   padding: "12px 16px",
                 }}>
-                  {selectedSession && <SessionUsageDetails key={selectedSession.id} sessionId={selectedSession.id} leafId={branchActiveLeafId} revision={`${sessionStats?.totalMessages}:${sessionStats?.tokens.total}:${contextUsage?.tokens}`} />}
+                  {selectedSession && <SessionUsageDetails key={`usage-${selectedSession.id}`} sessionId={selectedSession.id} leafId={branchActiveLeafId} revision={`${sessionStats?.totalMessages}:${sessionStats?.tokens.total}:${contextUsage?.tokens}`} />}
                   {sessionStats ? (() => {
                     const sessionRows = [
                       ...(sessionStats.sessionName ? [{ label: "Name", value: sessionStats.sessionName, copyField: null }] : []),
@@ -565,7 +574,7 @@ export function TopBar({
                       Send a message or run /session to load session info
                     </div>
                   )}
-                  {selectedSession && <SessionFileCheck key={selectedSession.id} sessionId={selectedSession.id} />}
+                  {selectedSession && <SessionFileCheck key={`check-${selectedSession.id}`} sessionId={selectedSession.id} />}
                 </div>
               )}
             </div>

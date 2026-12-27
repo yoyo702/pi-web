@@ -4,6 +4,7 @@ import { Noto_Sans_Mono } from "next/font/google";
 import { getInstanceBranding } from "@/lib/instance-branding";
 import "./globals.css";
 import "./composer-actions.css";
+import "./conversation.css";
 import { AgentationDevTools } from "@/components/AgentationDevTools";
 import { ControlHints } from "@/components/ControlHints";
 import { AuthExpiryGuard } from "@/components/AuthExpiryGuard";

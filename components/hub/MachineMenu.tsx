@@ -1,6 +1,5 @@
 "use client";
 
-import { MachineMark } from "@/components/ChatSync";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronUp, LogOut, Plus, Server, Settings2 } from "lucide-react";
 import { activityDefinition } from "@/components/ActivityCenter";
@@ -69,7 +68,7 @@ export function MachineMenu({ machines, currentId, live, onSelect, onAdd, onMana
         const { color, filled, text } = machineStatus(machine, live);
         return <button type="button" role="menuitem" key={machine.id} aria-current={machine.id === currentId || undefined} title={text} onClick={() => run(() => onSelect(machine.id))}>
           <span className="project-bottom-dot" aria-hidden="true" style={{ background: filled ? color : "transparent", borderColor: color }} />
-          <span className="hub-machine-text"><strong><MachineMark id={machine.id} name={machine.name} />{machine.name}</strong><small>{text}</small></span>
+          <span className="hub-machine-text"><strong>{machine.name}</strong><small>{text}</small></span>
         </button>;
       })}
       {machines.length > 0 && <div className="project-rail-context-separator" role="separator" />}

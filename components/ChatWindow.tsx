@@ -1,14 +1,18 @@
 "use client";
 
+import { createPortal } from "react-dom";
 import { RefreshCw } from "lucide-react";
 import type { ContextUsage } from "@/lib/context-usage";
 import { formatRunDuration } from "@/lib/run-duration";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, CustomMessage, ExtensionUiRequest, ImageContent, SessionInfo, SessionTreeNode, TextContent, ToolResultMessage, UserMessage } from "@/lib/types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
-import { countToolCallBlocks, getDisplayableAssistantBlocks, splitFinalAssistantBlocks } from "@/lib/message-display";
+import { OutlineContext } from "@/components/composer/ConversationTools";
+import { WorkSummary } from "@/components/WorkSummary";
+import { step, type Step } from "@/lib/work-summary";
+import { getDisplayableAssistantBlocks, splitFinalAssistantBlocks } from "@/lib/message-display";
 import { MessageView } from "./MessageView";
 import { SubAgentModels } from "./SubAgentModel";
 import { DevTaskCard } from "@/components/DevTaskCard";
@@ -19,7 +23,8 @@ import { currentPiSubAgentModels } from "@/lib/sub-agent-model";
 import { TurnChanges } from "./TurnChanges";
 import { collectTurnChanges } from "@/lib/turn-changes";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
-import { DeliveryStatus } from "@/components/ChatSync";
+import { RunStatus } from "@/components/hub/HubStatus";
+import { DeliveryStatus, HubStatusHost } from "@/components/ChatSync";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
@@ -44,6 +49,7 @@ import { getSessionDisplayTitle } from "@/lib/session-list";
 import { ExtensionDialog, type ExtensionDialogRequest } from "./ExtensionDialog";
 
 interface Props {
+  syncHost?: HTMLDivElement | null;
   active?: boolean;
   session: SessionInfo | null;
   newSessionCwd: string | null;
@@ -125,8 +131,8 @@ const CHAT_INPUT_RIGHT_PADDING = CHAT_COLUMN_PADDING + CHAT_MINIMAP_WIDTH;
 const COMPOSITION_END_ENTER_GRACE_MS = 150;
 
 // Extensions can continue after a completed answer without a new user prompt.
-// Each answer closes its own process group. Keep intermediate retry errors
-// folded, but always surface a terminal failure, even with empty content.
+// Locate the reply that owns the recorded diff. Rendering is independent:
+// even tool-use messages can contain a reply to the user.
 export function turnAnswerIndices(messages: AgentMessage[], userIdx: number, endIdx: number): number[] {
   const answers: number[] = [];
   let lastAssistant = -1;
@@ -137,7 +143,7 @@ export function turnAnswerIndices(messages: AgentMessage[], userIdx: number, end
     lastAssistant = idx;
     if (message.errorMessage) lastError = idx;
     if (message.stopReason === "toolUse") continue;
-    if (finalAssistantParts(message).answerMessage?.content.some((block) =>
+    if (splitFinalAssistantBlocks(message).answerBlocks.some((block) =>
       block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
     )) answers.push(idx);
   }
@@ -181,23 +187,6 @@ function getUserInputText(message: AgentMessage): string | null {
   return text.length > 0 ? text : null;
 }
 
-function countToolCalls(messages: AgentMessage[], indices: number[]): number {
-  let count = 0;
-  for (const idx of indices) {
-    const msg = messages[idx];
-    if (msg?.role !== "assistant") continue;
-    count += countToolCallBlocks(getDisplayableAssistantBlocks(msg as AssistantMessage));
-  }
-  return count;
-}
-
-function hasDisplayableProcessMessage(message: AgentMessage): boolean {
-  if (message.role === "assistant") {
-    return getDisplayableAssistantBlocks(message as AssistantMessage).length > 0;
-  }
-  return message.role === "custom";
-}
-
 // A user message normally anchors a turn (user prompt → process → final
 // answer), and the process messages in between get folded into a collapsed
 // ProcessDetailsGroup. When compaction fires mid-turn, pi drops the original
@@ -225,71 +214,48 @@ function withAssistantBlocks(
 // turns keep a stable identity across streaming re-renders. Without this,
 // MessageView's memo misses on every update and all historical answers
 // re-parse their Markdown ~13 times per second while a reply streams.
-const finalAssistantPartsCache = new WeakMap<AssistantMessage, {
-  processMessage: AssistantMessage | null;
-  answerMessage: AssistantMessage | null;
-  processBlocks: AssistantContentBlock[];
-}>();
-
-function finalAssistantParts(message: AssistantMessage) {
-  const cached = finalAssistantPartsCache.get(message);
+// A tool-use stop reason describes execution, not whether prose is safe to hide.
+const presentation = new WeakMap<AssistantMessage, { body: AssistantMessage | null; work: AssistantMessage | null }>();
+function visibleParts(message: AssistantMessage) {
+  const cached = presentation.get(message);
   if (cached) return cached;
-  const split = splitFinalAssistantBlocks(message);
-  const parts = {
-    processMessage: split.processBlocks.length > 0 ? withAssistantBlocks(message, split.processBlocks, { omitUsage: true }) : null,
-    answerMessage: split.answerBlocks.length > 0 || message.errorMessage ? withAssistantBlocks(message, split.answerBlocks) : null,
-    processBlocks: split.processBlocks,
+  const blocks = getDisplayableAssistantBlocks(message);
+  const body = blocks.filter(b => b.type === "text" || b.type === "image");
+  const work = blocks.filter(b => b.type === "toolCall" || b.type === "thinking")
+    .map(b => b.type === "thinking" && b.deferred ? { ...b, sourceBlockIndex: message.content.indexOf(b) } : b);
+  const value = {
+    body: !work.length ? message : body.length || message.errorMessage ? withAssistantBlocks(message, body) : null,
+    work: work.length ? { ...withAssistantBlocks(message, work, { omitUsage: true }), errorMessage: undefined } : null,
   };
-  finalAssistantPartsCache.set(message, parts);
-  return parts;
+  presentation.set(message, value);
+  return value;
 }
 
-function ProcessDetailsGroup({ messageCount, toolCallCount, children }: { messageCount: number; toolCallCount: number; children: ReactNode }) {
-  const [expanded, setExpanded] = useState(false);
-  const parts = ["Process details", `${messageCount} ${messageCount === 1 ? "message" : "messages"}`];
-  if (toolCallCount > 0) parts.push(`${toolCallCount} ${toolCallCount === 1 ? "tool call" : "tool calls"}`);
-
-  return (
-    <div className="pi-process" style={{ marginBottom: 14 }}>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          width: "auto",
-          minHeight: 24,
-          padding: "2px 0",
-          border: "none",
-          background: "transparent",
-          color: "var(--text-muted)",
-          cursor: "pointer",
-          fontSize: 12,
-          textAlign: "left",
-        }}
-        title={expanded ? "Collapse process details" : "Expand process details"}
-      >
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(90deg)" : "none", transition: "transform 0.15s" }}>
-          <polyline points="4 2.5 7.5 6 4 9.5" />
-        </svg>
-        <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {parts.join(" · ")}
-        </span>
-      </button>
-      {expanded && (
-        <div style={{ marginTop: 8 }}>
-          {children}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onRevealSession }: Props) {
+export function ChatWindow({ syncHost, active = true, session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onRevealSession }: Props) {
   const { soundEnabled, playDoneSound, unlockAudio } = useAudio();
   const isMobile = useIsMobile();
+  const footer = useContext(HubStatusHost);
+  const statusHost = footer ?? syncHost;
+  const [syncOpen, setSyncOpen] = useState(false);
+  const syncRoot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!syncOpen) return;
+    const outside = (event: PointerEvent) => {
+      if (!syncRoot.current?.contains(event.target as Node)) setSyncOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSyncOpen(false);
+        syncRoot.current?.querySelector("button")?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [syncOpen]);
   // Read once here and passed to every MessageView row, instead of each row subscribing.
   const isCoarsePointer = useCoarsePointer();
   const actions = useWorkspaceActions();
@@ -598,7 +564,12 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
     : null;
 
   const chatInputElement = (
-    <>
+    <OutlineContext.Provider value={() => visibleMessages.flatMap((message, index) => {
+      const text = getUserInputText(message);
+      return text ? [{ text, jump: () => messageRefs.current[index]?.scrollIntoView({ block: "start" }) }] : [];
+    })}>
+    <HubStatusHost.Provider value={active ? footer : null}>
+    <RunStatus key={session?.id} running={sessionBusy} queued={(queuedMessages?.steering.length ?? 0) + (queuedMessages?.followUp.length ?? 0)} />
     <ChatInput
       ref={chatInputRef}
       onSend={handleSend}
@@ -637,12 +608,13 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
       draftKey={session?.id ?? (newSessionCwd ? `new:${newSessionCwd}` : undefined)}
       cwd={session?.cwd ?? newSessionCwd}
     />
+    </HubStatusHost.Provider>
     {!isMobile && <div role="group" aria-label="Message destination" style={{ padding: "0 16px 4px", textAlign: "center" }}>
       <button type="button" onClick={onRevealSession} disabled={!session || !onRevealSession} aria-label="Locate current session in list" title={session ? `Locate in session list: ${getSessionDisplayTitle(session)} · ${session.id}\n${messageCwd ?? ""}` : "New Pi session"} style={{ display: "block", maxWidth: "100%", margin: "0 auto", padding: 0, border: 0, background: "none", color: "var(--text-dim)", fontSize: 10, lineHeight: "14px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", cursor: session ? "pointer" : "default" }}>
         {session ? `${getSessionDisplayTitle(session)} · #${session.id.slice(0, 8)}` : "New Pi session"}
       </button>
     </div>}
-    </>
+    </OutlineContext.Provider>
   );
 
   const aboveEditorWidgets = extensionWidgets.filter((widget) => widget.placement !== "belowEditor");
@@ -760,63 +732,43 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
       while (endIdx < messages.length && !isGroupAnchor(messages[endIdx])) endIdx += 1;
 
       const isLiveTail = (sessionBusy || streamState.isStreaming) && endIdx === messages.length && userIdx === lastAnchorIdx;
-      const answers = isLiveTail ? [] : turnAnswerIndices(messages, userIdx, endIdx);
-      const lastAnswerIdx = answers.at(-1);
-      if (lastAnswerIdx === undefined) {
-        for (let renderIdx = userIdx; renderIdx < endIdx; renderIdx++) {
-          rendered.push(renderMessage(renderIdx));
-        }
-        idx = endIdx;
-        continue;
-      }
-
+      const lastAnswerIdx = isLiveTail ? undefined : turnAnswerIndices(messages, userIdx, endIdx).at(-1);
       rendered.push(renderMessage(userIdx));
-
-      let processStart = userIdx + 1;
-      for (const finalAssistantIdx of answers) {
-        const processIndices: number[] = [];
-        for (let processIdx = processStart; processIdx < finalAssistantIdx; processIdx++) {
-          processIndices.push(processIdx);
-        }
-        const visibleProcessIndices = processIndices.filter((processIdx) => hasDisplayableProcessMessage(messages[processIdx]));
-        const finalAssistant = messages[finalAssistantIdx] as AssistantMessage;
-        const finalSplit = finalAssistantParts(finalAssistant);
-        const finalProcessMessage = finalSplit.processMessage;
-        const finalAnswerMessage = finalSplit.answerMessage;
-
-        const processCount = visibleProcessIndices.length + (finalProcessMessage ? 1 : 0);
-        if (processCount > 0) {
-          const processRefIdx = visibleProcessIndices
-            .map((processIdx) => visibleRefIndexByMessage.get(processIdx))
-            .find((value): value is number => typeof value === "number")
-            ?? (finalAnswerMessage ? undefined : visibleRefIndexByMessage.get(finalAssistantIdx));
-          const processGroup = (
-            <ProcessDetailsGroup
-              messageCount={processCount}
-              toolCallCount={countToolCalls(messages, visibleProcessIndices) + countToolCallBlocks(finalSplit.processBlocks)}
-            >
-              {visibleProcessIndices.map((processIdx) => renderMessage(processIdx, { attachRef: false, keyPrefix: "process" }))}
-              {finalProcessMessage && renderMessage(finalAssistantIdx, { attachRef: false, keyPrefix: "process-final", messageOverride: finalProcessMessage, showTimestamp: false })}
-            </ProcessDetailsGroup>
-          );
-          rendered.push(
-            <div
-              key={`process-group-${stableMessageKey(userIdx, entryIds)}-${stableMessageKey(finalAssistantIdx, entryIds)}`}
-              ref={processRefIdx === undefined ? undefined : (el) => { messageRefs.current[processRefIdx] = el; }}
-            >
-              {processGroup}
-            </div>,
-          );
-        }
-
-        if (finalAnswerMessage) {
-          rendered.push(renderMessage(finalAssistantIdx, { messageOverride: finalAnswerMessage }));
-        }
-        processStart = finalAssistantIdx + 1;
+      let group: { index: number; work: AssistantMessage; steps: Step[] }[] = [];
+      function flush() {
+        if (!group.length) return;
+        const entries = group;
+        group = [];
+        const first = entries[0].index;
+        rendered.push(<div key={"work-" + stableMessageKey(first, entryIds)} data-entry-id={visibleParts(messages[first] as AssistantMessage).body ? undefined : entryIds[first]}
+          ref={el => {
+            for (const { index } of entries) {
+              const ref = visibleRefIndexByMessage.get(index);
+              if (ref !== undefined && !visibleParts(messages[index] as AssistantMessage).body) messageRefs.current[ref] = el;
+            }
+          }}>
+          <WorkSummary memoryKey={session?.id && entryIds[first] ? JSON.stringify(["pi", session.id, entryIds[first]]) : undefined} steps={entries.flatMap(row => row.steps)}>
+            {entries.map(({ index, work }) => renderMessage(index, { attachRef: false, keyPrefix: "step", messageOverride: work, showTimestamp: false }))}
+          </WorkSummary>
+        </div>);
       }
-      for (let renderIdx = lastAnswerIdx + 1; renderIdx < endIdx; renderIdx++) {
-        rendered.push(renderMessage(renderIdx));
+      for (let i = userIdx + 1; i < endIdx; i++) {
+        const item = messages[i];
+        if (item.role === "toolResult") continue; // rendered with the call
+        if (item.role !== "assistant" || item.errorMessage || (item.content ?? []).some(b =>
+          b.type === "toolCall" && (!toolResultsMap.has(b.toolCallId) || toolResultsMap.get(b.toolCallId)?.isError))) {
+          flush();
+          rendered.push(renderMessage(i));
+          continue;
+        }
+        const { body, work } = visibleParts(item);
+        const before = body && item.stopReason === "toolUse";
+        if (body && before) { flush(); rendered.push(renderMessage(i, { messageOverride: body })); }
+        if (work) group.push({ index: i, work, steps: work.content.map(b => b.type === "toolCall" ? step(b.toolName, b.input) : { name: "thinking" }) });
+        if (body && !before) { flush(); rendered.push(renderMessage(i, { messageOverride: body })); }
       }
+      flush();
+      if (lastAnswerIdx === undefined) { idx = endIdx; continue; }
       const replyEntryId = entryIds[lastAnswerIdx];
       if (messages[userIdx].role === "user" && session?.id && replyEntryId && messageCwd) {
         const files = collectTurnChanges(messages.slice(userIdx, lastAnswerIdx + 1), messageCwd);
@@ -902,25 +854,35 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
   }
 
   const compactRefresh = isMobile && !differentTip && syncCheck.status !== "failed";
+  const refreshAction = (
+    <button type="button" className="min-h-8 shrink-0 px-1 text-text disabled:opacity-50"
+      data-hint={differentTip ? "Return to the latest message" : "Refresh session · Check this machine for new messages"}
+      aria-label={compactRefresh ? "Refresh session" : undefined}
+      title={compactRefresh ? "Refresh session" : undefined}
+      disabled={syncCheck.status === "checking" || bashRunning}
+      onClick={() => void showLatestMessages()}>
+      {differentTip ? "Show latest" : compactRefresh ? <RefreshCw aria-hidden="true" size={14} /> : "Resync"}
+    </button>
+  );
   const syncMarker = data && !keepHistory && (
-    <div aria-label="Session sync" role="group" data-status={differentTip ? "history" : running && syncCheck.status === "verified" ? "running" : syncCheck.status} className="pi-sync-marker flex shrink-0 items-center justify-between gap-1 border-b border-border px-3 text-xs text-text-muted">
-      <span className="flex min-w-0 flex-wrap items-center gap-x-2">
-        {machineName && <strong className="max-w-24 truncate" title={machineName}>{machineName}</strong>}
-        <span style={differentTip || syncCheck.status === "failed" ? { color: "var(--accent)" } : undefined}>{syncLabel}</span>
-        <span className="font-mono" title="Current entry ID">{activeLeafId ?? "—"}</span>
-        {differentTip && data.leafId === activeLeafId && data.messagesToTip !== undefined && <span>{data.messagesToTip} newer messages</span>}
-        {differentTip && <span>Latest <span className="font-mono">{data.latestLeafId ?? "—"}</span></span>}
-        <DeliveryStatus value={delivery} />
-        {syncCheck.at && <time className="tabular-nums" title="Last checked">{new Date(syncCheck.at).toLocaleTimeString("en-GB", { hourCycle: "h23" })}</time>}
-      </span>
-      <button type="button" className="min-h-8 shrink-0 px-1 text-text disabled:opacity-50"
-        data-hint={differentTip ? "Return to the latest message" : "Refresh session · Check this machine for new messages"}
-        aria-label={compactRefresh ? "Refresh session" : undefined}
-        title={compactRefresh ? "Refresh session" : undefined}
-        disabled={syncCheck.status === "checking" || bashRunning}
-        onClick={() => void showLatestMessages()}>
-        {differentTip ? "Show latest" : compactRefresh ? <RefreshCw aria-hidden="true" size={14} /> : "Resync"}
+    <div ref={syncRoot} aria-label="Session sync" role="group" data-status={differentTip ? "history" : running && syncCheck.status === "verified" ? "running" : syncCheck.status}
+      className="pi-sync-marker flex items-center gap-1 text-xs text-text-muted">
+      <button className="sync-disclosure" type="button" aria-label="Sync details" aria-expanded={syncOpen}
+        data-hint={syncLabel + " · Sync details"} onClick={() => setSyncOpen(open => !open)}>
+        <span className="sync-light" data-tone={syncCheck.status === "failed" ? "failed" : differentTip ? "behind" : syncCheck.status} />
+        {machineName && <strong className="max-w-24 truncate">{machineName}</strong>}
+        {(differentTip || syncCheck.status === "failed") && syncLabel}
       </button>
+      <DeliveryStatus value={delivery} />
+      <div className="pi-sync-info" hidden={!syncOpen}>
+        <strong>{syncLabel}</strong>
+        <span>Current <code>{activeLeafId ?? "—"}</code></span>
+        {differentTip && data.leafId === activeLeafId && data.messagesToTip !== undefined && <span>{data.messagesToTip} newer messages</span>}
+        {differentTip && <span>Latest <code>{data.latestLeafId ?? "—"}</code></span>}
+        {syncCheck.at && <span>Last checked <time>{new Date(syncCheck.at).toLocaleTimeString("en-GB", { hourCycle: "h23" })}</time></span>}
+        {!isMobile && !differentTip && refreshAction}
+      </div>
+      {(isMobile || differentTip) && refreshAction}
     </div>
   );
 
@@ -932,7 +894,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {!isMobile && syncMarker}
+      {!isMobile && active && statusHost && syncMarker && createPortal(syncMarker, statusHost)}
       {keepHistory && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-xs">
         <span role="alert" className="min-w-0 flex-1 break-words">Sync failed. Showing the last loaded messages. {error}</span>
         <button type="button" className="rounded-md bg-blue-600 px-3 py-2 text-white" onClick={refreshSession}>Refresh session</button>
@@ -1075,7 +1037,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
               />
             )}
 
-            {agentRunning && (
+            {agentRunning && !isMobile && (
               <div style={{ height: scrollContainerRef.current ? scrollContainerRef.current.clientHeight : "80vh" }} />
             )}
 
@@ -1083,7 +1045,7 @@ export function ChatWindow({ active = true, session, newSessionCwd, onAgentEnd, 
             </div>
           </div>
         </div>
-        {isMobile && readingHistory && !agentRunning && (
+        {isMobile && readingHistory && (
           <button type="button" onClick={() => scrollToBottom("instant")}
             className="absolute right-3 bottom-3 min-h-10 rounded-full border border-border px-3 text-xs text-text shadow-sm"
             style={{ background: "var(--bg)" }}>

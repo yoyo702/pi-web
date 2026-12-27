@@ -1,7 +1,9 @@
 "use client";
+import { HubStatus, MobileLatency, type TaskFilter } from "./HubStatus";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import { HubStatusHost, MobileHubConnection } from "@/components/ChatSync";
 import { WorkspaceContext } from "@/hooks/useWorkspaceScope";
 import { barOf, useHubWorkspace, type Runtime } from "@/hooks/useHubWorkspace";
 import { useHubNavigation } from "./useHubNavigation";
@@ -81,6 +83,7 @@ export function HubShell() {
 }
 export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageContext) => PageDriver; afterDialog?: () => void }) {
   const unified = usePages === useWorkspacePages;
+  const [statusHost, setStatusHost] = useState<HTMLDivElement | null>(null);
   const runtime = useRef<Runtime | null>(null);
   const { hub, live } = useHubState();
   const isAsking = useRef(false);
@@ -167,7 +170,8 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
     if (fallback) openMachine(fallback);
   };
 
-  const openSwitcher = useCallback(() => setIsSwitcherOpen(true), []);
+  const [inbox, setInbox] = useState<boolean | TaskFilter | { project: string }>(false);
+  const openSwitcher = useCallback(() => { setInbox(false); setIsSwitcherOpen(true); }, []);
   const closeSwitcher = useCallback(() => { wantsFocus.current = true; setIsSwitcherOpen(false); }, []);
   const layout = useRef(isMobile);
   const hasPanel = hub?.machines.length !== 0;
@@ -355,7 +359,7 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
     <div className={styles.body}>
       {unified && machines.length > 0 && <HubRail hub={hub} currentId={currentId} selected={activeKey(shell)}
         managing={managing} close={() => setManaging(false)}
-        open={entry => { setManaging(false); openEntry(entry); }} switcher={openSwitcher}
+        open={entry => { setManaging(false); openEntry(entry); }} switcher={openSwitcher} inbox={() => { setInbox(true); setIsSwitcherOpen(true); }}
         command={(action, root) => { setManaging(false); runtime.current?.client.railCommand(action, root); }}
         toggleBar={entry => orNotice(changeBar(bar.some(item => item.key === entry.key)
           ? { action: "remove", key: entry.key } : { action: "add", ...entry }))} />}
@@ -364,12 +368,18 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
         <MachineLinkForm onDone={onConnected} />
         <div className="hub-card-footer"><button type="button" onClick={() => setDialog({ view: "devices" })}>Hub devices & pairing</button><button type="button" onClick={() => void signOut()}>Sign out of the hub</button></div>
       </section></div>}
+      <HubStatusHost.Provider value={statusHost}>
       {driver.ids.map(id => {
         const machine = machines.find(candidate => candidate.id === id) ?? retained;
-        return machine && driver.render({ machine, visible: id === currentId, page: pages[id], onRetry: retry,
+        return machine && <MobileHubConnection.Provider key={id} value={unified && isMobile && id === currentId
+          ? <MobileLatency machine={machine} live={live} open={() => setDialog({ view: "health", machineId: id })} />
+          : null}>
+          {driver.render({ machine, visible: id === currentId, page: pages[id], onRetry: retry,
           onOpenDialog: setDialog, onSwitch: openSwitcher, mobile: isMobile, compact: dismissed.includes(id),
-          onDismiss: () => dismissProblem(id), onDetails: () => setDismissed(previous => previous.filter(other => other !== id)) });
+          onDismiss: () => dismissProblem(id), onDetails: () => setDismissed(previous => previous.filter(other => other !== id)) })}
+        </MobileHubConnection.Provider>;
       })}
+      </HubStatusHost.Provider>
     </div>
     </div>
     {retained && <p className="hub-notice" role="alert">{retained.name} was removed. Copy your edits before leaving.
@@ -384,12 +394,18 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
       <MachineMenu machines={machines} currentId={currentId} live={live} onSelect={openMachine} onAdd={() => setDialog({ view: "add" })} onManage={() => setDialog({ view: "manage" })} onSignOut={() => void signOut()} />
       <button className="hub-machine-button" style={{ marginTop: 4 }} aria-label="Projects and sessions" data-hint="Browse projects, sessions and tasks across machines" title="Projects and sessions" onClick={openSwitcher}><Search size={14} /></button>
       {bar.length ? <BottomBarTabs tabs={hubBarTabs(hub, live)} activeKey={activeKey(shell)}
+        onConversation={unified ? recent => go(selectConversation(shellRef.current, recent)) : undefined}
+        onTasks={unified ? tab => { setInbox({ project: tab.key }); setIsSwitcherOpen(true); } : undefined}
         onSelect={(key) => openEntry(bar.find((entry) => entry.key === key))}
         onRemove={(key) => { orNotice(changeBar({ action: "remove", key })); backToPage(); }}
         onMove={(key, targetKey, position) => { orNotice(changeBar({ action: "move", key, targetKey, position })); backToPage(); }} />
         : <p className="hub-bar-empty">Right-click a project in the rail and choose “Add to bottom bar” to keep it here.</p>}
+      {unified && <div className="hub-status-host pi-sync-host" ref={setStatusHost}>
+        <HubStatus machines={machines} currentId={currentId} live={live} manage={() => setDialog({ view: "manage" })}
+          tasks={filter => { setInbox(filter); setIsSwitcherOpen(true); }} />
+      </div>}
     </div>}
-    {isSwitcherOpen && machines.length > 0 && <HubSwitcher catalog={hub.catalog} unified={unified} tabs={hubBarTabs({ machines, bar: projects }, live)} activeKey={activeKey(shell)} machines={machines} currentId={currentId} live={live}
+    {isSwitcherOpen && machines.length > 0 && <HubSwitcher inbox={inbox} catalog={hub.catalog} unified={unified} tabs={hubBarTabs({ machines, bar: projects }, live)} activeKey={activeKey(shell)} machines={machines} currentId={currentId} live={live}
       onConversation={fromSwitcher((recent: HubRecent) => go(selectConversation(shellRef.current, recent)))}
       onSelect={fromSwitcher((key: string) => openEntry(projects.find((entry) => entry.key === key)))} onSelectMachine={fromSwitcher(openMachine)}
       onAllProjects={unified ? fromSwitcher(() => setManaging(true)) : currentId && !isCovered && pages[currentId] === "ready" ? fromSwitcher(() => post(currentId, { type: "open-project-menu" })) : null}

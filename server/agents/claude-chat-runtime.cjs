@@ -160,6 +160,13 @@ function scheduleIdleShutdown(state) {
 }
 
 function emit(state, record) {
+  if (state.running) {
+    state.lastEventAt = Date.now();
+    const content = record.message?.content;
+    const tool = Array.isArray(content) && content.find(block => block?.type === "tool_use");
+    if (tool?.name) state.activity = "Using " + String(tool.name).slice(0, 64);
+    else if (record.type === "assistant" || record.type === "user") state.activity = "Generating response";
+  }
   const event = { ...record, piSeq: state.nextEventSeq++, piRuntime: state.runtimeId };
   appendEvent(state, event);
   for (const listener of state.listeners) listener(event);
@@ -438,6 +445,8 @@ async function send(state, { text = "", images = [], uuid, model = "", permissio
   if (!state.title) state.title = text.replace(/\s+/g, " ").trim().slice(0, 120) || "Image";
   cancelIdleShutdown(state);
   state.running = true;
+  state.turnStartedAt = state.lastEventAt = Date.now();
+  state.activity = "Starting turn";
   state.blockIndex = 0;
   // Images go before the text, as Claude Code sends pasted images.
   const blocks = (image) => [...images.map(image), ...(text.trim() ? [{ type: "text", text }] : [])];
@@ -565,9 +574,14 @@ function runtimeForSession(sessionId) {
   return { owner: "chat", state: state.incoming.size ? "approval" : state.running || state.tasks.size ? "running" : "idle", connected: state.listeners.size > 0 };
 }
 function isBusySession(sessionId) { const state = sessions.get(sessionId); return Boolean(state && (isBusy(state) || state.tasks.size)); }
-function listRuntimes() {
+function listRuntimes(options) {
   // model: the alias the process was launched with (null = default), so a chat reopened without its tab keeps it.
-  return [...sessions.values()].filter((state) => state.child).map((state) => ({ sessionId: state.sessionId, cwd: state.cwd, title: state.title || null, ...runtimeForSession(state.sessionId), model: state.launchModel || null, permissionMode: state.permissionMode || null, projectRoot: state.projectRoot }));
+  return [...sessions.values()].filter((state) => state.child).map((state) => ({ sessionId: state.sessionId, cwd: state.cwd, title: state.title || null, ...runtimeForSession(state.sessionId),
+    ...(options?.taskDetails && state.running && state.turnStartedAt && { progress: {
+      startedAt: state.turnStartedAt, updatedAt: state.lastEventAt, activity: state.activity,
+      question: state.incoming.values().next().value?.request?.input?.questions?.[0]?.question?.slice?.(0, 280),
+    } }),
+    model: state.launchModel || null, permissionMode: state.permissionMode || null, projectRoot: state.projectRoot }));
 }
 function describe(state) {
   return { lastEventSeq: state.nextEventSeq - 1, runtimeId: state.runtimeId, running: state.running, compacting: state.compacting, model: state.model, launchModel: state.launchModel, permissionMode: state.permissionMode, process: Boolean(state.child), requests: pendingRequests(state), agents: [...state.tasks.values()] };
@@ -575,4 +589,4 @@ function describe(state) {
 
 module.exports = { configure, catalogFor, open, get, send, setPermissionMode, interrupt, respond, stopAndWait, shutdownRuntimes, subscribe, runtimeForSession, isBusySession, listRuntimes, describe, handleRecord };
 
-workspaceStatus.registerProvider("claude_runtimes", () => ({ runtimes: listRuntimes() }));
+workspaceStatus.registerProvider("claude_runtimes", (options) => ({ runtimes: listRuntimes(options) }));

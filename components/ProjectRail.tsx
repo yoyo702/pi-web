@@ -5,7 +5,7 @@ import { hubEmbedFor } from "@/lib/hub-embed";
 import { favoriteProjectsFor } from "@/hooks/useFavoriteProjects";
 import { projectGroupsFor } from "@/hooks/useProjectGroups";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Activity, Archive, ArchiveRestore, Bell, ChevronDown, Clipboard, Folder, FolderOpen, FolderPlus, GitBranch, GripVertical, History, PanelLeftClose, PanelLeftOpen, Pencil, PanelBottom, Pin, PinOff, Plus, Search, Settings, Star, TerminalSquare, X } from "lucide-react";
 import { ProductStatusDot } from "./ProductStatus";
@@ -30,7 +30,7 @@ import { RecentProjects } from "./RecentProjects";
 import { confirmAction } from "@/lib/confirm-action";
 
 import { useHubEmbed } from "@/hooks/useHubEmbed";
-import { MachineMark } from "@/components/ChatSync";
+import { MachineMark, MobileHubConnection } from "@/components/ChatSync";
 
 interface Props {
   workspaces: ProjectWorkspace[];
@@ -97,6 +97,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
   const { toggleFavoriteProject } = favoriteProjectsFor(scope);
   const { changeProjectGroups } = projectGroupsFor(scope);
 
+  const connection = useContext(MobileHubConnection);
   const { embedded, machineName } = useHubEmbed();
   const unified = !!workspaceMachine();
   const cannotAddToBottomBar = (workspace: ProjectWorkspace) => bottomBarFull && !bottomBarIds.has(workspace.id);
@@ -493,6 +494,7 @@ export function ProjectRail({ workspaces, gitRefreshKey, statusById, bottomBarId
         </span>
         <ChevronDown size={13} />
       </button>
+      {connection}
       {mobileEndControls}
       {mobileOpen && <div className="project-mobile-menu" role="menu" aria-label="Project workspaces">
         <ProjectTabs tab={mobileTab} counts={tabCounts} onChange={setMobileTab} className="project-mobile-tabs" />

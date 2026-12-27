@@ -4,7 +4,8 @@ import { useChatPosition } from "@/hooks/useChatPosition";
 import { comparePosition } from "@/lib/chat-position";
 import { nodeCapabilitiesFor } from "@/lib/node-capabilities";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import "@/app/chat-sync.css";
 import { RefreshCw } from "lucide-react";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
@@ -32,9 +33,15 @@ export function DeliveryStatus({ value }: { value: Delivery }) {
     title={value === "Accepted" ? "Request accepted by this machine" : value === "Unconfirmed" ? "Check the conversation before resending" : undefined}>{value}</span>;
 }
 
-export function ChatSync({ recover, positionUrl, connection, revision, readCursor, checked, refresh, delivery, disabled }: {
-  recover?: () => void; positionUrl?: string; connection: string; revision?: string; readCursor: () => string; checked: number; refresh?: () => void; delivery: Delivery; disabled?: boolean;
+// Each Hub owns one desktop slot. Inactive tabs keep their sync logic but
+// must never publish a status for the conversation behind the active one.
+export const MobileHubConnection = createContext<React.ReactNode>(null);
+export const HubStatusHost = createContext<HTMLDivElement | null>(null);
+
+export function ChatSync({ active = true, recover, positionUrl, connection, revision, readCursor, checked, refresh, delivery, disabled }: {
+  active?: boolean; recover?: () => void; positionUrl?: string; connection: string; revision?: string; readCursor: () => string; checked: number; refresh?: () => void; delivery: Delivery; disabled?: boolean;
 }) {
+  const host = useContext(HubStatusHost);
   const scope = useWorkspaceScope();
   const { nodeCapabilities } = nodeCapabilitiesFor(scope);
 
@@ -72,11 +79,15 @@ export function ChatSync({ recover, positionUrl, connection, revision, readCurso
   const progress = server ? comparePosition(server, local) : "unknown";
   const gap = progress === "behind" || progress === "expired" || progress === "replaced";
   const status = checked < 0 ? "Check failed" : connection === "connected" ? "Connected" : connection;
-  return <div ref={root} className="chat-sync">
+  const tone = checked < 0 || connection === "failed" ? "failed" : gap ? "behind" :
+    connection !== "connected" ? "checking" : "connected";
+  const marker = <div ref={root} className="chat-sync">
     <DeliveryStatus value={delivery} />
     <button type="button" className="chat-sync-toggle" data-hint="Check connection and last synced message" aria-label="Sync details" aria-expanded={open} onClick={() => setOpen(!open)}>
-      {machineName && <MachineMark id={scope.workspaceMachine()} name={machineName} />}
-      {checked < 0 || connection === "failed" ? "!" : gap ? "Catching up…" : revision ? "#" + revision.slice(-6) : status}
+      <span className="sync-light" data-tone={tone} />
+      {machineName && <strong>{machineName}</strong>}
+      {tone !== "connected" && <span>{gap && tone === "behind" ? "Catching up…" : status}</span>}
+      <span className="sr-only">{revision && "#" + revision.slice(-6)}</span>
     </button>
     {open && <div className="chat-sync-detail" role="group" aria-label="Conversation sync">
       <span>{machineName && <strong>{machineName} · </strong>}{status}</span>
@@ -98,4 +109,5 @@ export function ChatSync({ recover, positionUrl, connection, revision, readCurso
       {refresh && <button type="button" disabled={disabled} onClick={refresh}><RefreshCw size={13} /> Refresh conversation</button>}
     </div>}
   </div>;
+  return host && active ? createPortal(marker, host) : marker;
 }

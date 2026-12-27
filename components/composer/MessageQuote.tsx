@@ -1,10 +1,10 @@
 import { useEffect, useEffectEvent, type RefObject } from "react";
-import { Quote } from "lucide-react";
+import { Ellipsis, Quote } from "lucide-react";
 
 export function QuoteButton({ text }: { text: string }) {
-  return <button type="button" title="Quote message" aria-label="Quote message" className="message-quote"
+  return <button type="button" title="Quote, copy or save message" aria-label="Quote message" className="message-quote"
     onClick={event => event.currentTarget.dispatchEvent(new CustomEvent("quote-message", { bubbles: true, detail: text }))}>
-    <Quote size={13} />
+    <Quote size={13} /><Ellipsis size={17} />
   </button>;
 }
 

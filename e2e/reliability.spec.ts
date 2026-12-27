@@ -580,7 +580,7 @@ test("a failed steer keeps the message and shows why", async ({ page }) => {
   expect(agentPosts.filter((body) => body.type === "steer")).toHaveLength(2);
 });
 
-/** On mobile, Stop and the reasoning-level control live behind a collapsed
+/** On mobile, the reasoning-level control lives behind a collapsed
  * "More controls" menu; open it first so the same test steps work on both. */
 async function openMobileControlsIfNeeded(page: Page, testInfo: { project: { name: string } }) {
   if (!testInfo.project.name.startsWith("mobile")) return;
@@ -1338,15 +1338,19 @@ test("mobile running actions stay compact and normal sync has no retry warning",
   const marker = page.getByRole("group", { name: "Session sync" });
   await expect(marker).not.toContainText("Resync");
   await expect(marker.getByRole("button", { name: "Refresh session" })).toBeVisible();
-  for (const label of ["Steer", "Queue"]) {
-    const button = page.getByRole("button", { name: new RegExp(label) });
-    await expect(button).toBeVisible();
-    await expect(button).toHaveText(label);
-    expect((await button.boundingBox())!.width).toBe(44);
-  }
+  const steer = page.getByRole("button", { name: "Steer", exact: true });
+  await expect(steer).toBeVisible();
+  await expect(page.getByTitle("Stop agent")).toBeInViewport();
   expect((await input.boundingBox())!.width).toBeGreaterThan(150);
+  await expect(page.getByText("Working on it", { exact: true })).toBeInViewport();
   await page.screenshot({ path: testInfo.outputPath("compact.png") });
-  await page.getByRole("button", { name: "Queue follow-up" }).tap();
+  await steer.click({ delay: 600 });
+  const menu = page.getByRole("dialog", { name: "Send options" });
+  await expect(menu).toBeVisible();
+  await expect(input).toHaveValue("Next request");
+  await menu.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Send options" }).tap();
+  await menu.getByRole("button", { name: /^Queue/ }).tap();
   await expect(input).toHaveValue("");
   expect(agentPosts.some(post => post.type === "follow_up" || post.type === "followUp")).toBeTruthy();
 });

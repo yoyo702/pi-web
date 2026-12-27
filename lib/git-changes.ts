@@ -1,3 +1,4 @@
+import { getRailGitOverview } from "./git-overview";
 import crypto from "crypto";
 import fs from "fs";
 import os from "os";
@@ -73,6 +74,18 @@ async function readStatusEntries(repositoryRoot: string): Promise<GitPorcelainEn
     "--untracked-files=all",
   ]);
   return parseGitPorcelainV1(output);
+}
+
+export async function getGitSummary(cwd: string) {
+  const [entry] = await getRailGitOverview([cwd]);
+  if (!entry?.isGitRepository || entry.error) return null;
+  const summary = { branch: entry.branch, files: entry.changed + entry.untracked };
+  if (!entry.changed || entry.conflicted) return summary;
+  const output = await git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "HEAD", "--", "."]).catch(() => null);
+  if (!output) return summary;
+  const rows = parseNumstatZ(output);
+  return { ...summary, additions: rows.reduce((n, row) => n + (row.additions ?? 0), 0),
+    deletions: rows.reduce((n, row) => n + (row.deletions ?? 0), 0) };
 }
 
 export async function getGitStatus(cwd: string): Promise<GitStatusResponse> {

@@ -31,9 +31,9 @@ function registerProvider(kind, getSnapshot) {
   state.providers.set(kind, getSnapshot);
 }
 
-function snapshot(kind) {
+function snapshot(kind, options) {
   const provider = state.providers.get(kind);
-  return { type: kind, ...(provider ? provider() : EMPTY[kind]()) };
+  return { type: kind, ...(provider ? provider(options) : EMPTY[kind]()) };
 }
 
 function publish(kind) {

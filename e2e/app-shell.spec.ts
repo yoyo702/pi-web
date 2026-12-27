@@ -2092,7 +2092,8 @@ test("shows Codex file diffs and task lists, and forks a chat from a message int
   await page.getByRole("button", { name: "Resume in Chat" }).click();
   const chat = page.locator("section").filter({ hasText: "Codex Chat · Diff work" });
   await expect(chat.getByText("Renamed.")).toBeVisible();
-  // The file change shows its diff lines.
+  // Expand the work summary, then inspect the original recorded patch.
+  await chat.getByRole("button", { name: /Process details · Edited 1 file/ }).click();
   await chat.getByRole("button", { name: "edit /tmp/pi-web-e2e/notes.txt" }).click();
   await expect(chat.getByText("new line").first()).toBeVisible();
   await expect(chat.getByText("old line").first()).toBeVisible();
@@ -2905,7 +2906,7 @@ test("Claude drafts and image queues survive reload, and recovered queues wait f
   await expect(input).toHaveValue("draft after queue");
 });
 
-test("Claude reconciles missed completion and approvals on reconnect and ignores stale snapshots", async ({ page, isMobile }) => {
+test("Claude reconciles missed completion and approvals on reconnect and ignores stale snapshots", async ({ page, isMobile }, info) => {
   const id = "72727272-7272-4272-8272-727272727272";
   await fakeCodexStreams(page);
   await mockClaudeWorkspace(page, [{ id, title: "Reconcile", cwd: "/tmp/pi-web-e2e", updatedAt: "2026-08-03T00:00:00Z" }]);
@@ -2934,6 +2935,9 @@ test("Claude reconciles missed completion and approvals on reconnect and ignores
   requests = [{ request_id: "missed-approval", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "npm test" } } }];
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(chat.getByRole("button", { name: "Allow", exact: true })).toBeVisible();
+  await expect(chat.locator(".approval-origin")).toContainText("/tmp/pi-web-e2e");
+  await expect(chat.getByRole("button", { name: "Allow", exact: true })).toBeInViewport();
+  await page.screenshot({ path: info.outputPath("approval.png") });
   requests = [];
   running = false;
   await page.evaluate(() => window.dispatchEvent(new Event("online")));

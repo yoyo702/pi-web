@@ -3,8 +3,8 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useDialogEscape } from "@/components/agents/use-dialog-escape";
 
-/** Something modal in the hub's shell: a dialog, or with `sheet` a panel at the bottom of the screen. Escape and a click outside close it. */
-export function HubOverlay({ label, sheet = false, onClose, children }: { label: string; sheet?: boolean; onClose: () => void; children: ReactNode }) {
+/** Something modal in the hub's shell: the switcher becomes a bottom sheet on phones. Escape and a click outside close it. */
+export function HubOverlay({ label, switcher = false, onClose, children }: { label: string; switcher?: boolean; onClose: () => void; children: ReactNode }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
   /** Had the focus before. */
@@ -17,7 +17,7 @@ export function HubOverlay({ label, sheet = false, onClose, children }: { label:
     if (!root.contains(document.activeElement)) (root.querySelector<HTMLElement>('[aria-current="page"]') ?? sectionRef.current!).focus();
     const keepFocus = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;
-      const items = [...root.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)")];
+      const items = [...root.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled)")];
       const [first, last] = [items[0], items.at(-1)];
       if (items.includes(document.activeElement as HTMLElement) && document.activeElement !== (event.shiftKey ? first : last)) return;
       event.preventDefault();
@@ -37,7 +37,7 @@ export function HubOverlay({ label, sheet = false, onClose, children }: { label:
   }, [opener]);
 
   // On the click, not when it begins: on a touch screen the rest of it would go to what is underneath.
-  return <div ref={rootRef} role="dialog" aria-modal="true" aria-label={label} className={`hub-overlay${sheet ? " is-sheet" : ""}`}
+  return <div ref={rootRef} role="dialog" aria-modal="true" aria-label={label} className={`hub-overlay${switcher ? " is-switcher" : ""}`}
     onMouseDown={(event) => { startedOutside.current = event.target === event.currentTarget; }}
     onClick={(event) => { if (startedOutside.current && event.target === event.currentTarget) onClose(); }}>
     <section ref={sectionRef} tabIndex={-1}>{children}</section>

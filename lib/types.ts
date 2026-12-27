@@ -36,6 +36,8 @@ export interface ThinkingContent {
   thinking: string;
   /** Historical content omitted from the initial response and loaded on demand. */
   deferred?: boolean;
+  /** Original content position when a UI work summary separates text from tools. */
+  sourceBlockIndex?: number;
 }
 
 export interface ToolCallContent {

@@ -2,7 +2,16 @@ import type { TerminalSession, TerminalStats } from "./agents/terminal";
 import type { RuntimeSubAgent } from "./sub-agents";
 import { readServerMemory, type ServerMemoryStatus } from "./server-memory";
 
+export interface TaskProgress {
+  startedAt: number;
+  updatedAt: number;
+  activity: string;
+  title?: string;
+  question?: string;
+}
+
 export interface CodexRuntimeStatus {
+  progress?: TaskProgress;
   threadId: string;
   cwd: string;
   owner?: string;
@@ -17,6 +26,7 @@ export interface CodexRuntimeStatus {
 
 /** A Claude Chat process (server/agents/claude-chat-runtime.cjs). */
 export interface ClaudeRuntimeStatus {
+  progress?: TaskProgress;
   sessionId: string;
   cwd: string;
   title?: string | null;

@@ -215,13 +215,15 @@ export function FileTabView({
 
 /** Git tab body: the Git review panel for the active workspace. */
 export function GitTabView({
+  target,
   activeCwd,
   gitRefreshKey,
   onRepoChanged,
 }: {
   activeCwd: string | null;
   gitRefreshKey: number;
+  target?: { tab: "branch" | "changes" };
   onRepoChanged: () => void;
 }) {
-  return <GitReviewPanel cwd={activeCwd} refreshKey={gitRefreshKey} onRepoChanged={onRepoChanged} />;
+  return <GitReviewPanel target={target} cwd={activeCwd} refreshKey={gitRefreshKey} onRepoChanged={onRepoChanged} />;
 }

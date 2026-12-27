@@ -237,7 +237,8 @@ export function hubBarTabs({ machines, bar }: HubState, live: boolean): BottomBa
     const project = live && connection === "online" ? machine.projects.find((candidate) => candidate.projectRoot === projectRoot) : undefined;
     const status = connection === "offline" ? `Offline: ${reason}` : !live ? "The hub is not connected" : connection === "connecting" ? "Connecting…" : project ? undefined : "Closed — select to reopen";
     return [{
-      key, machineId, label, prefix: name, title: `${name}: ${projectRoot}`, state: project?.state ?? "idle", waiting: project?.approval ?? 0, changed: project ? changedFiles : 0,
+      key, machineId, projectRoot, working: project?.working, failed: project?.failed,
+      label, prefix: name, title: `${name}: ${projectRoot}`, state: project?.state ?? "idle", waiting: project?.approval ?? 0, changed: project ? changedFiles : 0,
       open: project !== undefined, dimmed: connection === "offline" || (live && connection === "online" && !project), ...(status && { status }),
     }];
   });

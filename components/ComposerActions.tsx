@@ -1,6 +1,9 @@
 "use client";
 
+import { copyText } from "@/lib/clipboard";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { ConversationOutline, DraftShelf } from "@/components/composer/ConversationTools";
+import { Archive, ListTree, Copy } from "lucide-react";
 import { useAttachmentPicker } from "@/components/composer/AttachmentPicker";
 import { SlashCommands } from "@/components/composer/SlashCommands";
 import { SavedMessages } from "@/components/composer/SavedMessages";
@@ -25,6 +28,8 @@ export function btwQuestion(text: string): string | null {
 
 interface Props {
   draftKey?: string;
+  draftText: string;
+  replaceText: (value: string) => void;
   cwd?: string | null;
   onImages: (files: File[]) => Promise<void>;
   imagesDisabled?: boolean;
@@ -37,10 +42,10 @@ interface Props {
   onOpen: () => void;
 }
 
-const titles = { saved: "Saved messages", quote: "Quote message", main: "Add to chat", history: "Sent history", project: "Reference project file", commands: "Slash commands", side: "Ask in side chat", upload: "Upload to project" };
+const titles = { outline: "Conversation outline", stash: "Stashed drafts", saved: "Saved messages", quote: "Quote message", main: "Add to chat", history: "Sent history", project: "Reference project file", commands: "Slash commands", side: "Ask in side chat", upload: "Upload to project" };
 type View = keyof typeof titles;
 
-export function ComposerActions({ draftKey, cwd, onImages, imagesDisabled, onInsert, history, commands, loadCommands, loading, btwRef, onOpen }: Props) {
+export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImages, imagesDisabled, onInsert, history, commands, loadCommands, loading, btwRef, onOpen }: Props) {
   const [side, setSide] = useState<SideStart | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [quote, setQuote] = useState("");
@@ -89,7 +94,7 @@ export function ComposerActions({ draftKey, cwd, onImages, imagesDisabled, onIns
 
   return <>
     <button ref={trigger} type="button" className="composer-actions-trigger" data-hint="Add to chat · Attach files, use commands or ask in side chat" aria-label="Add to chat" title="Add to chat" aria-haspopup="dialog"
-      aria-expanded={showing} onClick={() => { onOpen(); open("main"); }}><Plus size={20} /></button>
+      aria-expanded={showing} onClick={() => { onOpen(); open("main"); }}><Plus size={17} strokeWidth={1.8} /></button>
     {attachments.input}
     {side && !view && <button type="button" aria-label="Restore side chat" className="btw-restore" data-hint="Restore side chat" onClick={() => open("side")}>
       <MessageSquarePlus size={16} />{waiting ? "…" : "BTW"}
@@ -107,6 +112,8 @@ export function ComposerActions({ draftKey, cwd, onImages, imagesDisabled, onIns
         </header>
         {view === "main" && <>
           {attachments.media}
+          <button type="button" disabled={pending} onClick={() => open("outline")}><ListTree />{titles.outline}<ChevronRight /></button>
+          {draftKey && <button type="button" disabled={pending} onClick={() => open("stash")}><Archive />{titles.stash}<ChevronRight /></button>}
           <button type="button" disabled={pending || !cwd} onClick={() => open("project")}><FolderSearch />{titles.project}<ChevronRight /></button>
           <button type="button" disabled={pending || (!commands.length && !loadCommands)} onClick={() => {
             open("commands");
@@ -117,12 +124,18 @@ export function ComposerActions({ draftKey, cwd, onImages, imagesDisabled, onIns
           <button type="button" disabled={pending} onClick={() => { open("side"); }}><MessageSquarePlus />{titles.side}<ChevronRight /></button>
 
         </>}
+        {view === "outline" && <ConversationOutline close={close} />}
+        {view === "stash" && draftKey && <DraftShelf draftKey={draftKey} value={draftText} replace={replaceText} close={close} />}
         {view === "saved" && cwd && <SavedMessages key={cwd} cwd={cwd} select={text => { setQuote(text); open("quote"); }} />}
         {view === "history" && <SentHistory key={cwd} cwd={cwd} history={history} select={insert} />}
         {view === "project" && cwd && <ProjectFilePicker cwd={cwd} select={insert} />}
         {view === "commands" && <SlashCommands commands={commands} loading={loading} insert={insert} />}
         {view === "quote" && <>
           <blockquote className="btw-question">{quote}</blockquote>
+          <button type="button" onClick={async () => {
+            try { await copyText(quote); close(); }
+            catch { setError("Could not copy. Select the text above."); }
+          }}><Copy />Copy message</button>
           <button type="button" onClick={() => insert(quoted, true)}><Quote />Quote in main chat</button>
           <button type="button" onClick={() => { setSide({ quote: quoted }); open("side"); }}><MessageSquarePlus />Ask in side chat</button>
           {cwd && <SavedMessages key={cwd} cwd={cwd} message={quote} select={setQuote} />}

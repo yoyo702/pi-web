@@ -3,33 +3,13 @@
 import { useEffect, useState } from "react";
 import { nodeApi } from "@/lib/workspace-scope";
 import type { HubMachine } from "@/lib/hub-shell";
-import { subscribePageResume } from "@/lib/page-resume";
+import { useMachineHealth } from "@/hooks/useMachineHealth";
 import styles from "./MachineHealth.module.css";
 
 const features = { sessionRevision: "Pi sync", codexSync: "Codex sync", claudeSync: "Claude sync",
   btw: "Side chat", sentHistory: "Sent history", btwOptions: "Side chat images and models" };
-type Reading = { features: Record<string, boolean>; version?: string; api?: number; changed?: string[]; ms: number; at: number };
+const gib = (bytes: number) => (bytes / 2 ** 30).toFixed(1);
 const time = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hourCycle: "h23" });
-
-async function check(id: string, signal: AbortSignal): Promise<Reading> {
-  const get = async (path: string) => {
-    const response = await fetch(nodeApi(id, path), { signal, cache: "no-store", redirect: "error" });
-    if (!response.ok) throw new Error();
-    return response.json();
-  };
-  const start = performance.now();
-  const data = await get("/api/home?capabilities=1&health=1");
-  const ms = Math.round(performance.now() - start);
-  let changed: unknown = data.changed;
-  // Older agents expose the restart watch only in the running snapshot.
-  if (!Array.isArray(changed)) {
-    const snapshot = await get("/api/agent/running").catch(() => null);
-    changed = snapshot?.messages?.find((item: {type: string}) => item.type === "server_code")?.changed;
-  }
-  return { features: data.capabilities ?? {}, version: typeof data.version === "string" ? data.version : undefined,
-    api: Number.isInteger(data.apiVersion) ? data.apiVersion : undefined,
-    changed: Array.isArray(changed) ? changed.filter(f => typeof f === "string") : undefined, ms, at: Date.now() };
-}
 
 type DraftStats = { count: number; maxFiles: number; bytes: number; maxBytes: number };
 function DraftUsage({ id, refresh }: { id: string; refresh: number }) {
@@ -51,29 +31,31 @@ function DraftUsage({ id, refresh }: { id: string; refresh: number }) {
 export function MachineHealth({ machine, sharedDrafts, live, refresh }: { sharedDrafts?: boolean; machine: HubMachine; live: boolean; refresh: number }) {
   const { id, connection, catalogSync } = machine;
   const online = live && connection === "online";
-  const [reading, setReading] = useState<Reading>();
-  const [state, setState] = useState<"checking" | "failed" | "done">("checking");
+  const { reading, state } = useMachineHealth(online ? id : undefined);
+  const resources = reading?.resources;
+  const [legacy, setLegacy] = useState<{ sample: typeof reading; files: string[] }>();
   useEffect(() => {
-    if (!online) return;
-    let controller: AbortController | undefined;
-    const update = () => {
-      if (document.hidden || controller) return;
-      const request = controller = new AbortController();
-      setState("checking");
-      void check(id, AbortSignal.any([request.signal, AbortSignal.timeout(8000)])).then(next => {
-        if (!request.signal.aborted) { setReading(next); setState("done"); }
-      }).catch(() => { if (!request.signal.aborted) setState("failed"); }).finally(() => { controller = undefined; });
-    };
-    update();
-    const stop = subscribePageResume(update, document, window, false);
-    const timer = window.setInterval(update, 30000);
-    return () => { stop(); clearInterval(timer); controller?.abort(); };
-  }, [id, online, refresh]);
-  const changed = reading?.changed;
+    // Only an open details panel needs the large snapshot on older nodes.
+    if (!reading || reading.changed !== undefined) return;
+    const request = new AbortController();
+    void fetch(nodeApi(id, "/api/agent/running"), {
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]), cache: "no-store", redirect: "error",
+    }).then(response => response.ok ? response.json() : null).then(snapshot => {
+      const files = snapshot?.messages?.find((item: { type: string }) => item.type === "server_code")?.changed;
+      if (!request.signal.aborted && Array.isArray(files)) setLegacy({ sample: reading, files: files.filter(f => typeof f === "string") });
+    }).catch(() => { /* The restart status remains unknown. */ });
+    return () => request.abort();
+  }, [id, reading]);
+  const changed = reading?.changed ?? (legacy?.sample === reading ? legacy?.files : undefined);
   const version = machine.version ?? reading?.version;
   return <section aria-label={machine.name + " status"} className={styles.health}>
     <div><span>{version ? "v" + version : "Version unknown"}{reading?.api ? " · API v" + reading.api : ""}</span>
       <span>{!online ? "Not connected" : state === "failed" ? "Check failed" : state === "checking" ? "Checking…" : reading?.ms + " ms round trip"}</span></div>
+    {resources && <>
+      <div><span>CPU · {resources.cores} cores</span><span>{resources.load != null && resources.load.toFixed(2) + " load (1 min)"}</span></div>
+      <div><span>Memory in use</span><span>{gib(resources.total - resources.free)} / {gib(resources.total)} GiB</span></div>
+      <div><span>Agent RSS</span><span>{Math.round(resources.rss / 2 ** 20)} MiB</span></div>
+    </>}
     {online && state === "done" && reading && Object.entries(features).map(([key, label]) =>
       <div key={key}><span>{label}</span>
         <strong data-warning={reading.features[key] !== true}>{reading.features[key] === true ? "Supported"

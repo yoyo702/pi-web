@@ -56,19 +56,25 @@ export function ControlHints() {
       tip.textContent = label;
       (button.closest("dialog") ?? document.body).append(tip);
       tip.showPopover?.();
+      position(button, touch);
+      observer.observe(button);
+    }
+
+    function position(button: HTMLElement, touch: boolean) {
       const rect = button.getBoundingClientRect();
       const view = window.visualViewport;
       const left = (view?.offsetLeft ?? 0) + 8;
       const top = (view?.offsetTop ?? 0) + 8;
       const right = left + (view?.width ?? innerWidth) - 16;
       const bottom = top + (view?.height ?? innerHeight) - 16;
+      tip.style.left = left + "px";
       tip.style.maxWidth = Math.min(300, right - left) + "px";
+      tip.style.maxHeight = Math.max(0, bottom - top) + "px";
       const { width, height } = tip.getBoundingClientRect();
       const gap = touch ? 18 : 8;
       const above = rect.top - height - gap;
       tip.style.left = Math.max(left, Math.min(right - width, rect.left + (rect.width - width) / 2)) + "px";
       tip.style.top = Math.max(top, Math.min(bottom - height, above >= top ? above : rect.bottom + gap)) + "px";
-      observer.observe(button);
     }
 
     function schedule(button: HTMLElement, touch: boolean) {

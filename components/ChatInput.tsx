@@ -1,5 +1,6 @@
 "use client";
 
+import { RunningSend } from "@/components/composer/RunningSend";
 import { DraftSync } from "@/components/composer/DraftSync";
 import { draftStoreFor } from "@/lib/draft-store";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
@@ -1610,61 +1611,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           />
 
           {isStreaming ? (
-            <div className={viewportMobile ? "pi-queue-compact" : undefined} style={{ display: "flex", alignItems: "center", gap: viewportMobile ? 2 : 6, flexShrink: 0, alignSelf: "flex-end" }}>
-              {onSteer && (
-                <button
-                  type="button"
-                  aria-label="Steer"
-                  data-hint={attachedImages.length ? undefined : "Steer · Guide the current turn after the current tool finishes"}
-                  onClick={() => void sendQueued("steer")}
-                  disabled={!canQueueStreamingMessage}
-                  title={attachedImages.length ? "Image attachments cannot be queued while the agent is running" : "Steer after the current tool call finishes"}
-                  style={{
-                    display: "flex", alignItems: "center", gap: 5,
-                    padding: "7px 12px",
-                    background: canQueueStreamingMessage ? "rgba(234,179,8,0.12)" : "none",
-                    border: "1px solid rgba(234,179,8,0.35)",
-                    borderRadius: 8,
-                    color: canQueueStreamingMessage ? "rgba(180,130,0,1)" : "var(--text-dim)",
-                    cursor: canQueueStreamingMessage ? "pointer" : "not-allowed",
-                    fontSize: 13, fontWeight: 600, letterSpacing: "-0.01em",
-                    transition: "background 0.12s",
-                  }}
-                >
-                  <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M5 1 L9 5 L5 9" /><line x1="1" y1="5" x2="9" y2="5" />
-                  </svg>
-                  <span>Steer</span>
-                </button>
-              )}
-              {onFollowUp && (
-                <button
-                  type="button"
-                  aria-label={viewportMobile ? "Queue follow-up" : undefined}
-                  data-hint={attachedImages.length ? "Image attachments cannot be queued while the agent is running" : "Follow-up · Send after this turn finishes"}
-                  onClick={() => void sendQueued("followup")}
-                  disabled={!canQueueStreamingMessage}
-                  title={attachedImages.length ? "Image attachments cannot be queued while the agent is running" : "Queue this message after the agent finishes"}
-                  style={{
-                    display: "flex", alignItems: "center", gap: 5,
-                    padding: "7px 12px",
-                    background: canQueueStreamingMessage ? "rgba(129,140,248,0.12)" : "none",
-                    border: "1px solid rgba(129,140,248,0.35)",
-                    borderRadius: 8,
-                    color: canQueueStreamingMessage ? "rgba(99,102,241,1)" : "var(--text-dim)",
-                    cursor: canQueueStreamingMessage ? "pointer" : "not-allowed",
-                    fontSize: 13, fontWeight: 600, letterSpacing: "-0.01em",
-                    transition: "background 0.12s",
-                  }}
-                >
-                  <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="5" y1="1" x2="5" y2="6" /><polyline points="2.5 3.5 5 1 7.5 3.5" />
-                    <line x1="2" y1="9" x2="8" y2="9" />
-                  </svg>
-                  {viewportMobile ? <span>Queue</span> : "Follow-up"}
-                </button>
-              )}
-            </div>
+            <RunningSend disabled={!canQueueStreamingMessage}
+              reason={attachedImages.length ? "Images cannot be queued during a turn" : undefined}
+              steer={onSteer && (() => void sendQueued("steer"))}
+              queue={onFollowUp && (() => void sendQueued("followup"))} />
           ) : (
             <button
               className="pi-send"
@@ -1715,7 +1665,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
           {/* LEFT: attach + model selector (idle) or steer/followup toggle (streaming) */}
           <div style={{ flex: isMobile ? "1 1 auto" : "0 0 auto", minWidth: 0, display: "flex", alignItems: "center", gap: 2 }}>
-            <ComposerActions key={draftKey} draftKey={draftKey} cwd={cwd} btwRef={btwRef}
+            <ComposerActions draftText={value} replaceText={setValue} key={draftKey} draftKey={draftKey} cwd={cwd} btwRef={btwRef}
               imagesDisabled={isStreaming}
               onImages={async files => {
                 if (files.length + attachedImagesRef.current.length + pendingImageCountRef.current > MAX_ATTACHED_IMAGES ||
@@ -1963,6 +1913,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 More
               </button>
             )}
+            {isMobile && isStreaming && !controlsMenuOpen && (
+              <button type="button" className="quick-stop" aria-label="Stop agent" title="Stop agent" onClick={onAbort}>
+                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="2" width="10" height="10" rx="2" fill="currentColor" /></svg>
+              </button>
+            )}
             <div style={{
               display: isMobile ? (controlsMenuOpen ? "flex" : "none") : "flex",
               alignItems: "center",
@@ -2161,7 +2116,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 </button>}
           </div>}
 
-            {isStreaming && (
+            {isStreaming && (!isMobile || controlsMenuOpen) && (
               <button
                 onClick={onAbort}
                 title="Stop agent"

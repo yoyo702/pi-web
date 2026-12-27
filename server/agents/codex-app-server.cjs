@@ -115,9 +115,23 @@ function handleProtocolMessage(state, message) {
   }
   recordNotification(state, message);
   if (message.method === "turn/started") {
+    state.turnStartedAt = Date.now();
+    state.activity = "Starting turn";
     state.activeTurnId = message.params?.turn?.id || message.params?.turnId || state.activeTurnId;
     cancelIdleShutdown(state);
     if (state.agents?.pruneFinished()) workspaceStatus.notify("codex_runtimes");
+  }
+  if (state.activeTurnId) {
+    state.lastEventAt = Date.now();
+    if (message.method === "item/started") {
+      switch (message.params?.item?.type) {
+        case "commandExecution": state.activity = "Running command"; break;
+        case "fileChange": state.activity = "Editing files"; break;
+        case "agentMessage": state.activity = "Writing response"; break;
+        case "reasoning": state.activity = "Thinking"; break;
+        default: state.activity = "Working";
+      }
+    } else if (message.method === "item/completed") state.activity = "Working";
   }
   // Approvals left open when a turn ends can no longer be answered, except
   // those of sub-agents still running: the chat drops every card at the end
@@ -126,6 +140,7 @@ function handleProtocolMessage(state, message) {
   if (message.method === "turn/completed") {
     stillOpen = [...state.incoming.values()].filter((request) => state.agents?.isChild(request.params?.threadId));
     state.activeTurnId = null;
+    state.turnStartedAt = null;
     state.incoming.clear();
   }
   if (message.method === "serverRequest/resolved" && message.params?.requestId != null) state.incoming.delete(String(message.params.requestId));
@@ -303,13 +318,18 @@ function runtimeForSession(threadId) {
   const runState = state.incoming.size ? "approval" : state.activeTurnId ? "running" : "idle";
   return { owner: "chat", state: runState, connected: state.listeners.size > 0 };
 }
-function listRuntimes() {
+function listRuntimes(options) {
   return [...sessions.entries()].map(([threadId, state]) => ({
     threadId,
     cwd: state.cwd,
     settings: state.settings ?? null,
     projectRoot: state.projectRoot,
     ...runtimeForSession(threadId),
+    ...(options?.taskDetails && state.activeTurnId && state.turnStartedAt && { progress: {
+      startedAt: state.turnStartedAt, updatedAt: state.lastEventAt, activity: state.activity,
+      title: state.title?.slice(0, 160),
+      question: state.incoming.values().next().value?.params?.questions?.[0]?.question?.slice?.(0, 280),
+    } }),
     agents: state.agents?.list() ?? [],
   }));
 }
@@ -387,4 +407,4 @@ function position(id, after, authorize) {
 
 module.exports = { position, configure, withRemovalLock, isRemoving, start, create, stop, stopAndWait, shutdownRuntimes, prompt, steer, readThread, command, respond, fork, interrupt, subscribe, isClaimed, isAttached, snapshot, runtimeForSession, listRuntimes, listModels, handleProtocolMessage, failState };
 
-workspaceStatus.registerProvider("codex_runtimes", () => ({ runtimes: listRuntimes() }));
+workspaceStatus.registerProvider("codex_runtimes", (options) => ({ runtimes: listRuntimes(options) }));

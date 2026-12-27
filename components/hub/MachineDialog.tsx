@@ -2,16 +2,17 @@
 
 import { MachineMark } from "@/components/ChatSync";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, X } from "lucide-react";
 import { HubRequestError, hubRequest } from "@/lib/hub-client";
 import type { HubMachine } from "@/lib/hub-shell";
 import { SignedInDevices } from "@/components/SignedInDevices";
 import { PairingCode } from "./PairingCode";
 import { ScanMachine } from "./ScanMachine";
+import { refreshMachineHealth } from "@/lib/machine-health";
 import { MachineHealth } from "./MachineHealth";
 import { HubOverlay } from "./HubOverlay";
 
-export type MachineDialogView = { view: "add" | "manage" | "devices" } | { view: "link" | "certificate"; machineId: string };
+export type MachineDialogView = { view: "add" | "manage" | "devices" } | { view: "link" | "certificate" | "health"; machineId: string };
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -190,7 +191,10 @@ function ManageMachines({ sharedDrafts, unified, live, machines, onView, onRetry
   };
   return <div className="hub-form">
     <div className="hub-machine-row"><h2>Machines</h2>
-      {unified && <button type="button" onClick={() => setRefresh(value => value + 1)}>Check status</button>}
+      {unified && <button type="button" onClick={() => {
+        machines.forEach(machine => refreshMachineHealth(machine.id));
+        setRefresh(value => value + 1);
+      }}>Check status</button>}
     </div>
     {unified && <small>Hub v{process.env.NEXT_PUBLIC_APP_VERSION} · {live ? machines.filter(m => m.connection === "online").length + " / " + machines.length + " online" : "Reconnecting · last known status"}</small>}
     <button type="button" className="hub-scan" onClick={() => onView({ view: "devices" })}>Hub devices & pairing</button>
@@ -236,11 +240,27 @@ function ManageMachines({ sharedDrafts, unified, live, machines, onView, onRetry
 /** Adding and managing machines. */
 export function MachineDialog({ view, onConnected, ...props }: ManageProps & { view: MachineDialogView; onConnected: (machine: HubMachine) => void }) {
   const { machines, onClose } = props;
+  const [refresh, setRefresh] = useState(0);
   const machine = "machineId" in view ? machines.find(({ id }) => id === view.machineId) : undefined;
   // Removed meanwhile, perhaps in another browser.
   const isGone = "machineId" in view && !machine;
   useEffect(() => { if (isGone) onClose(); }, [isGone, onClose]);
   if (isGone) return null;
+  if (view.view === "health" && machine) return <HubOverlay label={machine.name + " connection"} onClose={onClose}>
+    <div className="hub-form hub-connection">
+      <div className="hub-machine-row"><h2>{machine.name}</h2>
+        <button type="button" onClick={() => { refreshMachineHealth(machine.id); setRefresh(n => n + 1); }}>Check status</button>
+        <button type="button" aria-label="Close" onClick={onClose}><X size={16} /></button>
+      </div>
+      <small>{props.live ? CONNECTION_LABEL[machine.connection] : "Hub disconnected"} · {machine.address}</small>
+      <small>Round trip from this browser through the Hub to the agent and back.</small>
+      <MachineHealth key={machine.id} machine={machine} sharedDrafts={props.sharedDrafts} live={!!props.live} refresh={refresh} />
+      <div className="hub-card-actions">
+        <button type="button" onClick={() => props.onView({ view: "manage" })}>Manage machines…</button>
+        <button type="button" className="is-primary" onClick={onClose}>Done</button>
+      </div>
+    </div>
+  </HubOverlay>;
   if (view.view === "devices") return <HubOverlay label="Hub devices" onClose={onClose}><HubDevices onClose={onClose} /></HubOverlay>;
   const label = view.view === "manage" ? "Machines" : view.view === "add" ? "Add a machine" : view.view === "link" ? `Connect ${machine!.name} again` : `Certificate of ${machine!.name}`;
   return <HubOverlay label={label} onClose={onClose}>

@@ -81,7 +81,12 @@ test("a new chat starts Claude with its own session id and keeps the process for
   const uuid = "22222222-2222-4222-8222-222222222222";
   assert.deepEqual(await chat.send(state, { text: "hello", uuid }), { uuid });
   assert.equal(chat.runtimeForSession(ID).state, "running");
+  const snapshot = options => chat.listRuntimes(options).find(r => r.sessionId === ID);
+  assert.equal(snapshot().progress, undefined);
+  const progress = snapshot({ taskDetails: true }).progress;
+  assert.ok(progress.startedAt > 0 && progress.updatedAt >= progress.startedAt);
   await waitFor(() => types().includes("result"));
+  assert.equal(snapshot({ taskDetails: true }).progress, undefined);
   assert.deepEqual(events[0], { type: "user", uuid, timestamp: events[0].timestamp, message: { role: "user", content: "hello" }, piSeq: 1, piRuntime: state.runtimeId });
   const assistant = events.find((event) => event.type === "assistant");
   assert.equal(assistant.message.content[0].text, "Echo: hello");

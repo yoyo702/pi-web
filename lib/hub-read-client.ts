@@ -3,7 +3,7 @@
 import { isHubRow, type HubRead, type HubReadResult, type HubRow, type OfflineMessage } from "@/lib/hub-reader";
 import { messageQueryReady, type MessageSearchResponse } from "@/lib/message-search-summary";
 import { computeRailActivity } from "@/lib/rail-activity";
-import { createWorkspaceStatusStore } from "@/lib/workspace-status-store";
+import { createWorkspaceStatusStore, type TaskProgress } from "@/lib/workspace-status-store";
 import { nodeApi } from "@/lib/workspace-scope";
 import type { SessionInfo } from "@/lib/types";
 
@@ -13,13 +13,8 @@ async function get<T>(path: string, signal: AbortSignal, id: string): Promise<T>
   return response.json();
 }
 
-async function tasks(signal: AbortSignal, id: string): Promise<HubReadResult> {
-  const [snapshot, caps] = await Promise.all([
-    get<{ messages: unknown[] }>("/api/agent/running", signal, id),
-    get<{ apiVersion?: number; capabilities?: { btw?: boolean } }>("/api/home?capabilities=1", signal, id)
-      .then(data => ({ apiVersion: data.apiVersion, btw: data.capabilities?.btw ?? false }))
-      .catch(() => ({ apiVersion: undefined, btw: undefined })),
-  ]);
+async function tasks(signal: AbortSignal, id: string, root?: string): Promise<HubReadResult> {
+  const snapshot = await get<{ messages: unknown[]; serverNow?: number; piProgress?: Record<string, TaskProgress> }>("/api/agent/running?tasks=1", signal, id);
   const store = createWorkspaceStatusStore();
   for (const message of snapshot.messages) store.apply(message);
   const status = store.getSnapshot();
@@ -29,6 +24,17 @@ async function tasks(signal: AbortSignal, id: string): Promise<HubReadResult> {
     const catalog = await get<{ sessions: SessionInfo[] }>("/api/sessions", signal, id).catch(() => null);
     for (const session of catalog?.sessions ?? []) sessionsById.set(session.id, session);
   }
+  const running = new Set(runningSessionIds);
+  const incomplete = runningSessionIds.some(key => !sessionsById.has(key));
+  // A previous turn may identify a running session, but cannot supply its
+  // current state, question or time. Never guess an unknown project.
+  if (incomplete) for (const note of status.notifications ?? []) {
+    if (note.kind !== "pi" || !running.has(note.targetId) || sessionsById.has(note.targetId) || !note.cwd) continue;
+    sessionsById.set(note.targetId, {
+      id: note.targetId, path: note.path ?? "", cwd: note.cwd, projectRoot: note.projectRoot,
+      name: note.title, firstMessage: "", created: "", modified: "", messageCount: 0,
+    });
+  }
   const { items } = computeRailActivity({
     runningSessionIds, sessionsById, terminals: status.terminals ?? [], codexRuntimes: status.codexRuntimes ?? [],
     claudeRuntimes: status.claudeRuntimes ?? [], notifications: status.notifications ?? [],
@@ -36,20 +42,67 @@ async function tasks(signal: AbortSignal, id: string): Promise<HubReadResult> {
   });
   const rows = items.map((item): HubRow => {
     const record = item.kind === "pi" ? item.session : item.kind === "terminal" ? item.terminal : item.runtime;
-    return { kind: item.kind, id: item.id, title: item.label.slice(0, 200), state: item.state,
-      cwd: record.cwd, projectRoot: record.projectRoot || record.cwd, updatedAt: 0,
-      ...(item.replyRequested && { snippet: "Waiting for your reply" }) };
+    const child = item.kind === "codex" ? item.runtime.agents?.filter(a => a.status === "running")
+      .sort((a,b) => b.updatedAt - a.updatedAt)[0] : undefined;
+    const pending = item.state === "approval" ? status.notifications?.find(n =>
+      n.targetId === item.id && n.kind === item.kind && n.event === "approval") : undefined;
+    const progress = item.kind === "pi" ? snapshot.piProgress?.[item.id]
+      : item.kind === "terminal" ? undefined : item.runtime.progress;
+    const elapsed = progress && snapshot.serverNow ? snapshot.serverNow - progress.startedAt : -1;
+    const snippet = item.replyRequested || (typeof progress?.question === "string" && progress.question) || pending?.detail ||
+      (item.state === "approval" ? "Waiting for approval" : child?.activity || child?.task || progress?.activity);
+    return { kind: item.kind, id: item.id, title: (pending?.title || progress?.title || item.label).slice(0, 200), state: item.state,
+      cwd: record.cwd, projectRoot: record.projectRoot || record.cwd,
+      ...(Number.isSafeInteger(elapsed) && elapsed >= 0 && { elapsedMs: elapsed }),
+      updatedAt: progress?.updatedAt || (item.kind === "pi" ? Date.parse(item.session.modified) || 0
+        : item.kind === "terminal" ? Date.parse(item.terminal.endedAt ?? item.terminal.createdAt) || 0 : 0),
+      ...(snippet && { snippet: snippet.slice(0, 280) }) };
   }).filter(isHubRow);
   const seen = new Set(rows.map(row => row.kind + ":" + row.id));
   for (const note of status.notifications ?? []) {
     const key = note.kind + ":" + note.targetId;
+    if (note.kind === "pi" && running.has(note.targetId)) continue;
     if (seen.has(key) || !note.cwd || note.event === "approval" || Date.now() - note.createdAt > 86400000) continue;
     seen.add(key);
     rows.push({ kind: note.kind, id: note.targetId, title: note.title.slice(0, 200), state: note.event,
-      cwd: note.cwd, projectRoot: note.projectRoot || note.cwd, updatedAt: note.createdAt });
+      cwd: note.cwd, projectRoot: note.projectRoot || note.cwd, updatedAt: note.createdAt,
+      ...(note.detail && { snippet: note.detail.slice(0, 280) }) });
   }
-  return { rows: rows.filter(isHubRow).slice(0, 100), apiVersion: caps.apiVersion, btw: caps.btw,
-    truncated: rows.length > 100 || runningSessionIds.some(id => !sessionsById.has(id)) };
+  // Filter before the inbox limit so busy sibling projects cannot crowd this one out.
+  const valid = rows.filter(row => isHubRow(row) && (!root || row.projectRoot === root));
+  if (root) return { rows: valid, truncated: incomplete };
+  valid.sort((a, b) => taskRank[a.state!] - taskRank[b.state!] || b.updatedAt - a.updatedAt);
+  return { rows: valid.slice(0, 100), truncated: valid.length > 100 || incomplete };
+}
+
+export const taskRank = { approval: 0, failed: 1, working: 2, completed: 3 };
+
+export async function projectTasks(id: string, root: string, signal: AbortSignal): Promise<HubReadResult> {
+  const result = await tasks(signal, id, root);
+  const { rows } = result;
+  // Runtime snapshots can have only a thread ID. Use the same on-demand catalog
+  // as Recent sessions, matching the engine and project as well as the ID.
+  if (rows.some(row => !row.updatedAt && (row.kind === "codex" || row.kind === "claude"))) {
+    try {
+      const response = await fetch("/api/hub/machines/" + encodeURIComponent(id) + "/recent", {
+        cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
+      });
+      if (response.ok) {
+        const { sessions } = await response.json() as { sessions: HubRow[] };
+        const recent = sessions.filter(isHubRow).filter(row => row.projectRoot === root);
+        for (const row of rows) {
+          if (row.updatedAt) continue;
+          const session = recent.find(s => s.kind === row.kind && s.id === row.id);
+          if (!session) continue;
+          if (session.title && session.title !== "Untitled session") row.title = session.title;
+          row.updatedAt = session.updatedAt;
+        }
+      }
+    } catch { signal.throwIfAborted(); } // The live task is still useful without catalog metadata.
+  }
+  const live = (row: HubRow) => row.state === "approval" ? 2 : Number(row.state === "working");
+  rows.sort((a, b) => live(b) - live(a) || b.updatedAt - a.updatedAt);
+  return result;
 }
 
 type TextRecord = { role?: string; text?: string; content?: string | { type: string; text?: string }[] };

@@ -80,3 +80,10 @@ The list refreshes on focus and on the background poll. Return focus to the brow
 
 **A message I sent from the terminal seems to be missing in the browser.**
 It is still in the session file. Refresh the browser tab. Avoid sending from both the terminal and the browser to the same session at the same time, which can split the conversation into branches.
+
+### Desktop Hub status bar
+
+- Task counts beside the project tabs cover running and waiting work on online machines. Failures include only catalogued projects on those machines. Click a count to filter the **Inbox**.
+- Click the branch to manage branches or the change count to review changes. Line counts compare tracked text in this workspace with HEAD. The bar shows a file count for untracked-only or binary-only changes and when line counts are unavailable.
+- Click Pi session info for usage and cost, or the Codex context percentage for token counts. If the turn start time is unavailable, the timer starts when this view first observes the run.
+- The time in milliseconds measures a round trip from this browser through the Hub to the agent. Click it for machine details. To check whether two devices have reached the same message, open the sync indicator on the far right and compare session positions.

@@ -1,7 +1,7 @@
 import fs from "fs";
 import { NextRequest, NextResponse } from "next/server";
 import { getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed, isWindowsAbsolutePath } from "@/lib/file-access";
-import { getGitStatus } from "@/lib/git-changes";
+import { getGitStatus, getGitSummary } from "@/lib/git-changes";
 import { errorResponse } from "@/lib/http-error";
 
 export async function GET(request: NextRequest) {
@@ -29,7 +29,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
-    return NextResponse.json(await getGitStatus(cwd));
+    return NextResponse.json(request.nextUrl.searchParams.has("summary") ? await getGitSummary(cwd) : await getGitStatus(cwd));
   } catch (error) {
     return errorResponse(error);
   }

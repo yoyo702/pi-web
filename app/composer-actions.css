@@ -1,4 +1,4 @@
-.composer-actions-trigger { display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 50%; background: var(--bg-panel); color: var(--text); cursor: pointer; }
+.composer-actions-trigger { display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; border: 0; border-radius: 9px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .composer-actions-sheet { position: fixed; inset: 0; margin: auto; padding: 0; width: min(390px, calc(100vw - 24px)); max-height: min(76dvh, 620px); border: 1px solid var(--border); border-radius: 20px; background: var(--bg); color: var(--text); box-shadow: 0 20px 70px #0003; overscroll-behavior: contain; }
 .composer-actions-sheet::backdrop { background: rgb(0 0 0 / 36%); }
 .composer-actions-content { display: flex; flex-direction: column; max-height: inherit; gap: 3px; font-size: 14px; padding: 10px 14px 14px; overflow: auto; }

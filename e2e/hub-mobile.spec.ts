@@ -143,7 +143,7 @@ for (const width of [320, 412]) test(`the project button opens one panel for all
   await openPanel(page, "dev1");
   // The bottom bar's projects, then the machines, then the rest. Everything the bar says, in words.
   await expect.poll(async () => (await panel(page).getByRole("button").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") ?? item.textContent)))).toEqual([
-    "Projects", "Recent sessions", "Tasks", "Saved", "Close",
+    "Projects", "Recent sessions", "Inbox", "Saved", "Close",
     "dev1 · app. Idle",
     "dev1 · api. Idle · 3 files with uncommitted Git changes",
     `dev1 · ${LONG}. Idle`,
@@ -165,10 +165,10 @@ for (const width of [320, 412]) test(`the project button opens one panel for all
   await expectTouchTargets(panel(page), width);
   expect(await panel(page).locator(".hub-switcher-list").evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(true);
 
-  await panel(page).getByRole("button", { name: "Tasks", exact: true }).tap();
+  await panel(page).getByRole("button", { name: "Inbox", exact: true }).tap();
   await panel(page).getByRole("button", { name: "Waiting", exact: true }).tap();
   await expect(panel(page).getByText(/dev2 · 0 running · 2 waiting/)).toBeVisible();
-  await expect(panel(page).getByText("dev2 · docs", { exact: true })).toBeVisible();
+  await expect(panel(page).getByRole("button", { name: "dev2 · docs 2 waiting · Open project", exact: true })).toBeVisible();
   await expect(row(page, "dev1 · app")).toHaveCount(0);
   await panel(page).getByRole("button", { name: "Projects", exact: true }).tap();
 
@@ -765,7 +765,7 @@ async function openReal(page: Page, tabs: object[], run: (real: ReturnType<typeo
     await page.setViewportSize({ width: 412, height: 839 });
     await page.goto(`${hub.url}/hub`);
     const real = inFrame(page, "real");
-    const button = real.getByRole("button", { name: "Switch project" });
+    const button = real.getByRole("button", { name: "Switch project", exact: true });
     await expect(button).toContainText("real project", { timeout: 30_000 });
     await expect(button.locator(".project-mobile-machine")).toHaveText("real");
     // The page's own navigation ends at the edge of the screen.

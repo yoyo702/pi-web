@@ -1,3 +1,9 @@
+/* Keep the desktop switcher centered. Only phones dock it to the bottom. */
+.hub-overlay.is-switcher > section { width: min(100%, 640px); display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+@media (max-width: 640px) {
+  .hub-overlay.is-switcher { place-items: end center; padding: calc(max(var(--covered-top, 0px), env(safe-area-inset-top, 0px)) + 64px) 0 var(--covered-bottom, 0px); }
+  .hub-overlay.is-switcher > section { max-height: 100%; border-width: 1px 0 0; border-radius: 14px 14px 0 0; }
+}
 .hub-switcher-header .hub-views { flex:1; min-width:0; }
 .hub-switcher-header .hub-views button { flex: 1; padding-inline: 3px; min-width: 44px; min-height: 44px; }
 .hub-switcher-list .hub-conversation-row { display:flex; align-items:center; border-bottom:1px solid var(--border); }
@@ -13,3 +19,25 @@
 .hub-reading article { margin-block:14px; font-size:14px; }
 .hub-reading strong, .hub-reading small { font-size:12px; color:var(--text-muted); }
 .hub-reading article p { white-space:pre-wrap; margin-top:4px; line-height:1.55; }
+.hub-switcher-list .hub-conversation-row { flex-wrap: wrap; }
+.hub-conversation-row > button:not(.hub-save) { min-width:0; flex:1; }
+.hub-conversation-row h3 { flex: 0 0 100%; padding: 12px 10px 4px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.hub-conversation-row[data-state=approval] h3, .hub-conversation-row[data-state=approval] small { color: var(--status-approval); }
+.hub-conversation-row[data-state=failed] small { color: var(--status-failed); }
+.inbox-heading { display:flex; align-items:center; gap:10px; padding:8px; font-size:13px; }
+.inbox-heading select { max-width:55%; background:var(--bg-panel); color:var(--text); border-radius:9px; padding:6px; }
+.inbox-heading small { margin-left:auto; color:var(--text-muted); }
+.hub-project-choice { display: flex; align-items: center; }
+.hub-project-choice > button:first-child { flex: 1; min-width: 0; }
+.hub-project-choice > button + button { width: 44px; justify-content: center; flex: none; }
+.hub-project-choice > button + button:hover { background: var(--bg-hover); }
+.hub-switcher-header .hub-views button[aria-label=Inbox] { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.inbox-count { color: var(--text); font-size: 10px; padding: 1px 4px; border-radius: 5px; background: color-mix(in srgb,var(--status-approval) 26%,transparent); }
+.inbox-heading select { min-width: 0; flex: 1; max-width: none; border: 1px solid var(--border); }
+.inbox-heading small { white-space: nowrap; }
+@media (max-width: 400px) {
+  .inbox-heading { gap: 5px; padding-inline: 4px; }
+  .hub-switcher-header .hub-views button[aria-label=Inbox] { position: relative; }
+  .inbox-count { position: absolute; right: 0; top: 0; font-size: 9px; }
+}
+.hub-project-choice > button:first-child, .hub-bar .project-bottom-select { -webkit-touch-callout: none; user-select: none; }

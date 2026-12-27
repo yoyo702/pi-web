@@ -49,7 +49,8 @@ export function ProjectBottomBar({ entries, workspaces, activeId, statusById, ac
   const tabs = items.map(({ workspace: { id, label, projectRoot }, open }): BottomBarTab => {
     const activity = open ? activityById[id] : undefined;
     return {
-      key: id, label, title: projectRoot, state: activity?.state ?? "idle", waiting: activity?.approval ?? 0,
+      key: id, label, title: projectRoot, working: activity?.working, failed: activity?.failed,
+      state: activity?.state ?? "idle", waiting: activity?.approval ?? 0,
       changed: open ? statusById[id]?.changedFiles ?? 0 : 0, open, dimmed: !open,
     };
   });

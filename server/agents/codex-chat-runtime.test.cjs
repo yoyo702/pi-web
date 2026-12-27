@@ -124,6 +124,22 @@ test("a new chat starts a thread in the folder and runs under the id Codex gives
   assert.ok(turn.id);
 });
 
+test("task details expose the current Codex operation only on demand", async (t) => {
+  const { dir } = useFakeRuntime(t);
+  const runtime = appServer.start({ threadId: ID, cwd: dir });
+  await runtime.ready;
+  const snapshot = options => require("../workspace-status.cjs").snapshot("codex_runtimes", options).runtimes.find(r => r.threadId === ID);
+  appServer.handleProtocolMessage(runtime, { method: "turn/started", params: { turn: { id: "turn-1" } } });
+  appServer.handleProtocolMessage(runtime, { method: "item/started", params: { item: { type: "commandExecution", command: "private" } } });
+  assert.equal(snapshot().progress, undefined);
+  const progress = snapshot({ taskDetails: true }).progress;
+  assert.equal(progress.activity, "Running command");
+  assert.ok(progress.startedAt > 0 && progress.updatedAt >= progress.startedAt);
+  assert.ok(!JSON.stringify(progress).includes("private"));
+  appServer.handleProtocolMessage(runtime, { method: "turn/completed", params: {} });
+  assert.equal(snapshot({ taskDetails: true }).progress, undefined);
+});
+
 test("the runtime list carries the settings the chat last used", async (t) => {
   const { dir } = useFakeRuntime(t);
   const runtime = appServer.start({ threadId: ID, cwd: dir, model: "gpt-a", approvalPolicy: "on-request" });

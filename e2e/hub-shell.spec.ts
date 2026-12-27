@@ -51,7 +51,7 @@ test.beforeEach(async ({ page }) => {
 
 const tabs = (page: Page) => page.getByRole("navigation", { name: "Pinned projects" }).locator(".project-bottom-select");
 const active = (page: Page) => page.locator(".project-bottom-tab.is-active .project-bottom-select");
-const texts = (page: Page) => tabs(page).evaluateAll((items) => items.map((item) => [".project-bottom-prefix", ".project-bottom-label"].map((part) => item.querySelector(part)?.textContent).join("")));
+const texts = (page: Page) => tabs(page).evaluateAll((items) => items.map((item) => [".project-bottom-prefix", ".project-bottom-label"].map((part) => item.querySelector(part)?.textContent).join(" · ")));
 const menuButton = (page: Page) => page.getByRole("button", { name: /^Machine: / });
 const card = (page: Page) => page.locator(".hub-card").filter({ visible: true });
 
@@ -84,6 +84,7 @@ test("goes straight to any project of any machine and leaves the pages as they w
   // dev2's page has never been open.
   await expect(page.locator('iframe[title="dev2"]')).toHaveCount(0);
   await expect(tabs(page).nth(4).locator(".project-bottom-waiting")).toHaveText("2");
+  await expect(tabs(page).nth(4).locator(".project-bottom-dot")).toHaveCount(0);
   await expect(tabs(page).nth(4)).toHaveAttribute("aria-label", /Waiting for approval.*Ctrl\+Alt\+5.*2 waiting for you/);
 
   await page.frameLocator('iframe[title="dev1"]').getByLabel("Draft").fill("half a sentence");
@@ -325,7 +326,7 @@ test("order, additions and removals are shared by all browsers and survive a rel
   await shows(page, "dev1", "app");
 
   // Equal paths: only that machine's tab goes.
-  await tab.filter({ hasText: "dev2 · app" }).click({ button: "right" });
+  await page.getByRole("navigation", { name: "Pinned projects" }).getByRole("button", { name: /^dev2 · app\./ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Remove from bottom bar" }).click();
   await expect.poll(() => texts(page)).toEqual(order.slice(0, 4));
   // The rail's menu in a machine's page adds and removes.

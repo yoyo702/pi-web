@@ -1,11 +1,14 @@
 "use client";
 
+import { formatRunDuration } from "@/lib/run-duration";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, Bookmark, BookmarkCheck, RefreshCw, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, Bookmark, BookmarkCheck, Pin, PinOff, RefreshCw, Search, Trash2 } from "lucide-react";
 import { MachineMark } from "@/components/ChatSync";
 import { nodeApi } from "@/lib/workspace-scope";
 import { hubRequest } from "@/lib/hub-client";
-import { readMachine } from "@/lib/hub-read-client";
+import type { BottomBarTab } from "@/components/BottomBarTabs";
+import { pollHubTasks } from "@/lib/hub-task-poll";
+import { readMachine, projectTasks, taskRank } from "@/lib/hub-read-client";
 import { isHubRow, type HubReadResult, type HubRow } from "@/lib/hub-reader";
 import { chatKey, savedChats, writeSaved, type SavedChat } from "@/lib/hub-saved";
 import { messageQueryReady } from "@/lib/message-search-summary";
@@ -15,20 +18,39 @@ import "@/app/hub-conversations.css";
 type Result = HubReadResult & { problem?: string };
 type View = "Recent sessions" | "Tasks" | "Saved";
 const states = { approval: "Waiting", working: "Running", failed: "Failed", completed: "Completed" };
-const ranks = { approval: 0, working: 1, failed: 2, completed: 3 };
 type Row = HubRecent & HubRow;
+const pinKey = "tianforge:hub:pinned-tasks:v1";
+function pins(): string[] {
+  const ids = JSON.parse(localStorage.getItem(pinKey) || "[]");
+  return Array.isArray(ids) ? ids.filter(id => typeof id === "string") : [];
+}
 const time = (at: number) => new Date(at).toLocaleString("en-GB", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-export function HubConversations({ unified, machines, view, search, onSelect, onConversation, onSelectMachine }: {
-  unified: boolean; machines: HubMachine[]; view: View; search: string;
+export function HubConversations({ projects, initialProject, initialFilter, unified, machines, view, search, onSelect, onConversation, onSelectMachine }: {
+  projects: BottomBarTab[]; initialProject: string; initialFilter?: string; unified: boolean; machines: HubMachine[]; view: View; search: string;
   onSelect: (key: string) => void;
   onConversation: (recent: HubRecent) => void; onSelectMachine: (id: string) => void;
 }) {
   const [results, setResults] = useState<Record<string, Result>>({});
   const [refresh, setRefresh] = useState(0);
+  const [pinned, setPinned] = useState(() => { try { return pins(); } catch { return []; } });
+  function togglePin(key: string) {
+    try {
+      const current = pins();
+      const next = current.includes(key) ? current.filter(id => id !== key) : [key, ...current].slice(0, 100);
+      localStorage.setItem(pinKey, JSON.stringify(next));
+      setPinned(next);
+      setNotice("");
+    } catch { setNotice("Could not update pins on this device."); }
+  }
+  const [project, setProject] = useState(initialProject);
+  const [node, setNode] = useState(() => projects.find(tab => tab.key === initialProject)?.machineId ?? "");
+  const selectedNode = view === "Tasks" && machines.some(machine => machine.id === node) ? node : "";
+  const selectedProject = view === "Tasks" && project ? projects.find(tab => tab.key === project) : undefined;
+  const root = selectedProject?.projectRoot;
   const [stars, setStars] = useState(false);
   const [fullText, setFullText] = useState(false);
-  const [filter, setFilter] = useState("All");
+  const [filter, setFilter] = useState(initialFilter ?? "All");
   const [saved, setSaved] = useState(savedChats);
   const [reading, setReading] = useState<SavedChat | null>(null);
   const [saving, setSaving] = useState("");
@@ -39,7 +61,10 @@ export function HubConversations({ unified, machines, view, search, onSelect, on
       readMachine(request, AbortSignal.any([signal, AbortSignal.timeout(18000)]), id),
   }), []);
   useEffect(() => {
-    const reload = () => setSaved(savedChats());
+    const reload = () => {
+      setSaved(savedChats());
+      try { setPinned(pins()); } catch { /* keep pins in this tab */ }
+    };
     window.addEventListener("storage", reload);
     return () => {
       window.removeEventListener("storage", reload);
@@ -47,23 +72,23 @@ export function HubConversations({ unified, machines, view, search, onSelect, on
     };
   }, []);
 
-  const online = JSON.stringify(machines.filter(machine => machine.connection === "online").map(m => m.id));
+  const online = JSON.stringify(machines.filter(machine => machine.connection === "online" && (!selectedNode || selectedNode === machine.id)).map(m => m.id));
   const previous = useRef("");
   const query = fullText ? search.trim() : "";
   const ready = !fullText || messageQueryReady(query);
   useEffect(() => {
     const targets: string[] = JSON.parse(online);
     if (view === "Saved") return;
-    const mode = JSON.stringify([view, fullText, query, stars]);
+    const mode = JSON.stringify([view, fullText, query, stars, selectedNode, root]);
     if (mode !== previous.current) setResults({});
     previous.current = mode;
     if (!ready) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const load = async (id: string) => {
+    const load = async (id: string, signal: AbortSignal) => {
       let result: Result;
       try {
-        if (view === "Tasks") result = await reader(id).read({ type: "tasks" }, signal);
+        if (view === "Tasks" && root) {
+          result = await projectTasks(id, root, AbortSignal.any([signal, AbortSignal.timeout(18000)]));
+        } else if (view === "Tasks") result = await reader(id).read({ type: "tasks" }, signal);
         else if (stars) {
           const response = await fetch(nodeApi(id, "/api/favorites"), { signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), cache: "no-store" });
           if (!response.ok) throw new Error();
@@ -82,15 +107,15 @@ export function HubConversations({ unified, machines, view, search, onSelect, on
       if (signal.aborted) return;
       setResults(old => ({ ...old, [id]: result.problem && !result.rows.length && old[id]?.rows.length
         ? { ...old[id], problem: result.problem + " · Showing last results" } : result }));
-      if (view === "Tasks") timers.push(window.setTimeout(() => {
-        if (!document.hidden) void load(id);
-      }, 15000));
     };
-    const timers: number[] = [];
-    const start = () => {
-      for (const id of targets) void load(id);
-    };
-    timers.push(window.setTimeout(start, fullText ? 450 : 0));
+    if (view === "Tasks") {
+      const stops = targets.map(id => pollHubTasks(signal => load(id, signal)));
+      return () => stops.forEach(stop => stop());
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      for (const id of targets) void load(id, controller.signal);
+    }, fullText ? 450 : 0);
     const resume = () => { if (!document.hidden) setRefresh(n => n + 1); };
     window.addEventListener("online", resume);
     document.addEventListener("visibilitychange", resume);
@@ -98,9 +123,9 @@ export function HubConversations({ unified, machines, view, search, onSelect, on
       window.removeEventListener("online", resume);
       document.removeEventListener("visibilitychange", resume);
       controller.abort();
-      timers.forEach(id => clearTimeout(id));
+      clearTimeout(timer);
     };
-  }, [online, view, stars, fullText, query, ready, refresh, reader]);
+  }, [online, view, stars, fullText, query, ready, refresh, reader, root, selectedNode]);
 
   async function save(row: Row, machine: HubMachine) {
     const controller = new AbortController();
@@ -136,7 +161,10 @@ export function HubConversations({ unified, machines, view, search, onSelect, on
   const remote = machines.flatMap(machine => machine.connection === "online" ?
     (results[machine.id]?.rows ?? []).map(row => ({ ...row, machineId: machine.id })) : []);
   const rows: Row[] = local ? copies : remote;
+  const section = (state?: HubRow["state"]) => state === "approval" || state === "failed" ? "Needs attention" : state === "working" ? "In progress" : "Recently completed";
   const filtered = rows.filter(row => {
+    if (tasks && selectedNode && selectedNode !== row.machineId) return false;
+    if (selectedProject && projectKey(row.machineId, row.projectRoot) !== selectedProject.key) return false;
     if (tasks && filter !== "All" && (!row.state || states[row.state] !== filter)) return false;
     if (fullText || !term || [machineFor(row)?.name, row.kind, row.title, row.cwd, row.projectRoot, row.snippet].join(" ").toLowerCase().includes(term)) return true;
     return local && (row as SavedChat).messages.some(message => message.text.toLowerCase().includes(term));
@@ -144,7 +172,8 @@ export function HubConversations({ unified, machines, view, search, onSelect, on
   // Older nodes may only publish counts. Keep the project shortcut available
   // until all of its active tasks have a conversation to open.
   const fallback = tasks ? machines.flatMap(machine => machine.projects.flatMap(project => {
-    if (machine.connection !== "online" || ![machine.name, project.label, project.cwd].join(" ").toLowerCase().includes(term)) return [];
+    if (selectedProject && projectKey(machine.id, project.projectRoot) !== selectedProject.key) return [];
+    if ((selectedNode && machine.id !== selectedNode) || machine.connection !== "online" || ![machine.name, project.label, project.cwd].join(" ").toLowerCase().includes(term)) return [];
     const active = remote.filter(row => row.machineId === machine.id && row.projectRoot === project.projectRoot);
     const waiting = (filter === "All" || filter === "Waiting") && project.approval > active.filter(row => row.state === "approval").length;
     const running = (filter === "All" || filter === "Running") && project.working > active.filter(row => row.state === "working").length;
@@ -155,8 +184,11 @@ export function HubConversations({ unified, machines, view, search, onSelect, on
         <small>{[waiting && project.approval + " waiting", running && project.working + " running", "Open project"].filter(Boolean).join(" · ")}</small></span>
     </button></li>];
   })) : [];
-  if (!local) filtered.sort((a, b) => (a.state && b.state ? ranks[a.state] - ranks[b.state] : 0) || b.updatedAt - a.updatedAt);
-  const loading = !local && ready && machines.some(m => m.connection === "online" && !results[m.id]);
+  const pinnedIds = new Set(pinned);
+  if (!local) filtered.sort((a, b) => (a.state && b.state ? taskRank[a.state] - taskRank[b.state] : 0)
+    || (tasks ? Number(pinnedIds.has(chatKey(b))) - Number(pinnedIds.has(chatKey(a))) : 0)
+    || b.updatedAt - a.updatedAt);
+  const loading = !local && ready && machines.some(m => (!selectedNode || m.id === selectedNode) && m.connection === "online" && !results[m.id]);
 
   if (reading && copies.some(row => chatKey(row) === chatKey(reading))) return <div className="hub-reading">
     <button type="button" onClick={() => setReading(null)}><ArrowLeft size={16} />Saved conversations</button>
@@ -174,16 +206,32 @@ export function HubConversations({ unified, machines, view, search, onSelect, on
           {unified && <button type="button" aria-pressed={stars} onClick={() => { setFullText(false); setStars(!stars); }}>★ Favorites</button>}</>}
       <button type="button" aria-label="Refresh results" onClick={() => setRefresh(n => n + 1)}><RefreshCw size={15} /></button>
     </div>}
-    {tasks && <p>Live tasks and results from the last 24 hours</p>}
+    {tasks && <div className="inbox-heading">
+      <select aria-label="Filter tasks by machine" value={selectedNode} onChange={event => { setNode(event.target.value); setProject(""); }}>
+        <option value="">All machines</option>
+        {machines.map(machine => <option key={machine.id} value={machine.id}>{machine.name}</option>)}
+      </select>
+      <select aria-label="Filter tasks by project" value={selectedProject?.key ?? ""} onChange={event => {
+        const tab = projects.find(item => item.key === event.target.value);
+        setProject(event.target.value);
+        if (tab?.machineId) setNode(tab.machineId);
+      }}>
+        <option value="">All projects</option>
+        {projects.filter(tab => !selectedNode || tab.machineId === selectedNode).map(tab =>
+          <option key={tab.key} value={tab.key}>{selectedNode ? tab.label : tab.prefix + " · " + tab.label}</option>)}
+      </select>
+      <small>Last 24h</small>
+    </div>}
     {local && <p>Read-only copies on this browser. Open Recent sessions to save or update a copy.</p>}
     {!local && !tasks && <p>Bookmark to save recent text on this browser. Codex saves a shortened preview.</p>}
     {!ready && <p>Enter 3 characters (2 for non-ASCII text) to search all online machines.</p>}
     {!local && machines.map(machine => {
+      if (selectedNode && machine.id !== selectedNode) return null;
       const result = results[machine.id];
       const problem = machine.connection !== "online" ? machine.connection : result?.problem;
       if (!problem && !result?.truncated && !tasks) return null;
-      const summary = [problem, result?.truncated && "Partial results", tasks && result?.apiVersion && "API v" + result.apiVersion,
-        tasks && result?.btw === false && "Update for BTW"].filter(Boolean).join(" · ");
+      if (tasks && !problem && !result?.truncated && unified) return null;
+      const summary = [problem, result?.truncated && "Partial results"].filter(Boolean).join(" · ");
       return <button className="hub-task-machine" type="button" key={machine.id} onClick={() => onSelectMachine(machine.id)}>
         <MachineMark id={machine.id} name={machine.name} />{machine.name} · {problem && !tasks ? summary : [machine.working + " running", machine.approval + " waiting", summary].filter(Boolean).join(" · ")}
       </button>;
@@ -191,17 +239,24 @@ export function HubConversations({ unified, machines, view, search, onSelect, on
     {notice && <p role="status">{notice}</p>}
     {loading && <p role="status">Loading…</p>}
     {!loading && ready && !filtered.length && !fallback.length && <p>{local && !term ? "No saved conversations yet." : "No matching results."}</p>}
-    <ul aria-label={view}>{fallback}{filtered.map(row => {
+    <ul aria-label={view}>{fallback}{filtered.map((row, index) => {
       const machine = machineFor(row)!;
       const key = chatKey(row);
       const copy = copies.find(item => chatKey(item) === key);
       const label = [machine.name, row.kind, row.cwd.split(/[\\/]/).at(-1), row.state && states[row.state],
+        row.elapsedMs != null && formatRunDuration(row.elapsedMs),
         local && copy ? time(copy.savedAt) : row.updatedAt ? time(row.updatedAt) : "", row.matches && row.matches + " matches"].filter(Boolean).join(" · ");
-      return <li key={key} className="hub-conversation-row">
+      const heading = tasks && (!index || section(filtered[index - 1].state) !== section(row.state));
+      return <li key={key} className="hub-conversation-row" data-state={row.state}>
+        {heading && <h3>{section(row.state)} · {filtered.filter(other => section(other.state) === section(row.state)).length}</h3>}
         <button type="button" onClick={() => local && copy ? setReading(copy) : onConversation(row)}>
           <span className="hub-switcher-text"><strong><MachineMark id={machine.id} name={machine.name} />{row.title}</strong>
             <small>{label}</small>{row.snippet && <span className="hub-match">{row.snippet}</span>}</span>
         </button>
+        {tasks && <button className="hub-save" type="button" aria-pressed={pinnedIds.has(key)}
+          aria-label={(pinnedIds.has(key) ? "Unpin task " : "Pin task ") + row.title} onClick={() => togglePin(key)}>
+          {pinnedIds.has(key) ? <PinOff size={16} /> : <Pin size={16} />}
+        </button>}
         {local && copy ? <button className="hub-save" type="button" data-hint="Remove this saved copy" aria-label={"Remove saved copy of " + row.title} onClick={() => remove(copy)}><Trash2 size={17} /></button>
           : row.kind !== "terminal" && <button type="button" disabled={!!saving} className="hub-save" data-hint={copy ? "Update the saved text on this device" : "Save text on this device for offline reading"}
             aria-label={(copy ? "Update saved copy of " : "Save offline copy of ") + row.title} onClick={() => void save(row, machine)}>

@@ -527,7 +527,7 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
   return <section style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)" }}>
     <header style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
       <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><strong style={{ color: "var(--text)" }}>Codex Chat{sessionName ? ` · ${sessionName}` : !threadId ? " · New chat" : ""}</strong><span title={terminal.cwd}> · {terminal.cwd}</span></span>
-      <ChatSync positionUrl={active && positionSupported && threadId ? `/api/codex/chat/${encodeURIComponent(threadId)}/sync` : undefined}
+      <ChatSync active={active} positionUrl={active && positionSupported && threadId ? `/api/codex/chat/${encodeURIComponent(threadId)}/sync` : undefined}
         readCursor={readCursor} connection={connection} checked={checked} delivery={delivery} revision={turnOrder.at(-1)}
         disabled={sending || connection === "loading"} refresh={threadId ? () => setReloadKey(key => key + 1) : undefined} />
     </header>
@@ -538,7 +538,7 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
       <button type="button" onClick={() => void resolveConflict("cancel")} disabled={sending} style={buttonStyle}>Cancel</button>
     </div> : error && <div role="alert" style={{ padding: "7px 10px", color: "#fca5a5", fontSize: 12 }}>{error}{error.includes("waiting for an approval") ? <button type="button" onClick={() => void interruptBlockedTurn()} disabled={sending} style={{ ...buttonStyle, marginLeft: 8 }}>Cancel blocked turn</button> : null}{connection === "failed" ? <button type="button" onClick={() => { setError(null); setReloadKey((key) => key + 1); }} style={{ ...buttonStyle, marginLeft: 8 }}>Reconnect</button> : null}</div>}
     <div style={{ flex: 1, minHeight: 0 }}>
-      <CodexAssistantThread
+      <CodexAssistantThread active={active} contextUsage={contextUsage}
         changeSource={threadId ? { provider: "codex", sessionId: threadId } : undefined}
         aboveComposer={<SubAgentStatusBar key={threadId ?? workspaceTabId} agents={subAgents} />}
         items={items}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Bell, ChevronDown, Folder, FolderPlus, History, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, Star } from "lucide-react";
+import { Bell, Inbox, ChevronDown, Folder, FolderPlus, History, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, Star } from "lucide-react";
 import { ProjectGroupEditor, ProjectGroupPicker } from "@/components/ProjectGroups";
 import { MachineMark } from "@/components/ChatSync";
 import { hubRequest } from "@/lib/hub-client";
@@ -15,14 +15,14 @@ type Props = {
   managing: boolean; close: () => void;
   hub: HubState; currentId: string | null; selected: string | null;
   open: (entry: HubBarEntry) => void; toggleBar: (entry: HubBarEntry) => void;
-  switcher: () => void; command: (action: RailCommand, root?: string) => void;
+  inbox: () => void; switcher: () => void; command: (action: RailCommand, root?: string) => void;
 };
 const key = "pi-web-hub:collapsed-project-groups:v1";
 const compactKey = "pi-web:project-rail-collapsed";
 const short = (name: string) => name.slice(0,2).toUpperCase();
 const entry = (project: HubProject) => ({ ...project, changedFiles: 0 });
 
-export function HubRail({ managing, close, hub, currentId, selected, open, switcher, command, toggleBar }: Props) {
+export function HubRail({ managing, close, hub, currentId, selected, open, switcher, inbox, command, toggleBar }: Props) {
   const [saved, setSaved] = useState<HubCatalog | null>(null);
   const catalog = saved && saved.revision > (hub.catalog?.revision ?? 0) ? saved : hub.catalog;
   const [collapsed, setCompact] = useState(() => { try { return localStorage.getItem(compactKey) === "true"; } catch { return false; } });
@@ -97,6 +97,7 @@ export function HubRail({ managing, close, hub, currentId, selected, open, switc
       {managing ? <div className={styles.header}><strong>Manage projects</strong><button onClick={close}>Done</button></div> : <div className={styles.tools}>
         {!compact && <>
           <button className="project-rail-collapse" title="Search projects" onClick={switcher}><Search size={15}/></button>
+          <button className="project-rail-collapse" title="All machines inbox" onClick={inbox}><Inbox size={15}/></button>
           <button className="project-rail-collapse" title="Workspace activity" onClick={() => command("activity")}><Bell size={15}/></button>
           <button className="project-rail-collapse" title="Settings" onClick={() => command("settings")}><Settings size={15}/></button>
         </>}

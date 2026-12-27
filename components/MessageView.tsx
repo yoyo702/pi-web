@@ -641,6 +641,14 @@ function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCal
   if (block.type === "text") {
     return <TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} />;
   }
+  if (block.type === "image") {
+    const src = imageSource(block);
+    if (/^data:image\/(png|jpeg|webp|gif);base64,/i.test(src)) {
+      // eslint-disable-next-line @next/next/no-img-element
+      return <img alt="Assistant attachment" loading="lazy" src={src} style={{ maxWidth: "100%", maxHeight: "55dvh", objectFit: "contain" }} />;
+    }
+    return /^https?:\/\//i.test(src) ? <a href={src} target="_blank" rel="noreferrer">Open attached image</a> : <span>Image unavailable</span>;
+  }
   if (block.type === "thinking") {
     return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
   }
@@ -684,7 +692,7 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
     setLoading(true);
     setError(null);
     try {
-      setContent(await loadThinkingContent(sessionId, entryId, blockIndex));
+      setContent(await loadThinkingContent(sessionId, entryId, block.sourceBlockIndex ?? blockIndex));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

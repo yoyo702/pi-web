@@ -1,4 +1,5 @@
 "use client";
+import { WorkspaceGitStatus } from "./hub/HubStatus";
 
 import { archivedProjectsFor } from "@/hooks/useArchivedProjects";
 import { sessionNetworkFor } from "@/lib/session-network";
@@ -150,6 +151,7 @@ export function AppShell() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [syncHost, setSyncHost] = useState<HTMLDivElement | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
   const [mobileSidebarModule, setMobileSidebarModule] = useState<"sessions" | "agents" | "explorer">("sessions");
@@ -1186,9 +1188,11 @@ export function AppShell() {
     dispatchCenter({ type: "removeWhere", predicate: (tab) => "terminalId" in tab && tab.terminalId === terminalId });
   }, [updateTerminals]);
 
-  const openGitReview = useCallback(async () => {
+  const [gitTarget, setGitTarget] = useState<{ tab: "branch" | "changes" }>();
+  const openGitReview = useCallback(async (tab?: "branch" | "changes") => {
     if (!activeCwd) return;
     if (activeFileTabId && activeFileTabId !== GIT_REVIEW_TAB_ID && dirtyFileTabsRef.current.has(activeFileTabId) && !await confirmDiscardFileTab(activeFileTabId)) return;
+    setGitTarget(tab ? { tab } : undefined);
     dispatchSide({ type: "openGitReview" });
     if (isMobile) setSidebarOpen(false);
   }, [activeCwd, activeFileTabId, confirmDiscardFileTab, isMobile]);
@@ -2022,6 +2026,7 @@ export function AppShell() {
         </div>
         {/* Pi-specific controls are only relevant while the Pi workspace is active. */}
         <TopBar
+          syncRef={setSyncHost}
           activeWorkspaceTabId={activeWorkspaceTabId}
           showWorkspaceTabBar={showWorkspaceTabBar}
           handleSidebarToggle={handleSidebarToggle}
@@ -2053,6 +2058,7 @@ export function AppShell() {
           <div style={{ position: "absolute", inset: 0, display: activeWorkspaceTabId === "pi" ? "block" : "none" }}>
           {showChat ? (
             <ProjectChats
+              syncHost={syncHost}
               revision={sessionKey}
               mobile={isMobile}
               workspaces={projectWorkspaces}
@@ -2252,12 +2258,13 @@ export function AppShell() {
             ? <FileTabView tab={tab} activeCwd={activeCwd} gitRefreshKey={explorerRefreshKey} onMentionLines={rightPanelOpen ? handleFileLineMention : undefined} onDirtyChange={handleFileTabDirtyChange} />
             : tab.kind === "turn-changes" ? <TurnChangesTabView tab={tab} />
             : tab.kind === "dev-tasks" ? <DevTasksTabView tab={tab} cwd={activeCwd} visible={rightPanelOpen} onNavigate={navigateDevTasks} onInsertPiDraft={insertPiDraft} onDirtyChange={handleDevTasksDirtyChange} />
-            : <GitTabView activeCwd={activeCwd} gitRefreshKey={explorerRefreshKey} onRepoChanged={handleExplorerRefresh} />
+            : <GitTabView target={gitTarget} activeCwd={activeCwd} gitRefreshKey={explorerRefreshKey} onRepoChanged={handleExplorerRefresh} />
           } />
         </div>
       </div>
     </div>
     </div>
+    {!isMobile && inHub && activeCwd && <WorkspaceGitStatus cwd={activeCwd} refresh={explorerRefreshKey} open={openGitReview} />}
     {!isMobile && !inHub && <ProjectBottomBar entries={bottomBar.entries} workspaces={projectWorkspaces} activeId={activeProjectId} statusById={projectGitStatus} activityById={workspaceActivity.activityById} onSelect={handleSelectBottomBar} onRemove={removeFromBottomBar} onMove={bottomBar.move} />}
     {isMobile && !rightPanelFullscreen && <nav className="mobile-main-nav" aria-label="Mobile navigation">
       <button type="button" aria-label="Workspace" title="Workspace" data-hint="Workspace · Return to the current chat" aria-pressed={!sidebarOpen && !rightPanelOpen} onClick={() => { setSidebarOpen(false); setRightPanelOpen(false); }}><PanelsTopLeft size={20} aria-hidden="true" /></button>

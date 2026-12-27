@@ -1,6 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { HubStatusHost } from "@/components/ChatSync";
+import { CloudAlert } from "lucide-react";
+import { createPortal } from "react-dom";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { sharedDraftsFor, type DraftIssue } from "@/lib/shared-draft";
 import { draftStoreFor, type ChatDraft } from "@/lib/draft-store";
@@ -30,7 +33,12 @@ export function DraftSync({ draftKey, onValue, onRestore }: {
     const stop = sharedDraftsFor(scope).watch(draftKey, { issue: setIssue, text: onValue });
     return () => { unsubscribe(); stop?.(); };
   }, [scope, drafts, draftKey, onValue]);
-  if (pending && draftKey) return <div className="draft-sync" role="status">
+  const host = useContext(HubStatusHost);
+  const warning = useRef<HTMLDivElement>(null);
+  const label = pending ? "Unconfirmed send" : issue?.message;
+  const indicator = host && label && createPortal(<button className="hub-indicator" data-warning="true" title={label} aria-label={label}
+    onClick={() => warning.current?.focus()}><CloudAlert size={14}/></button>, host);
+  if (pending && draftKey) return <div ref={warning} tabIndex={-1} className="draft-sync" role="status">{indicator}
     Unconfirmed send · Check the conversation before resending
     <pre>{pending.value} {pending.images.length > 0 && ("· " + pending.images.length + " images")}</pre>
     {!canRecover && <p>Remove attachments from this draft to make space for the unsent images.</p>}
@@ -38,7 +46,7 @@ export function DraftSync({ draftKey, onValue, onRestore }: {
     <button type="button" onClick={() => drafts.recover(draftKey, true)}>Dismiss</button>
   </div>;
   if (!issue) return null;
-  return <div className="draft-sync" role="status">{issue.message}
+  return <div ref={warning} tabIndex={-1} className="draft-sync" role="status">{indicator}{issue.message}
     {issue.remote && <>
       <pre>{issue.remote.value || "(Cleared)"}</pre>
       <CopyTextButton text={issue.remote.value} ariaLabel="Copy other draft" />

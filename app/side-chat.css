@@ -23,7 +23,7 @@
   .pi-chat .pi-composer-input-row, .codex-aui-thread .codex-aui-composer .codex-aui-compose-row {
     min-height: 44px; padding: 4px 7px 0 13px; align-items: center; gap: 4px;
   }
-  .codex-aui-composer .codex-aui-send, .codex-aui-composer .codex-aui-send-secondary {
+  .codex-aui-composer .codex-aui-send {
     display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 44px;
     height: 40px; padding: 0 5px; font-size: 12px; border-radius: 12px;
   }
@@ -70,10 +70,3 @@
 .draft-sync { padding: 6px 10px; background: var(--bg-hover); border-radius: 9px; }
 .draft-sync pre { max-height: 14dvh; overflow: auto; }
 .draft-sync button { min-height: 38px; padding: 4px 8px; color: var(--accent); }
-@media (max-width: 640px) {
-  .pi-queue-compact span { height: 24px; font-size: 11px; }
-  .codex-aui-thread .codex-aui-composer :is(.codex-aui-send[data-mode=running], .codex-aui-send-secondary) {
-    width: 44px; padding: 0; font-size: 11px; border: 0; background: transparent; color: var(--accent);
-  }
-  .codex-aui-thread .codex-aui-composer .codex-aui-send-secondary { color: var(--text-muted); }
-}

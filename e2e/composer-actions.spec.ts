@@ -467,3 +467,43 @@ test("control hints explain icons without activating a long press", async ({ pag
   await close.click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
+
+test("conversation outline, stashed text and tool-use prose stay independent of sends", async ({ page }, info) => {
+  await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
+  await page.route("**/entries/call/thinking?blockIndex=1", route => route.fulfill({ json: { thinking: "Recorded step" } }));
+  const { agentPosts } = await mockRunningSession(page, undefined, { busy: false, messages: [
+    { role: "user", content: "Review the checklist" },
+    { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "Only 2 of 23 items have passed." },
+      { type: "thinking", thinking: "", deferred: true },
+      { type: "toolCall", toolName: "read", toolCallId: "check", input: { path: "check.md" } }] },
+    { role: "toolResult", toolCallId: "check", toolName: "read", content: [{ type: "text", text: "ok" }] },
+    { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Working on it" }] },
+  ], entryIds: ["user", "call", "result", "tip"] });
+  await expect(page.getByText("Only 2 of 23 items have passed.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Read 1 file/ })).toHaveAttribute("aria-expanded", "false");
+  const input = page.locator(".pi-composer-input-row textarea");
+  const add = page.getByRole("button", { name: "Add to chat", exact: true });
+  const modal = page.getByRole("dialog");
+  await input.fill("Draft one");
+  await add.click();
+  await modal.getByText("Stashed drafts").click();
+  await modal.getByText("Stash current text").click();
+  await expect(input).toHaveValue("");
+  await input.fill("Current");
+  await add.click();
+  await modal.getByText("Stashed drafts").click();
+  await modal.getByText("Draft one").click();
+  await expect(input).toHaveValue("Current\nDraft one");
+  await add.click();
+  await modal.getByText("Conversation outline").click();
+  await modal.getByRole("searchbox").fill("check");
+  await modal.getByText("Review the checklist").click();
+  await expect(page.locator(".pi-question")).toBeInViewport();
+  await page.screenshot({ path: info.outputPath("readable.png") });
+  await page.getByRole("button", { name: /Read 1 file/ }).click();
+  await page.getByRole("button", { name: "Thinking", exact: true }).click();
+  await expect(page.getByText("Recorded step")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: /Read 1 file/ })).toHaveAttribute("aria-expanded", "true");
+  expect(agentPosts.some(post => post.type === "prompt")).toBe(false);
+});
