@@ -40,6 +40,7 @@ interface Props {
   // must not apply its own optimistic cwd change in that case, or the
   // subsequent onCwdChange effect re-fires the same guard a second time.
   onSelectSession: (session: SessionInfo, isRestore?: boolean) => boolean | void | Promise<boolean | void>;
+  hydratedCwd?: string | null;
   onNewSession?: (sessionId: string, cwd: string) => void;
   initialSessionId?: string | null;
   skipInitialProjectSelection?: boolean;
@@ -330,7 +331,7 @@ function TianForgeTitle({ onOpenSettings }: { onOpenSettings?: () => void }) {
   </div>;
 }
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, onMobileModule, explorerRevealKey, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
+export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, onMobileModule, explorerRevealKey, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
   const scope = useWorkspaceScope();
   const { workspaceStorage, fetch } = scope;
   const { loadUnreadSessionIds, saveUnreadSessionIds } = sessionSidebarFor(scope);
@@ -389,6 +390,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [worktreeState, setWorktreeState] = useState<WorktreeState | null>(null);
   const [wtDropdownOpen, setWtDropdownOpen] = useState(false);
   const [wtNewOpen, setWtNewOpen] = useState(false);
+  const [isolatedChat, setIsolatedChat] = useState("");
   const [wtNewBranch, setWtNewBranch] = useState("");
   const [wtError, setWtError] = useState<string | null>(null);
   const [wtBusy, setWtBusy] = useState(false);
@@ -636,6 +638,19 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     }
   }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, loadArchivedProjects, archivedProjectPaths]);
 
+  // The center replaces its tabs when it adopts a new cwd. Open only after
+  // that restore, and drop the request if the user has moved on.
+  const pendingChat = useRef<{ cwd:string; engine:string } | null>(null);
+  useEffect(() => {
+    const item = pendingChat.current;
+    if (!item) return;
+    if (item.cwd !== selectedCwd) { pendingChat.current = null; return; }
+    if (item.cwd !== hydratedCwd) return;
+    pendingChat.current = null;
+    if (item.engine === "pi") onNewSession?.(typeof crypto.randomUUID === "function" ? crypto.randomUUID() : String(Date.now()), item.cwd);
+    if (item.engine === "codex") actions.newCodexChat(item.cwd);
+    if (item.engine === "claude") actions.newClaudeChat(item.cwd);
+  }, [selectedCwd, hydratedCwd, actions, onNewSession]);
   const handleCreateWorktree = useCallback(async () => {
     const branch = wtNewBranch.trim();
     if (!branch || wtBusy || !worktreeState) return;
@@ -663,14 +678,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         forCwd: data.path!,
         worktrees: [...prev.worktrees, { path: data.path!, branch, isMain: false }],
       } : prev);
+      if (isolatedChat) pendingChat.current = { cwd:data.path, engine:isolatedChat };
       setSelectedCwd(data.path);
+      setIsolatedChat("");
       setWtRefreshKey((k) => k + 1);
     } catch (e) {
       setWtError(e instanceof Error ? e.message : String(e));
     } finally {
       setWtBusy(false);
     }
-  }, [wtNewBranch, wtBusy, worktreeState, fetch]);
+  }, [wtNewBranch, wtBusy, worktreeState, fetch, isolatedChat]);
 
   const handleRemoveWorktree = useCallback(async (path: string, force: boolean) => {
     if (!worktreeState || wtBusy) return;
@@ -1188,6 +1205,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
+                        setIsolatedChat("");
                         setWtNewOpen(true);
                         setWtError(null);
                         setTimeout(() => wtNewInputRef.current?.focus(), 0);
@@ -1247,6 +1265,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                           boxSizing: "border-box",
                         }}
                       />
+                      <label style={{ display:"grid", gap:4, marginBlock:8, fontSize:12 }}>
+                        Open after creation
+                        <select value={isolatedChat} disabled={wtBusy} onChange={e=>setIsolatedChat(e.target.value)}
+                          style={{ width:"100%", color:"var(--text)", background:"var(--bg)", border:"1px solid var(--border)", borderRadius:6, minHeight:36 }}>
+                          <option value="">Worktree only</option>
+                          {onNewSession && <option value="pi">New Pi chat</option>}
+                          <option value="codex">New Codex chat</option>
+                          <option value="claude">New Claude chat</option>
+                        </select>
+                      </label>
                       <div style={{ display: "flex", gap: 5, marginTop: 5 }}>
                         <button
                           onClick={() => void handleCreateWorktree()}

@@ -511,3 +511,12 @@ test("Codex releases a rejected resume and confirms only a started turn", async 
   assert.equal((await resume()).status, 202);
   assert.deepEqual(results, [false, true]);
 });
+
+test("Codex queue only starts missing runtimes after explicit resume", async t => {
+  const calls = setupApi(t);
+  stub(t, appServer, "runtimeForSession", () => null);
+  await assert.rejects(api.sendQueued(ID, "/workspace", { text:"next" }), /Conversation changed/);
+  assert.deepEqual(calls, []);
+  await api.sendQueued(ID, "/workspace", { text:"next" }, true);
+  assert.deepEqual(calls.map(call => call[0]), ["start","prompt"]);
+});

@@ -585,6 +585,7 @@ function isBusySession(sessionId) { const state = sessions.get(sessionId); retur
 function listRuntimes(options) {
   // model: the alias the process was launched with (null = default), so a chat reopened without its tab keeps it.
   return [...sessions.values()].filter((state) => state.child).map((state) => ({ sessionId: state.sessionId, cwd: state.cwd, title: state.title || null, ...runtimeForSession(state.sessionId),
+    ...(options?.taskDetails && state.tasks.size && { backgroundCount: state.tasks.size, mainEnded: !state.running }),
     ...(options?.taskDetails && state.running && state.turnStartedAt && { progress: {
       startedAt: state.turnStartedAt, updatedAt: state.lastEventAt, activity: state.activity,
       question: state.incoming.values().next().value?.request?.input?.questions?.[0]?.question?.slice?.(0, 280),

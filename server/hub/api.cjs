@@ -18,6 +18,7 @@
 // carry, `plain_http` for `acceptPlainHttp`. It comes before the link is used,
 // so the same request with the confirmation works.
 const crypto = require("node:crypto");
+const voicePacks = require("./voice-packs.cjs");
 const auth = require("../auth.cjs");
 const { recentSessions } = require("./recent.cjs");
 const { readJsonBody } = require("../http-body.cjs");
@@ -251,9 +252,33 @@ function createHubApi({ store, status, ports }) {
   /** What a path answers to: method to `(req) => body`, or null for an unknown path. */
   function routesOf(pathname) {
     const machine = /^\/api\/hub\/machines\/([\w-]{1,100})(?:\/(retry|certificate|recent))?$/.exec(pathname);
+    if (pathname === "/api/hub/voice-packs") return { GET: () => voicePacks.scan() };
+    const clip = /^\/api\/hub\/voice-packs\/([a-f0-9]{64})$/.exec(pathname);
+    if (clip) return { GET: () => voicePacks.scan(undefined, clip[1]) };
     if (pathname === "/api/hub/state") return { GET: () => status.state() };
     if (pathname === "/api/hub/machines") return { POST: async (req) => addMachine(await readFields(req)) };
     if (pathname === "/api/hub/machines/order") return { POST: async (req) => orderMachines(await readFields(req)) };
+    if (pathname === "/api/hub/unread") return { POST: async req => {
+      const { machineId, key, mark } = await readFields(req);
+      if (!find(machineId)) throw notFound();
+      const saved = store.review(machineId, "unread");
+      const list = JSON.parse(saved.value || "[]");
+      if (key === undefined) return list;
+      if (typeof key !== "string" || !key || key.length > 1024 || typeof mark !== "boolean") throw invalidRequest("Invalid unread mark.");
+      const next = list.filter(id => id !== key);
+      if (mark) next.unshift(key);
+      const result = store.review(machineId, "unread", saved.revision, JSON.stringify(next.slice(0, 200)));
+      return JSON.parse(result.value);
+    } };
+    if (pathname === "/api/hub/reviews") return { POST: async req => {
+      const { machineId, key, base, value } = await readFields(req);
+      if (!find(machineId)) throw notFound();
+      if (typeof key !== "string" || !/^review-v1:.{1,1024}$/.test(key) ||
+          (value !== undefined && (typeof value !== "string" || typeof base !== "string" || base.length > 64))) {
+        throw invalidRequest("Invalid review.");
+      }
+      return store.review(machineId, key, base, value);
+    } };
     if (pathname === "/api/hub/reading") return { POST: async req => {
       const { machineId, key, value, base } = await readFields(req);
       if (!find(machineId)) throw notFound();
@@ -315,6 +340,11 @@ function createHubApi({ store, status, ports }) {
       if (isStream) return streamEvents(req, res);
       let body;
       try { body = await route(req); } catch (error) { return sendError(res, error); }
+      if (pathname.startsWith("/api/hub/voice-packs/")) {
+        if (!body) return send(res, 404, { error: "Voice clip unavailable" });
+        res.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff" });
+        return res.end(body);
+      }
       return send(res, req.method === "POST" && pathname === "/api/hub/machines" ? 201 : 200, body);
     },
   };

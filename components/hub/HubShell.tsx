@@ -1,4 +1,5 @@
 "use client";
+import { HubNotices, modifyHubNotices } from "./HubNotices";
 import { HubNotificationMachines, HubObscured, useHubDelivery, useHubTitle } from "@/hooks/useHubNotifications";
 import { useHubSwipe } from "@/hooks/useHubSwipe";
 import { HubStatus, MobileLatency, type TaskFilter } from "./HubStatus";
@@ -179,7 +180,7 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
   const openSwitcher = useCallback(() => { setInbox(false); setIsSwitcherOpen(true); }, []);
   const closeSwitcher = useCallback(() => { wantsFocus.current = true; setIsSwitcherOpen(false); }, []);
   const alertSequence = useRef(0);
-  const openAlert = useEffectEvent(async (id: string) => {
+  const navigateAlert = async (id: string) => {
     if (!/^[a-f0-9-]{36}$/.test(id)) return;
     const sequence = ++alertSequence.current;
     const target = await hubRequest<HubRecent | { machineId: string }>("GET", "alert/" + id).catch(() => null);
@@ -190,9 +191,11 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
     closeSwitcher();
     if (target && machine && "kind" in target && machine.connection === "online") {
       go(selectConversation(shellRef.current, target));
+      void modifyHubNotices({ action: "dismiss", ids: [id] }).catch(() => {});
     } else if (machine) setDialog({ view: "health", machineId: machine.id });
     else { setInbox(true); setIsSwitcherOpen(true); }
-  });
+  };
+  const openAlert = useEffectEvent(navigateAlert);
   const readyForAlerts = !!hub && unified;
   useEffect(() => {
     if (!readyForAlerts) return;
@@ -393,6 +396,7 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
   const { machines, bar } = hub;
   const projects = isSwitcherOpen ? hubProjectEntries(hub) : [];
   return <main className="hub-shell">
+    {unified && <HubNotices open={navigateAlert} />}
     <div className={styles.body}>
       {unified && machines.length > 0 && <HubRail hub={hub} currentId={currentId} selected={activeKey(shell)}
         managing={managing} close={() => setManaging(false)}

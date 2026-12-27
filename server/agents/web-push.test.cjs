@@ -306,3 +306,24 @@ test("failed preference writes leave memory and disk unchanged", t => {
   assert.deepEqual(push.preferences(subscription.endpoint), before);
   assert.equal(saved().subscriptions[0].preferences, undefined);
 });
+
+test("Hub requests persistence according to event type and device settings", () => {
+  const payload = (event, persistence) => push.payloadFor({
+    preferences: { preview:false, sound:true, muted:[], quiet:null, persistence },
+  }, { hub:true, event });
+  assert.equal(payload("failed").requireInteraction, true);
+  assert.equal(payload("approval", "system").requireInteraction, undefined);
+  assert.equal(payload("completed").requireInteraction, undefined);
+  assert.equal(payload("completed", "all").requireInteraction, true);
+});
+
+test("system sound switches are independent of notification visibility", () => {
+  const preferences = { preview:false, sound:true, muted:[], quiet:null, silentEvents:["failed","approval"] };
+  const payload = event => push.payloadFor({ preferences }, { hub:true, event });
+  assert.equal(payload("approval").event, "approval");
+  assert.equal(payload("approval").silent, true);
+  assert.equal(payload("failed").requireInteraction, true);
+  assert.equal(payload("completed").silent, false);
+  assert.equal(payload("stalled").silent, undefined);
+  assert.throws(() => push.payloadFor({ preferences: { ...preferences, silentEvents:["wrong"] } }, { hub:true }));
+});

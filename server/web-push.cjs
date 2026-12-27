@@ -272,9 +272,15 @@ function suppression(subscription, entry, context) {
 function payloadFor(subscription, entry, context) {
   const payload = message(entry);
   if (entry.hub) {
+    payload.event = entry.event;
     const prefs = settings(subscription.preferences);
+    const persistence = prefs.persistence ?? "important";
+    if (persistence === "all" || (persistence === "important" && ["approval", "failed", "stalled"].includes(entry.event))) {
+      payload.requireInteraction = true;
+    }
     if (prefs.preview && context?.preview) payload.body = context.preview;
     if (entry.event === "completed" || entry.event === "test") payload.silent = !prefs.sound;
+    else if (prefs.silentEvents?.includes(entry.event)) payload.silent = true;
   }
   return payload;
 }

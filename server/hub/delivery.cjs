@@ -40,14 +40,34 @@ function createDelivery({ file, push, now = Date.now, paired = () => true }) {
     store = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!Array.isArray(store.rows) || !store.cursors) throw Error("Invalid notification history");
   } catch (e) { if (e.code !== "ENOENT") throw e; }
+  store.notices ??= [];
+  if (!Array.isArray(store.notices)) throw Error("Invalid Hub notices");
   const active = new Set(), clients = new Map(), sampled = new Map();
   let closed = false;
-  function commit(rows, cursors = store.cursors) {
+  // Only live samples can sound. Keep them separate from visual cards, which
+  // may be merged or already marked read by the focused conversation.
+  let cues = [];
+  function remember(items) {
+    cues = cues.concat(items.map(item => ({ ...item, at: now() }))).filter(c => now() - c.at < 12000).slice(-100);
+  }
+  function tones(endpoint, target) {
+    if (!target || typeof target !== "string") return [];
+    const sub = endpoint && push.subscriptions().find(s => s.endpoint === endpoint);
+    const hash = sub && device(endpoint);
+    return cues.filter(c => {
+      if (now() - c.at >= 12000 || c.context.target !== target || !paired(c.target.machineId)) return false;
+      if (!sub) return true;
+      // A later focus change cannot turn an already delivered push into a second tone.
+      return push.suppression(sub, c.entry, c.context) === "focused" &&
+        store.rows.some(r => r.device === hash && r.entry.id === c.entry.id && r.reason === "focused");
+    }).map(c => ({ id: c.entry.id, event: c.entry.event }));
+  }
+  function commit(rows, cursors = store.cursors, notices = store.notices) {
     const keep = rows.filter(r => pending(r) || (r.remind && now() - r.at < day));
     if (keep.length > 5000) throw Error("Hub push queue full");
     const recent = new Set(rows.filter(r => !pending(r) && !r.remind && now() - r.at < 7 * day).slice(-1000));
     const retained = new Set(keep);
-    const next = { cursors, rows: rows.filter(r => retained.has(r) || recent.has(r)) };
+    const next = { cursors, notices: notices.filter(n => n.due || now() - n.at < day), rows: rows.filter(r => retained.has(r) || recent.has(r)) };
     const temp = file + "." + process.pid + ".tmp";
     fs.writeFileSync(temp, JSON.stringify(next), { mode: 0o600 });
     fs.renameSync(temp, file);
@@ -59,7 +79,7 @@ function createDelivery({ file, push, now = Date.now, paired = () => true }) {
   function make(item, sub, reminder = 0) {
     const { entry, context } = item;
     const reason = entry.event === "test" ? null : push.suppression(sub, entry, context);
-    const remind = !reminder && sub.preferences?.reminders && item.noteId && ["approval", "failed"].includes(entry.event) && !reason;
+    const remind = !item.manual && !reminder && sub.preferences?.reminders && item.noteId && ["approval", "failed"].includes(entry.event) && !reason;
     const agent = sub.userAgent || "";
     const label = /iPhone|iPad|Android|Windows|Macintosh|Linux/.exec(agent)?.[0] || "Browser";
     return { ...item, id: randomUUID(), device: device(sub.endpoint), label, at: now(), reminder,
@@ -68,6 +88,57 @@ function createDelivery({ file, push, now = Date.now, paired = () => true }) {
   function enqueue(items) {
     return items.flatMap(item => push.subscriptions().map(sub => make(item, sub)));
   }
+  function mergeNotices(current, items) {
+    if (!items.length) return current;
+    const future = current.filter(n => n.due);
+    const noticeKey = n => JSON.stringify([n.entry.targetId, n.entry.kind, !!n.manual]);
+    const recent = new Map(current.filter(n => !n.due).map(n => [noticeKey(n), n]));
+    for (const item of items) {
+      const key = noticeKey(item);
+      recent.delete(key);
+      recent.set(key, { ...item, at: now() });
+    }
+    return [...future, ...Array.from(recent.values()).slice(-100)];
+  }
+  function notices(body) {
+    const ids = Array.isArray(body.ids) ? new Set(body.ids.slice(0, 100)) : new Set();
+    const remaining = store.notices.filter(n => !ids.has(n.entry.id));
+    const acknowledged = () => store.rows.map(r => ids.has(r.entry.id) ? {
+      ...r, remind: 0, ...(pending(r) && { due: null, state: "skipped", reason: "resolved" }),
+    } : r);
+    if (body.action === "dismiss" && ids.size) {
+      commit(acknowledged(), store.cursors, remaining);
+      cues = cues.filter(c => !ids.has(c.entry.id));
+    } else if (body.action === "schedule") {
+      const source = store.notices.find(n => ids.has(n.entry.id));
+      const target = source?.target || body.target;
+      if (!Number.isSafeInteger(body.due) || body.due <= now() || body.due > now() + 366 * day ||
+          !target || !paired(target.machineId) || !["pi","codex","claude","terminal"].includes(target.kind) ||
+          ![target.id, target.cwd, target.title, target.machineId].every(v => typeof v === "string" && v && v.length <= 4096)) return null;
+      const { machineId, kind, id, cwd, title } = target;
+      const root = typeof target.projectRoot === "string" && target.projectRoot || cwd;
+      const key = JSON.stringify([machineId, kind, id]);
+      const keep = remaining.filter(n => !n.due || n.context.target !== key);
+      if (keep.filter(n => n.due).length >= 100) return null;
+      const scheduled = { due: body.due, at: now(), manual: true,
+        ...(source?.entry.event === "approval" && { noteId: source.noteId, reply: source.reply }),
+        target: { machineId, kind, id, cwd, title: title.slice(0,200), projectRoot: root, updatedAt: now() },
+        entry: { id: randomUUID(), event: "approval", hub: true, title: source?.entry.title || String(body.machine || "Hub").slice(0,80),
+          kind, targetId: machineId + ":" + id, detail: "Session reminder" },
+        context: { target: key, preview: title.slice(0,100), project: createHash("sha256").update(JSON.stringify([machineId, root])).digest("hex") } };
+      commit(acknowledged(), store.cursors, [...keep, scheduled]);
+      cues = cues.filter(c => !ids.has(c.entry.id));
+    } else if (body.action !== "list") return null;
+    const sub = typeof body.endpoint === "string" && push.subscriptions().find(s => s.endpoint === body.endpoint);
+    return store.notices.filter(n => paired(n.target.machineId) && (n.due || (now() - n.at < day &&
+      (!sub || !push.suppression(sub, n.entry, n.context))))).map(n => ({
+      id: n.entry.id, machine: n.entry.title, target: n.context.target, title: n.target.title, detail: n.entry.detail,
+      ...(!n.manual && n.entry.event === "approval" &&
+        ((n.target.kind === "pi" && n.reply && n.canReply && n.noteId) || ["codex","claude"].includes(n.target.kind)) &&
+        { request: { ...n.target, ...(n.reply && n.target.kind === "pi" && { replyId:n.noteId }) } }),
+      event: n.entry.event, due: n.due, at: n.at, project: n.project, manual: n.manual,
+    }));
+  }
   function sample(machine, notes, groups, items) {
     sampled.set(machine, now());
     const ids = notes.map(n => n.id);
@@ -75,7 +146,7 @@ function createDelivery({ file, push, now = Date.now, paired = () => true }) {
     let dirty = fresh.length || JSON.stringify(ids) !== JSON.stringify(store.cursors[machine]);
     const rows = store.rows.map(r => {
       if (r.target?.machineId !== machine) return r;
-      if (pending(r) && r.entry.event === "approval" && !unresolved(r, notes, groups)) {
+      if (pending(r) && (!r.manual || r.noteId) && r.entry.event === "approval" && !unresolved(r, notes, groups)) {
         dirty = true;
         return { ...r, remind: 0, due: null, state: "skipped", reason: "resolved" };
       }
@@ -93,7 +164,15 @@ function createDelivery({ file, push, now = Date.now, paired = () => true }) {
       fresh.push(make({ entry, context, target, noteId, reply, project }, sub, step));
       return { ...r, remind: step === 1 ? 2 : 0 };
     });
-    if (dirty) commit(rows.concat(fresh), { ...store.cursors, [machine]: ids });
+    const current = store.notices.filter(n => {
+      if (n.target.machineId !== machine || !n.noteId) return true;
+      const note = notes.find(item => item.id === n.noteId);
+      return note && (n.entry.event === "approval" ? unresolved(n, notes, groups) : !note.read);
+    });
+    const visible = items.filter(item => item.reply || !notes.find(n => n.id === item.noteId)?.read);
+    if (dirty || visible.length || current.length !== store.notices.length)
+      commit(rows.concat(fresh), { ...store.cursors, [machine]: ids }, mergeNotices(current, visible));
+    remember(items);
   }
   function receipt(endpoint, id, state, channel) {
     const row = store.rows.find(r => r.id === id && r.device === device(endpoint));
@@ -167,23 +246,30 @@ function createDelivery({ file, push, now = Date.now, paired = () => true }) {
   async function pump() {
     if (closed) return;
     // Restored approvals and reminders wait for a fresh node snapshot.
+    const due = store.notices.filter(n => n.due && n.due <= now() &&
+      (!n.noteId || !paired(n.target.machineId) || now() - (sampled.get(n.target.machineId) ?? -Infinity) <= 20000));
+    if (due.length) {
+      const items = due.filter(n => paired(n.target.machineId)).map(n => ({ ...n, due: undefined, at: now() }));
+      commit(store.rows.concat(enqueue(items)), store.cursors, mergeNotices(store.notices.filter(n => !due.includes(n)), items));
+      remember(items);
+    }
     const rows = store.rows.filter(r => pending(r) && r.due <= now() && !active.has(r.id) &&
-      ((!r.reminder && r.entry.event !== "approval") || now() - (sampled.get(r.target.machineId) ?? -Infinity) <= 20000 || now() - r.at >= day || !paired(r.target.machineId)))
+      ((r.manual && !r.noteId) || (!r.reminder && r.entry.event !== "approval") || now() - (sampled.get(r.target.machineId) ?? -Infinity) <= 20000 || now() - r.at >= day || !paired(r.target.machineId)))
       .slice(0, Math.max(0, 6 - active.size));
     await Promise.all(rows.map(run));
   }
   const timer = setInterval(() => void pump().catch(() => console.warn("Hub push queue update failed")), 1000);
   timer.unref();
   return {
-    live, receipt, pump, sample,
+    live, receipt, pump, sample, notices, tones,
     seen: machine => store.cursors[machine],
-    enqueue(item) { commit(store.rows.concat(enqueue([item]))); },
+    enqueue(item) { commit(store.rows.concat(enqueue([item])), store.cursors, mergeNotices(store.notices, [item])); remember([item]); },
     async test(sub, entry) {
       const row = make({ entry, context: {} }, sub);
       commit(store.rows.concat(row));
       return run(row);
     },
-    resolve(id) { return store.rows.find(r => r.entry.id === id && now() - r.at < day)?.target; },
+    resolve(id) { return store.notices.find(n => !n.due && n.entry.id === id && now() - n.at < day)?.target || store.rows.find(r => r.entry.id === id && now() - r.at < day)?.target; },
     history(endpoint) {
       return store.rows.filter(r => now() - r.at < 7 * day).slice(-100).reverse().map(r => ({
         id: r.id, at: r.at, machine: r.entry.title, task: r.target?.title?.slice(0, 90), project: r.project,

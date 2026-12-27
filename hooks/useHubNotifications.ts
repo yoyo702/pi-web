@@ -23,6 +23,11 @@ export function useHubTitle(machines?: HubMachine[]) {
   }, [enabled, title]);
 }
 
+let focusedTarget: string | null = null;
+export function focusedHubTarget() {
+  return document.hidden || !document.hasFocus() ? null : focusedTarget;
+}
+
 // Send a short-lived lease only for the visible, focused chat. Separate leases
 // keep a late blur from one tab from clearing a different tab's focus.
 export function useHubPresence(machine: string | undefined, tab: CenterTab | undefined, pi: string | null) {
@@ -30,6 +35,11 @@ export function useHubPresence(machine: string | undefined, tab: CenterTab | und
   const id = tab?.kind === "pi" ? pi : tab?.kind === "terminal" ? tab.terminalId : tab?.sourceSessionId;
   const kind = tab?.kind.replace("-chat", "");
   const target = machine && id && !obscured ? JSON.stringify([machine, kind, id]) : null;
+  useEffect(() => {
+    if (!target) return;
+    focusedTarget = target;
+    return () => { if (focusedTarget === target) focusedTarget = null; };
+  }, [target]);
   useEffect(() => {
     if (!target || !navigator.serviceWorker || typeof Notification === "undefined") return;
     const lease = crypto.randomUUID();

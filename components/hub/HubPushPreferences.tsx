@@ -2,12 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { HubMachine } from "@/lib/hub-shell";
+import { needsHubTone, testHubTone } from "./HubSounds";
 import "./HubPushPreferences.css";
 
 type Preferences = {
   reminders?: boolean;
+  persistence?: "system" | "important" | "all";
   preview: boolean;
   sound: boolean;
+  silentEvents?: string[];
   quiet: null | { start: string; end: string; zone: string };
   muted: string[];
 };
@@ -69,15 +72,26 @@ export function HubPushPreferences({ endpoint, machines, post }: { endpoint: str
     const current = ++attempt.current;
     setError(""); setBusy(action);
     setNotice(action === "save" ? "Saving…" : action === "local" ? "Testing this browser…" : "Sending via Hub…");
+    const tone = async () => {
+      if (!needsHubTone()) return "";
+      if (saved?.sound === false) return " Test sound is disabled in saved settings.";
+      return await testHubTone() ? " Played a Hub tone." : " No audio. Check Hub volume and site sound permissions.";
+    };
     try {
       if (action === "local") {
         const worker = await navigator.serviceWorker.getRegistration("/");
         if (!worker?.active) throw Error("No active notification worker. Reload Hub and try again.");
+        const previous = await worker.getNotifications?.().catch(() => []) ?? [];
         await worker.showNotification("TianForge Hub", {
           body: "Local test · This notification came directly from your browser.",
-          tag: "hub:local-test", data: { hub: true },
+          silent: saved?.sound === false, requireInteraction: saved?.persistence === "all", tag: "hub:local-test:" + crypto.randomUUID(), data: { hub: true },
         });
-        setNotice("Browser accepted the local test. If no banner appeared, check system notifications and Focus.");
+        for (const old of previous) {
+          if (old.tag === "hub:local-test" || old.tag?.startsWith("hub:local-test:")) {
+            try { old.close(); } catch { /* Best-effort cleanup only. */ }
+          }
+        }
+        setNotice("Browser accepted the local test. If no banner appeared, check system notifications and Focus." + await tone());
       } else if (action === "push") {
         receipt.current = null;
         testId.current = crypto.randomUUID();
@@ -86,10 +100,10 @@ export function HubPushPreferences({ endpoint, machines, post }: { endpoint: str
         const worker = await navigator.serviceWorker.getRegistration("/").catch(() => undefined);
         const deadline = Date.now() + 10000;
         while (attempt.current === current && Date.now() < deadline) {
-          const active = await worker?.getNotifications?.({ tag: "hub:test:device" }).catch(() => []) ?? [];
+          const active = await worker?.getNotifications?.().catch(() => []) ?? [];
           if (receipt.current === false) throw Error("Push received, but the browser could not display it. Check notification permissions.");
           if (receipt.current === true || active.some(n => n.data?.testId === testId.current)) {
-            setNotice("Test notification received by this browser. If no banner appeared, check system notifications and Focus.");
+            setNotice("Test notification received by this browser. If no banner appeared, check system notifications and Focus." + await tone());
             return;
           }
           await new Promise(resolve => setTimeout(resolve, 500));
@@ -106,9 +120,23 @@ export function HubPushPreferences({ endpoint, machines, post }: { endpoint: str
   const known = new Set(Object.values(keys));
   return <fieldset disabled={!!busy} className="hub-push-options">
     <legend>On this device</legend>
-    <small>The focused conversation stays quiet. Other devices keep their own settings.</small>
+    <small>The focused conversation uses in-page tones. Other conversations use system notifications.</small>
+    <label>Keep system notifications visible
+      <select value={prefs.persistence ?? "important"} onChange={e => update({ persistence: e.target.value as Preferences["persistence"] })}>
+        <option value="system">System default</option><option value="important">Important only</option><option value="all">All</option>
+      </select>
+    </label>
+    <small>Where supported. Important includes replies, approvals, failures and stalled tasks.</small>
     <label><input type="checkbox" checked={prefs.preview} onChange={e => update({ preview: e.target.checked })} />Show project, task and summary on lock screen</label>
     <label><input type="checkbox" checked={prefs.sound} onChange={e => update({ sound: e.target.checked })} />Allow system sound for completed tasks</label>
+    <details>
+      <summary>Other system sounds</summary>
+      {Object.entries({ approval: "Replies and approvals", failed: "Failures", stalled: "Stalled tasks", connection: "Machine connection" }).map(([event, label]) => {
+        const silent = prefs.silentEvents ?? [];
+        return <label key={event}><input type="checkbox" checked={!silent.includes(event)}
+          onChange={e => update({ silentEvents: e.target.checked ? silent.filter(value => value !== event) : [...silent, event] })} />{label}</label>;
+      })}
+    </details>
     <label><input type="checkbox" checked={!!prefs.reminders} onChange={e => update({ reminders: e.target.checked })} />Remind me after 5 and 15 minutes for pending replies, approvals and unread failures</label>
     <label><input type="checkbox" checked={!!quiet} onChange={e => update({ quiet: e.target.checked ?
       { start: "22:00", end: "08:00", zone: Intl.DateTimeFormat().resolvedOptions().timeZone } : null })} />Quiet hours</label>

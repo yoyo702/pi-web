@@ -19,7 +19,7 @@ const SESSION_ROWS = 5;
 const COST_NOTE = "Cost as recorded by Pi; Claude and Codex session files record tokens only";
 
 /** Tokens per hour (24 hours) or per day, tallest bar = most tokens; run time and cost in each bar's label. */
-function UsageChart({ data, hours, now }: { data: UsageReport; hours: UsageWindow; now: number }) {
+export function UsageChart({ data, hours, now }: { data: UsageReport; hours: UsageWindow; now: number }) {
   const [shown, setShown] = useState<number | null>(null);
   const bars = usageBars(data.hours, data.since, hours, now);
   const most = Math.max(1, ...bars.map((bar) => bar.tokens));

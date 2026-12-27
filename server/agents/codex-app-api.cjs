@@ -207,4 +207,17 @@ async function handle(req, res, url) {
   }
 }
 
-module.exports = { isPath, handle };
+async function sendQueued(id, cwd, body, allowStart = false) {
+  const session = await sessionFor(id);
+  const active = appServer.runtimeForSession(id);
+  if (session.cwd !== cwd || (active ? active.state !== "idle" : !allowStart) ||
+      terminalManager.runtimeForSession(id) || terminalManager.unknownCodexTerminals(cwd).length) {
+    throw requestError("Conversation changed");
+  }
+  const { text, images, clientMessageId } = messageInput(body);
+  const options = turnOptions(body);
+  const thread = runtime(session, new URL("http://localhost/"));
+  if (!images.length && (text === "/compact" || text === "/review")) return appServer.command(thread, text.slice(1));
+  return appServer.prompt(thread, text, options.model, options.approvalPolicy, images, clientMessageId, options.effort, options.serviceTier);
+}
+module.exports = { isPath, handle, sendQueued };

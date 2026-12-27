@@ -8,3 +8,5 @@ test-results
 playwright-report
 *.tsbuildinfo
 deploy/private
+
+assets/voice-packs

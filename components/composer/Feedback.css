@@ -1,0 +1,19 @@
+.feedback-layer {position:fixed;inset:0;z-index:2147483600;display:grid;align-items:end;justify-items:center;background:#0002;color:var(--text);font-size:13px}
+.feedback-picker {position:absolute;inset:0;touch-action:none;cursor:crosshair;user-select:none}
+.feedback-box {position:absolute;outline:2px solid var(--accent);background:#3785ff1c;pointer-events:none}
+.feedback-tools,.feedback-sheet,.review-board {background:var(--bg-panel);border:1px solid var(--border);padding:12px;border-radius:14px;min-width:0;overflow-wrap:anywhere;font-size:13px}
+.feedback-tools,.feedback-sheet {position:relative;max-width:calc(100vw - 20px);margin-bottom:calc(12px + env(safe-area-inset-bottom));box-shadow:0 6px 28px #0003}
+.feedback-sheet {width:510px;max-height:75dvh;overflow:auto}
+.feedback-tools,.feedback-sheet header,.feedback-sheet footer,.review-board footer,.review-board header {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.feedback-sheet canvas {display:block;max-width:100%;max-height:180px;margin:8px auto}
+.feedback-layer button,.review-board button,.review-switch {min-height:36px;padding:6px 9px;border:0;border-radius:8px;color:var(--accent);background:var(--bg-hover);cursor:pointer}
+.feedback-layer button:disabled,.review-board button:disabled {opacity:.5}
+.feedback-sheet article,.review-board article {padding-block:10px;border-block-start:1px solid var(--border)}
+.feedback-sheet textarea,.review-board textarea,.review-board select {display:block;margin:6px 0;width:100%;padding:9px;border-radius:8px;color:var(--text);background:var(--bg);border:1px solid var(--border);font-size:16px}
+.review-board {max-height:42dvh;overflow:auto;flex:none}
+.review-board pre {white-space:pre-wrap;font-size:11px;max-height:72px;overflow:auto}
+.feedback-sheet footer,.review-board footer {position:sticky;bottom:0;background:var(--bg-panel);padding-block:5px}
+@media(pointer:coarse){.feedback-layer button,.review-board button {min-height:44px}}
+.review-board article label {display:flex;align-items:center;gap:8px;min-height:38px}
+.review-board article input[type=checkbox] {width:18px;height:18px;padding:0;margin:0;flex:none;accent-color:var(--accent)}
+.composer-actions-sheet .review-board {max-height:60dvh}

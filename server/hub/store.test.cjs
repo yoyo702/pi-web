@@ -346,3 +346,19 @@ test("only the oldest reading position is retired at capacity, stale writes stay
   assert.equal(storage.draft("m", "b", second.revision, "late").conflict, true);
   assert.equal(storage.draft("m", "c").value, "4");
 });
+
+test("reviews persist independently per conversation and machine and reject stale edits",()=>{
+  const dir=tmp();
+  const store=openStore(dir);
+  const a=store.addMachine(machine(1)), b=store.addMachine(machine(2));
+  const key="review-v1:codex:thread";
+  const initial=store.review(a.id,key,"","first");
+  assert.equal(store.review(b.id,key).value,"");
+  assert.equal(store.draft(a.id,key).value,"");
+  assert.equal(store.review(a.id,key,"","second").conflict,true);
+  const reopened=openStore(dir);
+  assert.equal(reopened.review(a.id,key).value,"first");
+  assert.equal(reopened.review(a.id,key,initial.revision,"resolved").value,"resolved");
+  reopened.removeMachine(a.id);
+  assert.equal(reopened.review(a.id,key).value,"");
+});

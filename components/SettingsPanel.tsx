@@ -2,6 +2,7 @@
 
 import { DisplayOptions } from "@/components/ConversationDisplay";
 
+import { HubSounds } from "@/components/hub/HubSounds";
 import { PushNotificationsToggle } from "@/components/PushNotificationsToggle";
 import { HubNotificationMachines } from "@/hooks/useHubNotifications";
 import { useContext, useEffect, useRef, useState } from "react";
@@ -84,7 +85,7 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
           {section === "notifications" && <>
             <div className="settings-title"><h2>Notifications</h2><p>{machines ? "For this browser across all Hub machines." : "For this browser on this server."}</p></div>
             <PushNotificationsToggle hub={!!machines} machines={machines ?? []} />
-            <section className={machines ? "settings-section hub-local-sound" : "settings-section"}><h3>In-page sound</h3><button type="button" className="settings-action-row" onClick={onSoundToggle}>{soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}<span><strong>Completion sound</strong><small>{machines ? "Play a tone when Pi finishes if system notifications are off" : "Play a tone when an agent finishes"}</small></span><span className="settings-value">{soundEnabled ? "On" : "Off"}</span></button></section>
+            {machines ? <HubSounds /> : <section className="settings-section"><h3>In-page sound</h3><button type="button" className="settings-action-row" onClick={onSoundToggle}>{soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}<span><strong>Completion sound</strong><small>Play a tone when an agent finishes</small></span><span className="settings-value">{soundEnabled ? "On" : "Off"}</span></button></section>}
           </>}
           {section === "access" && <MobileAccessDialog embedded onClose={closeChild} />}
           {section === "network" && <NetworkDiagnostics sessionId={sessionId} />}

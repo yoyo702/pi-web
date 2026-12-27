@@ -1,3 +1,4 @@
+import { createQueue } from "@/server/follow-up-queue.cjs";
 import { expect, test } from "./support/test";
 import { createHub, project, startMachine } from "./support/hub";
 
@@ -6,6 +7,8 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
   const port = Number(process.env.PI_WEB_E2E_PORT ?? "30142") + 390;
   const nodes = await Promise.all([startMachine({}), startMachine({})]);
   const hub = createHub(port, port + 2, nodes.map((m, i) => ({ name: "node" + i, address: m.address })), ".next-hub-conversations-e2e", "hub");
+  const queue = createQueue({ dir: info.outputPath("node-queue"), state: () => "busy", send: async () => {} });
+  nodes[1].route("/api/follow-ups", queue.handle);
   try {
     for (const [i, node] of nodes.entries()) {
       const session = { id: "same-id", cwd: "/game-hall", name: "Title " + i, path: "/game-hall/chat.jsonl", messageCount: 2, firstMessage: "Task", created: "2026-01-01", modified: "2026-01-01" };
@@ -36,6 +39,10 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
       for (const kind of ["codex", "claude"]) route("/api/" + kind + "/sessions", { sessions: [] });
       route("/api/git/status", { branch: "main", files: 3, additions: 12, deletions: 5 });
       route("/api/home", { resources: { cores: 8, load: 1, total: 8589934592, free: 4294967296, rss: 104857600 }, home: "/game-hall", version: "1.2.3", changed: i ? ["server/example.cjs"] : [], apiVersion: 2, capabilities: { btw: true, sessionRevision: i === 0, codexSync: i === 1 } });
+      const totals = { sessions:1,activeMs:60000,cost:0,tokens:{input:20,output:10,cacheRead:0,cacheWrite:0} };
+      route("/api/usage",{since:Date.now()-86400000,totals,providers:{pi:totals,claude:{...totals,tokens:{input:0,output:0,cacheRead:0,cacheWrite:0}},codex:{...totals,tokens:{input:0,output:0,cacheRead:0,cacheWrite:0}}},
+        hours:[{hour:Date.now(),tokens:30,activeMs:60000,cost:0}],
+        codexQuota:i?[{window:"primary",minutes:300,remaining:74,at:Date.now(),resetsAt:Date.now()+3600000}]:[]});
       route("/api/agent/running", { messages: [{ type: "running", runningSessionIds: ["same-id"] },
         { type: "notifications", notifications: ["completed", "failed"].map((event, index) => ({
           kind: "pi", event, id: "outcome-" + index, targetId: "same-id", cwd: session.cwd, title: "Build " + i,
@@ -58,18 +65,40 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
       hub.api<{value: string}>(page.request, "POST", "reading", { machineId, key: "pi:same-id", ...edit });
     await readPosition("node1", { base: "", value: "user" });
     const pushCalls: string[] = [];
+    let mockTone = "";
+    let replyCard = false;
+    const played = () => page.evaluate(() => (window as Window & { tones?: number[] }).tones ?? []);
     const views: (string | null)[] = [];
     let preferences = { preview: false, sound: true, quiet: null, muted: [] };
     await page.addInitScript(() => {
+      Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Macintosh) Chrome/159.0.0.0" });
+      const tones: number[] = [];
+      Object.assign(window, { tones });
+      const start = OscillatorNode.prototype.start;
+      OscillatorNode.prototype.start = function (time) {
+        tones.push(this.frequency.value);
+        start.call(this, time);
+      };
       Object.defineProperty(Notification, "permission", { value: "granted" });
       const subscription = { endpoint: "https://fcm.googleapis.com/fcm/send/mock", options: { applicationServerKey: new Uint8Array([1, 2, 3]).buffer } };
       const worker = { pushManager: { getSubscription: async () => subscription }, active: {},
         showNotification: async () => {}, getNotifications: async () => [{ timestamp: Date.now() }] };
       Object.defineProperties(navigator.serviceWorker, { getRegistration: { value: async () => worker }, ready: { value: Promise.resolve(worker) } });
     });
+    let failStatus = false;
     await page.route(/\/api\/push(?:\/\w+)?$/, async route => {
       const path = new URL(route.request().url()).pathname;
       const body = route.request().postDataJSON();
+      if (path === "/api/push/notices") {
+        if (replyCard && body.tones) return route.fulfill({json:{tones:[],notices:[{
+          id:"test-reply",event:"approval",machine:"node1",detail:"Reply needed",at:Date.now(),
+          request:{machineId:"node1",kind:"pi",id:"reply",replyId:"card-id",cwd:"/game-hall",title:"Reply test"},
+        }]}});
+        if (mockTone && body.tones && body.target === viewed) {
+          return route.fulfill({ json: { notices: [], tones: [{ id: mockTone, event: mockTone }] } });
+        }
+        return route.continue();
+      }
       pushCalls.push(path);
       if (path === "/api/push/test") {
         expect(body.testId).toBeTruthy();
@@ -78,6 +107,7 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
         })), body.testId);
       }
       if (path === "/api/push/history") return route.fulfill({ json: [{ id: "id", at: Date.now(), machine: "node0", state: "failed", reason: 410 }] });
+      if (path === "/api/push" && failStatus) return route.fulfill({ status:503 });
       if (path === "/api/push") return route.fulfill({ json: { publicKey: "AQID", subscribed: true, events: ["completed", "approval"] } });
       if (path === "/api/push/view") views.push(body.target);
       if (path === "/api/push/preferences") {
@@ -136,6 +166,15 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await machines.selectOption({ label: "node1" });
     await expect(panel.locator(".hub-conversation-row")).toHaveCount(1);
     await expect(panel.getByText("Title 1")).toBeVisible();
+    const title = panel.getByText("Title 1", { exact:true });
+    await title.click({button:"right"});
+    await panel.getByText("Mark unread", {exact:true}).click();
+    await expect(panel.locator(".hub-conversation-row")).toContainText("Unread");
+    await title.dispatchEvent("pointerdown",{pointerType:"touch",isPrimary:true,pointerId:4});
+    await expect(panel.getByText("Mark read", {exact:true})).toBeVisible();
+    await title.dispatchEvent("pointerup",{pointerType:"touch",isPrimary:true,pointerId:4});
+    await panel.getByText("Mark read", {exact:true}).click();
+    await expect(panel.locator(".hub-conversation-row")).not.toContainText("Unread");
     await panel.getByRole("button", { name: "Pin task Title 1" }).click();
     await machines.selectOption("");
     await expect(panel.locator(".hub-conversation-row").first()).toContainText("Title 1");
@@ -263,6 +302,27 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     nodes[0].setSummary({ projects: [project("/game-hall", "game-hall", { state: "working", working: 1 })] });
     const viewed = JSON.stringify(["node1", "pi", "same-id"]);
     await expect.poll(() => views).toContain(viewed);
+    const replay = async (event: string) => {
+      mockTone = event;
+      const done = page.waitForResponse(res => res.url().endsWith("/api/push/notices") && res.request().postDataJSON()?.target === viewed);
+      await page.evaluate(() => window.dispatchEvent(new Event("hub:notices-changed")));
+      await done;
+    };
+    replyCard=true;
+    await page.evaluate(()=>window.dispatchEvent(new Event("hub:notices-changed")));
+    const card=page.locator(".hub-notices");
+    await card.getByRole("button",{name:"Reply",exact:true}).click({timeout:8000});
+    await card.getByLabel("Reply to question").fill("From card");
+    replyCard=false;
+    await card.getByText("Send reply").click();
+    await expect.poll(()=>decisions.at(-1)).toMatchObject({type:"prompt",message:"From card",replyToNotice:"card-id"});
+    await expect(card).toHaveCount(0);
+    await replay("completed");
+    await expect.poll(played).toEqual([523, 659]);
+    await replay("completed");
+    await replay("failed");
+    await expect.poll(played).toEqual([523, 659, 420, 260]);
+    mockTone = "";
     views.length = 0;
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
     await expect.poll(() => views).toContain(null);
@@ -274,24 +334,73 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     expect((await readPosition("node0")).value).toBe("");
     await page.locator(".project-rail:visible").getByTitle("Settings", { exact: true }).click({ timeout: 15000 });
     const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    failStatus = true;
     await settings.getByRole("button", { name: "Notifications", exact: true }).click({ timeout: 10000 });
+    await expect(settings.getByText(/Could not verify this browser/)).toBeVisible();
+    failStatus = false;
+    await settings.getByRole("region", { name: "System notifications" }).getByRole("button", { name:"Retry", exact:true }).click();
     await expect(settings.getByRole("switch", { name: "Notify this device" })).toBeChecked();
     await expect(settings.getByLabel("Quiet hours")).toBeVisible();
+    if (process.env.PI_WEB_TEST_LOCAL_VOICES) {
+      const voices = await page.request.get(hub.url + "/api/hub/voice-packs");
+      expect(voices.ok()).toBeTruthy();
+      const packs = await voices.json();
+      expect(packs.length).toBe(6);
+      const input = settings.getByLabel("Voice for Replies and approvals");
+      const done = settings.getByLabel("Voice for Completed tasks");
+      await input.selectOption("project:peon");
+      const fixed = await done.locator('option[value^="project:knight:"]').first().getAttribute("value");
+      await done.selectOption(fixed!);
+      await page.evaluate(() => {
+        const start = AudioBufferSourceNode.prototype.start;
+        Object.assign(window, { clips: [] });
+        AudioBufferSourceNode.prototype.start = function() {
+          (window as Window & { clips?: number[] }).clips?.push(this.buffer!.duration);
+          start.call(this);
+        };
+      });
+      for (const label of ["Replies and approvals","Completed tasks"]) {
+        await settings.getByRole("button", { name:"Preview " + label }).click();
+      }
+      await expect.poll(() => page.evaluate(() => (window as Window & { clips?: number[] }).clips?.length)).toBe(2);
+      await expect(input).toHaveValue("project:peon");
+      await input.selectOption("");
+      await done.selectOption("");
+    }
+    await settings.getByRole("button", { name:"Preview Replies and approvals" }).click();
+    await expect.poll(played).toEqual([523, 659, 420, 260, 720, 960, 720]);
+    await settings.getByRole("slider", { name:/Volume/ }).press("ArrowLeft");
+    await expect(settings.locator(".hub-tones")).toContainText("55%");
+    await settings.locator(".hub-tones").getByRole("checkbox", { name:"Stalled tasks" }).uncheck();
+    await settings.getByLabel("In-app notifications").selectOption("manual");
+    await settings.getByLabel("Keep system notifications visible").selectOption("all");
     await settings.getByLabel("Quiet hours").check();
     await settings.getByLabel("Remind me after").check();
     await settings.getByLabel("Show project, task and summary").check();
     await settings.getByLabel("Allow system sound").uncheck();
+    await settings.getByText("Other system sounds").click();
+    await settings.locator(".hub-push-options").getByLabel("Failures", { exact:true }).uncheck();
+    await settings.getByText("Other system sounds").click();
     await settings.getByText("Muted projects (0)").click();
     await settings.getByRole("checkbox", { name: "node1 · game-hall" }).check();
     await settings.getByText("Test locally").click();
     await expect(settings.getByRole("status")).toContainText("Browser accepted the local test");
+    await expect(settings.getByRole("status")).toContainText("Played a Hub tone");
+    await expect.poll(played).toEqual([523, 659, 420, 260, 720, 960, 720, 523, 659]);
+    await page.evaluate(() => {
+      for (let i = 0; i < 2; i++) navigator.serviceWorker.dispatchEvent(new MessageEvent("message", {
+        origin: location.origin, data: { type: "hub:system-tone", id: "same", at: Date.now() },
+      }));
+    });
+    await expect.poll(played).toEqual([523, 659, 420, 260, 720, 960, 720, 523, 659, 523, 659]);
     expect(pushCalls).not.toContain("/api/push/test");
     await settings.getByText("Save preferences").click();
     await expect(settings.getByText("Saved on this device.")).toBeVisible();
-    expect(preferences).toMatchObject({ reminders: true, preview: true, sound: false, quiet: { start: "22:00", end: "08:00" } });
+    expect(preferences).toMatchObject({ persistence: "all", reminders: true, preview: true, sound: false, silentEvents: ["failed"], quiet: { start: "22:00", end: "08:00" } });
     expect(preferences.muted).toHaveLength(1);
     await settings.getByText("Send test notification").click();
     await expect(settings.getByText(/Test notification received by this browser/)).toBeVisible();
+    await expect(settings.getByRole("status")).toContainText("Test sound is disabled");
     expect(pushCalls.filter(path => path === "/api/push/test")).toHaveLength(1);
     await settings.getByText("Delivery history").click();
     await expect(settings.getByText(/Subscription expired/)).toBeVisible();
@@ -301,7 +410,13 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await settings.getByText("Send test notification").scrollIntoViewIfNeeded();
     expect(await settings.locator("main").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     await settings.screenshot({ path: info.outputPath("notification-phone.png") });
+    await settings.locator(".hub-tones").scrollIntoViewIfNeeded();
+    await settings.screenshot({ path: info.outputPath("sound-phone.png") });
     await settings.getByRole("button", { name: "Close settings" }).click();
+    await replay("stalled");
+    await replay("approval");
+    await expect.poll(played).toEqual([523, 659, 420, 260, 720, 960, 720, 523, 659, 523, 659, 720, 960, 720]);
+    mockTone = "";
     await page.setViewportSize({ width: 1280, height: 800 });
     const input = page.getByPlaceholder(/Message… Type|Steer now/);
     const draft = async (edit: Record<string,string> = {}) => {
@@ -336,6 +451,46 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
       await resumed;
       await expect(page.locator("[data-new-messages]")).toHaveCount(0);
       await phone.setViewportSize({ width: 390, height: 812 });
+      const reviewKey={machineId:"node1",key:"review-v1:same-id"};
+      const remarks=["one.ts","two.ts"].map((source,index)=>({source,id:"r"+index,note:"Fix "+source,status:"Pending"}));
+      const savedReview=await hub.api<{revision:string}>(page.request,"POST","reviews",{...reviewKey,base:"",value:JSON.stringify(remarks)});
+      await phone.getByRole("button",{name:"Add to chat",exact:true}).click();
+      await phone.getByRole("button",{name:"Review comments"}).click();
+      const board=phone.locator(".review-board");
+      await expect(board).toContainText("Fix one.ts");
+      await expect(board).toContainText("Fix two.ts");
+      await board.getByLabel("Status 1").selectOption("Needs verification");
+      await expect(board.getByLabel("Status 1")).toHaveValue("Needs verification");
+      await board.screenshot({path:info.outputPath("review-phone.png")});
+      const stale=await hub.api<{conflict:boolean;value:string}>(page.request,"POST","reviews",{...reviewKey,base:savedReview.revision,value:""});
+      expect(stale.conflict).toBe(true);
+      expect(JSON.parse(stale.value)[0].status).toBe("Needs verification");
+      await board.getByText("Close review").click();
+      await expect(otherInput).toHaveValue("Draft for node 1 only");
+      const target = { kind: "pi", id: "same-id", cwd: "/game-hall" };
+      const first = queue.apply({ ...target, action: "append", revision: "empty", text: "Pending A" });
+      queue.apply({ ...target, action: "append", revision: first!.revision, text: "Pending B" });
+      await expect(phone.getByText("Pending A", { exact: true })).toBeVisible({ timeout: 8000 });
+      await phone.getByLabel("Move up 2", { exact: true }).click();
+      await expect(page.locator(".shared-followups li").first()).toHaveText("Pending B", { timeout: 8000 });
+      await phone.getByLabel("Edit queued message 1").click();
+      await phone.getByLabel("Queued message", { exact: true }).fill("Phone update");
+      await phone.locator(".shared-followups").getByText("Save", { exact: true }).click();
+      await expect(page.locator(".shared-followups li").first()).toHaveText("Phone update", { timeout: 8000 });
+      await phone.locator(".shared-followups").getByText("Pause", { exact: true }).click();
+      await expect(page.locator(".shared-followups")).toContainText("Paused", { timeout: 8000 });
+      await phone.screenshot({ path: info.outputPath("queue-mobile.png") });
+      await phone.locator(".shared-followups").getByText("Clear", { exact: true }).click();
+      await expect(page.locator(".shared-followups li")).toHaveCount(0, { timeout: 8000 });
+      const response = await other.request.post(hub.url + "/api/push/notices", { headers: { origin:hub.url }, data: {
+        action:"schedule", due:Date.now()+1200, machine:"node0", target:{ ...target, machineId:"node0", title:"Test reminder" },
+      } });
+      expect(response.status()).toBe(200);
+      await expect(phone.locator(".hub-notices")).toContainText("Test reminder", { timeout:10000 });
+      await expect(page.locator(".hub-notices")).toContainText("Test reminder", { timeout:10000 });
+      await phone.screenshot({ path: info.outputPath("notice-mobile.png") });
+      await phone.getByLabel("Dismiss notification", { exact:true }).click();
+      await expect(page.locator(".hub-notices")).toHaveCount(0, { timeout:8000 });
       await otherInput.fill("Live phone edit");
       await expect(input).toHaveValue("Live phone edit", { timeout: 8000 });
       await page.context().setOffline(true);
@@ -663,6 +818,12 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await expect(panel.getByRole("heading", { name: "In progress · 2" })).toBeVisible();
     await page.screenshot({ path: info.outputPath("inbox.png") });
     const mode = panel.getByLabel("Task view");
+    await mode.selectOption("usage");
+    const usage = panel.getByRole("region",{name:"Machine usage"});
+    await expect(usage).toContainText("60 tokens · 2/2 machines");
+    await expect(usage).toContainText("74% remaining");
+    await expect(usage).toContainText("No provider quota reported");
+    await usage.screenshot({path:info.outputPath("usage.png")});
     await mode.selectOption("history");
     await expect(panel.locator(".hub-conversation-row")).toHaveCount(4);
     await expect(panel.getByRole("heading", { name: / · 2$/ })).toHaveCount(2);

@@ -731,3 +731,14 @@ test("Claude releases a rejected resume and confirms only a started turn", async
   assert.equal((await resume("continue")).status, 202);
   assert.deepEqual(results, [false, true]);
 });
+
+test("Claude queue uses the existing process and refuses a second send while running", async t => {
+  const { cwd, launches } = useFakeClaude(t);
+  stub(t, catalog, "requireSession", () => ({ id: ID, cwd }));
+  const state = chat.open(ID, cwd);
+  await chat.send(state, { text: "first" });
+  await waitFor(() => chat.runtimeForSession(ID)?.state === "idle");
+  await api.sendQueued(ID, cwd, { text:"second" });
+  await assert.rejects(api.sendQueued(ID, cwd, { text:"third" }), /Conversation changed/);
+  assert.equal(launches().length, 1);
+});

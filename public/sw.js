@@ -31,6 +31,16 @@ function displayOnce(data, channel = "Web Push") {
   return displaying.get(id);
 }
 
+// Older Hubs put the event label first even with lock screen previews enabled.
+function soundEvent(data) {
+  if (data.event) return data.event;
+  const label = (data.body || "").split(" · ");
+  if (label[0] === "Session reminder" || label[1] === "Needs input") return "approval";
+  if (label[1] === "Failed") return "failed";
+  if (label[1] === "No progress for 10 min") return "stalled";
+  return data.tag?.startsWith("hub:machine:") ? "connection" : "completed";
+}
+
 async function display(data, channel) {
   let cache, key;
   if (data.deliveryId) {
@@ -40,22 +50,39 @@ async function display(data, channel) {
       if (await cache.match(key)) return acknowledge(data.deliveryId, "shown");
     } catch { cache = null; }
   }
+  // macOS can silently update an existing Chrome notification even with
+  // renotify. Give each Hub delivery a new OS identity, keeping retries stable.
+  const group = data.hub && data.deliveryId && data.tag;
+  const tag = group ? "hub:delivery:" + data.deliveryId : data.tag;
+  let previous = [];
+  if (group) {
+    try {
+      previous = (await self.registration.getNotifications()).filter(n =>
+        n.tag !== tag && (n.tag === group || n.data?.hubGroup === group));
+    } catch { /* Listing is optional. */ }
+  }
   let shown = true;
   let denied = false;
   try {
     await self.registration.showNotification(data.title || "TianForge pi", {
       body: data.body || "",
-      tag: data.tag || undefined,
-      renotify: Boolean(data.tag),
+      tag: tag || undefined,
+      renotify: !group && Boolean(tag),
+      ...(data.requireInteraction === true && { requireInteraction: true }),
       ...(data.silent === true && { silent: true }),
       icon: "/instance-icon/192.png",
       badge: "/instance-icon/192.png",
-      data: { id: data.id || null, hub: data.hub === true, ...(data.deliveryId && { deliveryId: data.deliveryId }), ...(data.testId && { testId: data.testId }) },
+      data: { ...(group && { hubGroup: group }), id: data.id || null, hub: data.hub === true, ...(data.deliveryId && { deliveryId: data.deliveryId }), ...(data.testId && { testId: data.testId }) },
     });
   } catch (error) {
     shown = false;
     denied = error?.name === "NotAllowedError" || self.Notification?.permission === "denied";
     if (!data.hub) throw error;
+  }
+  if (shown) {
+    for (const old of previous) {
+      try { old.close(); } catch { /* Never turn successful delivery into a retry. */ }
+    }
   }
   if (shown && cache) {
     try {
@@ -65,14 +92,18 @@ async function display(data, channel) {
     } catch { /* Storage may be unavailable in private browsing. */ }
   }
   const receipt = acknowledge(data.deliveryId, shown ? "shown" : denied ? "denied" : "failed", channel);
-  if (data.hub !== true || data.tag !== "hub:test:device") return receipt;
+  if (data.hub !== true) return receipt;
+  const test = data.tag === "hub:test:device";
+  if (!test && (!shown || data.silent || !data.deliveryId)) return receipt;
   // A dismissed notification may already be absent from getNotifications().
   const report = async (shown) => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     for (const client of windows) {
       const url = new URL(client.url);
       if (url.origin === self.location.origin && url.pathname === "/hub") {
-        client.postMessage({ type: "hub:test-receipt", shown, ...(data.testId && { testId: data.testId }) });
+        client.postMessage(test
+          ? { type: "hub:test-receipt", shown, ...(data.testId && { testId: data.testId }) }
+          : { type: "hub:system-tone", id: data.deliveryId, event: soundEvent(data), at: Date.now() });
       }
     }
   };

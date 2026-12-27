@@ -1792,6 +1792,7 @@ export function AppShell() {
         selectedSessionId={activeWorkspaceTabId === "pi" ? selectedSession?.id ?? null : null}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
+        hydratedCwd={centerHydratedCwd}
         initialSessionId={initialSessionId}
         skipInitialProjectSelection={!projectWorkspacesHydrated || projectSelectionDismissed || isOpeningForHub || initialNavigation.requestedCwd !== null || (!initialSessionId && activeProjectId !== null)}
         onInitialRestoreDone={handleInitialRestoreDone}

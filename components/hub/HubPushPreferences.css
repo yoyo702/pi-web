@@ -17,7 +17,6 @@
 .settings-content .hub-push-options { margin:0; border-top:1px solid var(--border); }
 .settings-content .hub-push-options input[type=time] { background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:6px; color:var(--text); min-width:0; }
 .settings-content .hub-push-options small { color:var(--text-muted); }
-.activity-center-push:has([role=switch][aria-checked=true]) + .hub-local-sound { display:none; }
 .hub-push-options .hub-push-result { background:var(--bg-selected); padding:8px 10px; border-radius:7px; line-height:1.45; }
 .hub-delivery { margin-top:10px; border-top:1px solid var(--border); font-size:12px; overflow-wrap:anywhere; }
 .hub-delivery summary { cursor:pointer; padding:12px 0; font-weight:600; }

@@ -26,6 +26,8 @@ export interface CodexRuntimeStatus {
 
 /** A Claude Chat process (server/agents/claude-chat-runtime.cjs). */
 export interface ClaudeRuntimeStatus {
+  backgroundCount?: number;
+  mainEnded?: boolean;
   progress?: TaskProgress;
   sessionId: string;
   cwd: string;

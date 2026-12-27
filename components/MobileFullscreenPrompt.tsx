@@ -64,6 +64,19 @@ export function MobileFullscreenPrompt() {
       });
     }
 
+    // Long-lived Hub tabs also need worker updates after a deployment.
+    if (!navigator.serviceWorker || location.pathname !== "/hub") return;
+    let checked = Date.now();
+    const refresh = () => {
+      if (document.hidden || Date.now() - checked < 300000) return;
+      checked = Date.now();
+      void navigator.serviceWorker.getRegistration("/").then(worker => worker?.update()).catch(() => {});
+    };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, []);
+
+  useEffect(() => {
     if (isStandalone() || wasDismissed()) return;
 
     const mobile = window.matchMedia("(max-width: 768px)").matches

@@ -49,7 +49,7 @@ async function missingTargets(notes: ActivityNotification[], signal: AbortSignal
 }
 
 async function tasks(signal: AbortSignal, id: string, root?: string): Promise<HubReadResult> {
-  const snapshot = await get<{ messages: unknown[]; inboxReplies?: boolean; serverNow?: number; piProgress?: Record<string, TaskProgress> }>("/api/agent/running?tasks=1", signal, id);
+  const snapshot = await get<{ messages: unknown[]; inboxReplies?: boolean; piBackground?: Record<string,{count:number;mainEnded:boolean}>; serverNow?: number; piProgress?: Record<string, TaskProgress> }>("/api/agent/running?tasks=1", signal, id);
   const store = createWorkspaceStatusStore();
   for (const message of snapshot.messages) store.apply(message);
   const status = store.getSnapshot();
@@ -95,13 +95,17 @@ async function tasks(signal: AbortSignal, id: string, root?: string): Promise<Hu
     const record = item.kind === "pi" ? item.session : item.kind === "terminal" ? item.terminal : item.runtime;
     const child = item.kind === "codex" ? item.runtime.agents?.filter(a => a.status === "running")
       .sort((a,b) => b.updatedAt - a.updatedAt)[0] : undefined;
+    const background = item.kind === "pi" ? snapshot.piBackground?.[item.id] :
+      item.kind === "codex" ? {count:item.runtime.agents?.filter(a=>a.status==="running").length,mainEnded:item.runtime.state==="idle"} :
+      item.kind === "claude" ? {count:item.runtime.backgroundCount,mainEnded:item.runtime.mainEnded} : undefined;
     const pending = item.state === "approval" ? notifications.find(n =>
       n.targetId === item.id && n.kind === item.kind && n.event === "approval") : undefined;
     const progress = item.kind === "pi" ? snapshot.piProgress?.[item.id]
       : item.kind === "terminal" ? undefined : item.runtime.progress;
     const elapsed = progress && snapshot.serverNow ? snapshot.serverNow - progress.startedAt : -1;
-    const snippet = item.replyRequested || (typeof progress?.question === "string" && progress.question) || pending?.detail ||
+    const activity = item.replyRequested || (typeof progress?.question === "string" && progress.question) || pending?.detail ||
       (item.state === "approval" ? "Waiting for approval" : child?.activity || child?.task || progress?.activity);
+    const snippet = background?.count ? [background.mainEnded && "Main turn finished", background.count+" running in background",activity].filter(Boolean).join(" · ") : activity;
     const replyId = snapshot.inboxReplies && item.replyRequested && notifications.find(n => n.kind === "pi" && n.targetId === item.id && n.replyPending)?.id;
     return { kind: item.kind, id: item.id, ...(replyId && { replyId }), title: (pending?.title || progress?.title || item.label).slice(0, 200), state: item.state,
       cwd: record.cwd, projectRoot: record.projectRoot || record.cwd,

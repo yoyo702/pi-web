@@ -1,0 +1,19 @@
+.hub-notices {position:fixed;z-index:900;bottom:52px;right:16px;width:min(354px,calc(100vw - 24px));max-height:52dvh;overflow:auto;overscroll-behavior:contain;border-radius:14px;background:var(--bg-panel);color:var(--text);border:1px solid var(--border);box-shadow:0 8px 34px #0003;font-size:13px}
+.hub-notices header,.hub-notice-card,.hub-remind,.hub-notice-settings label {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between}
+.hub-notice-card {padding:4px 6px 4px 12px;border-left:3px solid var(--accent)}
+.hub-notice-card+.hub-notice-card,.hub-notices header {border-top:1px solid var(--border)}
+.hub-notice-card[data-event=failed] {border-left-color:var(--status-failed)}
+.hub-notice-card[data-event=approval] {border-left-color:var(--status-approval)}
+.hub-notices button,.hub-notice-settings button,.hub-remind button {display:grid;align-items:center;justify-items:center;min-height:38px;min-width:36px;padding:6px;background:none;color:inherit;border:0;cursor:pointer;border-radius:8px}
+.hub-notices button:hover,.hub-remind button:hover {background:var(--bg-hover)}
+.hub-notice-card button.hub-notice-open {min-width:0;flex:1;justify-items:start;text-align:left;gap:3px}
+.hub-notice-open>* {max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hub-notice-open small,.hub-notice-open span {color:var(--text-muted)}
+.hub-notices header,.hub-notice-settings button {color:var(--accent)}
+.hub-remind {flex:0 0 100%;min-width:0;padding:6px;border:0;gap:4px;font-size:12px}
+.hub-remind input,.hub-notice-settings select,.hub-push-options select {max-width:100%;min-width:0;background:var(--bg);color:var(--text);padding:7px;border:1px solid var(--border);border-radius:8px}
+.hub-notice-settings {font-size:12px;margin-top:12px;overflow-wrap:anywhere}
+@media(max-width:760px){.hub-notices {top:calc(env(safe-area-inset-top) + 92px);right:12px;bottom:auto;max-height:40dvh}.hub-notice-card button{min-height:44px}}
+.hub-notice-card .hub-inbox-action {flex:1 0 100%;max-height:32dvh;overflow:auto}
+.hub-notice-card .hub-inbox-action button,.hub-notice-card button[aria-expanded=true] {color:var(--accent)}
+.hub-switcher-list .hub-remind button {width:auto;min-height:40px}

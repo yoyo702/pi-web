@@ -26,7 +26,9 @@ export interface UsageSession {
   lastActive: number;
 }
 
+export interface UsageQuota { at:number; window:"primary"|"secondary"; minutes:number; remaining:number; resetsAt:number }
 export interface UsageReport {
+  codexQuota?: UsageQuota[];
   since: number;
   totals: UsageTotals;
   providers: Record<UsageProvider, UsageTotals>;

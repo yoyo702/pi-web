@@ -27,6 +27,7 @@ import { PiSubAgents } from "./PiSubAgents";
 import { currentPiSubAgentModels } from "@/lib/sub-agent-model";
 import { TurnChanges } from "./TurnChanges";
 import { collectTurnChanges } from "@/lib/turn-changes";
+import { FollowUps, useFollowUps } from "@/components/composer/FollowUps";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { RunStatus } from "@/components/hub/HubStatus";
@@ -39,6 +40,7 @@ import { NoticeShelf } from "./NoticeShelf";
 import { CopyTextButton } from "./CopyTextButton";
 import { PiReplyNotice } from "./ReplyReminder";
 import { CompactionFailure } from "./CompactionFailure";
+import { hubSoundAvailable } from "@/components/hub/HubSounds";
 import { useAudio } from "@/hooks/useAudio";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useCoarsePointer, useIsMobile } from "@/hooks/useIsMobile";
@@ -292,8 +294,8 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
   soundEnabledRef.current = soundEnabled;
   const inHub = !!useWorkspaceScope().workspaceMachine();
   const wrappedOnAgentEnd = useCallback(() => {
-    if (soundEnabledRef.current) {
-      // Subscribed Hub browsers use the push sound so quiet hours and mutes apply.
+    if (soundEnabledRef.current && (!inHub || !hubSoundAvailable())) {
+      // Standalone or an older Hub without foreground sound delivery.
       if (!inHub || !navigator.serviceWorker) playDoneSoundRef.current();
       else void navigator.serviceWorker.getRegistration("/")
         .then(worker => worker?.pushManager?.getSubscription())
@@ -573,6 +575,8 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
 
   const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
   const messageCwd = session?.cwd ?? newSessionCwd ?? undefined;
+  const followUps = useFollowUps("pi", session?.id, session?.cwd);
+  const enqueuePi = async (text: string) => await followUps.append({ text, images: [] }) ? null : "Check the shared queue before retrying";
 
   const availableThinkingLevels = displayModelValue
     ? (modelThinkingLevels[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
@@ -597,7 +601,8 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
     })}>
     <HubStatusHost.Provider value={active ? footer : null}>
     {active && <InterruptedTurn kind="pi" id={session?.id} disabled={sessionBusy || loading || !!error || !data} send={handleSend} />}
-    <RunStatus key={session?.id} running={sessionBusy} queued={(queuedMessages?.steering.length ?? 0) + (queuedMessages?.followUp.length ?? 0)} />
+    <FollowUps key={followUps.key} model={followUps} />
+    <RunStatus key={session?.id} running={sessionBusy} queued={(followUps.queue?.items.length ?? 0) + (queuedMessages?.steering.length ?? 0) + (queuedMessages?.followUp.length ?? 0)} />
     <ChatInput
       ref={chatInputRef}
       onSend={handleSend}
@@ -605,8 +610,9 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       onForkCurrent={session && !loading && !error ? handleForkCurrent : undefined}
       isForking={forkingEntryId !== null}
       onSteer={agentRunning ? handleSteer : undefined}
-      onFollowUp={agentRunning ? handleFollowUp : undefined}
-      onPromptWithStreamingBehavior={agentRunning ? handlePromptWithStreamingBehavior : undefined}
+      onFollowUp={agentRunning ? followUps.enabled ? enqueuePi : handleFollowUp : undefined}
+      onPromptWithStreamingBehavior={agentRunning ? (message, behavior, images) =>
+        followUps.enabled && behavior === "followUp" ? enqueuePi(message) : handlePromptWithStreamingBehavior(message, behavior, images) : undefined}
       isStreaming={sessionBusy}
       model={displayModelValue}
       isAutoModelSelection={isAutoModelSelection}

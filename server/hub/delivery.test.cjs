@@ -25,7 +25,7 @@ function setup(t) {
     const queue = createDelivery({ file, now, push });
     const alerts = createAlerts({ push, now, delivery: queue, status: { state: () => ({ machines }) },
       ports: { upstream: () => ({ json: async () => ({ status: 200, body: {
-        messages: [{ type: "notifications", notifications: notes }],
+        inboxReplies:true, messages: [{ type: "notifications", notifications: notes }],
       } }) }) } });
     const close = () => { alerts.stop(); queue.close(); };
     t.after(close);
@@ -219,4 +219,95 @@ test("resolved approvals and replies cannot retry after a restart", async t => {
   await queue.pump();
   assert.equal(c.sent.length, 0);
   assert.deepEqual(queue.history().map(row => row.reason), ["resolved", "resolved"]);
+});
+
+test("in-app notices merge per thread, dismiss across clients and snooze through a restart", async t => {
+  const c = setup(t);
+  const first = c.start();
+  await first.tick();
+  c.add("session");
+  await first.tick();
+  c.add("second", "failed");
+  c.notes[0].targetId = "session";
+  await first.tick();
+  const list = () => first.queue.notices({ action: "list" });
+  assert.equal(list().length, 1);
+  const id = list()[0].id;
+  first.queue.notices({ action: "schedule", ids:[id], due:601000 });
+  assert.equal(list()[0].due, 601000);
+  first.close();
+  const { queue } = c.start();
+  c.advance(600001);
+  await queue.pump();
+  const pending = queue.notices({ action:"list" });
+  assert.equal(pending.length,1);
+  assert.equal(pending[0].detail, "Session reminder");
+  assert.equal(queue.resolve(pending[0].id).id,"session");
+  queue.notices({ action:"dismiss", ids:[pending[0].id] });
+  assert.deepEqual(queue.notices({ action:"list" }), []);
+  assert.equal(queue.notices({ action:"schedule", due:0 }), null);
+});
+
+test("snoozing a reply cancels automatic repeats and answering cancels the snooze", async t => {
+  const c = setup(t);
+  const { queue, tick } = c.start();
+  await tick();
+  c.add("question", "completed", true);
+  await tick();
+  await queue.pump();
+  const [notice] = queue.notices({ action: "list" });
+  queue.notices({ action: "schedule", ids:[notice.id], due:601000 });
+  c.advance(300001);
+  await tick();
+  await queue.pump();
+  assert.equal(c.sent.length, 1);
+  c.notes[0].replyPending = false;
+  c.advance(300001);
+  await tick();
+  await queue.pump();
+  assert.equal(c.sent.length, 1);
+  assert.deepEqual(queue.notices({ action:"list" }), []);
+});
+
+test("focused tones respect the original push decision, target, quiet hours and live time window", async t => {
+  const c = setup(t);
+  let reason = "focused";
+  c.push.suppression = () => reason;
+  const { queue, tick } = c.start();
+  const target = JSON.stringify(["m","pi","one"]);
+  const cues = () => queue.tones(c.sub.endpoint, target);
+  await tick();
+  c.add("one");
+  c.notes[0].read = true;
+  await tick();
+  assert.deepEqual(cues().map(c => c.event), ["completed"]);
+  assert.deepEqual(queue.tones(c.sub.endpoint, "another"), []);
+  assert.equal(queue.tones(undefined, target).length, 1);
+  reason = "quiet";
+  assert.deepEqual(cues(), []);
+  reason = "muted";
+  assert.deepEqual(cues(), []);
+  reason = null;
+  c.add("two","failed");
+  c.notes[0].targetId = "one";
+  await tick();
+  await queue.pump();
+  assert.equal(c.sent.length, 1);
+  reason = "focused";
+  assert.deepEqual(cues().map(c => c.event), ["completed"]);
+  c.advance(12001);
+  assert.deepEqual(cues(), []);
+});
+
+test("only an active reply request on an actual notice exposes a Pi reply handle",async t=>{
+  const c=setup(t);
+  const {queue,tick}=c.start();
+  await tick();
+  c.add("pending","completed",true);
+  await tick();
+  const [item]=queue.notices({action:"list"});
+  assert.equal(item.request.replyId,"pending");
+  assert.equal(item.request.machineId,"m");
+  const [later]=queue.notices({action:"schedule",ids:[item.id],due:601000});
+  assert.equal(later.request,undefined);
 });

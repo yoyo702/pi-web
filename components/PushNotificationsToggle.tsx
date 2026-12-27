@@ -1,5 +1,6 @@
 "use client";
 
+import { NoticePreferences } from "@/components/hub/HubNotices";
 import { HubDeliveryHistory, HubPushPreferences } from "@/components/hub/HubPushPreferences";
 import type { HubMachine } from "@/lib/hub-shell";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
@@ -21,7 +22,12 @@ async function registration(): Promise<ServiceWorkerRegistration> {
   // Registered by MobileFullscreenPrompt on load; register here too in case that failed or has not run yet.
   if (!await navigator.serviceWorker.getRegistration("/")) await navigator.serviceWorker.register("/sw.js");
   // Subscribing needs an active worker, not one still installing.
-  return await navigator.serviceWorker.ready;
+  let timer: number | undefined;
+  try {
+    return await Promise.race([navigator.serviceWorker.ready, new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(Error("Notification worker did not activate. Reload and try again.")), 12000);
+    })]);
+  } finally { window.clearTimeout(timer); }
 }
 
 /**
@@ -45,25 +51,48 @@ export function PushNotificationsToggle({ hub = false, machines = [] }: { hub?: 
   const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
+  const generation = useRef(0);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const [expired, setExpired] = useState(false);
   const refresh = useCallback(async () => {
+    const attempt = ++generation.current;
     const support = pushSupport(currentPushEnvironment());
-    if (support !== "supported") { setState({ support, subscribed: false, permission: null, events: ALL_EVENTS }); return; }
+    if (support !== "supported") { setCheckFailed(false); setState({ support, subscribed: false, permission: null, events: ALL_EVENTS }); return; }
     const permission = Notification.permission;
     let subscribed = false;
+    let stale = false;
+    let currentEndpoint = "";
     let events = ALL_EVENTS;
     try {
       const subscription = await (await registration()).pushManager.getSubscription();
       if (subscription) {
         const status = await postJson<PushStatus>("/api/push", { endpoint: subscription.endpoint });
-        if (hub) setEndpoint(subscription.endpoint);
+        if (!status?.publicKey) throw Error("Missing push status");
+        if (hub) currentEndpoint = subscription.endpoint;
         subscribed = Boolean(status?.subscribed) && permission === "granted" && sameApplicationServerKey(subscription.options?.applicationServerKey, status?.publicKey ?? "");
+        stale = !subscribed && permission === "granted";
         if (knownEvents(status?.events).length) events = knownEvents(status?.events);
       }
-    } catch { /* shown as off */ }
+    } catch {
+      if (attempt !== generation.current) return;
+      setCheckFailed(true);
+      setState(current => ({ ...current, support, permission }));
+      return;
+    }
+    if (attempt !== generation.current) return;
+    setEndpoint(currentEndpoint);
+    setExpired(stale);
+    setCheckFailed(false);
     setState({ support, subscribed, permission, events });
   }, [hub, postJson]);
 
-  useEffect(() => { if (!hidden) void refresh(); }, [hidden, refresh]);
+  useEffect(() => {
+    if (hidden) return;
+    const check = () => { if (!busyRef.current) void refresh(); };
+    check();
+    window.addEventListener("online", check);
+    return () => window.removeEventListener("online", check);
+  }, [hidden, refresh]);
 
   const turnOn = async () => {
     const permission = await Notification.requestPermission();
@@ -91,6 +120,7 @@ export function PushNotificationsToggle({ hub = false, machines = [] }: { hub?: 
 
   const change = async (action: () => Promise<void>) => {
     if (busyRef.current) return;
+    generation.current++;
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -124,17 +154,20 @@ export function PushNotificationsToggle({ hub = false, machines = [] }: { hub?: 
       ? "Notifications are blocked for this site. Allow them in the browser's site settings, then try again."
       : state.subscribed
         ? "This device gets a system notification for the events checked below."
+        : expired ? "This subscription is no longer active. Turn notifications on to reconnect."
+        : hub && state.permission === "granted" ? "Permission granted. Turn on this switch to subscribe this browser to Hub."
         : "Get a system notification on this device when a run needs your input, fails, or finishes.";
-  const disabled = busy || state.support !== "supported" || (state.permission === "denied" && !state.subscribed);
+  const disabled = busy || checkFailed || state.support !== "supported" || (state.permission === "denied" && !state.subscribed);
   const lastEvent = state.events.length === 1 ? state.events[0] : null;
   return <section className="activity-center-push" aria-label="System notifications" aria-busy={busy}>
     <div className="activity-center-push-row">
       <BellRing size={14} aria-hidden="true" style={{ flexShrink: 0, color: state.subscribed ? "var(--accent)" : "var(--text-dim)" }} />
       <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 3 }}>
         <strong style={{ color: "var(--text)", fontSize: 11 }}>Notify this device</strong>
-        <small style={{ color: error ? "#f87171" : "var(--text-dim)", fontSize: 10, lineHeight: 1.35 }} role={error ? "alert" : undefined}>{error ? `Unable to change notifications: ${error}` : hint}</small>
+        <small style={{ color: error ? "#f87171" : "var(--text-dim)", fontSize: 10, lineHeight: 1.35 }} role={error || checkFailed ? "alert" : undefined}>{checkFailed ? "Could not verify this browser’s subscription." : error ? `Unable to change notifications: ${error}` : hint}</small>
       </span>
-      <button type="button" role="switch" aria-checked={state.subscribed} aria-label="Notify this device" disabled={disabled} onClick={() => void toggle()} className={`activity-center-switch${state.subscribed ? " is-on" : ""}`}><span /></button>
+      {checkFailed ? <button type="button" className="settings-action-row" onClick={() => void refresh()}>Retry</button>
+        : <button type="button" role="switch" aria-checked={state.subscribed} aria-label="Notify this device" disabled={disabled} onClick={() => void toggle()} className={`activity-center-switch${state.subscribed ? " is-on" : ""}`}><span /></button>}
     </div>
     {state.subscribed && <fieldset className="activity-center-push-events">
       <legend>Notify for</legend>
@@ -148,6 +181,7 @@ export function PushNotificationsToggle({ hub = false, machines = [] }: { hub?: 
       })}
       {lastEvent && <small id="push-events-last">Turn the switch off to stop all notifications.</small>}
     </fieldset>}
+    {hub && <NoticePreferences />}
     {hub && state.subscribed && endpoint && <HubPushPreferences endpoint={endpoint} machines={machines} post={postJson} />}
     {hub && <HubDeliveryHistory endpoint={endpoint} post={postJson} />}
   </section>;

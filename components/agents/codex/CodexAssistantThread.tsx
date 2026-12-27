@@ -14,6 +14,7 @@ import { readingAnchor, useReadingPosition } from "@/hooks/useReadingPosition";
 import { DraftSync } from "@/components/composer/DraftSync";
 import { draftStoreFor } from "@/lib/draft-store";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { FollowUps, useFollowUps } from "@/components/composer/FollowUps";
 import { chatQueueStoreFor, type ChatQueue } from "@/lib/chat-queue-store";
 /* eslint-disable @next/next/no-img-element -- local data-URL attachment previews do not benefit from Next Image */
 
@@ -167,7 +168,7 @@ function slashEntries(commands: SlashCommand[]): SlashEntry[] {
 const NO_FORK_TARGETS = new Map<string, string>();
 const INPUT_HISTORY_LIMIT = 50;
 export type { PermissionOption };
-function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashCommands, permissionOptions, sentHistory, modelLabel, modelValue, modelOptions, modelMenuRequest, customModel, livePermissions, reasoningEffort, serviceTier, approvalPolicy, approvalLabel, statusLabel, activityLabel, activityDetail, noticeLabel, contextLabel, forkDisabled, onModelToggle, onModelChange, onReasoningEffortChange, onServiceTierChange, onApprovalPolicyChange, onFork, onSend, onSteer, onQueue, onStop }: { draftKey: string; maxImageBytes: number; running: boolean; canSteer: boolean; slashCommands: SlashCommand[]; permissionOptions: PermissionOption[]; sentHistory: string[]; modelLabel: string; modelValue: string; modelOptions: ModelOption[]; modelMenuRequest: number; /** Adds a field for typing any model ID. */ customModel?: boolean; /** The permission mode can change during a turn. */ livePermissions?: boolean; reasoningEffort: string; serviceTier: string; approvalPolicy: string; approvalLabel: string; statusLabel: string; activityLabel?: string; activityDetail?: ReactNode; noticeLabel?: string; contextLabel?: string; forkDisabled: boolean; onModelToggle: () => void; onModelChange: (model: string) => void; onReasoningEffortChange: (effort: string) => void; onServiceTierChange: (tier: string) => void; onApprovalPolicyChange: (policy: string) => void; onFork?: () => void; onSend: (text: string, images?: ChatDraftImage[]) => Promise<boolean>; onSteer: (text: string, images: ChatDraftImage[]) => Promise<"steered" | "queue" | "failed">; onQueue: (message: { text: string; images: ChatDraftImage[] }) => void; onStop: () => Promise<void> }) {
+function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashCommands, permissionOptions, sentHistory, modelLabel, modelValue, modelOptions, modelMenuRequest, customModel, livePermissions, reasoningEffort, serviceTier, approvalPolicy, approvalLabel, statusLabel, activityLabel, activityDetail, noticeLabel, contextLabel, forkDisabled, onModelToggle, onModelChange, onReasoningEffortChange, onServiceTierChange, onApprovalPolicyChange, onFork, onSend, onSteer, onQueue, onStop }: { draftKey: string; maxImageBytes: number; running: boolean; canSteer: boolean; slashCommands: SlashCommand[]; permissionOptions: PermissionOption[]; sentHistory: string[]; modelLabel: string; modelValue: string; modelOptions: ModelOption[]; modelMenuRequest: number; /** Adds a field for typing any model ID. */ customModel?: boolean; /** The permission mode can change during a turn. */ livePermissions?: boolean; reasoningEffort: string; serviceTier: string; approvalPolicy: string; approvalLabel: string; statusLabel: string; activityLabel?: string; activityDetail?: ReactNode; noticeLabel?: string; contextLabel?: string; forkDisabled: boolean; onModelToggle: () => void; onModelChange: (model: string) => void; onReasoningEffortChange: (effort: string) => void; onServiceTierChange: (tier: string) => void; onApprovalPolicyChange: (policy: string) => void; onFork?: () => void; onSend: (text: string, images?: ChatDraftImage[]) => Promise<boolean>; onSteer: (text: string, images: ChatDraftImage[]) => Promise<"steered" | "queue" | "failed">; onQueue: (message: { text: string; images: ChatDraftImage[] }) => Promise<boolean>; onStop: () => Promise<void> }) {
   const scope = useWorkspaceScope();
   const { getDraft, setDraft, clearDraft, beginSend } = draftStoreFor(scope);
 
@@ -224,8 +225,7 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
       await pending.committed;
       if (running) {
         const result = mode === "queue" || !canSteer || text.startsWith("/") ? "queue" : await onSteer(text, images);
-        if (result === "queue") onQueue({ text, images });
-        accepted = result !== "failed";
+        accepted = result === "queue" ? await onQueue({ text, images }) : result !== "failed";
       } else accepted = await onSend(text, images);
     } finally {
       pending.finish(accepted);
@@ -383,6 +383,15 @@ export function CodexAssistantThread({ active, contextUsage, startedAt, findingA
   const sourceMessages = useMemo(() => messagesFrom(messageDates, visibleItems, compact, recordedTurns?.summaries), [messageDates, visibleItems, compact, recordedTurns]);
   const [messages, setMessages] = useState<readonly ThreadMessage[]>(sourceMessages);
   const queue = useSyncExternalStore(subscribeChatQueues, () => getChatQueue(draftKey), () => EMPTY_CHAT_QUEUE);
+  const followUps = useFollowUps(changeProvider, changeSessionId, cwd);
+  const { enabled: shared, append } = followUps;
+  const enqueue = useCallback(async (message: { text: string; images: ChatDraftImage[] }) => {
+    if (shared) return append(message, changeProvider === "claude"
+      ? { model: modelValue, permissionMode: approvalPolicy }
+      : { model: modelValue, approvalPolicy, effort: reasoningEffort, serviceTier });
+    updateChatQueue(draftKey, current => ({ ...current, items: [...current.items, message] }));
+    return true;
+  }, [shared, append, changeProvider, modelValue, approvalPolicy, reasoningEffort, serviceTier, updateChatQueue, draftKey]);
   useEffect(() => setMessages(sourceMessages), [sourceMessages]);
   const onNew = useCallback(async (message: AppendMessage) => { const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim(); if (text) await onSend(text); }, [onSend]);
   const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, isRunning: running, onNew, setMessages });
@@ -458,7 +467,7 @@ export function CodexAssistantThread({ active, contextUsage, startedAt, findingA
     }
     return ids;
   }, [running, display.fold, items]);
-  const actions = useMemo(() => ({ cwd, expandDetails, liveThinking, activeThoughts, onRetry: (text: string) => { if (running) updateChatQueue(draftKey, (current) => ({ ...current, items: [...current.items, { text, images: [] }] })); else void onSend(text); }, onQuote: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text } })), onEdit: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text, replace: true } })), onOpenFile, forkTargets, onForkFrom: onForkItem, toolDetail }), [cwd, liveThinking, activeThoughts, draftKey, expandDetails, forkTargets, onForkItem, onOpenFile, onSend, running, toolDetail, updateChatQueue]);
+  const actions = useMemo(() => ({ cwd, expandDetails, liveThinking, activeThoughts, onRetry: (text: string) => { if (running) void enqueue({ text, images: [] }); else void onSend(text); }, onQuote: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text } })), onEdit: (text: string) => window.dispatchEvent(new CustomEvent("codex-draft-insert", { detail: { key: draftKey, text, replace: true } })), onOpenFile, forkTargets, onForkFrom: onForkItem, toolDetail }), [cwd, liveThinking, activeThoughts, draftKey, expandDetails, forkTargets, onForkItem, onOpenFile, onSend, running, toolDetail, enqueue]);
   const sentHistory = useMemo(() => items.flatMap((item) => item.kind === "message" && item.role === "user" && !item.pending ? [item.text] : []), [items]);
   const { machineName } = useHubEmbed();
   const outline = () => items.flatMap((item, index) => {
@@ -478,6 +487,7 @@ export function CodexAssistantThread({ active, contextUsage, startedAt, findingA
   return <DisplayContext.Provider value={display}><OutlineContext.Provider value={outline}><RecordedTurnsContext.Provider value={recordedTurns}><ChatActionsContext.Provider value={actions}><AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root className="codex-aui-thread"><ThreadPrimitive.Viewport autoScroll={!anchor && !findingAnchor} scrollToBottomOnInitialize={!anchor} scrollToBottomOnThreadSwitch={!anchor} scrollToBottomOnRunStart={!showJump} ref={viewportRef} className="codex-aui-viewport" onScroll={() => { const viewport = viewportRef.current; if (!viewport) return; const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96; followRef.current = nearBottom; setShowJump(!nearBottom); }}>{items.length > shown && <button type="button" className="codex-aui-earlier" onClick={() => setVisibleCount((count) => Math.max(count, shown) + 300)}>Show {Math.min(300, items.length - shown)} earlier items</button>}<ThreadPrimitive.Messages>{() => <StyledMessage />}</ThreadPrimitive.Messages></ThreadPrimitive.Viewport>{showJump && <button type="button" className="codex-aui-jump" onClick={() => scrollToBottom()}>↓ Latest</button>}
     {active && loaded && changeSessionId && <ReadingMarker key={"reading:" + draftKey} viewport={viewportRef}
       conversation={draftKey} tail={JSON.stringify([messages.at(-1)?.id, running])} />}
+    <FollowUps key={followUps.key} model={followUps} />
     <QueueControls key={draftKey} draftKey={draftKey} queue={queue} running={running} />
     {aboveComposer}
     {(!!approvals?.length || Children.toArray(requestCards).length > 0) && <aside className="approval-tray" aria-label="Pending requests">
@@ -485,6 +495,6 @@ export function CodexAssistantThread({ active, contextUsage, startedAt, findingA
       {approvals?.map((approval, index) => <CodexRequestCard key={approval.id} request={approval} position={index + 1} total={approvals.length} onAnswer={onApproval} />)}{requestCards}
     </aside>}
     <HubStatusHost.Provider value={active ? host : null}>
-    <RunStatus running={running} queued={queue.items.length} start={startedAt} context={contextLabel} usage={contextUsage} />
-    <DraftComposer draftKey={draftKey} maxImageBytes={maxImageBytes} running={running} canSteer={canSteer} slashCommands={slashCommands} permissionOptions={permissionOptions} sentHistory={sentHistory} modelLabel={modelLabel} modelValue={modelValue} modelOptions={modelOptions} modelMenuRequest={modelMenuRequest} customModel={customModel} livePermissions={livePermissions} reasoningEffort={reasoningEffort} serviceTier={serviceTier} approvalPolicy={approvalPolicy} approvalLabel={approvalLabel} statusLabel={statusLabel} activityLabel={activityLabel} activityDetail={activityDetail} noticeLabel={noticeLabel} contextLabel={active && host && contextUsage ? undefined : contextLabel} forkDisabled={forkDisabled} onModelToggle={onModelToggle} onModelChange={onModelChange} onReasoningEffortChange={onReasoningEffortChange} onServiceTierChange={onServiceTierChange} onApprovalPolicyChange={onApprovalPolicyChange} onFork={onFork} onSend={onSend} onSteer={onSteer} onQueue={(message) => updateChatQueue(draftKey, (current) => ({ ...current, items: [...current.items, message] }))} onStop={onStop} /></HubStatusHost.Provider></ThreadPrimitive.Root></AssistantRuntimeProvider></ChatActionsContext.Provider></RecordedTurnsContext.Provider></OutlineContext.Provider></DisplayContext.Provider>;
+    <RunStatus running={running} queued={queue.items.length + (followUps.queue?.items.length ?? 0)} start={startedAt} context={contextLabel} usage={contextUsage} />
+    <DraftComposer draftKey={draftKey} maxImageBytes={maxImageBytes} running={running} canSteer={canSteer} slashCommands={slashCommands} permissionOptions={permissionOptions} sentHistory={sentHistory} modelLabel={modelLabel} modelValue={modelValue} modelOptions={modelOptions} modelMenuRequest={modelMenuRequest} customModel={customModel} livePermissions={livePermissions} reasoningEffort={reasoningEffort} serviceTier={serviceTier} approvalPolicy={approvalPolicy} approvalLabel={approvalLabel} statusLabel={statusLabel} activityLabel={activityLabel} activityDetail={activityDetail} noticeLabel={noticeLabel} contextLabel={active && host && contextUsage ? undefined : contextLabel} forkDisabled={forkDisabled} onModelToggle={onModelToggle} onModelChange={onModelChange} onReasoningEffortChange={onReasoningEffortChange} onServiceTierChange={onServiceTierChange} onApprovalPolicyChange={onApprovalPolicyChange} onFork={onFork} onSend={onSend} onSteer={onSteer} onQueue={enqueue} onStop={onStop} /></HubStatusHost.Provider></ThreadPrimitive.Root></AssistantRuntimeProvider></ChatActionsContext.Provider></RecordedTurnsContext.Provider></OutlineContext.Provider></DisplayContext.Provider>;
 }

@@ -141,6 +141,7 @@ function openStore(dir) {
   const file = path.join(dir, "hub.json");
   const drafts = require("./drafts.cjs").createDrafts(dir, { readText, writeFile, HubStoreError });
   // Reuse atomic, revision-checked private storage with an independent quota.
+  const reviews = require("./drafts.cjs").createDrafts(path.join(dir, "reviews"), { readText, writeFile, HubStoreError });
   const reading = require("./drafts.cjs").createDrafts(path.join(dir, "reading"), { readText, writeFile, HubStoreError }, { readingLimit: 4096 });
   /** The file as this process knows it. */
   let saved = readText(file);
@@ -231,6 +232,7 @@ function openStore(dir) {
 
     snapshot() { return { machines: state.machines.map(copyMachine), bar: state.bar.map(copyEntry) }; },
 
+    review: reviews.draft,
     reading: reading.draft,
     draft: drafts.draft,
     draftStats: drafts.stats,
@@ -286,7 +288,7 @@ function openStore(dir) {
         if (draft.catalog) catalog.remove(draft.catalog,id);
         return true;
       });
-      if (removed) { drafts.remove(id); reading.remove(id); }
+      if (removed) { drafts.remove(id); reading.remove(id); reviews.remove(id); }
       return removed;
     },
 

@@ -52,7 +52,14 @@ let handle;
 let exiting = false;
 const recoveryDir = process.env.PI_WEB_NOTIFICATIONS_FILE
   ? path.dirname(process.env.PI_WEB_NOTIFICATIONS_FILE) : path.join(require("node:os").homedir(), ".pi-web");
+const followUps = require("./follow-up-queue.cjs");
+const queue = followUps.createQueue({ dir: path.join(recoveryDir, "queues-" + port), state: followUps.runtimeState, send: followUps.dispatch });
 const restart = require("./agent-restart.cjs").createRestart({
+  inspect() {
+    const activity = require("./agent-activity.cjs").activity();
+    activity.pending += queue.pending();
+    return activity;
+  },
   file: process.env.PI_WEB_RECOVERY_FILE || path.join(recoveryDir, "interrupted-" + port + ".json"),
   // Only the managed dev LaunchAgent is configured to relaunch on a nonzero exit.
   restart: dev && args.includes("--supervised-dev") ? () => void shutdown(75) : null,
@@ -132,6 +139,10 @@ function handleRequest(req, res) {
   // out also ends the long ones (event streams stay open for hours).
   if (session) res.once("close", auth.trackConnection(req, () => res.destroy()));
   if (req.method !== "GET" && /^\/api\/(agent|codex|claude|task-schedules|development-tasks)(\/|$)/.test(url.pathname)) restart.track(res);
+  if (url.pathname === "/api/follow-ups") {
+    if (!auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin request rejected" });
+    return queue.handle(req, res);
+  }
   if (url.pathname === "/api/agent-restart") {
     if (!auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin request rejected" });
     return restart.handle(req, res);
@@ -238,6 +249,7 @@ app.prepare().then(() => {
     require("./server-code.cjs").start(root, restart);
     restart.tick();
     setInterval(restart.tick, 1000).unref();
+    setInterval(() => void queue.tick().catch(() => console.warn("Follow-up queue storage unavailable")), 1000).unref();
     require("./task-scheduler.cjs").defaultScheduler().start();
     // Dev-task auto-advance wakes (lib/dev-tasks-wake.ts) live in the Next bundle: flag that the
     // server listens; an already loaded dispatcher starts now, a later one starts on its first load,
@@ -258,6 +270,7 @@ app.prepare().then(() => {
 async function shutdown(code = 0) {
   if (exiting) return;
   exiting = true;
+  queue.stop();
   restart.stop();
   try { require("./task-scheduler.cjs").defaultScheduler().stop(); } catch { /* Scheduler may not have loaded. */ }
   global.__piDevTaskWakesEnabled = false;

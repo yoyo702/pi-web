@@ -16,6 +16,9 @@ function settings(value) {
   const invalid = () => { throw Object.assign(new Error("Invalid notification settings"), { code: "invalid_request" }); };
   if (!value || (value.reminders !== undefined && typeof value.reminders !== "boolean") || typeof value.preview !== "boolean" || typeof value.sound !== "boolean" ||
       !Array.isArray(value.muted) || value.muted.length > 100 || value.muted.some(key => typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key))) invalid();
+  if (value.silentEvents !== undefined && (!Array.isArray(value.silentEvents) || value.silentEvents.length > 4 ||
+      value.silentEvents.some(event => !["approval", "failed", "stalled", "connection"].includes(event)))) invalid();
+  if (value.persistence !== undefined && !["system", "important", "all"].includes(value.persistence)) invalid();
   let quiet = null;
   if (value.quiet !== null) {
     const { start, end, zone } = value.quiet ?? {};
@@ -24,7 +27,7 @@ function settings(value) {
     try { clockFor(zone); } catch { invalid(); }
     quiet = { start, end, zone };
   }
-  return { ...(value.reminders && { reminders: true }), preview: value.preview, sound: value.sound, muted: [...new Set(value.muted)], quiet };
+  return { ...(value.silentEvents?.length && { silentEvents: [...new Set(value.silentEvents)] }), ...(value.persistence && { persistence: value.persistence }), ...(value.reminders && { reminders: true }), preview: value.preview, sound: value.sound, muted: [...new Set(value.muted)], quiet };
 }
 
 function quietNow(quiet, now) {

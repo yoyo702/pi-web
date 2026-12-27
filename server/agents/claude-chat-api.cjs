@@ -200,4 +200,12 @@ async function handle(req, res, url) {
   }
 }
 
-module.exports = { isPath, handle };
+// Background follow-ups never take over a terminal or start a different session.
+async function sendQueued(id, cwd, body, allowStart = false) {
+  const session = sessionFor(id, requireCwd(cwd));
+  await assertNoTerminal(id);
+  const state = chat.get(id) || (allowStart && chat.open(id, cwd, { title: session.title }));
+  if (!state || state.cwd !== cwd || chat.isBusySession(id)) throw requestError("Conversation changed");
+  return chat.send(state, messageInput(body));
+}
+module.exports = { isPath, handle, sendQueued };

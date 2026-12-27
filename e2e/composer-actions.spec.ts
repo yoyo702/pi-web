@@ -516,3 +516,51 @@ test("conversation outline, stashed text and tool-use prose stay independent of 
   await expect(page.getByRole("button", { name: /Read 1 file/ })).toHaveAttribute("aria-expanded", "true");
   expect(agentPosts.some(post => post.type === "prompt")).toBe(false);
 });
+
+test("page feedback captures a selection and groups comments without sending", async ({page}, info)=>{
+  const {agentPosts}=await mockRunningSession(page,undefined,{busy:false});
+  const input=page.locator(".pi-chat textarea:visible").first();
+  await input.fill("Keep draft");
+  await page.getByRole("button",{name:"Add to chat",exact:true}).click();
+  await page.getByRole("button",{name:"Page feedback"}).click();
+  const picker=page.locator(".feedback-picker");
+  await picker.click({position:{x:80,y:50}});
+  const sheet=page.getByRole("dialog",{name:"Page feedback"});
+  await expect(sheet.locator("canvas")).toBeVisible({timeout:20000});
+  await sheet.getByLabel("Feedback 1").fill("Align label");
+  await sheet.getByText("Select another").click();
+  await page.getByLabel("Screenshot",{exact:true}).uncheck();
+  await page.mouse.move(40,100);await page.mouse.down();await page.mouse.move(155,180);await page.mouse.up();
+  await sheet.getByLabel("Feedback 2").fill("Adjust spacing");
+  await sheet.screenshot({path:info.outputPath("feedback.png")});
+  await sheet.getByText("Add to draft").click();
+  await expect(input).toHaveValue(/Keep draft[\s\S]*Page Feedback[\s\S]*Align label[\s\S]*115×80[\s\S]*Adjust spacing/);
+  expect(agentPosts.filter(p=>p.type==="prompt")).toHaveLength(0);
+});
+
+for (const engine of ["pi","codex","claude"]) test("worktree creation opens a separate "+engine+" draft and keeps the source session", async ({page,isMobile})=>{
+  test.skip(isMobile,"Desktop sidebar workflow");
+  const path=session.cwd+"-worktrees/review";
+  let created=false;
+  await page.route("**/api/worktrees**",route=>{
+    const req=route.request();
+    if(req.method()==="POST"){
+      expect(req.postDataJSON()).toEqual({cwd:session.cwd,branch:"review"});
+      created=true;
+      return route.fulfill({json:{path,branch:"review"}});
+    }
+    return route.fulfill({json:{projectRoot:session.cwd,isGit:true,isTopLevel:true,worktrees:[
+      {path:session.cwd,branch:"main",isMain:true},...(created?[{path,branch:"review",isMain:false}]:[]),
+    ]}});
+  });
+  const {agentPosts}=await mockRunningSession(page,undefined,{busy:false});
+  await page.getByTitle("Switch worktree: "+session.cwd,{exact:true}).click({timeout:8000});
+  await page.getByText("New worktree…",{exact:true}).click();
+  await page.getByPlaceholder("branch name").fill("review");
+  await page.getByLabel("Open after creation").selectOption(engine);
+  await page.getByRole("button",{name:"Create",exact:true}).click();
+  await expect(page.getByTitle("Switch worktree: "+path,{exact:true})).toBeVisible();
+  if(engine==="pi") await expect(page).not.toHaveURL(/session=reliability-session/);
+  else await expect(page.locator("section").filter({hasText:engine==="codex"?"Codex Chat · New chat":"Claude Chat · New chat"}).first()).toBeVisible();
+  expect(agentPosts.some(p=>p.type==="prompt")).toBe(false);
+});

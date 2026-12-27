@@ -67,3 +67,6 @@ next-env.d.ts
 # Brainstorming mockups
 /.superpowers/
 /.claude/worktrees/
+
+# Local Hub voice packs (audio and manifests)
+/assets/voice-packs/

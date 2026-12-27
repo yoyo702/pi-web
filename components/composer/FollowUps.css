@@ -1,0 +1,13 @@
+.shared-followups {flex:none;min-width:0;max-height:32dvh;overflow:auto;border:0;border-top:1px solid var(--border);margin:0;padding:4px 10px;background:var(--tool-bg);color:var(--text-muted);font-size:12px}
+.shared-followups div,.shared-followups li {display:flex;align-items:center;gap:4px;min-width:0}
+.shared-followups div {flex-wrap:wrap}
+.shared-followups strong,.shared-followups li span:last-of-type,.shared-followups textarea {flex:1;min-width:0}
+.shared-followups li span:last-of-type {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:var(--text)}
+.shared-followups button {cursor:pointer;min-height:30px;min-width:30px;padding:4px;background:none;border:0;color:var(--accent);display:grid;place-items:center;border-radius:6px}
+.shared-followups button:hover {background:var(--bg-hover)}
+.shared-followups button:disabled {opacity:.5}
+.shared-followups ol {margin:0;padding:0;max-height:15dvh;overflow:auto}
+.shared-followups svg {width:15px;height:15px}
+.shared-followups textarea {font:inherit;background:var(--bg);color:var(--text);padding:6px;border:1px solid var(--border);border-radius:8px}
+.shared-followups [role=alert] {color:var(--status-failed);flex-basis:100%}
+@media(pointer:coarse){.shared-followups button {min-width:40px;min-height:40px}.shared-followups textarea {font-size:16px}}

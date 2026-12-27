@@ -1,7 +1,9 @@
 "use client";
 
 import { ChatTemplates } from "@/components/composer/ChatTemplates";
-import { NotebookTabs } from "lucide-react";
+import { PageFeedback } from "@/components/composer/PageFeedback";
+import { ReviewBoard } from "@/components/composer/ReviewBoard";
+import { ListChecks, Scan, NotebookTabs } from "lucide-react";
 import { ChatFiles, loadedOutputs, type Output } from "@/components/composer/ChatFiles";
 import { ChatTransfer } from "@/components/composer/ChatTransfer";
 import { ChatTab, chatPorts } from "@/components/composer/ChatBridge";
@@ -50,10 +52,11 @@ interface Props {
   onOpen: () => void;
 }
 
-const titles = { templates: "Chat templates", files: "Conversation outputs", transfer: "Hand off to agent", outline: "Conversation outline", stash: "Stashed drafts", saved: "Saved messages", quote: "Quote message", main: "Add to chat", history: "Sent history", project: "Reference project file", commands: "Slash commands", side: "Ask in side chat", upload: "Upload to project" };
+const titles = { review: "Review comments", templates: "Chat templates", files: "Conversation outputs", transfer: "Hand off to agent", outline: "Conversation outline", stash: "Stashed drafts", saved: "Saved messages", quote: "Quote message", main: "Add to chat", history: "Sent history", project: "Reference project file", commands: "Slash commands", side: "Ask in side chat", upload: "Upload to project" };
 type View = keyof typeof titles;
 
 export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImages, imagesDisabled, onInsert, history, commands, loadCommands, loading, btwRef, onOpen }: Props) {
+  const [feedback, setFeedback] = useState(false);
   const [side, setSide] = useState<SideStart | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [quote, setQuote] = useState("");
@@ -140,6 +143,8 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
     <button ref={trigger} type="button" className="composer-actions-trigger" data-hint="Add to chat · Attach files, use commands or ask in side chat" aria-label="Add to chat" title="Add to chat" aria-haspopup="dialog"
       aria-expanded={showing} onClick={() => { onOpen(); open("main"); }}><Plus size={17} strokeWidth={1.8} /></button>
     {attachments.input}
+    {feedback && cwd && <PageFeedback key={JSON.stringify([cwd,draftKey])} cwd={cwd} imagesDisabled={imagesDisabled} addImages={onImages}
+      append={text=>replaceText([draftText,text].filter(Boolean).join("\n\n"))} close={()=>setFeedback(false)} />}
     {side && !view && <button type="button" aria-label="Restore side chat" className="btw-restore" data-hint="Restore side chat" onClick={() => open("side")}>
       <MessageSquarePlus size={16} />{waiting ? "…" : "BTW"}
     </button>}
@@ -161,6 +166,8 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
           {cwd && <button type="button" disabled={pending} onClick={() => open("files")}><Files />{titles.files}<ChevronRight /></button>}
           {cwd && draftKey && <button type="button" disabled={pending} onClick={() => { setSourceId(undefined); setQuote(draftText); open("transfer"); }}><Forward />{titles.transfer}<ChevronRight /></button>}
           {cwd && draftKey && <button type="button" disabled={pending} onClick={() => open("templates")}><NotebookTabs />{titles.templates}<ChevronRight /></button>}
+          {cwd && draftKey && <button type="button" disabled={pending} onClick={()=>{ close(); setFeedback(true); }}><Scan />Page feedback<ChevronRight /></button>}
+          {draftKey && !draftKey.startsWith("new:") && <button type="button" disabled={pending} onClick={()=>open("review")}><ListChecks />{titles.review}<ChevronRight /></button>}
           {draftKey && <button type="button" disabled={pending} onClick={() => open("stash")}><Archive />{titles.stash}<ChevronRight /></button>}
           <button type="button" disabled={pending || !cwd} onClick={() => open("project")}><FolderSearch />{titles.project}<ChevronRight /></button>
           <button type="button" disabled={pending || (!commands.length && !loadCommands)} onClick={() => {
@@ -173,6 +180,9 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
 
           </div>
         </>}
+        {view === "review" && draftKey && <ReviewBoard key={draftKey} draft={draftKey} line="" close={close} insert={text=>{
+          replaceText([draftText,text].filter(Boolean).join("\n\n")); close(); return true;
+        }}/>}
         {view === "templates" && cwd && draftKey && <ChatTemplates draft={draftKey} cwd={cwd} value={draftText} add={text => {
           replaceText([draftText, text].filter(Boolean).join("\n\n"));
           close();

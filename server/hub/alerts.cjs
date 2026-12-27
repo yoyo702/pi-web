@@ -64,6 +64,7 @@ function createAlerts({ status, ports, push, delivery, now = Date.now }) {
           emit(machine, event, n.kind + " · " + ({ approval: "Needs input", completed: "Finished", failed: "Failed" })[event], n, batch);
         }
       }
+      if (data.inboxReplies === true) for (const item of batch) if (item.reply) item.canReply = true;
       delivery?.sample(machine.id, notes, groups, batch);
       state.seen = ids;
     }

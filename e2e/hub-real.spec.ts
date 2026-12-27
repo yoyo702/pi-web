@@ -177,7 +177,7 @@ function answerDialogs(page: Page, answers: boolean[]) {
   return texts;
 }
 
-test("single-origin workspace opens real projects from both nodes without frames", async ({ page }) => {
+test("single-origin workspace opens real projects from both nodes without frames", async ({ page, browser, browserName }) => {
   test.setTimeout(180_000);
   const native = createHub(basePort + 30, basePort + 31, [], `${DIST}/native`, "hub");
   let fixture: { id: string; revision: number } | undefined;
@@ -201,6 +201,23 @@ test("single-origin workspace opens real projects from both nodes without frames
     const rail = page.locator(".project-rail-tab");
     await expect(rail).toHaveCount(5, { timeout: 60000 });
     const order = (await native.api(request,"GET","state")).machines.map(m => m.id);
+    // WebKit bypasses Playwright route mocks for controlled pages. Exercise
+    // the actual session API with a worker, cookies and the real Hub gateway.
+    const phone = await browser.newContext({ ...devices[browserName === "webkit" ? "iPhone 13" : "Pixel 7"], serviceWorkers: "allow" });
+    try {
+      await native.signIn(phone.request);
+      const mobile = await phone.newPage();
+      await mobile.goto(native.url + "/hub");
+      await mobile.waitForFunction(() => !!navigator.serviceWorker.controller, undefined, { timeout: 30000 });
+      await mobile.reload();
+      expect(await mobile.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+      const answer = await mobile.evaluate(async machine => {
+        const response = await fetch("/api/hub/nodes/" + machine + "/api/sessions/0197c0de-0000-7000-8000-000000000001");
+        if (!response.ok) return response.status;
+        return (await response.json()).context.messages.at(-1).content[0].text;
+      }, order[0]);
+      expect(answer).toContain("Answer 39");
+    } finally { await phone.close(); }
     const originalRail = await page.locator(".project-rail").elementHandle();
     const originalBar = await page.locator(".hub-bar").elementHandle();
     const panel = page.getByRole("dialog", { name: "Projects and machines" });

@@ -15,6 +15,7 @@ interface HourUsage extends UsageTokens { cost: number; activeMs: number }
 
 /** What one session file adds, per hour (ms since epoch / 1h), so any recent window can be summed. */
 export interface FileUsage {
+  codexQuota?: UsageReport["codexQuota"];
   provider: UsageProvider;
   sessionId: string;
   cwd: string | null;
@@ -147,6 +148,18 @@ export async function parseSessionFile(provider: UsageProvider, path: string, fr
       if (entry.type === "session_meta") { if (!usage.sessionId) usage.sessionId = String(payload.session_id ?? payload.id ?? ""); if (!usage.cwd && typeof payload.cwd === "string") usage.cwd = payload.cwd; continue; }
       if (entry.type !== "event_msg") continue;
       if (payload.type === "user_message" && !usage.title && typeof payload.message === "string") usage.title = firstLine(payload.message) || null;
+      if (payload.type === "token_count" && Number.isFinite(at)) {
+        const limits = record(payload.rate_limits);
+        const windows = (["primary","secondary"] as const).flatMap(window => {
+          const info = record(limits?.[window]);
+          const used = info?.used_percent;
+          const resetsAt = count(info?.resets_at) * 1000;
+          if (typeof used !== "number" || !Number.isFinite(used) || used<0 || used>100 ||
+            !resetsAt || resetsAt>8.64e15) return [];
+          return [{ window, at, minutes:count(info?.window_minutes), remaining:100-used, resetsAt }];
+        });
+        if (windows.length && at >= (usage.codexQuota?.[0]?.at ?? 0)) usage.codexQuota = windows;
+      }
       const total = record(record(payload.info)?.total_token_usage);
       if (payload.type === "token_count" && total && when) {
         // Codex reports running totals; input_tokens includes the cached part. A total that
@@ -278,6 +291,8 @@ function addTo(totals: UsageTotals, session: Pick<UsageSession, "activeMs" | "to
  * its project (worktrees join their main checkout).
  */
 export function summarizeUsage(files: FileUsage[], since: number, projectRootOf: (cwd: string) => string): UsageReport {
+  const codexQuota = files.map(f=>f.codexQuota).filter(q=>q?.length && q[0].at >= since)
+    .sort((a,b)=>(b?.[0].at ?? 0)-(a?.[0].at ?? 0))[0];
   const firstHour = Math.floor(since / HOUR_MS);
   const sessions = new Map<string, UsageSession>();
   const hours = new Map<number, UsageHour>();
@@ -322,6 +337,7 @@ export function summarizeUsage(files: FileUsage[], since: number, projectRootOf:
   const byTokens = <T extends { tokens: UsageTokens }>(a: T, b: T) => usageTokenTotal(b.tokens) - usageTokenTotal(a.tokens);
   return {
     since,
+    ...(codexQuota && { codexQuota }),
     totals,
     providers,
     projects: [...projects.values()].sort(byTokens),

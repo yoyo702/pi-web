@@ -212,6 +212,7 @@ export class AgentSessionWrapper {
   private runByWake = false;
   /** An agent_start was seen and its agent_settled not yet. */
   private runOpen = false;
+  private queueAccepted?: () => void;
   private resumeClaim?: (accepted: boolean) => void;
   private runStartedAt = 0;
   private editFiles = new Set<string>();
@@ -318,6 +319,8 @@ export class AgentSessionWrapper {
         return;
       }
       if (event.type === "agent_start") {
+        this.queueAccepted?.();
+        this.queueAccepted = undefined;
         this.resumeClaim?.(true);
         this.resumeClaim = undefined;
         this.deferredContextFailure = [];
@@ -766,6 +769,12 @@ export class AgentSessionWrapper {
             claim(accepted);
           }
         };
+        // Node-owned follow-ups carry callbacks, never supplied over JSON.
+        const accepted = typeof command.queueAccepted === "function" ? command.queueAccepted as () => void : undefined;
+        if (accepted) {
+          if (this.isRunning() || streamingBehavior || this.queueAccepted) throw conflict("The conversation is busy");
+          this.queueAccepted = accepted;
+        }
         const owner = !streamingBehavior || (!this.promptRunning && !this.inner.isStreaming);
         if (owner) this.promptRunning = true;
         const promptSequence = ++this.promptSequence;
@@ -782,6 +791,7 @@ export class AgentSessionWrapper {
           ...(streamingBehavior ? { streamingBehavior } : {}),
           source: "rpc",
         })).then(() => {
+          if (accepted && this.queueAccepted === accepted) { this.queueAccepted = undefined; accepted(); }
           settleResume(true);
           releaseWake();
           if (this.wakeMark === promptSequence) this.wakeMark = undefined;
@@ -796,6 +806,10 @@ export class AgentSessionWrapper {
           if (this.wakeMark === promptSequence) this.wakeMark = undefined;
           const wasPromptRunning = owner && this.promptRunning;
           if (owner) this.promptRunning = false;
+          if (accepted && this.queueAccepted === accepted) {
+            this.queueAccepted = undefined;
+            if (typeof command.queueRejected === "function") command.queueRejected(error);
+          }
           settleResume(false);
           invalidateSessionListCache();
           if (wasPromptRunning || !owner) {

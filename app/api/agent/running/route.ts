@@ -21,6 +21,11 @@ export async function GET(request: Request) {
     }
     const extra = taskDetails ? {
       inboxReplies: true,
+      piBackground: Object.fromEntries(runningSessionIds.flatMap(id => {
+        const session = getRpcSession(id);
+        const count = session?.subagents?.list().filter(agent => agent.status === "running").length;
+        return count ? [[id, { count, mainEnded: !session?.taskProgress?.() }]] : [];
+      })),
       piProgress: Object.fromEntries(runningSessionIds.map(id => [id, getRpcSession(id)?.taskProgress?.()])),
       serverNow: Date.now(),
     } : {};
