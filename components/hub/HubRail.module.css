@@ -11,3 +11,28 @@
   display: inline-flex; align-items: center; justify-content: center; opacity: 1; visibility: visible;
   min-width: 44px; min-height: 44px; pointer-events: auto;
 }
+
+.row:global(.project-rail-tab) { min-height: 34px; border-radius: 6px; }
+.manage .row:global(.project-rail-tab) { min-height: 46px; }
+.copy:global(.project-rail-copy) { display: flex; flex: 1; align-items: center; gap: 5px; }
+.copy strong { flex: 1; min-width: 0; font-size: 12px; font-weight: 500; }
+.copy strong svg { display: inline; margin-right: 3px; vertical-align: baseline; }
+.copy .machine {
+  flex: none; max-width: 48px; min-width: 19px; padding: 1px 3px; box-sizing: border-box;
+  background: color-mix(in srgb, currentColor 9%, transparent); border-radius: 4px;
+  font-size: 10px; line-height: 16px; font-weight: 550; text-align: center;
+}
+.copy .activity { margin-right: 4px; gap: 2px; font-size: 10px; font-weight: 600; }
+.machine { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-muted); }
+.activity { display: inline-flex; align-items: center; gap: 4px; flex: none; font-variant-numeric: tabular-nums; }
+.activity[data-project-state="working"] { --signal: var(--status-running); }
+.activity[data-project-state="approval"] { --signal: var(--status-approval); }
+.activity[data-project-state="failed"] { --signal: var(--status-failed); }
+.activity[data-project-state="completed"] { --signal: var(--status-completed); }
+.activity:has(svg) { color: color-mix(in srgb, var(--signal, var(--text-muted)) 72%, var(--text)); }
+.activity svg { stroke-width: 2.3; }
+.manage :global(.project-rail-select) { padding-right: 52px; }
+.compact { display: grid; justify-items: center; gap: 2px; width: 100%; font-size: 9px; }
+.compact .machine { max-width: 100%; }
+.compact :global(.project-rail-icon) { position: relative; height: 22px; }
+.compact .activity { position: absolute; right: -5px; top: -4px; padding: 1px; border-radius: 4px; background: var(--bg-panel); }

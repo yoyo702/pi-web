@@ -2,7 +2,8 @@
 
 import { fetchJsonFor } from "@/lib/fetch-json";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { useEffect, useState } from "react";
+import { chatPorts } from "@/components/composer/ChatBridge";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import type { TurnFileChange, TurnFileEdit } from "@/lib/turn-changes";
 import type { TurnChangesTab } from "@/lib/workspace/tabs";
@@ -18,10 +19,14 @@ function unavailableText(edit: TurnFileEdit) {
 
 export function TurnChangesPanel({ tab }: { tab: TurnChangesTab }) {
   const scope = useWorkspaceScope();
+  const ports = chatPorts(scope);
+  const draft = tab.provider && tab.provider !== "pi" ? tab.provider + ":" + tab.sessionId : tab.sessionId;
+  const ready = useSyncExternalStore(ports.subscribe, () => ports.ready(draft), () => false);
   const { fetchJsonWithTimeout } = fetchJsonFor(scope);
 
   const [result, setResult] = useState<{ file: TurnFileChange; truncated: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
   const [retry, setRetry] = useState(0);
   const actions = useWorkspaceActions();
   useEffect(() => {
@@ -41,8 +46,15 @@ export function TurnChangesPanel({ tab }: { tab: TurnChangesTab }) {
     <header><div><strong>{tab.filePath.split("/").pop()}</strong><small>Recorded changes · {tab.provider ?? "pi"} · {tab.replyEntryId.slice(0, 8)}</small></div><button type="button" onClick={() => actions.openFile(tab.filePath, tab.provider && tab.provider !== "pi" ? undefined : { sourceSessionId: tab.sessionId })}>Open current file</button></header>
     {error ? <div role="alert" className="turn-changes-panel-notice">{error}<button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button></div> : !result ? <p role="status" className="turn-changes-panel-notice">Loading recorded changes…</p> : <>
     <TurnFileRevert key={`${tab.provider}:${tab.sessionId}:${tab.replyEntryId}:${tab.filePath}`} tab={tab} hasCheckpoints={!result.truncated && result.file.path === tab.filePath && result.file.edits.length > 0 && result.file.edits.every((edit) => !!edit.checkpointId && !edit.fragment)} />
+    <div className="turn-quote-help" role="status">{ready ? notice || "Tap a line number to quote it in the original chat." : "Open the original chat to enable line quotes."}</div>
     <div className="turn-changes-diffs">
-      {result.file.edits.map((edit, index) => <section key={edit.toolCallId} aria-label={`Recorded edit ${index + 1}`}><h3>Edit {index + 1}</h3>{edit.fragment && <p className="turn-changes-panel-notice">Saved replacement fragment. File line positions and total line counts were not recorded.</p>}{edit.patch ? <DiffView patch={edit.patch} /> : <p className="turn-changes-panel-notice">{edit.patch === "" ? "Empty file change." : unavailableText(edit)}</p>}</section>)}
+      {result.file.edits.map((edit, index) => <section key={edit.toolCallId} aria-label={`Recorded edit ${index + 1}`}><h3>Edit {index + 1}</h3>{edit.fragment && <p className="turn-changes-panel-notice">Saved replacement fragment. File line positions and total line counts were not recorded.</p>}{edit.patch ? <DiffView patch={edit.patch} quoteReady={ready} quote={line => {
+        const side = line.type === "removed" ? "before" : "after";
+        const position = (edit.fragment ? "fragment " : "") + side + " line " + (line.newLineNo ?? line.oldLineNo);
+        const source = [tab.provider ?? "pi", tab.replyEntryId, "edit " + (index + 1), position].join(" · ");
+        const text = "> " + tab.filePath + " (" + source + ")\n> " + line.text + "\n";
+        setNotice(actions.quoteRecordedLine?.(draft, text) ? "Quoted " + position + " in the original draft." : "Reopen the original chat to quote this line.");
+      }} /> : <p className="turn-changes-panel-notice">{edit.patch === "" ? "Empty file change." : unavailableText(edit)}</p>}</section>)}
       {result.truncated && <p className="turn-changes-panel-notice">Only the first recorded edits fit in this preview.</p>}
     </div></>}
   </section>;

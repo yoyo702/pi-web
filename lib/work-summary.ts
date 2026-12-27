@@ -1,6 +1,6 @@
 import type { CodexConversationItem } from "@/lib/agents/codex-conversation";
 
-export type Step = { name: string; paths?: string[] };
+export type Step = { name: string; paths?: string[]; durationMs?: number };
 export function step(name: string, input?: Record<string, unknown>): Step {
   const path = input?.path ?? input?.file_path ?? input?.filePath;
   return { name, paths: typeof path === "string" ? [path] : [] };
@@ -9,7 +9,7 @@ export function step(name: string, input?: Record<string, unknown>): Step {
 export function finishedStep(item: CodexConversationItem): Step | null {
   if (item.kind === "reasoning") return { name: "thinking" };
   if (!("done" in item) || !item.done) return null;
-  if (item.kind === "command" && item.exitCode === 0 && (!item.status || item.status === "completed")) return { name: "bash" };
+  if (item.kind === "command" && item.exitCode === 0 && (!item.status || item.status === "completed")) return { name: "bash", ...(item.durationMs != null && item.durationMs > 0 && { durationMs: item.durationMs }) };
   if (item.kind === "fileChange" && !item.isError) return { name: "edit", paths: item.files };
   if (item.kind === "toolCall" && !item.isError && !/^(agent|task|askuserquestion)$/i.test(item.toolName)) return step(item.toolName, item.input);
   return null;

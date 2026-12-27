@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { positionGap, type Position } from "@/lib/chat-position";
+import { eventRange, positionGap, type Position } from "@/lib/chat-position";
 import { subscribePageResume } from "@/lib/page-resume";
 
 type Sample = { url: string; cursor: string; server?: Position; at: number; ms: number };
@@ -11,6 +11,7 @@ type Sample = { url: string; cursor: string; server?: Position; at: number; ms: 
 export function useChatPosition(url: string | undefined, open: boolean, readCursor: () => string, recover?: () => void) {
   const { fetch } = useWorkspaceScope();
   const [sample, setSample] = useState<Sample>();
+  const [gap, setGap] = useState<{ url: string; range: NonNullable<ReturnType<typeof eventRange>> }>();
   const [tick, check] = useState(0);
   const retry = useRef(recover);
   retry.current = recover;
@@ -36,6 +37,8 @@ export function useChatPosition(url: string | undefined, open: boolean, readCurs
       const at = Date.now();
       if (cursor.split(":")[0] !== readCursor().split(":")[0]) return;
       setSample({ url, cursor, at, server, ms: Math.round(performance.now() - start) });
+      const range = server && eventRange(server, readCursor());
+      if (range) setGap({ url, range });
       window.clearTimeout(recovery);
       if (!server || !positionGap(server, cursor, readCursor())) return;
       // Wait for replay to stall, even if it advanced partway during the
@@ -60,5 +63,5 @@ export function useChatPosition(url: string | undefined, open: boolean, readCurs
     const timer = window.setInterval(() => void probe(), open ? 5000 : 30000);
     return () => { controller.abort(); stop(); clearInterval(timer); clearTimeout(recovery); };
   }, [url, fetch, readCursor, open, tick]);
-  return { sample: sample && sample.url === url && sample.cursor.split(":")[0] === readCursor().split(":")[0] ? sample : undefined, check: () => check(value => value + 1) };
+  return { gap: gap?.url === url ? gap?.range : undefined, sample: sample && sample.url === url && sample.cursor.split(":")[0] === readCursor().split(":")[0] ? sample : undefined, check: () => check(value => value + 1) };
 }

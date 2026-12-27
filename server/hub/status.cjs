@@ -99,6 +99,7 @@ function createHubStatus({ store, unified = false, upstreamFor, now = Date.now, 
         const shown = portsInUse.has(id) ? { connection: "offline", reason: portReason(record.port), code: "port_in_use" } : { connection, reason, code };
         return {
           id, name: record.name, address: record.address, port: record.port, ...shown,
+          ...(unified && machines.get(id).unread !== undefined && { unread: machines.get(id).unread }),
           ...(unified && summary.version && { version: summary.version }),
           ...(unified && { catalogSync: machines.get(id).catalogSync ?? { state: "pending" } }),
           working: summary.working, approval: summary.approval, projects: summary.projects.map((project) => ({ ...project })),
@@ -420,6 +421,14 @@ function createHubStatus({ store, unified = false, upstreamFor, now = Date.now, 
      * `code` is one of upstream.cjs or port_in_use, and null with `reason` unless offline.
      */
     state,
+
+    hasViewers: () => unified && viewers > 0,
+    setUnread(id, unread) {
+      const machine = machines.get(id);
+      if (!unified || !machine || machine.unread === unread) return;
+      machine.unread = unread;
+      changed();
+    },
 
     /** Calls `listener(state)` after changes, at most once per 100 ms. The state is shared: do not modify it. Returns the unsubscribe function. */
     subscribe(listener) {

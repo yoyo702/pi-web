@@ -119,6 +119,10 @@ async function handle(req, res, url) {
       if (action === "sync") {
         const state = chat.get(id);
         if (state && state.cwd !== cwd) throw requestError("Workspace does not match", "invalid_cwd");
+        if (url.searchParams.get("inbox") === "1") {
+          if (!state) throw requestError("This request has expired", "approval_expired");
+          return send(res, 200, { runtimeId: state.runtimeId, requests: [...state.incoming.values()].map(({ request_id, request }) => ({ request_id, request })) });
+        }
         return send(res, 200, chatPosition(state, url.searchParams.get("after")));
       }
       const session = sessionFor(id, cwd);
@@ -164,7 +168,15 @@ async function handle(req, res, url) {
       const input = messageInput(body);
       await assertNoTerminal(id);
       const state = chat.open(id, cwd, { title: session.title });
-      return send(res, 202, await chat.send(state, input));
+      const settle = body.resumeToken === undefined ? null : global.__piReserveInterrupted?.("claude", id, body.resumeToken);
+      if (body.resumeToken !== undefined && !settle) {
+        return send(res, 409, { error: "This interrupted turn is no longer available." });
+      }
+      let result;
+      try { result = await chat.send(state, input); }
+      catch (error) { settle?.(false); throw error; }
+      settle?.(true);
+      return send(res, 202, result);
     }
     const state = chat.get(id);
     if (action === "interrupt") {
@@ -177,7 +189,7 @@ async function handle(req, res, url) {
       return send(res, 200, { applied: state ? await chat.setPermissionMode(state, body.permissionMode) : false });
     }
     if (action === "respond") {
-      if (!state) throw requestError("Permission request is no longer pending", "approval_expired");
+      if (!state || (body.runtimeId !== undefined && body.runtimeId !== state.runtimeId)) throw requestError("Permission request is no longer pending", "approval_expired");
       if (typeof body.requestId !== "string") throw requestError("requestId is required");
       chat.respond(state, body.requestId, body);
       return send(res, 204, {});

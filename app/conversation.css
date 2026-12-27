@@ -183,3 +183,10 @@
 }
 .hub-connection .hub-machine-row h2 { flex: 1; min-width: 70px; }
 .hub-connection .hub-machine-row button:last-child { background: none; border: 0; }
+.command-risk { display: block; color: var(--status-approval); font-size: 13px; margin-block: 4px; }
+
+.interrupted-turn { display:flex; align-items:center; flex-wrap:wrap; gap:4px; padding:6px 10px; background:var(--bg-panel); border-top:1px solid var(--border); font-size:12px; }
+.interrupted-turn > span { flex:1 1 180px; overflow-wrap:anywhere; }
+.restart-action { border:0; border-radius:6px; background:var(--bg-selected); color:var(--accent); cursor:pointer; padding:6px 9px; margin:3px; font-size:12px; }
+.restart-action:disabled { opacity:.5; cursor:default; }
+@media (pointer:coarse) { .restart-action { min-height:40px; } }

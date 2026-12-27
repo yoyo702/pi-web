@@ -116,6 +116,7 @@ function handleProtocolMessage(state, message) {
   recordNotification(state, message);
   if (message.method === "turn/started") {
     state.turnStartedAt = Date.now();
+    state.editFiles = new Set();
     state.activity = "Starting turn";
     state.activeTurnId = message.params?.turn?.id || message.params?.turnId || state.activeTurnId;
     cancelIdleShutdown(state);
@@ -131,7 +132,16 @@ function handleProtocolMessage(state, message) {
         case "reasoning": state.activity = "Thinking"; break;
         default: state.activity = "Working";
       }
-    } else if (message.method === "item/completed") state.activity = "Working";
+    } else if (message.method === "item/completed") {
+      state.activity = "Working";
+      const item = message.params?.item;
+      if (item?.type === "fileChange" && Array.isArray(item.changes)) {
+        for (const change of item.changes) {
+          if (state.editFiles?.size >= 12) break;
+          if (typeof change?.path === "string") state.editFiles?.add(change.path);
+        }
+      }
+    }
   }
   // Approvals left open when a turn ends can no longer be answered, except
   // those of sub-agents still running: the chat drops every card at the end
@@ -162,6 +172,8 @@ function recordNotification(state, message) {
   const base = { kind: "codex", targetId: state.threadId, cwd: state.cwd, title: state.title || "Codex chat", projectRoot: state.projectRoot };
   if (message.method === "turn/completed") {
     const turn = message.params?.turn;
+    if (state.turnStartedAt) base.elapsedMs = Date.now() - state.turnStartedAt;
+    if (state.editFiles) base.editFiles = [...state.editFiles];
     if (turn?.error || turn?.status === "failed") notifications.add({ ...base, event: "failed", detail: turn?.error?.message || "Turn failed" });
     else if (turn?.status === "completed") notifications.add({ ...base, event: "completed" });
   } else if (message.id != null && message.method) {
@@ -405,6 +417,16 @@ function position(id, after, authorize) {
   return chatPosition(state, after);
 }
 
-module.exports = { position, configure, withRemovalLock, isRemoving, start, create, stop, stopAndWait, shutdownRuntimes, prompt, steer, readThread, command, respond, fork, interrupt, subscribe, isClaimed, isAttached, snapshot, runtimeForSession, listRuntimes, listModels, handleProtocolMessage, failState };
+// Inbox reads must never start a CLI or resurrect an expired request.
+function inbox(id, authorize, expected) {
+  const state = sessions.get(id);
+  if (!state || (expected !== undefined && state.runtimeId !== expected)) {
+    throw Object.assign(new Error("This request has expired"), { code: "approval_expired" });
+  }
+  authorize(state.cwd);
+  return state;
+}
+
+module.exports = { inbox, position, configure, withRemovalLock, isRemoving, start, create, stop, stopAndWait, shutdownRuntimes, prompt, steer, readThread, command, respond, fork, interrupt, subscribe, isClaimed, isAttached, snapshot, runtimeForSession, listRuntimes, listModels, handleProtocolMessage, failState };
 
 workspaceStatus.registerProvider("codex_runtimes", (options) => ({ runtimes: listRuntimes(options) }));

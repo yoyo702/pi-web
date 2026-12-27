@@ -35,6 +35,7 @@ export interface ClaudeForkTarget extends ClaudeChatTarget {
  * of receiving callbacks through props.
  */
 export interface WorkspaceActions {
+  quoteRecordedLine?(draft: string, text: string): boolean;
   refreshFiles(): void;
   /**
    * Prepends text to a Pi composer without sending: the current chat, or only chat `sessionId`.

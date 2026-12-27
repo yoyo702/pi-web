@@ -19,7 +19,6 @@ import {
   getImageMime,
 } from "@/lib/file-types";
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
-import { isFilePathReferencedBySession } from "@/lib/session-file-references";
 import {
   inspectUploadTargets,
   parseUploadConflictStrategy,
@@ -62,6 +61,10 @@ function getLanguage(filePath: string): string {
   if (base === "makefile" || base === "gnumakefile") return "makefile";
   const ext = base.split(".").pop() ?? "";
   return EXT_TO_LANGUAGE[ext] ?? "text";
+}
+
+function validFileSegments(segments: string[]) {
+  return segments.length > 0 && segments.every(part => part && part !== "." && part !== ".." && !/[\/\\\0]/.test(part));
 }
 
 function filePathFromSegments(segments: string[]): string {
@@ -166,6 +169,9 @@ export async function POST(
 ) {
   try {
     const { path: segments } = await params;
+    if (!validFileSegments(segments)) {
+      return NextResponse.json({ error: "Invalid file path" }, { status: 400 });
+    }
     const type = request.nextUrl.searchParams.get("type") ?? "upload";
 
     if (type === "write") {
@@ -563,21 +569,18 @@ export async function GET(
 ) {
   try {
     const { path: segments } = await params;
+    if (!validFileSegments(segments)) {
+      return NextResponse.json({ error: "Invalid file path" }, { status: 400 });
+    }
     const filePath = filePathFromSegments(segments);
     const rawType = request.nextUrl.searchParams.get("type") ?? "list";
     const type = parseFileRequestType(rawType);
     if (!type) {
       return NextResponse.json({ error: "Invalid file request type" }, { status: 400 });
     }
-    const sessionId = request.nextUrl.searchParams.get("sessionId");
-
+    // A path mentioned in a conversation is never an access grant.
     const allowedRoots = await getAllowedFileRoots();
-    const allowedByRoot = isFilePathAllowed(filePath, allowedRoots);
-    const allowedBySessionReference =
-      !allowedByRoot &&
-      type !== "list" &&
-      await isFilePathReferencedBySession(filePath, sessionId);
-    if (!allowedByRoot && !allowedBySessionReference) {
+    if (!isFilePathAllowed(filePath, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
@@ -588,7 +591,7 @@ export async function GET(
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
-    if (!allowedBySessionReference && !isExistingFilePathAllowed(filePath, allowedRoots)) {
+    if (!isExistingFilePathAllowed(filePath, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
@@ -642,9 +645,7 @@ export async function GET(
         ? "Not UTF-8 text"
         : truncated
           ? "Only the first 256 KB is loaded"
-          : allowedBySessionReference
-            ? "Outside the workspace (opened from a chat reference)"
-            : null;
+          : null;
       const language = getLanguage(filePath);
       return NextResponse.json({
         content,

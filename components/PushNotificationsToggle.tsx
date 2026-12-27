@@ -1,18 +1,20 @@
 "use client";
 
+import { HubDeliveryHistory, HubPushPreferences } from "@/components/hub/HubPushPreferences";
+import type { HubMachine } from "@/lib/hub-shell";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { workspaceService } from "@/lib/workspace-scope";
+import { standalone, workspaceService } from "@/lib/workspace-scope";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BellRing } from "lucide-react";
 import { currentPushEnvironment, base64UrlToBytes, PUSH_SUPPORT_HINT, pushSupport, sameApplicationServerKey, type PushSupport } from "@/lib/push-support";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 
-type PushEvent = "approval" | "failed" | "completed";
+type PushEvent = "approval" | "failed" | "completed" | "stalled" | "connection";
 type PushState = { support: PushSupport | null; subscribed: boolean; permission: NotificationPermission | null; events: PushEvent[] };
 type PushStatus = { publicKey: string; subscribed: boolean; events: PushEvent[] };
 
-const ALL_EVENTS: PushEvent[] = ["approval", "failed", "completed"];
-const EVENT_LABEL: Record<PushEvent, string> = { approval: "Needs input", failed: "Failed", completed: "Finished" };
+const ALL_EVENTS: PushEvent[] = ["approval", "failed", "completed", "stalled", "connection"];
+const EVENT_LABEL: Record<PushEvent, string> = { approval: "Needs input", failed: "Failed", completed: "Finished", stalled: "No progress for 10 min", connection: "Machine offline / online" };
 const knownEvents = (events: unknown): PushEvent[] => Array.isArray(events) ? ALL_EVENTS.filter((event) => events.includes(event)) : [];
 
 async function registration(): Promise<ServiceWorkerRegistration> {
@@ -26,15 +28,18 @@ async function registration(): Promise<ServiceWorkerRegistration> {
  * "Notify this device": subscribes this browser to the server's Web Push
  * notifications (server/web-push.cjs). Turning it off unsubscribes only this
  * device; the server also drops devices the push service reports gone.
- * While on, the device picks which events it hears (at least one). Not shown in
- * the hub, whose frames cannot ask for the permission.
+ * While on, the device picks which events it hears (at least one). Hub permissions
+ * belong to the top-level shell, never a machine embedded inside it.
  */
-export function PushNotificationsToggle() {
+export function PushNotificationsToggle({ hub = false, machines = [] }: { hub?: boolean; machines?: HubMachine[] } = {}) {
   const scope = useWorkspaceScope();
-  const { postJson } = pushNotificationsToggleFor(scope);
+  // Hub subscriptions belong to the browser origin, even inside a node workspace.
+  const { postJson } = pushNotificationsToggleFor(hub ? standalone : scope);
 
   const { embedded } = useHubEmbed();
+  const hidden = !hub && (embedded || !!scope.workspaceMachine());
   const [state, setState] = useState<PushState>({ support: null, subscribed: false, permission: null, events: ALL_EVENTS });
+  const [endpoint, setEndpoint] = useState("");
   const [busy, setBusy] = useState(false);
   // Controls stay enabled while a change is saved (disabling a focused checkbox drops keyboard focus); this ignores clicks meanwhile.
   const busyRef = useRef(false);
@@ -50,14 +55,15 @@ export function PushNotificationsToggle() {
       const subscription = await (await registration()).pushManager.getSubscription();
       if (subscription) {
         const status = await postJson<PushStatus>("/api/push", { endpoint: subscription.endpoint });
+        if (hub) setEndpoint(subscription.endpoint);
         subscribed = Boolean(status?.subscribed) && permission === "granted" && sameApplicationServerKey(subscription.options?.applicationServerKey, status?.publicKey ?? "");
         if (knownEvents(status?.events).length) events = knownEvents(status?.events);
       }
     } catch { /* shown as off */ }
     setState({ support, subscribed, permission, events });
-  }, [postJson]);
+  }, [hub, postJson]);
 
-  useEffect(() => { if (!embedded) void refresh(); }, [embedded, refresh]);
+  useEffect(() => { if (!hidden) void refresh(); }, [hidden, refresh]);
 
   const turnOn = async () => {
     const permission = await Notification.requestPermission();
@@ -94,6 +100,7 @@ export function PushNotificationsToggle() {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       await refresh();
+      if (hub) window.dispatchEvent(new Event("hub:subscription"));
       busyRef.current = false;
       setBusy(false);
     }
@@ -110,7 +117,7 @@ export function PushNotificationsToggle() {
     await postJson("/api/push/events", { endpoint, events: ALL_EVENTS.filter((item) => events.includes(item)) });
   });
 
-  if (embedded || state.support === null) return null;
+  if (hidden || state.support === null) return null;
   const hint = state.support !== "supported"
     ? PUSH_SUPPORT_HINT[state.support]
     : state.permission === "denied"
@@ -131,7 +138,7 @@ export function PushNotificationsToggle() {
     </div>
     {state.subscribed && <fieldset className="activity-center-push-events">
       <legend>Notify for</legend>
-      {ALL_EVENTS.map((event) => {
+      {(hub ? ALL_EVENTS : ALL_EVENTS.slice(0, 3)).map((event) => {
         // The last event cannot be unchecked (it stays focusable and says why): turn the switch off instead.
         const last = event === lastEvent;
         return <label key={event}>
@@ -141,13 +148,15 @@ export function PushNotificationsToggle() {
       })}
       {lastEvent && <small id="push-events-last">Turn the switch off to stop all notifications.</small>}
     </fieldset>}
+    {hub && state.subscribed && endpoint && <HubPushPreferences endpoint={endpoint} machines={machines} post={postJson} />}
+    {hub && <HubDeliveryHistory endpoint={endpoint} post={postJson} />}
   </section>;
 }
 
 const pushNotificationsToggleFor = workspaceService(scope => {
   const { fetch } = scope;
   async function postJson<T>(url: string, body: unknown): Promise<T | null> {
-    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const response = await fetch(url, { signal: AbortSignal.timeout(20000), method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!response.ok) {
       const data = await response.json().catch(() => ({})) as { error?: string };
       throw new Error(data.error || `HTTP ${response.status}`);

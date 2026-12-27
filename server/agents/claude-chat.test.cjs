@@ -103,6 +103,7 @@ test("a new chat starts Claude with its own session id and keeps the process for
   assert.ok(launches()[0].includes("--session-id") && launches()[0].includes(ID));
   assert.deepEqual(launches()[0].slice(launches()[0].indexOf("--permission-prompt-tool"), launches()[0].indexOf("--permission-prompt-tool") + 2), ["--permission-prompt-tool", "stdio"]);
   assert.equal(stdin().find((entry) => entry.type === "user").uuid, uuid);
+  assert.ok(notifications.list().every(entry => entry.elapsedMs >= 0));
   assert.deepEqual(notifications.list().map((entry) => [entry.kind, entry.event, entry.title]), [["claude", "completed", "hello"], ["claude", "completed", "hello"]]);
 });
 
@@ -313,6 +314,10 @@ test("the API creates a chat, reads its history and answers events", async (t) =
   await waitFor(() => state.incoming.size === 1);
   assert.equal((await request("POST", `/api/claude/chat/${id}/send`, { cwd, text: "more" })).body.code, "session_busy");
   const [requestId] = state.incoming.keys();
+  const pending = await request("GET", `/api/claude/chat/${id}/sync?inbox=1&cwd=${encodeURIComponent(cwd)}`);
+  assert.equal(pending.body.requests[0].request_id, requestId);
+  assert.ok(pending.body.runtimeId);
+  assert.equal((await request("POST", `/api/claude/chat/${id}/respond`, { cwd, requestId, runtimeId: "old", decision: "allow" })).status, 409);
   assert.equal((await request("POST", `/api/claude/chat/${id}/respond`, { cwd, requestId, decision: "allow" })).status, 204);
   assert.equal((await request("POST", `/api/claude/chat/${id}/respond`, { cwd, requestId, decision: "allow" })).body.code, "approval_expired");
   await waitFor(() => !state.running);
@@ -710,4 +715,19 @@ test("Claude sync returns a position without creating a process or exposing reco
   const url = `/api/claude/chat/${ID}/sync?${new URLSearchParams({ cwd, after: state.runtimeId + ":0" })}`;
   assert.deepEqual((await request("GET", url)).body, { runtimeId: state.runtimeId, lastEventSeq: 0, missingMessages: 0 });
   assert.deepEqual(launches(), []);
+});
+
+test("Claude releases a rejected resume and confirms only a started turn", async t => {
+  const { cwd } = useFakeClaude(t);
+  const created = await request("POST", "/api/claude/chat", { cwd, text: "first" });
+  const id = created.body.sessionId;
+  const state = chat.get(id);
+  await waitFor(() => state.events.some(event => event.type === "result"));
+  const results = [];
+  stub(t, global, "__piReserveInterrupted", (kind, target, token) =>
+    kind === "claude" && target === id && token === "resume" && (accepted => results.push(accepted)));
+  const resume = text => request("POST", `/api/claude/chat/${id}/send`, { cwd, text, resumeToken: "resume" });
+  assert.notEqual((await resume("/clear")).status, 202);
+  assert.equal((await resume("continue")).status, 202);
+  assert.deepEqual(results, [false, true]);
 });

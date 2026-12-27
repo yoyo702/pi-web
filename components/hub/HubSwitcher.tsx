@@ -2,7 +2,7 @@
 
 import { useProjectPress } from "@/hooks/useProjectPress";
 import { Fragment, useState } from "react";
-import { HubConversations } from "./HubConversations";
+import { HubConversations, type SwitcherResults } from "./HubConversations";
 import { Check, ListChecks, GitBranch, LayoutList, LogOut, Plus, Settings2, X } from "lucide-react";
 import { activityDefinition } from "@/components/ActivityCenter";
 import { bottomBarTabDetails, type BottomBarTab } from "@/components/BottomBarTabs";
@@ -11,7 +11,7 @@ import { HubOverlay } from "./HubOverlay";
 import { machineStatus } from "./MachineMenu";
 
 interface Props {
-  inbox?: boolean | import("./HubStatus").TaskFilter | { project: string };
+  inbox?: boolean | "recent" | import("./HubStatus").TaskFilter | { project: string } | { machine: string };
   catalog?: HubCatalog;
   unified: boolean;
   onConversation: (recent: HubRecent) => void;
@@ -31,9 +31,12 @@ interface Props {
 }
 
 export function HubSwitcher({ inbox, catalog, unified, onConversation, tabs, activeKey, machines, currentId, live, onSelect, onSelectMachine, onAllProjects, onAdd, onManage, onSignOut, onClose }: Props) {
+  // Keep only the default lists while this dialog is open. Hidden tabs never poll.
+  const [previousLists] = useState(() => new Map<string, SwitcherResults>());
   const projectPress = useProjectPress();
-  const [view, setView] = useState<"Projects" | "Recent sessions" | "Tasks" | "Saved">(inbox ? "Tasks" : "Projects");
-  const [project, setProject] = useState(typeof inbox === "object" ? inbox.project : "");
+  const [view, setView] = useState<"Projects" | "Recent sessions" | "Tasks" | "Saved">(inbox === "recent" ? "Recent sessions" : inbox ? "Tasks" : "Projects");
+  const [project, setProject] = useState(typeof inbox === "object" && "project" in inbox ? inbox.project : "");
+  const [machineFilter, setMachineFilter] = useState(typeof inbox === "object" && "machine" in inbox ? inbox.machine : "");
   const waitingCount = live ? machines.reduce((n, m) => n + (m.connection === "online" ? m.approval : 0), 0) : 0;
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
@@ -46,12 +49,12 @@ export function HubSwitcher({ inbox, catalog, unified, onConversation, tabs, act
   return <HubOverlay label="Projects and machines" switcher onClose={onClose}>
     <header className="hub-switcher-header">
       <div className="hub-views">{(["Projects", "Recent sessions", "Tasks", "Saved"] as const).map(label =>
-        <button key={label} type="button" aria-pressed={view === label} aria-label={label === "Tasks" ? "Inbox" : label} onClick={() => { setView(label); setSearch(""); setProject(""); }}>{label === "Recent sessions" ? "Recent" : label === "Tasks" ? <>Inbox{waitingCount > 0 && <span aria-hidden="true" className="inbox-count">{waitingCount}</span>}</> : label}</button>)}</div>
+        <button key={label} type="button" aria-pressed={view === label} aria-label={label === "Tasks" ? "Inbox" : label} onClick={() => { if (label === view) return; setView(label); setMachineFilter(""); setSearch(""); setProject(""); }}>{label === "Recent sessions" ? "Recent" : label === "Tasks" ? <>Inbox{waitingCount > 0 && <span aria-hidden="true" className="inbox-count">{waitingCount}</span>}</> : label}</button>)}</div>
       <button type="button" aria-label="Close" onClick={onClose}><X size={18} aria-hidden="true" /></button>
     </header>
     <input className="hub-filter" type="search" aria-label="Filter by machine, project or session" maxLength={200} placeholder={view === "Saved" ? "Search saved text" : view === "Tasks" ? "Filter tasks" : "Filter by machine, project or session"} value={search} onChange={event => setSearch(event.target.value)} />
     <div className="hub-switcher-list" key={view}>
-      {view !== "Projects" ? <HubConversations projects={tabs} initialProject={project} initialFilter={typeof inbox === "string" ? inbox : "All"} unified={unified} onSelect={onSelect} view={view} machines={machines} search={search} onConversation={onConversation} onSelectMachine={onSelectMachine} /> : <>
+      {view !== "Projects" ? <HubConversations previousLists={previousLists} projects={tabs} initialMachine={machineFilter} initialProject={project} initialFilter={typeof inbox === "string" && inbox !== "recent" ? inbox : "All"} unified={unified} onSelect={onSelect} view={view} machines={machines} search={search} onConversation={onConversation} onSelectMachine={onSelectMachine} /> : <>
       {(favorites.size > 0 || starsOnly) && <button type="button" aria-pressed={starsOnly} onClick={() => setStarsOnly(!starsOnly)}>★ Favorites</button>}
       {filtered.length ? <ul aria-label="Projects">{filtered.map((tab,index) => {
         const { key, label, prefix, state, waiting, changed, open } = tab;
@@ -59,7 +62,7 @@ export function HubSwitcher({ inbox, catalog, unified, onConversation, tabs, act
         const { color } = activityDefinition(state);
         const details = bottomBarTabDetails(tab).join(" · ");
         const heading = section(key);
-        const openTasks = () => { setProject(key); setView("Tasks"); setSearch(""); };
+        const openTasks = () => { setMachineFilter(""); setProject(key); setView("Tasks"); setSearch(""); };
         return <Fragment key={key}>
           {heading && (!index || section(filtered[index-1].key) !== heading) && <li><h2>{heading}</h2></li>}
           <li className="hub-project-choice"><button type="button" {...(unified && projectPress(openTasks))} aria-current={isActive ? "page" : undefined} aria-label={`${prefix} · ${label}. ${details}`} onClick={() => onSelect(key)}>

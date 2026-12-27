@@ -1,6 +1,7 @@
 /** Shared destinations for Settings navigation and the quick switcher. */
 export const SETTINGS_SECTIONS = [
-  { id: "general", label: "Appearance", description: "Theme and completion sound", keywords: "theme light dark sound notifications 外观 主题 声音 通知" },
+  { id: "general", label: "Appearance", description: "Theme and conversation display", keywords: "theme light dark display 外观 主题" },
+  { id: "notifications", label: "Notifications", description: "System notifications and completion sound", keywords: "push alerts mute quiet sound 通知 推送 声音 免打扰 静音" },
   { id: "access", label: "Remote access", description: "LAN, Tailscale and mobile access", keywords: "network wifi qr phone 远程 网络 手机 二维码" },
   { id: "network", label: "Network diagnostics", description: "Network speed, session timings and slow requests", keywords: "network performance diagnostics speed latency 测速 网络 性能 诊断" },
   { id: "devices", label: "Devices", description: "Manage signed-in browsers", keywords: "login sign out browser 设备 登录 浏览器" },

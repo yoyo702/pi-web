@@ -20,6 +20,7 @@ export async function GET(request: Request) {
       catch (error) { console.error(`[workspace-status] ${kind} snapshot failed:`, error); }
     }
     const extra = taskDetails ? {
+      inboxReplies: true,
       piProgress: Object.fromEntries(runningSessionIds.map(id => [id, getRpcSession(id)?.taskProgress?.()])),
       serverNow: Date.now(),
     } : {};

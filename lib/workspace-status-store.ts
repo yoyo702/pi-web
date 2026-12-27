@@ -41,6 +41,8 @@ export interface ClaudeRuntimeStatus {
 
 /** One entry of the server's activity notification log (server/notifications.cjs). */
 export interface ActivityNotification {
+  elapsedMs?: number;
+  editFiles?: string[];
   id: string;
   kind: "codex" | "claude" | "pi" | "terminal";
   event: "completed" | "failed" | "approval";
@@ -72,6 +74,8 @@ export interface WorkspaceStatusSnapshot {
   unreadNotifications: number;
   /** Server files changed on disk since the server loaded them; it needs a restart to run them. */
   serverCodeChanged: string[] | null;
+  restart?: { boot: string; enabled: boolean; waiting: boolean; busy: number; terminals: number; seconds: number | null; error?: boolean;
+    interrupted: { kind: string; id: string; token: string; at: number; activity: string }[] };
   serverMemory: ServerMemoryStatus | null;
   taskSchedulesRevision: string | null;
 }
@@ -162,7 +166,9 @@ export function createWorkspaceStatusStore(): WorkspaceStatusStore {
         }
         case "server_code": {
           if (!Array.isArray(message.changed)) return;
-          notify({ ...snapshot, serverCodeChanged: message.changed as string[] });
+          const status = message.restart as WorkspaceStatusSnapshot["restart"];
+          const restart = typeof status?.boot === "string" && Array.isArray(status.interrupted) ? status : undefined;
+          notify({ ...snapshot, serverCodeChanged: message.changed as string[], restart });
           return;
         }
         case "task_schedules": {

@@ -25,3 +25,18 @@ export function eventsBehind(server: Position, cursor: string) {
   if (comparePosition(server, cursor) !== "behind") return;
   return server.lastEventSeq! - Number(cursor.split(":")[1]);
 }
+
+// Only compare sequence numbers within one runtime. An expired replay
+// still has a known range, even though it needs a full snapshot.
+export function eventRange(server: Position, cursor: string) {
+  const status = comparePosition(server, cursor);
+  if (status !== "behind" && status !== "expired") return;
+  return { runtime: server.runtimeId!, from: Number(cursor.split(":")[1]) + 1, to: server.lastEventSeq! };
+}
+
+export function recoveryResult(range: NonNullable<ReturnType<typeof eventRange>>, cursor: string) {
+  const status = comparePosition({ runtimeId: range.runtime, lastEventSeq: range.to }, cursor);
+  if (status === "synced" || status === "newer") return "Caught up";
+  if (status === "behind") return "Pending";
+  return "Unverified";
+}

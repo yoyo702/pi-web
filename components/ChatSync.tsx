@@ -1,7 +1,7 @@
 "use client";
 
 import { useChatPosition } from "@/hooks/useChatPosition";
-import { comparePosition, eventsBehind } from "@/lib/chat-position";
+import { comparePosition, eventsBehind, recoveryResult } from "@/lib/chat-position";
 import { nodeCapabilitiesFor } from "@/lib/node-capabilities";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { createPortal } from "react-dom";
@@ -38,8 +38,35 @@ export function DeliveryStatus({ value }: { value: Delivery }) {
 export const MobileHubConnection = createContext<React.ReactNode>(null);
 export const HubStatusHost = createContext<HTMLDivElement | null>(null);
 
-export function ChatSync({ active = true, recover, positionUrl, connection, revision, readCursor, checked, refresh, delivery, disabled }: {
-  active?: boolean; recover?: () => void; positionUrl?: string; connection: string; revision?: string; readCursor: () => string; checked: number; refresh?: () => void; delivery: Delivery; disabled?: boolean;
+// A read-only snapshot of the shared marker. Never advance it from the sync panel.
+export function SharedReading({ conversation }: { conversation?: string }) {
+  const scope = useWorkspaceScope();
+  const machineId = scope.workspaceMachine();
+  const [reading, setReading] = useState<{ key: string; value: string }>();
+  const key = JSON.stringify([machineId, conversation]);
+  useEffect(() => {
+    if (!machineId || !conversation) return;
+    const controller = new AbortController();
+    async function read() {
+      let value = "Unavailable";
+      try {
+        const response = await scope.fetch("/api/hub/reading", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]),
+          body: JSON.stringify({ machineId, key: conversation }),
+        });
+        if (response.ok) value = (await response.json()).value || "No marker yet";
+      } catch { /* A failed read must not affect delivery. */ }
+      if (!controller.signal.aborted) setReading({ key, value });
+    }
+    void read();
+    return () => controller.abort();
+  }, [conversation, key, machineId, scope]);
+  return machineId && conversation ? <span>Hub read through <code>{reading?.key === key ? reading.value : "Checking…"}</code></span> : null;
+}
+
+export function ChatSync({ conversation, active = true, recover, positionUrl, connection, revision, readCursor, checked, refresh, delivery, disabled }: {
+  conversation?: string; active?: boolean; recover?: () => void; positionUrl?: string; connection: string; revision?: string; readCursor: () => string; checked: number; refresh?: () => void; delivery: Delivery; disabled?: boolean;
 }) {
   const host = useContext(HubStatusHost);
   const scope = useWorkspaceScope();
@@ -73,7 +100,7 @@ export function ChatSync({ active = true, recover, positionUrl, connection, revi
     const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
   }, [open, readCursor]);
-  const { sample, check } = useChatPosition(connection === "connected" ? positionUrl : undefined, open, readCursor, disabled ? undefined : recover ?? refresh);
+  const { sample, check, gap: lastGap } = useChatPosition(connection === "connected" ? positionUrl : undefined, open, readCursor, disabled ? undefined : recover ?? refresh);
   const local = open && cursor ? cursor : readCursor();
   const server = sample?.server;
   const progress = server ? comparePosition(server, local) : "unknown";
@@ -92,6 +119,7 @@ export function ChatSync({ active = true, recover, positionUrl, connection, revi
     </button>
     {open && <div className="chat-sync-detail" role="group" aria-label="Conversation sync">
       <span>{machineName && <strong>{machineName} · </strong>}{status}</span>
+      <SharedReading conversation={conversation} />
       {revision && <span>Last record <code>{revision}</code></span>}
       {local && <div className="chat-position">
         <span>This device <code>{local}</code></span>
@@ -99,12 +127,13 @@ export function ChatSync({ active = true, recover, positionUrl, connection, revi
         {connection === "connected" && <strong>{!positionUrl ? "Live comparison unavailable" : !sample ? "Checking…" : !server ? "Check failed"
           : progress === "replaced" ? "Runtime changed" : progress === "expired" ? "Replay expired" : progress === "synced" ? "Synced"
           : progress === "newer" ? "New events since check" : progress === "behind" ? "Catching up…" : "Position unknown"}</strong>}
+        {lastGap && <span>Last gap #{lastGap.from}–{lastGap.to} <b>{recoveryResult(lastGap, local)}</b></span>}
         {remaining !== undefined && <span>Events behind <b>{remaining}</b></span>}
         {progress === "behind" && sample?.cursor === local && server?.missingMessages !== undefined &&
           <span>Missing messages <b>{server.missingMessages}</b></span>}
         {sample && server && <span>Checked {new Date(sample.at).toLocaleTimeString("en-GB", { hourCycle: "h23" })} <b>{sample.ms} ms</b></span>}
       </div>}
-      {checked > 0 && <span>Last read {new Date(checked).toLocaleTimeString("en-GB", { hourCycle: "h23" })}</span>}
+      {checked > 0 && <span>Last refresh {new Date(checked).toLocaleTimeString("en-GB", { hourCycle: "h23" })}</span>}
       {node.apiVersion !== undefined && <span>Node API v{node.apiVersion}</span>}
       {node.btw === false && <span>Update this machine to enable /btw.</span>}
       {positionUrl && connection === "connected" && <button type="button" onClick={check}>Check position</button>}

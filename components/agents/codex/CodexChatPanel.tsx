@@ -1,5 +1,7 @@
 "use client";
 
+import { InterruptedTurn } from "@/components/ServerRestartNotice";
+
 import { DisplayMenu } from "@/components/ConversationDisplay";
 
 import { streamFailureFor } from "@/lib/agents/stream-failure";
@@ -387,7 +389,7 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
       }).catch(() => { /* keep default model available */ });
   }, [fetch, modelOptions.length, newChat, terminal.cwd, threadId]);
 
-  const send = useCallback(async (textOverride?: string, images: ChatDraftImage[] = []): Promise<boolean> => {
+  const send = useCallback(async (textOverride?: string, images: ChatDraftImage[] = [], resumeToken?: string): Promise<boolean> => {
     const text = textOverride?.trim() ?? "";
     if ((!text && !images.length) || connection !== "connected") return false;
     if (!images.length && text === "/model") { setModelMenuRequest((request) => request + 1); return true; }
@@ -398,7 +400,7 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
     setDelivery("Sending…"); setSending(true); setError(null); setRunState("working");
     const clientMessageId = `pi-web-${randomId()}`;
     const optimistic: CodexConversationItem = { id: clientMessageId, kind: "message", role: "user", text: text || `[${images.length} image${images.length === 1 ? "" : "s"}]`, pending: true };
-    const body = { text, clientMessageId, images: images.map((image) => `data:${image.mimeType};base64,${image.data}`), model: chatModel || undefined, effort: reasoningEffort || undefined, serviceTier: serviceTier || undefined, approvalPolicy };
+    const body = { resumeToken, text, clientMessageId, images: images.map((image) => `data:${image.mimeType};base64,${image.data}`), model: chatModel || undefined, effort: reasoningEffort || undefined, serviceTier: serviceTier || undefined, approvalPolicy };
     try {
       if (!threadId) {
         // The first message of a new chat creates the session; the panel then loads it like any other.
@@ -530,7 +532,7 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
     <header style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
       <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><strong style={{ color: "var(--text)" }}>Codex Chat{sessionName ? ` · ${sessionName}` : !threadId ? " · New chat" : ""}</strong><span title={terminal.cwd}> · {terminal.cwd}</span></span>
       <DisplayMenu conversation={threadId ? "codex:" + threadId : undefined} />
-      <ChatSync active={active} positionUrl={active && positionSupported && threadId ? `/api/codex/chat/${encodeURIComponent(threadId)}/sync` : undefined}
+      <ChatSync conversation={threadId ? "codex:" + threadId : undefined} active={active} positionUrl={active && positionSupported && threadId ? `/api/codex/chat/${encodeURIComponent(threadId)}/sync` : undefined}
         readCursor={readCursor} connection={connection} checked={checked} delivery={delivery} revision={turnOrder.at(-1)}
         disabled={sending || connection === "loading"} refresh={threadId ? () => setReloadKey(key => key + 1) : undefined} />
     </header>
@@ -540,6 +542,7 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
       {conflict.kind === "unknown" && <button type="button" onClick={() => void resolveConflict("ignore")} disabled={sending} style={buttonStyle}>Continue anyway</button>}
       <button type="button" onClick={() => void resolveConflict("cancel")} disabled={sending} style={buttonStyle}>Cancel</button>
     </div> : error && <div role="alert" style={{ padding: "7px 10px", color: "#fca5a5", fontSize: 12 }}>{error}{error.includes("waiting for an approval") ? <button type="button" onClick={() => void interruptBlockedTurn()} disabled={sending} style={{ ...buttonStyle, marginLeft: 8 }}>Cancel blocked turn</button> : null}{connection === "failed" ? <button type="button" onClick={() => { setError(null); setReloadKey((key) => key + 1); }} style={{ ...buttonStyle, marginLeft: 8 }}>Reconnect</button> : null}</div>}
+    {active && <InterruptedTurn kind="codex" id={threadId} disabled={sending || runState === "working" || runState === "approval" || connection !== "connected" || !!conflict} send={send} />}
     <div style={{ flex: 1, minHeight: 0 }}>
       <CodexAssistantThread active={active} contextUsage={contextUsage}
         changeSource={threadId ? { provider: "codex", sessionId: threadId } : undefined}

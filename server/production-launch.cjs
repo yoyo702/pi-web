@@ -54,10 +54,10 @@ function prepareHttps(root, port) {
 }
 
 /** Starts the HTTPS server from the build in `distDir` and ends with it. */
-function launchProduction(root, distDir, { port = process.env.PORT || DEFAULT_PORT, dev = false } = {}) {
+function launchProduction(root, distDir, { port = process.env.PORT || DEFAULT_PORT, supervised = false, dev = false } = {}) {
   const { cert, key } = prepareHttps(root, port);
   const password = localPassword();
-  const child = spawn(namedNode(), [...serverNodeArgs(process.env, process.execArgv, dev ? undefined : PRODUCTION_HEAP_MB), path.join(root, "server", "pi-web-server.js"), dev ? "dev" : "start", "-H", "0.0.0.0", "-p", port], {
+  const child = spawn(namedNode(), [...serverNodeArgs(process.env, process.execArgv, dev ? undefined : PRODUCTION_HEAP_MB), path.join(root, "server", "pi-web-server.js"), dev ? "dev" : "start", "-H", "0.0.0.0", "-p", port, ...(supervised ? ["--supervised-dev"] : [])], {
     cwd: root, stdio: "inherit",
     env: { ...process.env, PI_WEB_PASSWORD: password, PI_WEB_HTTPS_CERT: cert, PI_WEB_HTTPS_KEY: key, PI_WEB_NEXT_DIST_DIR: distDir },
   });

@@ -18,6 +18,7 @@ import type { SessionInfo, SessionTreeNode } from "@/lib/types";
 export interface TopBarProps {
   syncRef?: (host: HTMLDivElement | null) => void;
   activeWorkspaceTabId: string;
+  piInSplit?: boolean;
   showWorkspaceTabBar: boolean;
   handleSidebarToggle: () => void;
   sidebarOpen: boolean;
@@ -48,7 +49,7 @@ export interface TopBarProps {
  * isn't "pi", so its state stays mounted across tab switches. */
 export function TopBar({
   syncRef,
-  activeWorkspaceTabId,
+  activeWorkspaceTabId, piInSplit,
   showWorkspaceTabBar,
   handleSidebarToggle,
   sidebarOpen,
@@ -91,7 +92,7 @@ export function TopBar({
   }, [activeTopPanel]);
 
   return (
-        <div ref={topBarRef} className="pi-session-bar" style={{ display: activeWorkspaceTabId === "pi" ? "flex" : "none", alignItems: "center", flexShrink: 0, borderBottom: "1px solid var(--border)", height: 36, background: "var(--bg-panel)" }}>
+        <div ref={topBarRef} className="pi-session-bar" style={{ display: piInSplit || activeWorkspaceTabId === "pi" ? "flex" : "none", alignItems: "center", flexShrink: 0, borderBottom: "1px solid var(--border)", height: 36, background: "var(--bg-panel)" }}>
           {!showWorkspaceTabBar && !isMobile && <button
             onClick={handleSidebarToggle}
             title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}

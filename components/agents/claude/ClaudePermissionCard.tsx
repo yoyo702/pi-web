@@ -1,5 +1,7 @@
 "use client";
 
+import { CommandRisk } from "@/components/CommandRisk";
+
 import { useState } from "react";
 import { claudeToolDiff } from "@/lib/agents/claude-conversation";
 import { MarkdownBody } from "../../MarkdownBody";
@@ -38,7 +40,7 @@ function QuestionsBody({ input, onAnswer }: { input: Record<string, unknown>; on
 }
 
 function ToolInput({ tool, input }: { tool: string; input: Record<string, unknown> }) {
-  if (tool === "Bash") return <><pre>{text(input.command)}</pre>{text(input.description) && <p>{text(input.description)}</p>}</>;
+  if (tool === "Bash") return <><CommandRisk command={text(input.command)} /><pre>{text(input.command)}</pre>{text(input.description) && <p>{text(input.description)}</p>}</>;
   if (tool === "ExitPlanMode") return <div className="claude-permission-plan"><MarkdownBody>{text(input.plan)}</MarkdownBody></div>;
   const diff = claudeToolDiff(tool, input);
   if (diff) return <pre className="claude-permission-diff">{diff.split("\n").slice(2).map((line, index) => <span key={index} className={line.startsWith("+") ? "is-added" : line.startsWith("-") ? "is-removed" : undefined}>{line}{"\n"}</span>)}</pre>;

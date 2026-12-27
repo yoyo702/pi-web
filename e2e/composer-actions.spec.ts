@@ -404,10 +404,19 @@ test("composer tools save, search, quote and remove a message without sending", 
   const { agentPosts } = await mockRunningSession(page, undefined, { busy: false });
   await page.getByRole("button", { name: "Quote message" }).last().click();
   await page.getByText("Save message on this device").click();
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(k => k.includes("saved-messages:v1"))!;
+    const [row] = JSON.parse(localStorage.getItem(key)!);
+    localStorage.setItem(key, JSON.stringify([row, { ...row, conversation: "other" }, "Legacy quote"]));
+  });
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Back").click();
   await dialog.getByText("Saved messages").click();
+  await expect(dialog.getByText("Legacy quote")).toBeVisible();
   await dialog.getByLabel("Search saved messages").fill("working");
+  await expect(dialog.getByText("Working on it")).toHaveCount(2);
+  await dialog.getByRole("button", { name: "Remove saved message" }).last().click();
+  await expect(dialog.getByRole("button", { name: "Locate original message" })).toBeVisible();
   await dialog.getByText("Working on it").click();
   await dialog.getByText("Remove saved message").click();
   await expect(dialog.getByText("Save message on this device")).toBeVisible();

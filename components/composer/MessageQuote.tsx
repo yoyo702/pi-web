@@ -9,7 +9,7 @@ export function QuoteButton({ text }: { text: string }) {
 }
 
 // One listener per conversation, including when several agent tabs are mounted.
-export function useMessageQuote(trigger: RefObject<HTMLButtonElement | null>, show: (text: string) => void) {
+export function useMessageQuote(trigger: RefObject<HTMLButtonElement | null>, show: (text: string, entryId?: string) => void) {
   const offer = useEffectEvent(show);
   useEffect(() => {
     const root = trigger.current?.closest<HTMLElement>(".pi-chat, .codex-aui-thread");
@@ -20,9 +20,9 @@ export function useMessageQuote(trigger: RefObject<HTMLButtonElement | null>, sh
     const start = (event: PointerEvent) => {
       cancel();
       if (!event.isPrimary || event.pointerType === "mouse" || !(event.target instanceof Element)) return;
-      if (event.target.closest("a, button, pre, code, input, textarea, img, summary")) return;
+      if (event.target.closest("a, button, input, textarea, img, summary")) return;
       const source = event.target.closest(".markdown-user-message, .message-quote-source");
-      const button = source?.closest("[data-chat-message]")?.querySelector<HTMLButtonElement>(".message-quote");
+      const button = event.target.closest(".markdown-code-block")?.querySelector<HTMLButtonElement>(".quote-code") ?? source?.closest("[data-chat-message]")?.querySelector<HTMLButtonElement>(".message-quote");
       if (!button || !source) return;
       x = event.clientX;
       y = event.clientY;
@@ -31,14 +31,16 @@ export function useMessageQuote(trigger: RefObject<HTMLButtonElement | null>, sh
         ? selection.toString().trim() : "";
       timer = window.setTimeout(() => {
         if (!button.isConnected) return;
-        if (excerpt) offer(excerpt);
+        const selected = window.getSelection();
+        if (!excerpt && selected && !selected.isCollapsed) return;
+        if (excerpt) offer(excerpt, button.closest<HTMLElement>("[data-entry-id]")?.dataset.entryId);
         else button.click();
       }, 430);
     };
     const move = (event: PointerEvent) => {
       if (timer !== undefined && Math.hypot(event.clientX - x, event.clientY - y) > 10) cancel();
     };
-    const quote = (event: Event) => offer((event as CustomEvent<string>).detail);
+    const quote = (event: Event) => offer((event as CustomEvent<string>).detail, (event.target as Element).closest<HTMLElement>("[data-entry-id]")?.dataset.entryId);
     root.addEventListener("quote-message", quote);
     root.addEventListener("pointerdown", start);
     root.addEventListener("pointermove", move);

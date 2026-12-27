@@ -1,9 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Bell, Inbox, ChevronDown, Folder, FolderPlus, History, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, Star } from "lucide-react";
+import { Activity, Check, CircleAlert, Clock3, Unplug, WifiOff, Bell, Inbox, ChevronDown, Folder, FolderPlus, History, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, Star } from "lucide-react";
 import { ProjectGroupEditor, ProjectGroupPicker } from "@/components/ProjectGroups";
-import { MachineMark } from "@/components/ChatSync";
 import { hubRequest } from "@/lib/hub-client";
 import type { HubBarEntry, HubCatalog, HubProject, HubState } from "@/lib/hub-shell";
 import { catalogSections } from "@/lib/hub-shell";
@@ -19,6 +18,11 @@ type Props = {
 };
 const key = "pi-web-hub:collapsed-project-groups:v1";
 const compactKey = "pi-web:project-rail-collapsed";
+const indicators = {
+  working: [Activity, "Running"], approval: [Clock3, "Waiting"], failed: [CircleAlert, "Failed"],
+  completed: [Check, "Done"], offline: [WifiOff, "Offline"], connecting: [Unplug, "Connecting"],
+  idle: [null, "Idle"], unknown: [null, "Unknown"],
+} as const;
 const short = (name: string) => name.slice(0,2).toUpperCase();
 const entry = (project: HubProject) => ({ ...project, changedFiles: 0 });
 
@@ -130,7 +134,15 @@ export function HubRail({ managing, close, hub, currentId, selected, open, switc
               const active = selected === project.key;
               const status = machine.projects.find(item => item.projectRoot === project.projectRoot);
               const label = machine.name + " · " + project.label;
-              return <div key={project.key} className={`project-rail-tab${active ? " is-active" : ""}`} data-rail-machine={machine.id}
+              const state = machine.connection === "online" ? status?.state ?? "unknown" : machine.connection;
+              const [Icon, text] = indicators[state];
+              const count = status && (state === "approval" || state === "working" || state === "failed") ? status[state] : 0;
+              const activity = count > 1 ? count + " " + text : text;
+              const indicator = Icon && <span className={styles.activity} data-project-state={state} title={activity}>
+                <Icon size={compact ? 12 : 14} aria-hidden="true" />
+                {!compact && count > 1 && (count > 99 ? "99+" : count)}
+              </span>;
+              return <div key={project.key} className={`project-rail-tab ${compact ? "" : styles.row}${active ? " is-active" : ""}`} data-rail-machine={machine.id}
                 draggable onDragStart={e => { dragBase.current = revision; dragging.current = project.key; e.dataTransfer.setData("text/plain",project.key); }}
                 onDragEnd={() => { dragging.current = null; }} onDragOver={e => e.preventDefault()}
                 onDrop={e => {
@@ -140,11 +152,15 @@ export function HubRail({ managing, close, hub, currentId, selected, open, switc
                 }}
                 onContextMenu={e => { e.preventDefault(); setMenu({project,base:revision,x:e.clientX,y:e.clientY}); }}>
                 <button className="project-rail-select" aria-current={active ? "page" : undefined} aria-label={label}
-                  title={label + "\n" + project.projectRoot} onClick={() => open(entry(project))}>
-                  <span className="project-rail-icon">{short(project.label)}</span>
-                  <span className="project-rail-copy"><strong>{project.favorite && <Star size={10} fill="currentColor"/>} {project.label}</strong>
-                    <small><MachineMark id={machine.id} name={machine.name}/>{machine.name}{machine.connection !== "online" ? " · " + machine.connection : status && status.state !== "idle" ? " · " + status.state : ""}</small>
-                  </span>
+                  title={label + " · " + activity + "\n" + project.projectRoot} onClick={() => open(entry(project))}>
+                  {compact ? <span className={styles.compact}>
+                    <span className="project-rail-icon">{short(project.label)}{indicator}</span>
+                    <span className={styles.machine}>{machine.name}</span>
+                  </span> : <span className={`project-rail-copy ${styles.copy}`}>
+                    <span className={styles.machine}>{machine.name}</span>
+                    <strong>{project.favorite && <Star size={10} fill="currentColor"/>}{project.label}</strong>
+                    {indicator}
+                  </span>}
                 </button>
                 <button className="project-rail-close" title="Project actions" aria-label={label + " actions"} onClick={e => setMenu({project,base:revision,x:e.clientX,y:e.clientY})}>•••</button>
               </div>;

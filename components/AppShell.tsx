@@ -1,4 +1,7 @@
 "use client";
+import { Columns2 } from "lucide-react";
+import { paneProps, type ChatPair } from "@/components/workspace/CenterWorkspace";
+import { Transfer, chatPorts, type Handoff } from "@/components/composer/ChatBridge";
 import { WorkspaceGitStatus } from "./hub/HubStatus";
 
 import { archivedProjectsFor } from "@/hooks/useArchivedProjects";
@@ -13,7 +16,7 @@ import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { workspaceService } from "@/lib/workspace-scope";
 import { startVisiblePoll } from "@/lib/visible-poll";
 
-import { useState, useCallback, useReducer, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import { useState, useContext, useCallback, useReducer, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { NetworkNotice } from "./NetworkNotice";
 import { observeRequests } from "@/lib/network-metrics";
 import dynamic from "next/dynamic";
@@ -24,6 +27,7 @@ import { SessionSidebar } from "./SessionSidebar";
 import { ProjectRail } from "./ProjectRail";
 import { ProjectBottomBar } from "./ProjectBottomBar";
 import { useBottomBar } from "@/hooks/useBottomBar";
+import { HubObscured, useHubPresence } from "@/hooks/useHubNotifications";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { useHubChoice, useHubProjects } from "@/hooks/useHubProjects";
 
@@ -1635,8 +1639,10 @@ export function AppShell() {
       document.removeEventListener("visibilitychange", update);
     };
   }, []);
-  const viewedTab = windowFocused && !(isMobile && sidebarOpen) ? workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId) : undefined;
+  const obscured = useContext(HubObscured);
+  const viewedTab = windowFocused && !settingsOpen && !obscured && !(isMobile && (sidebarOpen || rightPanelOpen)) ? workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId) : undefined;
   const viewedPiSessionId = selectedSession?.id ?? null;
+  useHubPresence(workspaceMachine(), viewedTab, viewedPiSessionId);
   useEffect(() => {
     if (viewedTab && notificationLog) void markNotificationsRead({ ids: unreadNotificationsForTab(notificationLog, viewedTab, viewedPiSessionId) });
   }, [markNotificationsRead, notificationLog, viewedPiSessionId, viewedTab]);
@@ -1652,6 +1658,15 @@ export function AppShell() {
       const workspace = cwd === activeCwd ? null : notificationOpenWorkspace({ cwd }, projectWorkspaces).workspace;
       if (!workspace || workspace.id === activeProjectId) openDevTasks(target ?? {});
       else openInProject(workspace, devTarget);
+    },
+    quoteRecordedLine: (draft, text) => {
+      const candidates = [...chatPorts(scope).entries()].filter(([, port]) => port.draft === draft);
+      const target = candidates.find(([id]) => id === activeWorkspaceTabId) ?? candidates[0];
+      if (!target || !workspaceTabs.some(tab => tab.id === target[0])) return false;
+      target[1].insert(text);
+      activateWorkspaceTab(target[0]);
+      if (isMobile) setRightPanelOpen(false);
+      return true;
     },
     refreshFiles: handleExplorerRefresh,
     insertPiDraft,
@@ -1679,6 +1694,7 @@ export function AppShell() {
   workspaceActionsRef.current = latestWorkspaceActions;
   const workspaceActions = useMemo<WorkspaceActions>(() => ({
     openDevelopmentTask: (cwd, target) => workspaceActionsRef.current.openDevelopmentTask(cwd, target),
+    quoteRecordedLine: (draft, text) => workspaceActionsRef.current.quoteRecordedLine!(draft, text),
     refreshFiles: () => workspaceActionsRef.current.refreshFiles(),
     insertPiDraft: (prompt, sessionId) => workspaceActionsRef.current.insertPiDraft(prompt, sessionId),
     isFileDirty: (path) => workspaceActionsRef.current.isFileDirty(path),
@@ -1714,6 +1730,39 @@ export function AppShell() {
   const activeFileTab = fileTabs.find((t) => t.id === activeFileTabId) ?? null;
   // Counts across every workspace, like the activity center it opens.
   const { active: activityCount, approval: approvalCount } = activityTotals(workspaceActivity.activityById, workspaceActivity.closedProjects);
+  const ports = chatPorts(scope);
+  const [sources, setSources] = useState<Record<string, Pick<Handoff, "from" | "draft" | "entry">>>({});
+  const handoff = useCallback(({ target, cwd, text, from, draft, entry }: Handoff) => {
+    const origin = ports.get(from);
+    if (!chatStorage.ready || origin?.draft !== draft || origin.cwd !== cwd || activeWorkspaceTabId !== from)
+      return "The source chat changed. Reopen the handoff.";
+    let id: string;
+    if (target === "pi") {
+      const pi = ports.get("pi");
+      if (!pi || pi.cwd !== cwd) return "Open a Pi chat in this directory first.";
+      pi.insert(text);
+      id = "pi";
+      activateWorkspaceTab(id);
+    } else {
+      const key = "new-" + randomId();
+      id = target === "codex" ? codexChatTabId(key) : claudeChatTabId(key);
+      setDraft(target + ":" + id, { value: text, images: [] });
+      dispatchCenter({ type: "open", tab: target === "codex"
+        ? { id, label: "New Codex chat", kind: "codex-chat", cwd, newChat: true, approvalPolicy: "untrusted" }
+        : { id, label: "New Claude chat", kind: "claude-chat", cwd, newChat: true, permissionMode: "default" } });
+    }
+    const targetKey = target === "pi" ? ports.get("pi")!.draft : id;
+    setSources(old => Object.fromEntries([...Object.entries(old).filter(([k]) => k !== targetKey).slice(-49), [targetKey, { from, draft, entry }]]));
+    if (isMobile) { setSidebarOpen(false); setRightPanelOpen(false); }
+    return null;
+  }, [ports, chatStorage.ready, activeWorkspaceTabId, activateWorkspaceTab, setDraft, isMobile, setRightPanelOpen]);
+  const source = sources[activeWorkspaceTabId === "pi" ? selectedSession?.id ?? "new:" + activeCwd : activeWorkspaceTabId];
+  const [splitChats, setSplitChats] = useState<{ cwd: string | null; pair: ChatPair } | null>(null);
+  const chats = workspaceTabs.filter(tab => tab.kind === "pi" ? showChat : tab.kind !== "terminal");
+  const canSplit = !isMobile && chats.length > 1 && chats.some(tab => tab.id === activeWorkspaceTabId);
+  const pair = canSplit && splitChats && splitChats.cwd === activeCwd && splitChats.pair.includes(activeWorkspaceTabId)
+    && splitChats.pair.every(id => chats.some(tab => tab.id === id)) ? splitChats.pair : null;
+  if (splitChats && !pair) setSplitChats(null);
   const showWorkspaceTabBar = workspaceTabs.length > 1;
   const activityControl = <button type="button" aria-label="Workspace activity" title="Workspace activity" aria-haspopup="dialog" aria-expanded={activityCenterOpen} onClick={openActivityCenter} style={{ display: "flex", alignItems: "center", gap: 5, alignSelf: "stretch", flexShrink: 0, padding: "0 10px", border: 0, borderLeft: "1px solid var(--border)", background: activityCenterOpen ? "var(--bg-selected)" : "transparent", color: approvalCount > 0 ? getProductStatus("approval").color : activityCount > 0 ? "var(--accent)" : "var(--text-dim)", cursor: "pointer", font: "10.5px/1 inherit" }}>
     <Activity size={15} /><span>{activityCount}</span>{approvalCount > 0 && <ProductStatusDot status="approval" size={6} title={`${approvalCount} waiting for your input`} />}<UnreadNotificationBadge />
@@ -1726,6 +1775,7 @@ export function AppShell() {
   const documentTitle = windowTitle({ cwdName: activeCwdName, approvals: approvalCount, unread: unreadNotifications });
 
   useEffect(() => {
+    if (workspaceMachine()) return;
     const syncWindowTitle = () => {
       if (document.title !== documentTitle) document.title = documentTitle;
     };
@@ -1734,7 +1784,7 @@ export function AppShell() {
     const observer = new MutationObserver(syncWindowTitle);
     observer.observe(document.head, { childList: true, subtree: true, characterData: true });
     return () => observer.disconnect();
-  }, [documentTitle]);
+  }, [documentTitle, workspaceMachine]);
 
   const sidebarContent = (
     <>
@@ -1778,7 +1828,7 @@ export function AppShell() {
   if (!chatStorage.ready) return <div role="status">Loading saved messages…</div>;
 
   return (
-    <WorkspaceActionsProvider value={workspaceActions}>
+    <WorkspaceActionsProvider value={workspaceActions}><Transfer.Provider value={handoff}>
     <style>{`
       @keyframes session-info-pop {
         0% {
@@ -2024,12 +2074,36 @@ export function AppShell() {
               onRevealAgent={handleRevealAgent}
             />
           </div>
+          {canSplit && <label className="chat-split-picker" data-enabled={!!pair} title="Split chats">
+            <Columns2 size={16} />
+            <select aria-label="Split chats" value={pair?.find(id => id !== activeWorkspaceTabId) ?? ""}
+              onChange={event => {
+                const other = event.target.value;
+                if (!other) return setSplitChats(null);
+                if (!center.mountedIds.includes(other)) {
+                  activateWorkspaceTab(other);
+                  activateWorkspaceTab(activeWorkspaceTabId);
+                }
+                setSplitChats({ cwd: activeCwd, pair: [activeWorkspaceTabId, other] });
+              }}>
+              <option value="">{pair ? "Close split" : "Split with…"}</option>
+              {chats.filter(tab => tab.id !== activeWorkspaceTabId).map(tab => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
+            </select>
+          </label>}
+          {source && (source.from !== "pi" || source.draft === (selectedSession?.id ?? "new:" + activeCwd)) && workspaceTabs.some(tab => tab.id === source.from) && <button type="button" className="chat-source-link"
+            title="Return to handoff source" aria-label="Return to handoff source" onClick={() => {
+              const origin = ports.get(source.from);
+              if (!origin || origin.draft !== source.draft) return;
+              activateWorkspaceTab(source.from);
+              if (source.entry) requestAnimationFrame(() => origin.locate(source.entry!));
+            }}>↩ Source</button>}
           {showWorkspaceTabBar && !isMobile && topRightControls}
         </div>
         {/* Pi-specific controls are only relevant while the Pi workspace is active. */}
         <TopBar
           syncRef={setSyncHost}
           activeWorkspaceTabId={activeWorkspaceTabId}
+          piInSplit={pair?.includes("pi")}
           showWorkspaceTabBar={showWorkspaceTabBar}
           handleSidebarToggle={handleSidebarToggle}
           sidebarOpen={sidebarOpen}
@@ -2057,7 +2131,7 @@ export function AppShell() {
 
         {/* Chat content */}
         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
-          <div style={{ position: "absolute", inset: 0, display: activeWorkspaceTabId === "pi" ? "block" : "none" }}>
+          <div {...paneProps("pi", activeWorkspaceTabId, pair, handleSelectWorkspaceTab)}>
           {showChat ? (
             <ProjectChats
               syncHost={syncHost}
@@ -2121,7 +2195,7 @@ export function AppShell() {
             )
           ) : null}
           </div>
-          <CenterWorkspace state={center} renderTab={(tab) => {
+          <CenterWorkspace pair={pair} activate={handleSelectWorkspaceTab} state={center} renderTab={(tab) => {
             if (tab.kind === "claude-chat") return <ClaudeChatTabView tab={tab} active={activeWorkspaceTabId === tab.id} activeCwd={activeCwd} onStatusChange={handleCodexTabStatus} onConfigurationChange={handleClaudeTabConfiguration} onCreated={handleClaudeChatCreated} />;
             const terminal = tab.terminalId ? terminals[tab.terminalId] ?? null : null;
             return tab.kind === "codex-chat" && (terminal || tab.sourceSessionId || tab.newChat)
@@ -2318,7 +2392,7 @@ export function AppShell() {
       onPluginsReloaded={() => setSessionKey((key) => key + 1)}
     />}
     {discardedDraftNotice && <div role="status" aria-live="polite" data-testid="discarded-draft-notice" style={{ position: "fixed", right: 14, bottom: 14, zIndex: 1400, maxWidth: "min(420px,calc(100vw - 28px))", minHeight: 44, display: "flex", alignItems: "center", gap: 10, padding: "8px 9px 8px 13px", border: "1px solid var(--border)", borderRadius: 9, background: "var(--bg-panel)", color: "var(--text)", boxShadow: "0 16px 44px rgba(0,0,0,.36)", fontSize: 12 }}><span style={{ minWidth: 0, flex: 1, overflowWrap: "anywhere" }}>{discardedDraftNotice}</span><button type="button" aria-label="Dismiss notice" onClick={() => setDiscardedDraftNotice(null)} style={{ width: 28, height: 28, display: "grid", placeItems: "center", padding: 0, border: 0, borderRadius: 5, background: "transparent", color: "var(--text-dim)", cursor: "pointer" }}><X size={13} /></button></div>}
-    </WorkspaceActionsProvider>
+    </Transfer.Provider></WorkspaceActionsProvider>
   );
 }
 

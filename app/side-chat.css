@@ -70,3 +70,8 @@
 .draft-sync { padding: 6px 10px; background: var(--bg-hover); border-radius: 9px; }
 .draft-sync pre { max-height: 14dvh; overflow: auto; }
 .draft-sync button { min-height: 38px; padding: 4px 8px; color: var(--accent); }
+.prompt-neighbors { display: flex; gap: 4px; }
+.composer-actions-sheet .prompt-neighbors button { min-width: 0; flex: 1; justify-content: center; }
+.composer-actions-sheet .saved-message .saved-locate { width: 44px; color: var(--accent); }
+.quote-code { display: none; }
+:is(.pi-chat, .codex-aui-thread) [data-chat-message] .quote-code { display: inline-flex; }

@@ -120,6 +120,7 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
   }
   const store = openStore(dir);
   prepareSignIn(password, dir);
+  process.env.PI_WEB_PUSH_FILE = path.join(dir, "push.json");
 
   const auth = require("../auth.cjs");
   const { writeJson, isPublicAsset, handleAuthRequest, handleClientError } = require("../auth-http.cjs");
@@ -131,6 +132,7 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
   // Without this, app/hub/page.tsx is a 404.
   globalThis.__piWebHub = true;
   globalThis.__piHubGateway = !globalThis.__hubTestListeners;
+  const pushApi = require("../web-push-api.cjs");
   if (!nextHandler) ({ nextHandler, nextUpgrade } = await loadNext({ dev, hostname, port }));
 
   const { isAllowedHost } = createAllowedHost(hostname);
@@ -165,9 +167,14 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
       const hosts = isLoopbackHost(hostname) ? [] : require("../https-setup.cjs").lanAddresses().map(ip => `${tls ? "https" : "http"}://${ip}:${hubPort}`);
       return devicePairing.manage(req, res, { hosts });
     }
+    if (globalThis.__piHubGateway && pathname === "/sw.js" && (req.method === "GET" || req.method === "HEAD")) {
+      res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-cache" });
+      return res.end(fs.readFileSync(path.join(ROOT, "public/sw.js")));
+    }
+    const alert = pathname && /^\/api\/hub\/alert\/([a-f0-9-]{36})$/.exec(pathname);
     const isPage = pathname === "/" || pathname === "/hub";
     const isAsset = pathname !== null && isPublicAsset(pathname);
-    const isOwnApi = pathname !== null && (authDevicesApi.isPath(pathname) || api.isPath(pathname));
+    const isOwnApi = pathname !== null && (alert || pushApi.isPath(pathname) || authDevicesApi.isPath(pathname) || api.isPath(pathname));
     if (!isPage && !isAsset && !isOwnApi && !SIGN_IN_PATHS.has(pathname) && pathname !== "/api/client-error") return writeJson(res, 404, { error: "not found" });
     if ((isPage || isAsset) && req.method !== "GET" && req.method !== "HEAD") return writeJson(res, 405, { error: "method not allowed" });
     if (isAsset) return nextHandler(req, res);
@@ -192,6 +199,15 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
       return nextHandler(req, res);
     }
     if (pathname === "/api/client-error") return req.method === "POST" ? handleClientError(req, res) : writeJson(res, 405, { error: "method not allowed" });
+    if (alert) {
+      if (req.method !== "GET") return writeJson(res, 405, { error: "method not allowed" });
+      const target = alerts.resolve(alert[1]);
+      return writeJson(res, target ? 200 : 404, target || { error: "Notification expired" });
+    }
+    if (pushApi.isPath(pathname)) {
+      void pushApi.handle(req, res, url, delivery).then(() => pathname === "/api/push/subscribe" && res.statusCode === 204 ? alerts.tick() : undefined).catch(() => res.destroy());
+      return;
+    }
     if (api.isPath(pathname)) return api.handle(req, res, pathname);
     return authDevicesApi.handle(req, res, url);
   }
@@ -246,7 +262,12 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
     hostname, tls, hubPort, isAllowedHost, onPortInUse: (id, inUse) => status.setPortInUse(id, inUse) });
   const ports = createMachinePorts({ testPorts, store, tls, hubPort, isAllowedHost });
   status = createHubStatus({ store, unified: globalThis.__piHubGateway, upstreamFor: ({ id }) => ports.upstream(id) });
+  const push = require("../web-push.cjs");
+  const delivery = require("./delivery.cjs").createDelivery({ file: path.join(dir, "delivery.json"), push,
+    paired: id => status.state().machines.some(machine => machine.id === id) });
+  const alerts = require("./alerts.cjs").createAlerts({ status, ports, push, delivery });
   api = createHubApi({ store, status, ports });
+  void alerts.tick();
 
   if (isOpen) console.warn("WARNING: the hub is reachable from the network over plain HTTP. Unless the network is encrypted, others can read the password and everything the machines send.");
   warnAboutOpenFolder(dir);
@@ -257,6 +278,8 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
     port: hubPort,
     /** Ends every listener, connection and timer. */
     async close() {
+      alerts.stop();
+      delivery.close();
       status.stop();
       ports.close();
       main.end();

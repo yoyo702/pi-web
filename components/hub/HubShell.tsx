@@ -1,7 +1,9 @@
 "use client";
+import { HubNotificationMachines, HubObscured, useHubDelivery, useHubTitle } from "@/hooks/useHubNotifications";
+import { useHubSwipe } from "@/hooks/useHubSwipe";
 import { HubStatus, MobileLatency, type TaskFilter } from "./HubStatus";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffectEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { HubStatusHost, MobileHubConnection } from "@/components/ChatSync";
 import { WorkspaceContext } from "@/hooks/useWorkspaceScope";
@@ -73,7 +75,7 @@ function useWorkspacePages({ currentId, runtime, hubRef, receiver, told, setPage
     isUnsaved: async id => runtime.current?.id === id && runtime.current.client.hasUnsavedContent(),
     render: props => <MachinePage key={props.machine.id} {...props}>
       {bound?.id === props.machine.id && <div className={`hub-workspace ${styles.workspace}`} inert={blocked} data-machine={bound.id}>
-        <WorkspaceContext.Provider value={bound.scope}><Workspace /></WorkspaceContext.Provider>
+        <WorkspaceContext.Provider value={bound.scope}><HubObscured.Provider value={blocked}><Workspace /></HubObscured.Provider></WorkspaceContext.Provider>
       </div>}
     </MachinePage>,
   };
@@ -86,6 +88,8 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
   const [statusHost, setStatusHost] = useState<HTMLDivElement | null>(null);
   const runtime = useRef<Runtime | null>(null);
   const { hub, live } = useHubState();
+  useHubDelivery(unified && !!hub);
+  useHubTitle(unified ? hub?.machines : undefined);
   const isAsking = useRef(false);
   /** Shows a browser dialog. It stops this window, so what pages ask for meanwhile arrives right after it and is `refused`: no page can pile up dialogs. */
   const ask = useCallback(<T,>(show: () => T, refused: T): T => {
@@ -170,9 +174,42 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
     if (fallback) openMachine(fallback);
   };
 
-  const [inbox, setInbox] = useState<boolean | TaskFilter | { project: string }>(false);
+  const swipe = useHubSwipe(".project-mobile-trigger");
+  const [inbox, setInbox] = useState<boolean | "recent" | TaskFilter | { project: string } | { machine: string }>(false);
   const openSwitcher = useCallback(() => { setInbox(false); setIsSwitcherOpen(true); }, []);
   const closeSwitcher = useCallback(() => { wantsFocus.current = true; setIsSwitcherOpen(false); }, []);
+  const alertSequence = useRef(0);
+  const openAlert = useEffectEvent(async (id: string) => {
+    if (!/^[a-f0-9-]{36}$/.test(id)) return;
+    const sequence = ++alertSequence.current;
+    const target = await hubRequest<HubRecent | { machineId: string }>("GET", "alert/" + id).catch(() => null);
+    if (sequence !== alertSequence.current) return;
+    const machine = hubRef.current?.machines.find(m => m.id === target?.machineId);
+    setManaging(false);
+    setDialog(null);
+    closeSwitcher();
+    if (target && machine && "kind" in target && machine.connection === "online") {
+      go(selectConversation(shellRef.current, target));
+    } else if (machine) setDialog({ view: "health", machineId: machine.id });
+    else { setInbox(true); setIsSwitcherOpen(true); }
+  });
+  const readyForAlerts = !!hub && unified;
+  useEffect(() => {
+    if (!readyForAlerts) return;
+    const id = new URLSearchParams(location.hash.slice(1)).get("alert");
+    if (id) {
+      history.replaceState(history.state, "", location.pathname + location.search);
+      void openAlert(id);
+    }
+    const receive = (event: MessageEvent) => {
+      if (event.data?.type !== "hub:open-alert") return;
+      navigator.serviceWorker.controller?.postMessage({ type: "hub:alert-received", id: event.data.id });
+      void openAlert(event.data.id);
+    };
+    navigator.serviceWorker?.addEventListener("message", receive);
+    navigator.serviceWorker?.controller?.postMessage({ type: "hub:ready" });
+    return () => navigator.serviceWorker?.removeEventListener("message", receive);
+  }, [readyForAlerts]);
   const layout = useRef(isMobile);
   const hasPanel = hub?.machines.length !== 0;
   useEffect(() => {
@@ -363,11 +400,15 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
         command={(action, root) => { setManaging(false); runtime.current?.client.railCommand(action, root); }}
         toggleBar={entry => orNotice(changeBar(bar.some(item => item.key === entry.key)
           ? { action: "remove", key: entry.key } : { action: "add", ...entry }))} />}
-    <div className="hub-pages">
+    <div className="hub-pages" {...(unified && isMobile && swipe(direction => {
+      setInbox(direction === "left" ? "recent" : true);
+      setIsSwitcherOpen(true);
+    }))}>
       {machines.length === 0 && !retained && <div className="hub-page-cover"><section className="hub-card">
         <MachineLinkForm onDone={onConnected} />
         <div className="hub-card-footer"><button type="button" onClick={() => setDialog({ view: "devices" })}>Hub devices & pairing</button><button type="button" onClick={() => void signOut()}>Sign out of the hub</button></div>
       </section></div>}
+      <HubNotificationMachines.Provider value={unified ? machines : null}>
       <HubStatusHost.Provider value={statusHost}>
       {driver.ids.map(id => {
         const machine = machines.find(candidate => candidate.id === id) ?? retained;
@@ -380,6 +421,7 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
         </MobileHubConnection.Provider>;
       })}
       </HubStatusHost.Provider>
+      </HubNotificationMachines.Provider>
     </div>
     </div>
     {retained && <p className="hub-notice" role="alert">{retained.name} was removed. Copy your edits before leaving.
@@ -391,8 +433,12 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
       <button type="button" aria-label="Dismiss" onClick={() => setHubNoticeClosed(true)}><X size={13} /></button></p>}
     {notice && <p className="hub-notice" role="alert"><span>{notice}</span><button type="button" aria-label="Dismiss" title="Dismiss" onClick={() => { setNotice(null); backToPage(); }}><X size={13} /></button></p>}
     {machines.length > 0 && !isMobile && <div className="hub-bar">
-      <MachineMenu machines={machines} currentId={currentId} live={live} onSelect={openMachine} onAdd={() => setDialog({ view: "add" })} onManage={() => setDialog({ view: "manage" })} onSignOut={() => void signOut()} />
-      <button className="hub-machine-button" style={{ marginTop: 4 }} aria-label="Projects and sessions" data-hint="Browse projects, sessions and tasks across machines" title="Projects and sessions" onClick={openSwitcher}><Search size={14} /></button>
+      <MachineMenu machines={machines} currentId={currentId} live={live} onSelect={openMachine}
+        tasks={unified ? {
+          show: machine => { setInbox({ machine }); setIsSwitcherOpen(true); },
+          open: recent => go(selectConversation(shellRef.current, recent)),
+        } : undefined} onAdd={() => setDialog({ view: "add" })} onManage={() => setDialog({ view: "manage" })} onSignOut={() => void signOut()} />
+      <button className="hub-machine-button" style={{ marginTop: 4, marginInlineStart: 4 }} aria-label="Projects and sessions" data-hint="Browse projects, sessions and tasks across machines" title="Projects and sessions" onClick={openSwitcher}><Search size={14} /></button>
       {bar.length ? <BottomBarTabs tabs={hubBarTabs(hub, live)} activeKey={activeKey(shell)}
         onConversation={unified ? recent => go(selectConversation(shellRef.current, recent)) : undefined}
         onTasks={unified ? tab => { setInbox({ project: tab.key }); setIsSwitcherOpen(true); } : undefined}

@@ -15,6 +15,7 @@ import type { WorkspaceActivityState } from "@/lib/rail-activity";
 
 /** As GET /api/hub/state answers (server/hub/status.cjs). */
 export interface HubMachine {
+  unread?: number;
   version?: string;
   catalogSync?: { state: "pending" | "failed" | "ready"; reason?: "groups" | "favorites" | "save"; lastSuccess?: number };
   id: string;

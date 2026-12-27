@@ -26,4 +26,4 @@ if (!dev && (!build || !fs.existsSync(path.join(root, build.distDir)))) {
 }
 const distDir = dev ? (isHub ? ".next-hub" : ".next") : build.distDir;
 const launch = isHub ? launchHub : launchProduction;
-launch(root, distDir, { port: service.port, dev });
+launch(root, distDir, { port: service.port, dev, supervised: !isHub && dev && process.platform === "darwin" });

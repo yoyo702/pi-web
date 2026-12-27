@@ -1,5 +1,7 @@
 "use client";
 
+import { InterruptedTurn } from "@/components/ServerRestartNotice";
+
 import { DisplayMenu } from "@/components/ConversationDisplay";
 
 import { readingAnchor } from "@/hooks/useReadingPosition";
@@ -396,7 +398,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
     return () => controller.abort();
   }, [findingAnchor]);
 
-  const send = useCallback(async (textOverride?: string, images: ChatDraftImage[] = []): Promise<boolean> => {
+  const send = useCallback(async (textOverride?: string, images: ChatDraftImage[] = [], resumeToken?: string): Promise<boolean> => {
     const text = textOverride?.trim() ?? "";
     if ((!text && !images.length) || connection !== "connected") return false;
     const uuid = crypto.randomUUID();
@@ -406,7 +408,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
     // The transcript keeps an `image` block per image, before the text.
     const content = images.length ? [...images.map(() => ({ type: "image" })), ...(text ? [{ type: "text", text }] : [])] : text;
     setPending((current) => [...current, { type: "user", uuid, pending: true, message: { role: "user", content } }]);
-    const body = { cwd, text, images: images.map((image) => `data:${image.mimeType};base64,${image.data}`), uuid, model, permissionMode };
+    const body = { resumeToken, cwd, text, images: images.map((image) => `data:${image.mimeType};base64,${image.data}`), uuid, model, permissionMode };
     try {
       if (!sessionId) {
         // The first message of a new chat creates the session.
@@ -513,7 +515,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
     <header style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
       <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><strong style={{ color: "var(--text)" }}>Claude Chat{title ? ` · ${title}` : !sessionId ? " · New chat" : ""}</strong><span title={cwd}> · {cwd}</span></span>
       <DisplayMenu conversation={sessionId ? "claude:" + sessionId : undefined} />
-      <ChatSync active={active} recover={() => setReloadKey(key => key + 1)} positionUrl={active && positionSupported && sessionId ? `/api/claude/chat/${encodeURIComponent(sessionId)}/sync?${new URLSearchParams({ cwd })}` : undefined}
+      <ChatSync conversation={sessionId ? draftKey : undefined} active={active} recover={() => setReloadKey(key => key + 1)} positionUrl={active && positionSupported && sessionId ? `/api/claude/chat/${encodeURIComponent(sessionId)}/sync?${new URLSearchParams({ cwd })}` : undefined}
         readCursor={readCursor} connection={connection} checked={checked} delivery={delivery} revision={history.at(-1)?.uuid}
         disabled={sending || connection === "loading"} refresh={sessionId ? () => { if (connection === "failed") setReloadKey(key => key + 1); else reconcileRef.current?.(); } : undefined} />
       {cursor !== null && <button type="button" onClick={() => void loadEarlier()} disabled={loadingEarlier} style={buttonStyle}>{loadingEarlier ? "Loading…" : "Load earlier"}</button>}
@@ -524,6 +526,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
     </div> : !sessionId && forkOf && !error ? <div style={{ padding: "7px 10px", color: "var(--text-muted)", fontSize: 12 }}>
       {forkOf.at ? "Your first message starts a fork with the conversation before the chosen message." : "Your first message starts a fork with a copy of the whole conversation."} The original session is left unchanged.
     </div> : error && <div role="alert" style={{ padding: "7px 10px", color: "#fca5a5", fontSize: 12 }}>{error}{connection === "failed" ? <button type="button" onClick={() => { setError(null); setReloadKey((key) => key + 1); }} style={{ ...buttonStyle, marginLeft: 8 }}>Reconnect</button> : null}</div>}
+    {active && <InterruptedTurn kind="claude" id={sessionId} disabled={runState !== "idle" || connection !== "connected" || !!conflict} send={send} />}
     {runtimeAgents.some((agent) => !agent.status || agent.status === "running") && <BackgroundWork agents={runtimeAgents.filter((agent) => !agent.status || agent.status === "running")} onStop={stop} disabled={running || sending} />}
     <div style={{ flex: 1, minHeight: 0 }}><ClaudeAgentContext.Provider value={agents}>
       <CodexAssistantThread active={active} startedAt={turnStartedAt}

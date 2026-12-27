@@ -31,7 +31,7 @@ function createScheduler(deps = {}) {
   const disabled = deps.disabled ?? process.env.PI_WEB_SCHEDULER_DISABLED === "1";
   const active = new Map();
   let timer = null, releaseLeader = null, stopped = false, starting = true, ticking = false, otherLeader = false;
-  let observedRevision = -1;
+  let observedRevision = -1, preparing = 0;
   const state = () => ({ running: !!releaseLeader && !stopped && !disabled, available: !disabled && !stopped && (!!releaseLeader || otherLeader), disabled });
   function finish(id, status, error, extra = {}) {
     storage.mutate((data) => {
@@ -166,7 +166,10 @@ function createScheduler(deps = {}) {
           else { job.nextRunAt = nextTime(job.timing, current, job.nextRunAt); if (!job.nextRunAt) job.enabled = false; }
           if (run.status === "starting") claimed = { job: { ...job }, run };
         });
-        if (claimed) void launch(claimed.job, claimed.run);
+        if (claimed) {
+          preparing++;
+          void launch(claimed.job, claimed.run).finally(() => { preparing--; });
+        }
       }
       // Retry durable settlement if a previous callback briefly met a file lock.
       for (const [id, running] of active) {
@@ -203,7 +206,7 @@ function createScheduler(deps = {}) {
     if (!active.has(id)) throw new store.ScheduleError("run_active", "This run is owned by another server");
     manager.stopTerminal(run.terminalId);
   }
-  return { start, stop, tick, state, stopRun };
+  return { start, stop, tick, state, stopRun, preparing: () => preparing };
 }
 function defaultScheduler() {
   if (!global.__piWebTaskScheduler) {

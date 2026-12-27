@@ -1,0 +1,28 @@
+.settings-content .activity-center-push { margin-top:14px; padding:12px; border:1px solid var(--border); border-radius:12px; }
+.hub-push-options { display:grid; min-width:0; gap:4px; padding:8px 0 0; border:0; font-size:12px; }
+.hub-push-options legend { font-weight:600; }
+.settings-content :is(.hub-push-options,.activity-center-push-events) label, .hub-push-options > div { display:flex; align-items:center; gap:8px; min-height:32px; overflow-wrap:anywhere; }
+.settings-content .activity-center-push-events { padding:0; }
+.settings-content .activity-center-push input[type=checkbox] { min-width:16px; min-height:16px; width:16px; height:16px; padding:0; accent-color:var(--accent); }
+.hub-push-options > div { flex-wrap:wrap; }
+.hub-push-options summary { padding-block:8px; cursor:pointer; }
+.hub-push-options details { max-height:180px; overflow:auto; }
+.hub-push-options button { background:var(--bg-selected); border-radius:7px; color:var(--accent); padding:8px 10px; cursor:pointer; }
+.hub-push-options button:disabled { opacity:.55; }
+.hub-push-options [role=alert] { color:var(--status-failed); }
+@media (pointer:coarse) {
+  .settings-content :is(.hub-push-options,.activity-center-push-events) label, .hub-push-options button { min-height:44px; }
+}
+.settings-content .activity-center-push-events { min-width:0; }
+.settings-content .hub-push-options { margin:0; border-top:1px solid var(--border); }
+.settings-content .hub-push-options input[type=time] { background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:6px; color:var(--text); min-width:0; }
+.settings-content .hub-push-options small { color:var(--text-muted); }
+.activity-center-push:has([role=switch][aria-checked=true]) + .hub-local-sound { display:none; }
+.hub-push-options .hub-push-result { background:var(--bg-selected); padding:8px 10px; border-radius:7px; line-height:1.45; }
+.hub-delivery { margin-top:10px; border-top:1px solid var(--border); font-size:12px; overflow-wrap:anywhere; }
+.hub-delivery summary { cursor:pointer; padding:12px 0; font-weight:600; }
+.hub-delivery > div { max-height:min(45dvh,420px); overflow:auto; }
+.hub-delivery article { padding:10px 0; display:grid; gap:4px; border-bottom:1px solid var(--border); }
+.hub-delivery small { color:var(--text-muted); }
+.hub-delivery [data-state=failed] { color:var(--status-failed); }
+.hub-delivery [data-state=retry] { color:var(--accent); }

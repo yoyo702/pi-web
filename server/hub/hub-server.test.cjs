@@ -1041,3 +1041,24 @@ test("the hub routes HTTP, streams and terminal sockets by node without serving 
   socket.close();
   stream.destroy();
 });
+
+test("the unified hub serves its worker and protects its own push preferences and alert targets", async t => {
+  const hub = await useHub(t, { env: { PI_WEB_HUB_MACHINE_UI: "hub" } });
+  const worker = await hub.get("/sw.js");
+  assert.equal(worker.status, 200);
+  assert.match(worker.headers["content-type"], /javascript/);
+  assert.equal((await hub.anonymous().post("/api/push", {})).status, 401);
+  assert.equal((await hub.post("/api/push", {}, { headers: { origin: "https://other.example.com" } })).status, 403);
+  for (const path of ["/api/push/history", "/api/push/live", "/api/push/receipt"]) {
+    assert.equal((await hub.anonymous().post(path, {})).status, 401);
+    assert.equal((await hub.post(path, {}, { headers: { origin: "https://other.example.com" } })).status, 403);
+  }
+  assert.deepEqual((await hub.post("/api/push/history", {})).body, []);
+  const result = await hub.post("/api/push", {});
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.events, ["approval", "failed", "completed", "stalled", "connection"]);
+  assert.equal(result.body.subscribed, false);
+  const alert = "/api/hub/alert/12345678-0000-1111-2222-333333333333";
+  assert.equal((await hub.anonymous().get(alert)).status, 401);
+  assert.equal((await hub.get(alert)).status, 404);
+});

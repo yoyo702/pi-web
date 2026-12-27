@@ -76,7 +76,7 @@ function text(value, max) {
  * Records one event. Older unread entries for the same target are marked read:
  * only the latest state of a chat, session or terminal needs attention.
  */
-function add({ kind, event, targetId, cwd, projectRoot, title, detail, path: targetPath, replyPending, source }) {
+function add({ kind, event, targetId, cwd, projectRoot, title, detail, path: targetPath, replyPending, source, elapsedMs, editFiles }) {
   if (!KINDS.has(kind) || !EVENTS.has(event) || typeof targetId !== "string" || !targetId) return null;
   const entries = load();
   // A dev-task notice (source "dev-task") is not an answer to a chat's pending reply hint: older entries
@@ -98,6 +98,9 @@ function add({ kind, event, targetId, cwd, projectRoot, title, detail, path: tar
     // A Pi session file, so the browser can open the session.
     ...(typeof targetPath === "string" && targetPath ? { path: targetPath } : {}),
     ...(safeDetail ? { detail: safeDetail } : {}),
+    ...(Number.isSafeInteger(elapsedMs) && elapsedMs >= 0 && { elapsedMs }),
+    ...(Array.isArray(editFiles) && editFiles.length && { editFiles: editFiles.slice(0, 12)
+      .filter(file => typeof file === "string").map(file => text(file.split(/[\\/]/).pop(), 100)).filter(Boolean) }),
     createdAt: Date.now(),
     read: false,
     ...(devTask ? { source: "dev-task" } : {}),

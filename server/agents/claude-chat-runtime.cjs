@@ -304,6 +304,11 @@ function handleRecord(state, record) {
     // messages (command output) and sub-agent messages are not streamed.
     if (type === "assistant" && compact.piBlockIndex === undefined && !compact.parentToolUseId) compact.piBlockIndex = state.blockIndex;
     if (type === "assistant" && Array.isArray(record.message?.content)) {
+      for (const block of record.message.content) {
+        if (state.editFiles?.size >= 12) break;
+        if (block?.type === "tool_use" && ["Edit", "Write", "MultiEdit"].includes(block.name) &&
+            typeof block.input?.file_path === "string") state.editFiles?.add(block.input.file_path);
+      }
       for (const block of record.message.content) if (block?.type === "tool_use" && block.input?.run_in_background === true && typeof block.id === "string") state.backgroundCalls.add(block.id);
     }
     emit(state, compact);
@@ -328,6 +333,8 @@ function finishTurn(state, result) {
   const detail = failed ? (typeof result.result === "string" && result.result) || (Array.isArray(result.errors) && result.errors.join("; ")) || "Turn failed" : undefined;
   emit(state, { type: "result", subtype: result.subtype, is_error: failed, interrupted, result: failed ? detail : undefined, total_cost_usd: result.total_cost_usd, usage: result.usage, modelUsage: result.modelUsage });
   const base = { kind: "claude", targetId: state.sessionId, cwd: state.cwd, title: state.title || "Claude chat", projectRoot: state.projectRoot };
+  if (state.turnStartedAt) base.elapsedMs = Date.now() - state.turnStartedAt;
+  if (state.editFiles) base.editFiles = [...state.editFiles];
   if (failed) notifications.add({ ...base, event: "failed", detail });
   else if (!interrupted) notifications.add({ ...base, event: "completed" });
   workspaceStatus.notify("claude_runtimes");
@@ -446,6 +453,7 @@ async function send(state, { text = "", images = [], uuid, model = "", permissio
   cancelIdleShutdown(state);
   state.running = true;
   state.turnStartedAt = state.lastEventAt = Date.now();
+  state.editFiles = new Set();
   state.activity = "Starting turn";
   state.blockIndex = 0;
   // Images go before the text, as Claude Code sends pasted images.

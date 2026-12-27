@@ -1,12 +1,20 @@
 "use client";
 
+import { ChatTemplates } from "@/components/composer/ChatTemplates";
+import { NotebookTabs } from "lucide-react";
+import { ChatFiles, loadedOutputs, type Output } from "@/components/composer/ChatFiles";
+import { ChatTransfer } from "@/components/composer/ChatTransfer";
+import { ChatTab, chatPorts } from "@/components/composer/ChatBridge";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { useContext, useEffectEvent } from "react";
+import { Files, Forward } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { ConversationOutline, DraftShelf } from "@/components/composer/ConversationTools";
 import { Archive, ListTree, Copy } from "lucide-react";
 import { useAttachmentPicker } from "@/components/composer/AttachmentPicker";
 import { SlashCommands } from "@/components/composer/SlashCommands";
-import { SavedMessages } from "@/components/composer/SavedMessages";
+import { type Saved, SavedMessages } from "@/components/composer/SavedMessages";
 import { SentHistory } from "@/components/composer/SentHistory";
 import "@/app/side-chat.css";
 import { useMessageQuote } from "@/components/composer/MessageQuote";
@@ -42,7 +50,7 @@ interface Props {
   onOpen: () => void;
 }
 
-const titles = { outline: "Conversation outline", stash: "Stashed drafts", saved: "Saved messages", quote: "Quote message", main: "Add to chat", history: "Sent history", project: "Reference project file", commands: "Slash commands", side: "Ask in side chat", upload: "Upload to project" };
+const titles = { templates: "Chat templates", files: "Conversation outputs", transfer: "Hand off to agent", outline: "Conversation outline", stash: "Stashed drafts", saved: "Saved messages", quote: "Quote message", main: "Add to chat", history: "Sent history", project: "Reference project file", commands: "Slash commands", side: "Ask in side chat", upload: "Upload to project" };
 type View = keyof typeof titles;
 
 export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImages, imagesDisabled, onInsert, history, commands, loadCommands, loading, btwRef, onOpen }: Props) {
@@ -50,7 +58,42 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
   const [waiting, setWaiting] = useState(false);
   const [quote, setQuote] = useState("");
   const trigger = useRef<HTMLButtonElement>(null);
-  useMessageQuote(trigger, text => {
+  const [savedOrigin, setSavedOrigin] = useState<Saved>();
+  const [sourceId, setSourceId] = useState<string>();
+  const root = () => trigger.current?.closest<HTMLElement>(".pi-chat, .codex-aui-thread");
+  const ports = chatPorts(useWorkspaceScope());
+  const tab = useContext(ChatTab);
+  const [files, setFiles] = useState<Output[]>([]);
+  const append = useEffectEvent((text: string) => replaceText([draftText, text].filter(Boolean).join("\n\n")));
+  const go = useEffectEvent((id: string) => locate(id));
+  useEffect(() => {
+    if (!draftKey || !cwd) return;
+    const port = { cwd, draft: draftKey, insert: (text: string) => append(text), locate: (id: string) => go(id) };
+    return ports.register(tab, port);
+  }, [tab, cwd, draftKey, ports]);
+  function jump(row: HTMLElement) {
+    close();
+    requestAnimationFrame(() => {
+      row.scrollIntoView({ block: "start" });
+      row.animate([{ backgroundColor: "var(--bg-hover)" }, { backgroundColor: "transparent" }], 1100);
+    });
+  }
+  function locate(id: string) {
+    const row = root()?.querySelector<HTMLElement>('[data-entry-id="' + CSS.escape(id) + '"]');
+    if (row) jump(row);
+    else setError("Message is outside the loaded history. Load earlier messages and try again.");
+  }
+  function adjacent(direction: number) {
+    const rows = Array.from(root()?.querySelectorAll<HTMLElement>("[data-entry-id]") ?? []);
+    const index = rows.findIndex(row => row.dataset.entryId === sourceId);
+    if (index < 0) return setError("Message is no longer in the loaded history.");
+    const row = (direction < 0 ? rows.slice(0, index).reverse() : rows.slice(index + 1)).find(el => el.hasAttribute("data-prompt"));
+    if (row) jump(row);
+    else setError(direction < 0 ? "No earlier loaded prompt." : "No later loaded prompt.");
+  }
+  useMessageQuote(trigger, (text, id) => {
+    setSavedOrigin(undefined);
+    setSourceId(id);
     onOpen();
     setQuote(text.trim());
     open("quote");
@@ -70,6 +113,7 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
   const { pending } = attachments;
 
   function open(next: View) {
+    if (next === "transfer" || next === "files") setFiles(loadedOutputs(root()));
     if (next === "side") setSide(current => current ?? {});
     setError(""); setView(next);
   }
@@ -112,7 +156,11 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
         </header>
         {view === "main" && <>
           {attachments.media}
+          <div className="chat-tool-grid">
           <button type="button" disabled={pending} onClick={() => open("outline")}><ListTree />{titles.outline}<ChevronRight /></button>
+          {cwd && <button type="button" disabled={pending} onClick={() => open("files")}><Files />{titles.files}<ChevronRight /></button>}
+          {cwd && draftKey && <button type="button" disabled={pending} onClick={() => { setSourceId(undefined); setQuote(draftText); open("transfer"); }}><Forward />{titles.transfer}<ChevronRight /></button>}
+          {cwd && draftKey && <button type="button" disabled={pending} onClick={() => open("templates")}><NotebookTabs />{titles.templates}<ChevronRight /></button>}
           {draftKey && <button type="button" disabled={pending} onClick={() => open("stash")}><Archive />{titles.stash}<ChevronRight /></button>}
           <button type="button" disabled={pending || !cwd} onClick={() => open("project")}><FolderSearch />{titles.project}<ChevronRight /></button>
           <button type="button" disabled={pending || (!commands.length && !loadCommands)} onClick={() => {
@@ -123,10 +171,22 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
           <button type="button" disabled={pending || !cwd} onClick={() => open("saved")}><Bookmark />{titles.saved}<ChevronRight /></button>
           <button type="button" disabled={pending} onClick={() => { open("side"); }}><MessageSquarePlus />{titles.side}<ChevronRight /></button>
 
+          </div>
         </>}
+        {view === "templates" && cwd && draftKey && <ChatTemplates draft={draftKey} cwd={cwd} value={draftText} add={text => {
+          replaceText([draftText, text].filter(Boolean).join("\n\n"));
+          close();
+        }} />}
+        {view === "files" && cwd && <ChatFiles files={files} draft={draftKey} cwd={cwd} locate={locate} close={close} />}
+        {view === "transfer" && cwd && draftKey && <ChatTransfer files={files} draft={draftKey} entry={sourceId} initial={quote} cwd={cwd} close={close} />}
         {view === "outline" && <ConversationOutline close={close} />}
         {view === "stash" && draftKey && <DraftShelf draftKey={draftKey} value={draftText} replace={replaceText} close={close} />}
-        {view === "saved" && cwd && <SavedMessages key={cwd} cwd={cwd} select={text => { setQuote(text); open("quote"); }} />}
+        {view === "saved" && cwd && <SavedMessages key={cwd} cwd={cwd} conversation={draftKey} locate={locate} select={item => {
+          setSavedOrigin(item);
+          setSourceId(item.conversation === draftKey ? item.entry : undefined);
+          setQuote(item.text);
+          open("quote");
+        }} />}
         {view === "history" && <SentHistory key={cwd} cwd={cwd} history={history} select={insert} />}
         {view === "project" && cwd && <ProjectFilePicker cwd={cwd} select={insert} />}
         {view === "commands" && <SlashCommands commands={commands} loading={loading} insert={insert} />}
@@ -138,7 +198,12 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
           }}><Copy />Copy message</button>
           <button type="button" onClick={() => insert(quoted, true)}><Quote />Quote in main chat</button>
           <button type="button" onClick={() => { setSide({ quote: quoted }); open("side"); }}><MessageSquarePlus />Ask in side chat</button>
-          {cwd && <SavedMessages key={cwd} cwd={cwd} message={quote} select={setQuote} />}
+          {cwd && draftKey && <button type="button" onClick={() => open("transfer")}><Forward />{titles.transfer}</button>}
+          {sourceId && <div className="prompt-neighbors">
+            <button type="button" onClick={() => adjacent(-1)}>↑ Previous prompt</button>
+            <button type="button" onClick={() => adjacent(1)}>↓ Next prompt</button>
+          </div>}
+          {cwd && <SavedMessages key={cwd} cwd={cwd} conversation={savedOrigin ? savedOrigin.conversation : draftKey} sourceId={savedOrigin?.entry ?? sourceId} message={quote} />}
         </>}
         {side && <div className="btw-panel" hidden={view !== "side"}>
           <SideChat draftKey={draftKey} cwd={cwd} start={side} visible={view === "side"} waiting={waiting} setWaiting={setWaiting}

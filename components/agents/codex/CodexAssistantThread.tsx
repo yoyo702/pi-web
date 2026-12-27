@@ -150,7 +150,7 @@ function StyledMessage() {
   const custom = useAuiState((state) => state.message.metadata.custom) as { codexItem?: CodexConversationItem };
   const item = custom.codexItem;
   const files = item && source?.summaries.get(item.id);
-  return <MessagePrimitive.Root data-entry-id={item?.id} data-readable={item?.kind === "message" && !item.pending && !item.streaming ? "" : undefined} className="codex-aui-message"><MessagePrimitive.Parts components={{ Text: StyledText }} />{files && source && item && <TurnChanges files={files} provider={source.provider} sessionId={source.sessionId} replyEntryId={item.id} cwd={source.cwd} />}</MessagePrimitive.Root>;
+  return <MessagePrimitive.Root data-prompt={item?.kind === "message" && item.role === "user" ? "" : undefined} data-entry-id={item?.id} data-readable={item?.kind === "message" && !item.pending && !item.streaming ? "" : undefined} className="codex-aui-message"><MessagePrimitive.Parts components={{ Text: StyledText }} />{files && source && item && <TurnChanges files={files} provider={source.provider} sessionId={source.sessionId} replyEntryId={item.id} cwd={source.cwd} />}</MessagePrimitive.Root>;
 }
 const CODEX_SLASH_COMMANDS = ["/model", "/review", "/compact"];
 /** A command as typed (`"/model"`), or one described by the agent (name without the slash). */

@@ -128,6 +128,10 @@ async function handle(req, res, url) {
     // lookups can launch a separate Codex process.
     if (action === "sync") {
       if (req.method !== "GET") return send(res, 405, { error: "method not allowed" });
+      if (url.searchParams.get("inbox") === "1") {
+        const state = appServer.inbox(id, terminals.authorizedCwd);
+        return send(res, 200, { runtimeId: state.runtimeId, requests: [...state.incoming.values()].map(({ id, method, params }) => ({ id: String(id), method, params })) });
+      }
       return send(res, 200, appServer.position(id, url.searchParams.get("after"), terminals.authorizedCwd));
     }
     const session = await sessionFor(id);
@@ -167,6 +171,10 @@ async function handle(req, res, url) {
     if (action === "approve") {
       // The answer's shape depends on the request type; codex-requests validates it.
       if (typeof body.requestId !== "string") return send(res, 400, { error: "invalid approval", code: "invalid_request" });
+      if (body.runtimeId !== undefined) {
+        appServer.respond(appServer.inbox(id, terminals.authorizedCwd, body.runtimeId), body.requestId, body);
+        return send(res, 204, {});
+      }
       await claim(session, "ignore");
       appServer.respond(runtime(session, url), body.requestId, body);
       return send(res, 204, {});
@@ -183,7 +191,15 @@ async function handle(req, res, url) {
       }
       const options = turnOptions(body);
       await claim(session, body.terminals);
-      return send(res, 202, { turn: await appServer.prompt(runtime(session, url), text, options.model, options.approvalPolicy, images, clientMessageId, options.effort, options.serviceTier) });
+      const settle = body.resumeToken === undefined ? null : global.__piReserveInterrupted?.("codex", id, body.resumeToken);
+      if (body.resumeToken !== undefined && !settle) {
+        return send(res, 409, { error: "This interrupted turn is no longer available." });
+      }
+      let result;
+      try { result = await appServer.prompt(runtime(session, url), text, options.model, options.approvalPolicy, images, clientMessageId, options.effort, options.serviceTier); }
+      catch (error) { settle?.(false); throw error; }
+      settle?.(true);
+      return send(res, 202, { turn: result });
     }
     return send(res, 405, { error: "method not allowed" });
   } catch (error) {

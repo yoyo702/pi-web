@@ -2,9 +2,11 @@
 
 import { DisplayOptions } from "@/components/ConversationDisplay";
 
-import { useEffect, useRef, useState } from "react";
+import { PushNotificationsToggle } from "@/components/PushNotificationsToggle";
+import { HubNotificationMachines } from "@/hooks/useHubNotifications";
+import { useContext, useEffect, useRef, useState } from "react";
 import { NetworkDiagnostics } from "./NetworkDiagnostics";
-import { Activity, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
+import { Activity, Bell, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
 import { useAudio } from "@/hooks/useAudio";
 import { MobileAccessDialog } from "./MobileAccessDialog";
 import { ModelsConfig } from "./ModelsConfig";
@@ -28,12 +30,13 @@ interface Props {
   onPluginsReloaded?: () => void;
 }
 
-const sectionIcons = { general: Settings, access: Wifi, network: Activity, devices: MonitorSmartphone, models: Box, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
+const sectionIcons = { general: Settings, notifications: Bell, access: Wifi, network: Activity, devices: MonitorSmartphone, models: Box, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
 const sections = SETTINGS_SECTIONS.map((section) => ({ ...section, projectRequired: "projectRequired" in section && section.projectRequired, icon: sectionIcons[section.id] }));
 
 const UNSAVED_MODELS_WARNING = "You have unsaved changes to Models. Discard them?";
 
 export function SettingsPanel({ initialSection = "general", isDark, cwd, sessionId, onClose, onToggleTheme, onModelsChanged, onPluginsReloaded }: Props) {
+  const machines = useContext(HubNotificationMachines);
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [modelsDirty, setModelsDirty] = useState(false);
   const [instructionsDirty, setInstructionsDirty] = useState(false);
@@ -77,7 +80,11 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
             <div className="settings-title"><h2>Appearance</h2><p>Changes apply immediately across TianForge.</p></div>
             <section className="settings-section"><h3>Conversation display</h3><DisplayOptions /></section>
             <section className="settings-section"><h3>Theme</h3><button type="button" className="settings-action-row" onClick={onToggleTheme}>{isDark ? <Moon size={16} /> : <Sun size={16} />}<span><strong>Color theme</strong><small>{isDark ? "Dark" : "Light"}</small></span><span className="settings-value">Switch to {isDark ? "light" : "dark"}</span></button></section>
-            <section className="settings-section"><h3>Notifications</h3><button type="button" className="settings-action-row" onClick={onSoundToggle}>{soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}<span><strong>Completion sound</strong><small>Play a tone when an agent finishes</small></span><span className="settings-value">{soundEnabled ? "On" : "Off"}</span></button></section>
+          </>}
+          {section === "notifications" && <>
+            <div className="settings-title"><h2>Notifications</h2><p>{machines ? "For this browser across all Hub machines." : "For this browser on this server."}</p></div>
+            <PushNotificationsToggle hub={!!machines} machines={machines ?? []} />
+            <section className={machines ? "settings-section hub-local-sound" : "settings-section"}><h3>In-page sound</h3><button type="button" className="settings-action-row" onClick={onSoundToggle}>{soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}<span><strong>Completion sound</strong><small>{machines ? "Play a tone when Pi finishes if system notifications are off" : "Play a tone when an agent finishes"}</small></span><span className="settings-value">{soundEnabled ? "On" : "Off"}</span></button></section>
           </>}
           {section === "access" && <MobileAccessDialog embedded onClose={closeChild} />}
           {section === "network" && <NetworkDiagnostics sessionId={sessionId} />}

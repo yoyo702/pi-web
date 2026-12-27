@@ -44,6 +44,7 @@ import { beginOperation, traceOperation } from "./memory-attribution";
 import { installAccountModelDiscovery } from "./account-model-discovery";
 
 type NotificationLog = {
+  list?: () => Array<{ id: string; kind: string; targetId: string; replyPending?: boolean }>;
   resolveReplies?: (target: { kind: string; targetId: string }) => number;
   add(entry: { kind: "pi"; event: "completed" | "failed"; targetId: string; cwd: string; projectRoot?: string; title: string; path?: string; detail?: string; replyPending?: boolean }): unknown;
 };
@@ -211,13 +212,16 @@ export class AgentSessionWrapper {
   private runByWake = false;
   /** An agent_start was seen and its agent_settled not yet. */
   private runOpen = false;
+  private resumeClaim?: (accepted: boolean) => void;
   private runStartedAt = 0;
+  private editFiles = new Set<string>();
   private lastRunEventAt = 0;
 
+  progressProjectRoot?: string;
   taskProgress() {
     if (!this.runOpen) return;
     const tool = Array.from(this.activeToolCalls.values()).at(-1);
-    return { startedAt: this.runStartedAt, updatedAt: this.lastRunEventAt,
+    return { cwd: this.inner.sessionManager.getCwd(), projectRoot: this.progressProjectRoot, startedAt: this.runStartedAt, updatedAt: this.lastRunEventAt,
       activity: tool ? "Using " + tool.name.slice(0, 64) : "Generating response" };
   }
 
@@ -314,17 +318,20 @@ export class AgentSessionWrapper {
         return;
       }
       if (event.type === "agent_start") {
+        this.resumeClaim?.(true);
+        this.resumeClaim = undefined;
         this.deferredContextFailure = [];
-        if (!this.runOpen) { this.runStartedAt = Date.now(); this.runOpen = true; this.runByWake = this.wakeRun; this.wakeRun = false; }
+        if (!this.runOpen) { this.editFiles.clear(); this.runStartedAt = Date.now(); this.runOpen = true; this.runByWake = this.wakeRun; this.wakeRun = false; }
       }
       if (this.runOpen) this.lastRunEventAt = Date.now();
       if (event.type === "tool_execution_start") {
         const id = typeof event.toolCallId === "string" ? event.toolCallId : "";
         if (id) {
           const args = event.args && typeof event.args === "object"
-            ? event.args as { command?: unknown; timeout?: unknown }
+            ? event.args as { command?: unknown; timeout?: unknown; path?: unknown }
             : undefined;
           const name = typeof event.toolName === "string" ? event.toolName : "tool";
+          if ((name === "edit" || name === "write") && typeof args?.path === "string" && this.editFiles.size < 12) this.editFiles.add(args.path);
           const command = readActiveToolCommand(name, args);
           const subAgents = piSubAgentModels(name, args);
           this.activeToolCalls.set(id, {
@@ -395,6 +402,8 @@ export class AgentSessionWrapper {
       const entry = {
         kind: "pi" as const,
         ...outcome,
+        ...(this.runStartedAt && { elapsedMs: Date.now() - this.runStartedAt }),
+        editFiles: [...this.editFiles],
         targetId: this.sessionId,
         cwd,
         title: piSessionTitle(manager.getSessionName(), manager.getEntries()),
@@ -735,6 +744,28 @@ export class AgentSessionWrapper {
         if (!wake && !streamingBehavior && this.wakePrompts > 0) streamingBehavior = "followUp";
         // A queued prompt (streamingBehavior while another prompt runs) owns no run: it leaves the
         // running prompt's state and its prompt_done alone.
+        // Recheck after async preparation, immediately before claiming the prompt.
+        if (command.replyToNotice !== undefined && (wake || this.isRunning() ||
+          !notifications.list?.().some(n => n.kind === "pi" && n.targetId === this.sessionId && n.id === command.replyToNotice && n.replyPending))) {
+          releaseWake();
+          throw conflict("This question is no longer pending. Refresh the inbox.");
+        }
+        if (command.resumeToken !== undefined) {
+          const reserve = (globalThis as { __piReserveInterrupted?: (kind: string, id: string, token: unknown) => false | ((accepted: boolean) => void) }).__piReserveInterrupted;
+          const claim = !wake && !streamingBehavior && !this.isRunning() && reserve?.("pi", this.sessionId, command.resumeToken);
+          if (!claim) {
+            releaseWake();
+            throw conflict("This interrupted turn is no longer available.");
+          }
+          this.resumeClaim = claim;
+        }
+        const claim = command.resumeToken !== undefined ? this.resumeClaim : undefined;
+        const settleResume = (accepted: boolean) => {
+          if (claim && this.resumeClaim === claim) {
+            this.resumeClaim = undefined;
+            claim(accepted);
+          }
+        };
         const owner = !streamingBehavior || (!this.promptRunning && !this.inner.isStreaming);
         if (owner) this.promptRunning = true;
         const promptSequence = ++this.promptSequence;
@@ -751,6 +782,7 @@ export class AgentSessionWrapper {
           ...(streamingBehavior ? { streamingBehavior } : {}),
           source: "rpc",
         })).then(() => {
+          settleResume(true);
           releaseWake();
           if (this.wakeMark === promptSequence) this.wakeMark = undefined;
           if (owner) {
@@ -764,6 +796,7 @@ export class AgentSessionWrapper {
           if (this.wakeMark === promptSequence) this.wakeMark = undefined;
           const wasPromptRunning = owner && this.promptRunning;
           if (owner) this.promptRunning = false;
+          settleResume(false);
           invalidateSessionListCache();
           if (wasPromptRunning || !owner) {
             this.emit({
@@ -1789,6 +1822,7 @@ export async function startRpcSession(
 
     const wrapper = new AgentSessionWrapper(inner, subagents);
     wrapperRef = wrapper;
+    void resolveProject(cwd).then(project => { wrapper.progressProjectRoot = project.projectRoot; }, () => {});
     // When all tools are disabled, send an empty system prompt (see
     // lib/empty-system-prompt.ts); pi would otherwise still render one.
     if (toolNames?.length === 0) {

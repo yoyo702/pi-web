@@ -3040,7 +3040,7 @@ for (const engine of ["Codex", "Claude"]) {
     await chat.getByRole("button", { name: "Sync details" }).click();
     const detail = chat.getByRole("group", { name: "Conversation sync" });
     await expect(detail).toContainText("remote-turn");
-    await expect(detail).toContainText("Last read");
+    await expect(detail).toContainText("Last refresh");
     await detail.getByRole("button", { name: "Refresh conversation" }).click();
     await expect(chat.getByText(text, { exact: true })).toHaveCount(1);
     expect(posts).toEqual([]);
@@ -3087,10 +3087,12 @@ for (const engine of ["Claude", "Codex"]) test(engine + " repairs a missing chat
   await connect();
   const detail = chat.getByRole("group", { name: "Conversation sync" });
   await expect(detail).toContainText("Missing messages 1");
+  await expect(detail).toContainText("Last gap #1–4");
   await expect(chat.getByText(text, { exact: true })).toBeVisible();
   await connect();
   await expect(detail).toContainText("Synced");
   await expect(detail).toContainText("sample:4");
+  await expect(detail).toContainText("Caught up");
   await expect(input).toHaveValue("Unsent draft");
   expect(posts).toEqual([]);
 });
@@ -3138,4 +3140,46 @@ test("Claude restores an anchor beyond the first 300 messages and across history
   await expect(chat.getByText("early2", { exact: true })).toBeInViewport();
   await expect(chat.getByText("recent300", { exact: true })).not.toBeInViewport();
   await expect(chat.getByRole("button", { name: /Latest/ })).toBeVisible();
+});
+
+test("idle restart can be confirmed and cancelled and interrupted Pi turns need a click", async ({ page }) => {
+  const session = { id: "interrupted", cwd: "/tmp/pi-web-act-a", path: "/tmp/pi-web-act-a/session.jsonl", messageCount: 1,
+    firstMessage: "Check progress", created: "2026-01-01", modified: "2026-01-01" };
+  await mockActivityWorkspaces(page, [], [], { pi: [session] });
+  const actions: string[] = [], prompts: string[] = [];
+  const frame = { type: "server_code", changed: ["server/example.cjs"], restart: { boot: "one", waiting: false, seconds: null, busy: 1,
+    enabled: true, terminals: 0, interrupted: [{ id: session.id, kind: "pi", token: "first", activity: "Editing files", at: Date.now() }] } };
+  await page.route("**/api/agent/running/events", route => route.fulfill({ contentType: "text/event-stream", body: "data: " + JSON.stringify(frame) + "\n\n" }));
+  await page.route("**/api/agent/running", route => route.fulfill({ json: { messages: [frame] } }));
+  await page.route("**/api/agent-restart", route => {
+    const { action, boot } = route.request().postDataJSON();
+    expect(boot).toBe("one");
+    actions.push(action);
+    frame.restart.waiting = action === "schedule";
+    if (action === "dismiss") frame.restart.interrupted = [];
+    return route.fulfill({ json: frame.restart });
+  });
+  await page.route("**/api/sessions/interrupted?*", route => route.fulfill({ json: { sessionId: session.id, filePath: session.path,
+    info: session, tree: [], leafId: "user", agentState: { running: false },
+    context: { messages: [{ role: "user", content: "Check progress", timestamp: 1 }], entryIds: ["user"], model: { provider: "test", modelId: "test" } } } }));
+  await page.route("**/api/agent/interrupted/events", route => route.fulfill({ contentType: "text/event-stream", body: 'data: {"type":"connected","sessionId":"interrupted"}\n\n' }));
+  await page.route("**/api/agent/interrupted", route => {
+    const body = route.request().postDataJSON();
+    if (body?.type === "prompt") { expect(body.resumeToken).toBe("first"); prompts.push(body.message); }
+    return route.fulfill({ json: { running: false, success: true, data: [] } });
+  });
+  await page.goto("/?session=interrupted");
+  const notice = page.getByTestId("server-restart-notice");
+  page.once("dialog", dialog => dialog.accept());
+  await notice.getByText("Restart when idle").click({ timeout: 15000 });
+  await expect(notice).toContainText("Waiting for idle", { timeout: 10000 });
+  await notice.getByText("Cancel restart").click();
+  await expect.poll(() => actions).toEqual(["schedule", "cancel"]);
+  await expect(page.locator(".interrupted-turn")).toContainText("Editing files");
+  expect(prompts).toEqual([]);
+  await page.getByText("Review & continue").click({ timeout: 5000 });
+  await expect.poll(() => prompts.length).toBe(1);
+  expect(actions).toEqual(["schedule", "cancel"]);
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain("只继续未完成");
 });

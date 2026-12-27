@@ -226,6 +226,7 @@ test("Codex turns record completed, failed and approval; interrupted turns do no
   const state = protocolState();
   appServer.handleProtocolMessage(state, { method: "thread/name/updated", params: { threadId: "th", threadName: "Fix tests" } });
   appServer.handleProtocolMessage(state, { method: "turn/started", params: { turn: { id: "1" } } });
+  appServer.handleProtocolMessage(state, { method: "item/completed", params: { item: { type: "fileChange", changes: [{ path: "/a/test.ts" }] } } });
   appServer.handleProtocolMessage(state, { id: 900, method: "item/commandExecution/requestApproval", params: { command: "npm test" } });
   appServer.handleProtocolMessage(state, { method: "turn/completed", params: { turn: { id: "1", status: "completed", error: null } } });
   appServer.handleProtocolMessage(state, { method: "turn/started", params: { turn: { id: "2" } } });
@@ -236,6 +237,9 @@ test("Codex turns record completed, failed and approval; interrupted turns do no
   const recorded = notifications.list();
   assert.deepEqual(recorded.map((item) => [item.event, item.read]), [["failed", false], ["completed", true], ["approval", true]]);
   assert.equal(recorded[0].detail, "Rate limited");
+  assert.deepEqual(recorded[1].editFiles, ["test.ts"]);
+  assert.ok(recorded[1].elapsedMs >= 0);
+  assert.equal(recorded[0].editFiles, undefined);
   assert.ok(recorded.every((item) => item.title === "Fix tests" && item.kind === "codex" && item.targetId === "th" && item.cwd === "/a"));
 });
 
@@ -275,4 +279,16 @@ test("runtimes ended by a server shutdown are not recorded as failed", async (t)
   await exited;
   assert.equal(appServer.isClaimed(THREAD), false);
   assert.equal(notifications.list().length, 0);
+});
+
+test("timeline metadata persists bounded file names and valid durations only", t => {
+  useLog(t);
+  notifications.add({ kind: "pi", event: "completed", targetId: "a", elapsedMs: 64000, editFiles: ["/demo/a.ts", "app\\b.ts"] });
+  notifications._resetForTests();
+  const [record] = notifications.list();
+  assert.deepEqual(record.editFiles, ["a.ts", "b.ts"]);
+  assert.equal(record.elapsedMs, 64000);
+  const failed = notifications.add({ kind: "pi", event: "failed", targetId: "b", elapsedMs: -1, editFiles: Array(30).fill("example") });
+  assert.equal(failed.elapsedMs, undefined);
+  assert.equal(failed.editFiles.length, 12);
 });

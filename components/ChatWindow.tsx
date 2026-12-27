@@ -1,5 +1,7 @@
 "use client";
 
+import { InterruptedTurn } from "@/components/ServerRestartNotice";
+
 import { ActiveTurn, DisplayContext, useDisplayAnchor, useConversationDisplay } from "@/components/ConversationDisplay";
 
 import { createPortal } from "react-dom";
@@ -25,9 +27,10 @@ import { PiSubAgents } from "./PiSubAgents";
 import { currentPiSubAgentModels } from "@/lib/sub-agent-model";
 import { TurnChanges } from "./TurnChanges";
 import { collectTurnChanges } from "@/lib/turn-changes";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { RunStatus } from "@/components/hub/HubStatus";
-import { DeliveryStatus, HubStatusHost } from "@/components/ChatSync";
+import { DeliveryStatus, HubStatusHost, SharedReading } from "@/components/ChatSync";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
@@ -287,12 +290,18 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
   playDoneSoundRef.current = playDoneSound;
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
+  const inHub = !!useWorkspaceScope().workspaceMachine();
   const wrappedOnAgentEnd = useCallback(() => {
     if (soundEnabledRef.current) {
-      playDoneSoundRef.current();
+      // Subscribed Hub browsers use the push sound so quiet hours and mutes apply.
+      if (!inHub || !navigator.serviceWorker) playDoneSoundRef.current();
+      else void navigator.serviceWorker.getRegistration("/")
+        .then(worker => worker?.pushManager?.getSubscription())
+        .then(subscription => { if (!subscription) playDoneSoundRef.current(); })
+        .catch(() => {});
     }
     onAgentEnd?.();
-  }, [onAgentEnd]);
+  }, [inHub, onAgentEnd]);
 
   // 稳定化 onEditContent 引用，配合 React.memo 防止历史消息重渲染
   const handleEditContent = useCallback((content: string) => {
@@ -434,8 +443,9 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
 
   // Register the abort handler for the global Esc shortcut
   useEffect(() => {
-    registerAbortHandler(sessionBusy ? handleAbort : null);
-  }, [sessionBusy, handleAbort]);
+    if (!active || !sessionBusy) return;
+    return registerAbortHandler(handleAbort);
+  }, [active, sessionBusy, handleAbort]);
 
   // --- Server-paged historical messages ---
   // The initial API response contains only the tail of the conversation.
@@ -586,6 +596,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       return text ? [{ text, jump: () => messageRefs.current[index]?.scrollIntoView({ block: "start" }) }] : [];
     })}>
     <HubStatusHost.Provider value={active ? footer : null}>
+    {active && <InterruptedTurn kind="pi" id={session?.id} disabled={sessionBusy || loading || !!error || !data} send={handleSend} />}
     <RunStatus key={session?.id} running={sessionBusy} queued={(queuedMessages?.steering.length ?? 0) + (queuedMessages?.followUp.length ?? 0)} />
     <ChatInput
       ref={chatInputRef}
@@ -729,6 +740,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
         <div
           key={`${keyPrefix}-${stableKey}`}
           data-entry-id={entryIds[idx] ?? undefined}
+          data-prompt={messages[idx].role === "user" ? "" : undefined}
           data-readable={messages[idx].role === "user" || messages[idx].role === "assistant" ? "" : undefined}
           className="[content-visibility:auto] [contain-intrinsic-size:auto_480px]"
           ref={attachVisibleRef(idx, currentRefIdx)}
@@ -781,10 +793,22 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
           rendered.push(renderMessage(i));
           continue;
         }
+        // A single process summary cannot represent text on both sides of a call.
+        const order = item.content.map(b => b.type === "toolCall" || b.type === "thinking" ? "w" : "b").join("");
+        if (/b+w+b|w+b+w/.test(order)) {
+          flush();
+          rendered.push(renderMessage(i));
+          continue;
+        }
         const { body, work } = visibleParts(item);
-        const before = body && item.stopReason === "toolUse";
+        const before = body && order.startsWith("b");
         if (body && before) { flush(); rendered.push(renderMessage(i, { messageOverride: body })); }
-        if (work) group.push({ index: i, work, steps: work.content.map(b => b.type === "toolCall" ? step(b.toolName, b.input) : { name: "thinking" }) });
+        if (work) group.push({ index: i, work, steps: work.content.map(b => {
+          if (b.type !== "toolCall") return { name: "thinking" };
+          const details = toolResultsMap.get(b.toolCallId)?.details as { durationMs?: number } | undefined;
+          const durationMs = details?.durationMs;
+          return { ...step(b.toolName, b.input), ...(typeof durationMs === "number" && durationMs > 0 && { durationMs }) };
+        }) });
         if (body && !before) { flush(); rendered.push(renderMessage(i, { messageOverride: body })); }
       }
       flush();
@@ -905,6 +929,8 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
         <span>Current <code>{activeLeafId ?? "—"}</code></span>
         {differentTip && data.leafId === activeLeafId && data.messagesToTip !== undefined && <span>{data.messagesToTip} newer messages</span>}
         {differentTip && <span>Latest <code>{data.latestLeafId ?? "—"}</code></span>}
+        {syncOpen && session?.id && <SharedReading conversation={"pi:" + session.id} />}
+        {syncCheck.ms !== undefined && <span>{syncCheck.reload ? "Session reload" : "Revision check"} · {syncCheck.ms} ms</span>}
         {syncCheck.at && <span>Last checked <time>{new Date(syncCheck.at).toLocaleTimeString("en-GB", { hourCycle: "h23" })}</time></span>}
         {!isMobile && !differentTip && refreshAction}
       </div>

@@ -245,6 +245,10 @@ export function CodeBlock({ code, lang, headerAction }: CodeBlockProps) {
         <span className="markdown-code-lang">{lang || "text"}</span>
         <div className="markdown-code-actions">
           {headerAction}
+          <button type="button" className="markdown-code-action quote-code" aria-label="Quote code"
+            onClick={event => event.currentTarget.dispatchEvent(new CustomEvent("quote-message", {
+              bubbles: true, detail: ["```" + lang, code, "```"].join("\n"),
+            }))}>quote</button>
           <button
             onClick={copy}
             className="markdown-code-action"

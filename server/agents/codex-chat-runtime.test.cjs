@@ -57,7 +57,10 @@ test("a pending approval keeps the runtime up until it is answered", async (t) =
   await waitFor(() => appServer.runtimeForSession(ID)?.state === "approval");
   await sleep(IDLE_MS * 3);
   assert.equal(appServer.isClaimed(ID), true);
+  assert.throws(() => appServer.inbox(ID, () => {}, "old-runtime"), { code: "approval_expired" });
+  assert.equal(appServer.inbox(ID, cwd => assert.equal(cwd, dir), runtime.runtimeId), runtime);
   appServer.respond(runtime, "900", { decision: "accept" });
+  assert.throws(() => appServer.respond(runtime, "900", { decision: "accept" }), { code: "approval_expired" });
   await waitFor(() => !appServer.isClaimed(ID));
 });
 
@@ -490,4 +493,21 @@ test("Codex position uses the authorized runtime without a catalog or history re
   const response = await request("GET", `/api/codex/chat/${ID}/sync?after=${after}`);
   assert.equal(authorized, dir);
   assert.deepEqual(response.body, { runtimeId: state.runtimeId, lastEventSeq: state.nextEventSeq - 1, missingMessages: 0 });
+});
+
+test("Codex releases a rejected resume and confirms only a started turn", async t => {
+  setupApi(t);
+  const results = [];
+  stub(t, global, "__piReserveInterrupted", (kind, id, token) =>
+    kind === "codex" && id === ID && token === "resume" && (accepted => results.push(accepted)));
+  let fail = true;
+  stub(t, appServer, "prompt", async () => {
+    if (fail) throw Object.assign(new Error("not ready"), { code: "runtime_unavailable" });
+    return { turn: { id: "ok" } };
+  });
+  const resume = () => request("POST", `/api/codex/chat/${ID}`, { text: "continue", resumeToken: "resume" });
+  assert.notEqual((await resume()).status, 202);
+  fail = false;
+  assert.equal((await resume()).status, 202);
+  assert.deepEqual(results, [false, true]);
 });

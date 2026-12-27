@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { ChevronRight } from "lucide-react";
+import { formatRunDuration } from "@/lib/run-duration";
 import { workSummary, type Step } from "@/lib/work-summary";
 
 const key = "pi-web:work-summary:v1";
@@ -26,7 +27,10 @@ export function WorkSummary({ steps, children, expanded = false, memoryKey }: {
     } catch { /* local state still works */ }
   }
   const open = manual ?? expanded;
-  const label = workSummary(steps);
+  const calls = steps.filter(s => s.name !== "thinking");
+  const elapsed = steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0);
+  const duration = elapsed > 0 ? (elapsed < 1000 ? "<1s" : formatRunDuration(elapsed)) : "";
+  const label = [workSummary(steps), calls.length > 1 && calls.length + " steps", duration && duration + " tool time"].filter(Boolean).join(" · ");
   return <div className="pi-process">
     <button type="button" aria-label={"Process details · " + label} aria-expanded={open} onClick={toggle}>
       <ChevronRight size={14} />{label}

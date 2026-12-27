@@ -25,12 +25,49 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
+const { settings, quietNow } = require("./hub/notification-settings.cjs");
+const views = new Map();
+const tests = new Map();
+function updateView(endpoint, tab, target) {
+  if (!isSubscribed(endpoint)) return false;
+  if (typeof tab !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(tab) ||
+      (target !== null && (typeof target !== "string" || target.length > 512))) {
+    throw Object.assign(new Error("Invalid notification view"), { code: "invalid_request" });
+  }
+  const key = JSON.stringify([endpoint, tab]);
+  if (!target) views.delete(key);
+  else {
+    if (views.size >= 128) views.delete(views.keys().next().value);
+    views.set(key, { endpoint, target, until: Date.now() + 35000 });
+  }
+  return true;
+}
+function preferences(endpoint, value) {
+  const sub = load().subscriptions.find(s => s.endpoint === endpoint);
+  if (!sub) return null;
+  const next = settings(value === undefined ? sub.preferences : value);
+  if (value !== undefined) { replace(sub, { preferences: next }); }
+  return next;
+}
+async function testDevice(endpoint, testId, track) {
+  const sub = load().subscriptions.find(s => s.endpoint === endpoint);
+  if (!sub) return 404;
+  if (tests.get(endpoint) > Date.now()) return 429;
+  if (tests.size >= 40) tests.clear();
+  tests.set(endpoint, Date.now() + 10000);
+  try {
+    const entry = { testId, hub: true, event: "test", kind: "test", targetId: "device",
+      title: "TianForge Hub", detail: "Test notification · This device can receive alerts." };
+    if (track) return await track(sub, entry);
+    return (await deliver(sub, entry)).ok ? 204 : isSubscribed(endpoint) ? 502 : 410;
+  } catch { return 502; }
+}
 const MAX_SUBSCRIPTIONS = 20;
 const TTL_SECONDS = 24 * 60 * 60;
 const SEND_TIMEOUT_MS = 15_000;
 // Apple refuses tokens whose `sub` is not a mailto: or https: URL.
 const DEFAULT_SUBJECT = "https://github.com/agegr/pi-web";
-const EVENTS = Object.freeze(["approval", "failed", "completed"]);
+const EVENTS = Object.freeze(["approval", "failed", "completed", ...(globalThis.__piWebHub ? ["stalled", "connection"] : [])]);
 
 const state = global.__piWebPush || { data: null, fetch: null };
 global.__piWebPush = state;
@@ -56,15 +93,22 @@ function eventList(value) {
 }
 const deviceEvents = (subscription) => validEvents(subscription.events) ? eventList(subscription.events) : [...EVENTS];
 
-function save() {
+function subscriptions() { return load({ create: false })?.subscriptions ?? []; }
+function replace(sub, patch) {
+  const data = load();
+  save({ ...data, subscriptions: data.subscriptions.map(s => s === sub ? { ...s, ...patch } : s) });
+}
+function save(next) {
   const target = file();
   const temp = `${target}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(temp, JSON.stringify({ version: 1, ...state.data }), { mode: 0o600 });
+    fs.writeFileSync(temp, JSON.stringify({ version: 1, ...next }), { mode: 0o600 });
     fs.renameSync(temp, target);
+    state.data = next;
   } catch (error) {
-    console.warn(`[pi-web] Unable to save push subscriptions: ${error.message}`);
+    try { fs.unlinkSync(temp); } catch {}
+    throw error;
   }
 }
 
@@ -73,17 +117,19 @@ function save() {
 function load({ create = true } = {}) {
   if (state.data) return state.data;
   let parsed = null;
-  try { parsed = JSON.parse(fs.readFileSync(file(), "utf8")); } catch (error) {
-    if (error?.code !== "ENOENT") console.warn(`[pi-web] Ignoring unreadable push file: ${error.message}`);
+  try { parsed = JSON.parse(fs.readFileSync(file(), "utf8")); if (!parsed) throw Error("Invalid push file"); } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
   }
   const vapid = parsed?.vapid?.kty === "EC" && typeof parsed.vapid.d === "string" ? parsed.vapid : null;
+  if (parsed !== null && (!vapid || !Array.isArray(parsed.subscriptions))) throw Error("Invalid push file");
   if (!vapid && !create) return null;
-  state.data = {
+  const data = {
     vapid: vapid ?? crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" }),
     // Subscriptions belong to the key they were made with.
     subscriptions: vapid && Array.isArray(parsed.subscriptions) ? parsed.subscriptions.filter(isSubscription) : [],
   };
-  if (!vapid) save();
+  if (!vapid) save(data);
+  else state.data = data;
   return state.data;
 }
 
@@ -108,8 +154,7 @@ function setEvents(endpoint, events) {
   const list = eventList(events);
   const subscription = load().subscriptions.find((entry) => entry.endpoint === endpoint);
   if (!subscription) return false;
-  subscription.events = list;
-  save();
+  replace(subscription, { events: list });
   return true;
 }
 
@@ -140,18 +185,16 @@ function subscribe(subscription, { userAgent = "", events } = {}) {
   const data = load();
   const previous = data.subscriptions.find((entry) => entry.endpoint === subscription.endpoint);
   const chosen = events === undefined ? (previous ? deviceEvents(previous) : [...EVENTS]) : eventList(events);
-  data.subscriptions = data.subscriptions.filter((entry) => entry.endpoint !== subscription.endpoint);
-  data.subscriptions.push({ endpoint: subscription.endpoint, keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth }, events: chosen, userAgent: String(userAgent).slice(0, 200), createdAt: Date.now() });
-  data.subscriptions = data.subscriptions.slice(-MAX_SUBSCRIPTIONS);
-  save();
+  const next = data.subscriptions.filter((entry) => entry.endpoint !== subscription.endpoint);
+  next.push({ endpoint: subscription.endpoint, keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth }, ...(previous?.preferences && { preferences: previous.preferences }), events: chosen, userAgent: String(userAgent).slice(0, 200), createdAt: Date.now() });
+  save({ ...data, subscriptions: next.slice(-MAX_SUBSCRIPTIONS) });
 }
 
 function unsubscribe(endpoint) {
   const data = load();
   const kept = data.subscriptions.filter((entry) => entry.endpoint !== endpoint);
   if (kept.length === data.subscriptions.length) return false;
-  data.subscriptions = kept;
-  save();
+  save({ ...data, subscriptions: kept });
   return true;
 }
 
@@ -194,8 +237,14 @@ function vapidAuthorization(endpoint, now = Date.now()) {
 const KIND_LABEL = { pi: "Pi session", terminal: "Terminal", codex: "Codex", claude: "Claude" };
 const EVENT_LABEL = { completed: "finished", failed: "failed", approval: "needs your input" };
 
+function hasSubscribers() {
+  return Boolean(load({ create: false })?.subscriptions.length);
+}
+
 /** What the service worker shows for a notification entry. */
 function message(entry) {
+  if (entry.hub) return { ...(entry.testId && { testId: entry.testId }), ...(entry.deliveryId && { deliveryId: entry.deliveryId }), id: entry.id, hub: true, title: entry.title, body: entry.detail,
+    tag: "hub:" + entry.kind + ":" + entry.targetId };
   const project = path.basename(entry.projectRoot || entry.cwd || "") || entry.cwd;
   return {
     id: entry.id,
@@ -207,9 +256,32 @@ function message(entry) {
   };
 }
 
-async function deliver(subscription, entry) {
-  const fetchImpl = state.fetch ?? fetch;
+function suppression(subscription, entry, context) {
+  if (!deviceEvents(subscription).includes(entry.replyPending ? "approval" : entry.event)) return "disabled";
+  if (!entry.hub) return null;
+  const prefs = settings(subscription.preferences);
+  if (prefs.muted.includes(context?.project)) return "muted";
+  if (quietNow(prefs.quiet, Date.now())) return "quiet";
+  for (const [key, view] of views) {
+    if (view.until <= Date.now()) views.delete(key);
+    else if (view.endpoint === subscription.endpoint && view.target === context?.target) return "focused";
+  }
+  return null;
+}
+
+function payloadFor(subscription, entry, context) {
   const payload = message(entry);
+  if (entry.hub) {
+    const prefs = settings(subscription.preferences);
+    if (prefs.preview && context?.preview) payload.body = context.preview;
+    if (entry.event === "completed" || entry.event === "test") payload.silent = !prefs.sound;
+  }
+  return payload;
+}
+
+async function deliver(subscription, entry, context) {
+  const fetchImpl = state.fetch ?? fetch;
+  const payload = payloadFor(subscription, entry, context);
   const response = await fetchImpl(subscription.endpoint, {
     method: "POST",
     headers: {
@@ -219,7 +291,7 @@ async function deliver(subscription, entry) {
       TTL: String(TTL_SECONDS),
       Urgency: entry.event === "completed" && !entry.replyPending ? "normal" : "high",
       // An undelivered message about the same target is replaced (≤ 32 base64url characters).
-      Topic: crypto.createHash("sha256").update(payload.tag).digest("base64url").slice(0, 32),
+      Topic: crypto.createHash("sha256").update(entry.deliveryId || payload.tag).digest("base64url").slice(0, 32),
     },
     body: encrypt(JSON.stringify(payload), subscription.keys),
     signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
@@ -227,30 +299,28 @@ async function deliver(subscription, entry) {
     redirect: "error",
   });
   if (response.status === 404 || response.status === 410) {
-    unsubscribe(subscription.endpoint);
-    return;
+    try { unsubscribe(subscription.endpoint); } catch { console.warn("Could not remove expired push subscription"); }
   }
-  if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    console.warn(`[pi-web] Push to ${new URL(subscription.endpoint).host} failed: HTTP ${response.status} ${text.slice(0, 200)}`);
-  }
+  if (!response.ok) console.warn(`[pi-web] Push failed: HTTP ${response.status}`);
+  return { ok: response.ok, status: response.status, retryAfter: response.headers?.get?.("retry-after") };
 }
 
 /** Sends a notification entry to every device that chose its event; never throws. */
-function send(entry) {
+function send(entry, context) {
   let subscriptions;
-  try { subscriptions = (load({ create: false })?.subscriptions ?? []).filter((subscription) => deviceEvents(subscription).includes(entry.replyPending ? "approval" : entry.event)); } catch (error) {
+  try { subscriptions = (load({ create: false })?.subscriptions ?? []).filter((subscription) => !suppression(subscription, entry, context)); } catch (error) {
     console.warn(`[pi-web] Push unavailable: ${error.message}`);
     return Promise.resolve();
   }
-  return Promise.all(subscriptions.map((subscription) => deliver(subscription, entry).catch((error) => {
-    console.warn(`[pi-web] Push to ${new URL(subscription.endpoint).host} failed: ${error.message}`);
+  return Promise.all(subscriptions.map((subscription) => deliver(subscription, entry, context).catch((error) => {
+    console.warn(`[pi-web] Push request failed: ${error.name}`);
   }))).then(() => undefined);
 }
 
 function _resetForTests({ fetch: fetchImpl = null } = {}) {
+  views.clear(); tests.clear();
   state.data = null;
   state.fetch = fetchImpl;
 }
 
-module.exports = { EVENTS, publicKey, isSubscribed, eventsFor, setEvents, subscribe, unsubscribe, send, encrypt, vapidAuthorization, message, MAX_SUBSCRIPTIONS, _resetForTests };
+module.exports = { subscriptions, suppression, payloadFor, deliver, preferences, updateView, testDevice, hasSubscribers, EVENTS, publicKey, isSubscribed, eventsFor, setEvents, subscribe, unsubscribe, send, encrypt, vapidAuthorization, message, MAX_SUBSCRIPTIONS, _resetForTests };

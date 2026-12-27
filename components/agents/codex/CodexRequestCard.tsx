@@ -1,5 +1,7 @@
 "use client";
 
+import { CommandRisk } from "@/components/CommandRisk";
+
 import { Fragment, useState } from "react";
 
 /** A request Codex app-server sent to this chat and is waiting on. */
@@ -45,7 +47,11 @@ function ApprovalBody({ request, onAnswer }: { request: CodexServerRequest; onAn
   const amendment = list(params.proposedExecpolicyAmendment);
   const hosts = Array.isArray(params.proposedNetworkPolicyAmendments) ? params.proposedNetworkPolicyAmendments as { host?: string; action?: string }[] : [];
   return <>
-    {command && <pre>{command}</pre>}
+    {command && <><CommandRisk command={command} /><pre>{command}</pre></>}
+    {request.method === "item/fileChange/requestApproval" && (text(params.diff) || text(params.patch)
+      ? <pre className="claude-permission-diff">{(text(params.diff) || text(params.patch)).split("\n").map((line, index) =>
+        <span key={index} className={line.startsWith("+") ? "is-added" : line.startsWith("-") ? "is-removed" : undefined}>{line}{"\n"}</span>)}</pre>
+      : <p>No patch supplied. Check the conversation before granting file access.</p>)}
     <Details rows={[["Working directory", text(params.cwd)], ["Requested access", text(params.grantRoot)]]} />
     {text(params.reason) && <p>{text(params.reason)}</p>}
     <div>

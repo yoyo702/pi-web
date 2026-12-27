@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
+import { findProjectFiles } from "@/lib/project-file-reference";
 import {
   getAllowedFileRoots,
   isExistingFilePathAllowed,
@@ -77,6 +78,12 @@ export async function GET(req: NextRequest) {
     }
     if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+
+    const basename = req.nextUrl.searchParams.get("basename");
+    if (basename !== null) {
+      const result = await findProjectFiles(cwd, basename, req.signal);
+      return result ? NextResponse.json(result) : NextResponse.json({ error: "Invalid filename" }, { status: 400 });
     }
 
     const contentQuery = req.nextUrl.searchParams.get("contentQuery")?.slice(0, MAX_QUERY_LENGTH) ?? "";

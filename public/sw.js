@@ -11,15 +11,73 @@ self.addEventListener("fetch", () => {});
 self.addEventListener("push", (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch { /* show the fallback */ }
-  event.waitUntil(self.registration.showNotification(data.title || "TianForge pi", {
-    body: data.body || "",
-    tag: data.tag || undefined,
-    renotify: Boolean(data.tag),
-    icon: "/instance-icon/192.png",
-    badge: "/instance-icon/192.png",
-    data: { id: data.id || null },
-  }));
+  event.waitUntil(displayOnce(data));
 });
+
+async function acknowledge(deliveryId, status, channel) {
+  if (!deliveryId) return;
+  try {
+    const sub = await self.registration.pushManager.getSubscription();
+    if (sub) await fetch("/api/push/receipt", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: sub.endpoint, deliveryId, status, channel }) });
+  } catch { /* A lost receipt must never prevent navigation or display. */ }
+}
+
+const displaying = new Map();
+function displayOnce(data, channel = "Web Push") {
+  const id = data.deliveryId;
+  if (!id) return display(data, channel);
+  if (!displaying.has(id)) displaying.set(id, display(data, channel).finally(() => displaying.delete(id)));
+  return displaying.get(id);
+}
+
+async function display(data, channel) {
+  let cache, key;
+  if (data.deliveryId) {
+    try {
+      cache = await self.caches.open("hub-receipts-v1");
+      key = self.location.origin + "/__hub-receipts/" + encodeURIComponent(data.deliveryId);
+      if (await cache.match(key)) return acknowledge(data.deliveryId, "shown");
+    } catch { cache = null; }
+  }
+  let shown = true;
+  let denied = false;
+  try {
+    await self.registration.showNotification(data.title || "TianForge pi", {
+      body: data.body || "",
+      tag: data.tag || undefined,
+      renotify: Boolean(data.tag),
+      ...(data.silent === true && { silent: true }),
+      icon: "/instance-icon/192.png",
+      badge: "/instance-icon/192.png",
+      data: { id: data.id || null, hub: data.hub === true, ...(data.deliveryId && { deliveryId: data.deliveryId }), ...(data.testId && { testId: data.testId }) },
+    });
+  } catch (error) {
+    shown = false;
+    denied = error?.name === "NotAllowedError" || self.Notification?.permission === "denied";
+    if (!data.hub) throw error;
+  }
+  if (shown && cache) {
+    try {
+      await cache.put(key, new Response("1"));
+      const keys = await cache.keys();
+      if (keys.length > 512) await Promise.all(keys.slice(0, -512).map(k => cache.delete(k)));
+    } catch { /* Storage may be unavailable in private browsing. */ }
+  }
+  const receipt = acknowledge(data.deliveryId, shown ? "shown" : denied ? "denied" : "failed", channel);
+  if (data.hub !== true || data.tag !== "hub:test:device") return receipt;
+  // A dismissed notification may already be absent from getNotifications().
+  const report = async (shown) => {
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of windows) {
+      const url = new URL(client.url);
+      if (url.origin === self.location.origin && url.pathname === "/hub") {
+        client.postMessage({ type: "hub:test-receipt", shown, ...(data.testId && { testId: data.testId }) });
+      }
+    }
+  };
+  await Promise.all([report(shown), receipt]);
+}
 
 // Opens the entry in an open TianForge window (AppShell listens for the
 // message), or in a new one through `/?notification=<id>`. The focused or a
@@ -29,8 +87,10 @@ self.addEventListener("push", (event) => {
 let pendingOpen = null;
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  if (event.notification.data?.deliveryId) event.waitUntil(acknowledge(event.notification.data.deliveryId, "clicked"));
   const id = event.notification.data?.id;
-  const target = id ? `/?notification=${encodeURIComponent(id)}` : "/";
+  const hub = event.notification.data?.hub === true;
+  const target = hub ? id ? "/hub#alert=" + encodeURIComponent(id) : "/hub" : id ? `/?notification=${encodeURIComponent(id)}` : "/";
   event.waitUntil((async () => {
     const windows = (await self.clients.matchAll({ type: "window", includeUncontrolled: true }))
       .filter((candidate) => new URL(candidate.url).origin === self.location.origin);
@@ -38,7 +98,12 @@ self.addEventListener("notificationclick", (event) => {
     if (!client) { await self.clients.openWindow(target); return; }
     await client.focus().catch(() => undefined);
     if (!id) return;
-    if (new URL(client.url).pathname !== "/") {
+    if (hub && new URL(client.url).pathname === "/hub") {
+      pendingOpen = { clientId: client.id, id, hub: true, at: Date.now() };
+      client.postMessage({ type: "hub:open-alert", id });
+      return;
+    }
+    if (hub || new URL(client.url).pathname !== "/") {
       // navigate() only works for windows this worker controls.
       const navigated = await client.navigate(target).catch(() => null);
       if (!navigated) await self.clients.openWindow(target);
@@ -51,7 +116,19 @@ self.addEventListener("notificationclick", (event) => {
 
 self.addEventListener("message", (event) => {
   const data = event.data || {};
+  if (data.type === "hub:deliver" && event.origin === self.location.origin && data.payload?.hub && data.payload.deliveryId) {
+    event.waitUntil(displayOnce(data.payload, "Live"));
+    return;
+  }
   if (!pendingOpen || event.source?.id !== pendingOpen.clientId) return;
+  if (pendingOpen.hub) {
+    if (data.type === "hub:alert-received" && data.id === pendingOpen.id) pendingOpen = null;
+    else if (data.type === "hub:ready") {
+      if (Date.now() - pendingOpen.at < 30_000) event.source.postMessage({ type: "hub:open-alert", id: pendingOpen.id });
+      pendingOpen = null;
+    }
+    return;
+  }
   if (data.type === "pi-web:notification-received" && data.id === pendingOpen.id) pendingOpen = null;
   if (data.type === "pi-web:ready") {
     if (Date.now() - pendingOpen.at < 30_000) event.source.postMessage({ type: "pi-web:open-notification", id: pendingOpen.id });

@@ -34,7 +34,7 @@ test("opens non-file markdown links in a safe new tab", () => {
 test("keeps local file markdown links in the app", () => {
   const html = renderMarkdown("[file](components/MarkdownBody.tsx)");
 
-  assert.match(html, /<a href="components\/MarkdownBody\.tsx">file<\/a>/);
+  assert.match(html, /<a href="components\/MarkdownBody\.tsx" data-output-path="\/home\/me\/project\/components\/MarkdownBody\.tsx">file<\/a>/);
   assert.doesNotMatch(html, /target=|rel=|\snode=/);
 });
 
@@ -140,4 +140,18 @@ test("streaming block-by-block rendering matches the one-shot render", () => {
   const render = (isStreaming) => renderToStaticMarkup(React.createElement(MarkdownBody, { isStreaming }, markdown))
     .replace(/>\s+</g, "><");
   assert.equal(render(true), render(false));
+});
+
+test("inline project paths use the file viewer without linking commands, examples or existing links twice", () => {
+  const html = renderMarkdown([
+    "See `docs/release/environment.md` and `reports/regression-123.md` or `README.md`.",
+    "`src/文件.ts:12:3` and [`src/example.ts`](https://example.com).",
+    "`npm run test` `object.property` `../outside.md` `/outside.md` `docs/../a.md` `https://example.com/a.md` `/api/test.json`",
+    "", "```", "src/example.ts", "```",
+  ].join("\n"));
+  assert.deepEqual([...html.matchAll(/data-output-path="([^"]+)"/g)].map(m => m[1]),
+    ["docs/release/environment.md", "reports/regression-123.md", "README.md", "src/文件.ts"].map(p => "/home/me/project/" + p));
+  assert.match(html, /data-output-name="README.md"/);
+  assert.equal(html.match(/<a /g).length, 5);
+  assert.doesNotMatch(renderToStaticMarkup(React.createElement(MarkdownBody, { cwd: "/workspace" }, "`docs/a.md`")), /<a /);
 });

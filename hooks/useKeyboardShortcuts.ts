@@ -14,8 +14,9 @@ let globalAbortHandler: (() => void) | null = null;
  * Register (or clear) the abort handler for the global Esc shortcut.
  * Call this from ChatWindow whenever agentRunning or handleAbort changes.
  */
-export function registerAbortHandler(handler: (() => void) | null): void {
+export function registerAbortHandler(handler: (() => void) | null) {
   globalAbortHandler = handler;
+  return () => { if (globalAbortHandler === handler) globalAbortHandler = null; };
 }
 
 // ---------------------------------------------------------------------------

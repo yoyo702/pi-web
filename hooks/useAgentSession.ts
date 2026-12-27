@@ -384,7 +384,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // Never treat a restored browser snapshot as a successful server check.
   const verifiedRevision = useRef<{ modified?: string; size?: number } | null>(null);
   const [delivery, setDelivery] = useDelivery();
-  const [syncCheck, setSyncCheck] = useState<{ status: "checking" | "verified" | "failed"; at?: number }>({ status: "checking" });
+  const [syncCheck, setSyncCheck] = useState<{ status: "checking" | "verified" | "failed"; at?: number; ms?: number; reload?: boolean }>({ status: "checking" });
   const renderStart = useRef<{ data: SessionData; at: number } | null>(null);
   useEffect(() => {
     const pending = renderStart.current;
@@ -543,6 +543,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [messages, sessionStatsOverride, contextUsage, data?.context.stats, data?.filePath, session?.id, session?.name]);
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { preferStoredLeaf?: boolean; quiet?: boolean; keepLoaded?: boolean }) => {
+    const loadStart = performance.now();
     const contextVersion = contextReadVersionRef.current;
     sessionLoadRef.current?.abort();
     const controller = new AbortController();
@@ -603,7 +604,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Remember the on-disk signature we just loaded so the focus probe can
       // skip redundant full reloads when nothing changed.
       verifiedRevision.current = { modified: d.modified, size: d.size };
-      setSyncCheck({ status: "verified", at: Date.now() });
+      setSyncCheck({ status: "verified", at: Date.now(), ms: Math.round(performance.now() - loadStart), reload: true });
       if (!document.hidden) renderStart.current = { data: d, at: performance.now() };
       setData(d);
       setActiveLeafId(d.leafId);
@@ -1187,12 +1188,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // Cheap freshness probe first: a single stat(), no parse. Only pay for
         // a full context reload (+ full message re-render) when the file
         // actually changed on disk since we last loaded it.
+        const probeStart = performance.now();
         const meta = await readSessionJson<{ modified?: string; size?: number }>(`/api/sessions/${encodeURIComponent(sid)}/meta`);
         if (sessionIdRef.current !== sid) return;
         if (agentRunningRef.current || bashRunningRef.current) return;
         if (cancelled || sessionLoadRef.current || revision !== verifiedRevision.current) return;
         if (sameRevision(meta, revision)) {
-          setSyncCheck({ status: "verified", at: Date.now() });
+          setSyncCheck({ status: "verified", at: Date.now(), ms: Math.round(performance.now() - probeStart) });
           return;
         }
         await loadSession(sid, false, true, { quiet: true, keepLoaded: true });
@@ -1486,7 +1488,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [addNotice, fetch, finishPromptWithoutStream, handleExtensionUiRequest, loadSession, onAgentEnd, setSubAgents]);
   handleAgentEventRef.current = handleAgentEvent;
 
-  const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
+  const handleSend = useCallback(async (message: string, images?: AttachedImage[], resumeToken?: string) => {
     const trimmedMessage = message.trim();
     if (!trimmedMessage && !images?.length) return;
     if (agentRunningRef.current || bashRunningRef.current) return;
@@ -1559,7 +1561,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         ensureEventsConnected(session.id);
         streamWasUnavailable = eventSourceRef.current?.readyState !== EventSource.OPEN;
         await sendAgentCommand(session.id, {
-          type: "prompt",
+          type: "prompt", resumeToken,
           message,
           ...(piImages?.length ? { images: piImages } : {}),
         });

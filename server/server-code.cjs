@@ -61,13 +61,13 @@ function createServerCodeWatch({ root, cache = require.cache, now = Date.now, st
 let started = false;
 
 /** Scans every few seconds and publishes `server_code` when the changed files do. */
-function start(root) {
+function start(root, restart) {
   if (started) return;
   started = true;
   // require.cache keys are real paths.
   const watch = createServerCodeWatch({ root: fs.realpathSync(root), startedAt: Date.now() - process.uptime() * 1000 });
   let changed = watch.scan();
-  workspaceStatus.registerProvider("server_code", () => ({ changed }));
+  workspaceStatus.registerProvider("server_code", () => ({ changed, restart: restart?.snapshot() }));
   setInterval(() => {
     const next = watch.scan();
     if (next.join("\n") === changed.join("\n")) return;

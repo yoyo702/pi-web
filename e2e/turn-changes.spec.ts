@@ -37,6 +37,11 @@ test("a finished reply opens its recorded patch in the side panel and survives r
   await expect(changes).toContainText("1 file · 1 edit");
   await expect(changes).not.toContainText("failed.ts");
   await page.screenshot({ path: testInfo.outputPath("turn-summary.png") });
+  await page.getByRole("button", { name: "Add to chat", exact: true }).click();
+  const outputs = page.getByRole("dialog");
+  await outputs.getByText("Conversation outputs").click();
+  await expect(outputs.getByText("src/parser.ts")).toBeVisible();
+  await outputs.getByRole("button", { name: "Close", exact: true }).click();
   // A weak connection can still serve the patch while new JS chunks fail.
   const chunks = /\/_next\/static\/chunks\/.*\.js(?:\?.*)?$/;
   await page.route(chunks, route => route.abort("connectionfailed"));
@@ -58,6 +63,8 @@ test("a finished reply opens its recorded patch in the side panel and survives r
   await expect(panel).toBeVisible();
   await expect(panel).toContainText("saved value");
   expect(reads.length).toBeGreaterThan(1);
+  await panel.getByRole("button", { name: "Quote added line 2" }).click();
+  await expect(page.locator(".pi-chat textarea:visible").first()).toHaveValue(/parser.ts.*tip.*after line 2[\s\S]*saved value/);
   if (!isMobile) await expect(page.getByRole("tab", { name: "Changes: parser.ts", exact: true })).toHaveAttribute("aria-selected", "true");
 });
 

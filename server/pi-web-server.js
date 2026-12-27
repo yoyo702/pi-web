@@ -49,6 +49,16 @@ if (!isLoopback && !auth.configured()) {
 }
 
 let handle;
+let exiting = false;
+const recoveryDir = process.env.PI_WEB_NOTIFICATIONS_FILE
+  ? path.dirname(process.env.PI_WEB_NOTIFICATIONS_FILE) : path.join(require("node:os").homedir(), ".pi-web");
+const restart = require("./agent-restart.cjs").createRestart({
+  file: process.env.PI_WEB_RECOVERY_FILE || path.join(recoveryDir, "interrupted-" + port + ".json"),
+  // Only the managed dev LaunchAgent is configured to relaunch on a nonzero exit.
+  restart: dev && args.includes("--supervised-dev") ? () => void shutdown(75) : null,
+});
+
+global.__piReserveInterrupted = restart.reserve;
 
 const server = (tls ? https : http).createServer(tls || undefined, (req, res) => {
   // Route handlers return their promises so both synchronous throws and
@@ -64,7 +74,7 @@ function handleRequest(req, res) {
   if (!isAllowedHost(req.headers.host)) {
     return writeJson(res, 421, { error: "unrecognized Host header; set PI_WEB_ALLOWED_HOSTS to allow it" });
   }
-  if (!handle) {
+  if (!handle || exiting) {
     res.statusCode = 503;
     res.end("TianForge pi is starting");
     return;
@@ -87,6 +97,7 @@ function handleRequest(req, res) {
     if (!internal && auth.signInRequired(req)) return writeJson(res, 401, { error: "authentication required" });
     if (!internal && !auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin mutation rejected" });
     if (!internal) res.once("close", auth.trackConnection(req, () => res.destroy()));
+    if (req.method !== "GET") restart.track(res);
     return terminalApi.handleTerminalRequest(req, res, url);
   }
   // The dev-task wake kick after listen (dev-tasks-wakes-kick.cjs): only this server's internal
@@ -120,6 +131,11 @@ function handleRequest(req, res) {
   // Every signed-in response is tracked until it finishes, so signing this device
   // out also ends the long ones (event streams stay open for hours).
   if (session) res.once("close", auth.trackConnection(req, () => res.destroy()));
+  if (req.method !== "GET" && /^\/api\/(agent|codex|claude|task-schedules|development-tasks)(\/|$)/.test(url.pathname)) restart.track(res);
+  if (url.pathname === "/api/agent-restart") {
+    if (!auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin request rejected" });
+    return restart.handle(req, res);
+  }
   if (url.pathname === "/api/network-path" && req.method === "GET") {
     if (!session) return writeJson(res, 200, { path: "unknown", reason: "unsigned" });
     return require("./network-path.cjs").lookupPath(auth.clientKey(req))
@@ -219,7 +235,9 @@ app.prepare().then(() => {
   server.listen(port, hostname, () => {
     const authStatus = auth.configured() ? "password authentication enabled" : "no password configured (loopback only)";
     console.log(`Ready on ${tls ? "https" : "http"}://${hostname}:${port} (${authStatus})`);
-    require("./server-code.cjs").start(root);
+    require("./server-code.cjs").start(root, restart);
+    restart.tick();
+    setInterval(restart.tick, 1000).unref();
     require("./task-scheduler.cjs").defaultScheduler().start();
     // Dev-task auto-advance wakes (lib/dev-tasks-wake.ts) live in the Next bundle: flag that the
     // server listens; an already loaded dispatcher starts now, a later one starts on its first load,
@@ -237,7 +255,10 @@ app.prepare().then(() => {
   process.exit(1);
 });
 
-async function shutdown() {
+async function shutdown(code = 0) {
+  if (exiting) return;
+  exiting = true;
+  restart.stop();
   try { require("./task-scheduler.cjs").defaultScheduler().stop(); } catch { /* Scheduler may not have loaded. */ }
   global.__piDevTaskWakesEnabled = false;
   try { global.__piDevTaskWakes?.stop(); } catch { /* Wakes stay persisted for the next start. */ }
@@ -263,9 +284,9 @@ async function shutdown() {
   // after their own grace period) so a CLI that ignored SIGTERM doesn't
   // outlive the server itself.
   await Promise.allSettled([terminalsStopped, piStopped]);
-  process.exit(0);
+  process.exit(code);
 }
-process.once("SIGINT", shutdown);
-process.once("SIGTERM", shutdown);
+process.once("SIGINT", () => void shutdown());
+process.once("SIGTERM", () => void shutdown());
 
 }

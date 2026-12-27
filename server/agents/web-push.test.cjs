@@ -239,3 +239,70 @@ async function waitFor(check) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
+
+test("Hub test, preview, foreground and mute settings stay on one device", async t => {
+  const { requests } = usePush(t);
+  const desktop = device(), phone = device();
+  const { endpoint } = desktop.subscription;
+  push.subscribe(desktop.subscription);
+  push.subscribe(phone.subscription);
+  const previous = globalThis.__piWebHub;
+  globalThis.__piWebHub = true;
+  t.after(() => { globalThis.__piWebHub = previous; });
+  const prefs = { muted: [], quiet: null, preview: true, sound: false };
+  const context = { project: "a".repeat(64), target: "one", preview: "Finished · project · task · 35s" };
+  const entry = { hub: true, id: "event", event: "completed", title: "Machine", detail: "Finished", kind: "pi", targetId: "session" };
+  const path = "/api/push/preferences";
+  assert.equal((await call(path, { endpoint, preferences: { ...prefs, muted: ["path"] } })).status, 400);
+  assert.equal((await call(path, { endpoint, preferences: prefs })).status, 200);
+  push.subscribe(desktop.subscription);
+  assert.deepEqual((await call(path, { endpoint })).body, prefs);
+  await push.send(entry, context);
+  const read = device => decrypt(requests.find(r => r.url === device.subscription.endpoint).body, device);
+  assert.equal(read(desktop).body, context.preview);
+  assert.equal(read(desktop).silent, true);
+  assert.equal(read(phone).body, "Finished");
+  requests.length = 0;
+  assert.equal((await call("/api/push/view", { endpoint, tab: "tab", target: "one" })).status, 204);
+  await push.send(entry, context);
+  assert.deepEqual(requests.map(r => r.url), [phone.subscription.endpoint]);
+  push.updateView(endpoint, "tab", null);
+  requests.length = 0;
+  await push.send(entry, context);
+  assert.equal(requests.length, 2);
+  requests.length = 0;
+  push.preferences(endpoint, { ...prefs, muted: [context.project] });
+  await push.send(entry, context);
+  assert.deepEqual(requests.map(r => r.url), [phone.subscription.endpoint]);
+  requests.length = 0;
+  assert.equal((await call("/api/push/test", { endpoint })).status, 204);
+  assert.equal((await call("/api/push/test", { endpoint })).status, 429);
+  assert.equal(requests.length, 1);
+  assert.match(read(desktop).body, /Test notification/);
+});
+
+test("quiet hours span midnight in the device time zone and exclude the end", () => {
+  const { settings, quietNow } = require("../hub/notification-settings.cjs");
+  const quiet = { start: "22:00", end: "08:00", zone: "Asia/Shanghai" };
+  const prefs = { preview: false, sound: true, muted: [], quiet };
+  assert.deepEqual(settings(prefs), prefs);
+  assert.equal(quietNow(quiet, Date.UTC(2026, 11, 20, 14)), true);
+  assert.equal(quietNow(quiet, Date.UTC(2026, 11, 20, 23)), true);
+  assert.equal(quietNow(quiet, Date.UTC(2026, 11, 21, 0)), false);
+  assert.throws(() => settings({ ...prefs, quiet: { ...quiet, zone: "Invalid" } }), { code: "invalid_request" });
+});
+
+test("failed preference writes leave memory and disk unchanged", t => {
+  const { file, saved } = usePush(t);
+  const { subscription } = device();
+  push.subscribe(subscription);
+  const before = push.preferences(subscription.endpoint);
+  const rename = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === file) throw Error("disk full");
+    return rename(from, to);
+  });
+  assert.throws(() => push.preferences(subscription.endpoint, { ...before, reminders: true }), /disk full/);
+  assert.deepEqual(push.preferences(subscription.endpoint), before);
+  assert.equal(saved().subscriptions[0].preferences, undefined);
+});

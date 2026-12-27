@@ -1,0 +1,12 @@
+.project-rail-context.hub-machine-list:has(.hub-task-group) { width: 352px; max-height: min(76dvh, 640px); overscroll-behavior: contain; grid-template-columns: minmax(0, 1fr); }
+.hub-machine-list .hub-task-heading { padding: 7px 10px; color: var(--text-muted); font-size: 11px; font-weight: 600; }
+.hub-task-group + .hub-task-group { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 5px; }
+.hub-task-header { display: flex; gap: 3px; background: var(--bg-hover); border-radius: 6px; }
+.hub-task-header button:first-child { flex: 1; min-width: 0; gap: 4px; }
+.hub-task-header strong, .hub-task-header small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hub-task-header small { margin-left: auto; max-width: 58%; }
+.hub-task-header button + button { color: var(--text-muted); }
+.hub-task-group button:hover { background: var(--bg-selected); }
+.hub-task-group .hub-task-choice { width: 100%; padding-block: 1px; }
+.hub-task-choice .hub-machine-text { flex: 1; }
+.hub-task-group small { color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }

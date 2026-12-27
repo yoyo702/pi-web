@@ -30,3 +30,10 @@
 .composer-actions-sheet .btw-answer { padding: 10px 6px; overflow-wrap: anywhere; min-height: 80px; }
 .composer-actions-sheet .btw-answer p { font-size: 15px; color: var(--text); margin: 0 0 10px; }
 .composer-actions-sheet .btw-answer pre { max-width: 100%; overflow: auto; }
+.chat-tool-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
+.composer-actions-sheet .chat-tool-grid button { gap:8px; padding:7px; font-size:13px; line-height:1.3; }
+.chat-tool-grid button svg:first-child { width:17px; height:17px; color:var(--text-muted); }
+.chat-tool-grid button svg:last-child { display:none; }
+@media (max-width:360px) {
+  .composer-actions-sheet .chat-tool-grid button { padding:6px 4px; font-size:12px; gap:5px; }
+}
