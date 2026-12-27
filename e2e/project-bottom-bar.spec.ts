@@ -31,6 +31,12 @@ test("keeps chosen projects in a bottom bar that switches, reorders and survives
   await expect(page.getByRole("menuitem", { name: "Remove from bottom bar" })).toBeVisible();
   await page.keyboard.press("Escape");
 
+  const layout = page.getByRole("combobox", {name:"Workspace layout"}).first();
+  for(const preset of ["focus","both","browse"]){
+    await layout.selectOption(preset);
+    await expect(bar.locator(".project-bottom-select")).toHaveCount(3);
+    await expect(bar).toBeVisible();
+  }
   // Clicking a tab switches the project.
   await bar.locator(".project-bottom-select", { hasText: "Beta" }).click();
   await expect(bar.locator(".project-bottom-tab.is-active")).toContainText("Beta");

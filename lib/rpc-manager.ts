@@ -215,6 +215,7 @@ export class AgentSessionWrapper {
   private queueAccepted?: () => void;
   private resumeClaim?: (accepted: boolean) => void;
   private runStartedAt = 0;
+  private stopToken = "";
   private editFiles = new Set<string>();
   private lastRunEventAt = 0;
 
@@ -222,7 +223,7 @@ export class AgentSessionWrapper {
   taskProgress() {
     if (!this.runOpen) return;
     const tool = Array.from(this.activeToolCalls.values()).at(-1);
-    return { cwd: this.inner.sessionManager.getCwd(), projectRoot: this.progressProjectRoot, startedAt: this.runStartedAt, updatedAt: this.lastRunEventAt,
+    return { stopToken: this.stopToken, cwd: this.inner.sessionManager.getCwd(), projectRoot: this.progressProjectRoot, startedAt: this.runStartedAt, updatedAt: this.lastRunEventAt,
       activity: tool ? "Using " + tool.name.slice(0, 64) : "Generating response" };
   }
 
@@ -324,7 +325,7 @@ export class AgentSessionWrapper {
         this.resumeClaim?.(true);
         this.resumeClaim = undefined;
         this.deferredContextFailure = [];
-        if (!this.runOpen) { this.editFiles.clear(); this.runStartedAt = Date.now(); this.runOpen = true; this.runByWake = this.wakeRun; this.wakeRun = false; }
+        if (!this.runOpen) { this.editFiles.clear(); this.stopToken = randomUUID(); this.runStartedAt = Date.now(); this.runOpen = true; this.runByWake = this.wakeRun; this.wakeRun = false; }
       }
       if (this.runOpen) this.lastRunEventAt = Date.now();
       if (event.type === "tool_execution_start") {

@@ -60,7 +60,7 @@ function createDelivery({ file, push, now = Date.now, paired = () => true }) {
       // A later focus change cannot turn an already delivered push into a second tone.
       return push.suppression(sub, c.entry, c.context) === "focused" &&
         store.rows.some(r => r.device === hash && r.entry.id === c.entry.id && r.reason === "focused");
-    }).map(c => ({ id: c.entry.id, event: c.entry.event }));
+    }).map(c => ({ id: c.entry.id, event: c.entry.event, ...(c.context.project && {project:c.context.project}) }));
   }
   function commit(rows, cursors = store.cursors, notices = store.notices) {
     const keep = rows.filter(r => pending(r) || (r.remind && now() - r.at < day));
@@ -141,6 +141,20 @@ function createDelivery({ file, push, now = Date.now, paired = () => true }) {
   }
   function sample(machine, notes, groups, items) {
     sampled.set(machine, now());
+    const removals = groups.notifications?.removed;
+    const removed = new Set(Array.isArray(removals) ? removals
+      .filter(r => typeof r?.id === "string" && ["pi","codex","claude"].includes(r.kind))
+      .map(r => JSON.stringify([r.kind, r.id])) : []);
+    const keep = row => row.target?.machineId !== machine || !removed.has(JSON.stringify([row.target.kind, row.target.id]));
+    if (removed.size) {
+      const retained = store.rows.filter(keep);
+      const notices = store.notices.filter(keep);
+      if (retained.length !== store.rows.length || notices.length !== store.notices.length) {
+        commit(retained, store.cursors, notices);
+      }
+      cues = cues.filter(keep);
+      items = items.filter(keep);
+    }
     const ids = notes.map(n => n.id);
     const fresh = enqueue(items);
     let dirty = fresh.length || JSON.stringify(ids) !== JSON.stringify(store.cursors[machine]);
@@ -270,6 +284,26 @@ function createDelivery({ file, push, now = Date.now, paired = () => true }) {
       return run(row);
     },
     resolve(id) { return store.notices.find(n => !n.due && n.entry.id === id && now() - n.at < day)?.target || store.rows.find(r => r.entry.id === id && now() - r.at < day)?.target; },
+    devices(endpoint) {
+      return push.subscriptions().map(sub => {
+        const hash = device(sub.endpoint);
+        const rows = store.rows.filter(row => row.device === hash && row.state !== "skipped");
+        const row = rows.at(-1);
+        let shown, failed;
+        const retries = [];
+        for (const record of rows) {
+          if (record.shownAt && (!shown || record.shownAt > shown)) shown = record.shownAt;
+          for (const failure of record.failures || []) {
+            if (!failed || failure.at > failed.at) failed = failure;
+          }
+          if (record.state === "retry" && record.due != null) retries.push(record.due);
+        }
+        const label = /iPhone|iPad|Android|Windows|Macintosh|Linux/.exec(sub.userAgent)?.[0] || "Browser";
+        return { name: label + " · " + hash.slice(0, 6), current: endpoint === sub.endpoint,
+          events: sub.events ?? push.EVENTS, since: sub.createdAt, state: row?.state,
+          shown, failed, retryCount: retries.length, reason: row?.reason, at: row?.at, due: retries.length ? Math.min(...retries) : undefined };
+      });
+    },
     history(endpoint) {
       return store.rows.filter(r => now() - r.at < 7 * day).slice(-100).reverse().map(r => ({
         id: r.id, at: r.at, machine: r.entry.title, task: r.target?.title?.slice(0, 90), project: r.project,

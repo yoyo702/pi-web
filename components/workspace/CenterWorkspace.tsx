@@ -23,7 +23,7 @@ export function CenterWorkspace({ state, renderTab, pair, activate }: { state: C
   const splitSecondaryId = state.split ? terminalTabId(state.split.secondaryTerminalId) : null;
   return <>
     {state.tabs.map((tab) => {
-      if (tab.kind === "pi" || !state.mountedIds.includes(tab.id) || tab.id === splitSecondaryId) return null;
+      if (tab.kind === "pi" || (!state.mountedIds.includes(tab.id) && !pair?.includes(tab.id)) || tab.id === splitSecondaryId) return null;
       return <div key={tab.id} {...paneProps(tab.id, state.activeId, pair, activate)}><ChatTab.Provider value={tab.id}>{renderTab(tab)}</ChatTab.Provider></div>;
     })}
   </>;

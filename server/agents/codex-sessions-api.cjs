@@ -15,7 +15,7 @@ function withRuntime(session) {
   return result;
 }
 
-const STATUS = { invalid_session: 400, invalid_name: 400, invalid_cwd: 400, invalid_body: 400, forbidden_cwd: 403, not_found: 404, already_archived: 409, not_archived: 409, session_busy: 409, catalog_unavailable: 503, cli_missing: 503 };
+const STATUS = { unsafe_rollout: 409, incomplete_delete: 409, invalid_session: 400, invalid_name: 400, invalid_cwd: 400, invalid_body: 400, forbidden_cwd: 403, not_found: 404, already_archived: 409, not_archived: 409, session_busy: 409, catalog_unavailable: 503, cli_missing: 503 };
 function json(res, status, body) { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(body)); }
 async function readJson(req) {
   let text;
@@ -71,7 +71,10 @@ async function handleCodexSessionRequest(req, res, url) {
     const action = parts[4];
     if (!id) return json(res, 404, { error: "not found" });
     if (!action && req.method === "GET") {
-      await safeSession(id, url.searchParams.get("cwd"));
+      const session = await safeSession(id, url.searchParams.get("cwd"));
+      if (url.searchParams.get("workflowResult") === "1") {
+        return json(res, 200, await catalog.workflowResult(id, session));
+      }
       const preview = await catalog.getSessionPreview(id);
       return json(res, 200, { ...preview, session: withRuntime(preview.session) });
     }
@@ -87,6 +90,7 @@ async function handleCodexSessionRequest(req, res, url) {
     if (action === "unarchive") return json(res, 200, { session: withRuntime(await catalog.unarchive(id)) });
     if (action === "delete") {
       const removed = await codexAppServer.withRemovalLock(id, async () => { await releaseForRemoval(id); return catalog.remove(id); });
+      require("../notifications.cjs").removeTarget("codex", id, session.cwd);
       return json(res, 200, { session: withRuntime(removed) });
     }
     if (action === "rename") return json(res, 200, { session: withRuntime(await catalog.rename(id, body.name)) });

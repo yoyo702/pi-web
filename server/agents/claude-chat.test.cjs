@@ -322,6 +322,7 @@ test("the API creates a chat, reads its history and answers events", async (t) =
   assert.equal((await request("POST", `/api/claude/chat/${id}/respond`, { cwd, requestId, decision: "allow" })).body.code, "approval_expired");
   await waitFor(() => !state.running);
   assert.equal((await request("POST", `/api/claude/chat/${id}/interrupt`, { cwd })).body.code, "no_active_turn");
+  assert.equal((await request("POST", `/api/claude/chat/${id}/stop-turn`, { cwd, stopToken: state.stopToken })).status,409);
 
   assert.equal((await request("GET", `/api/claude/chat/${id}?cwd=/elsewhere`)).status, 403);
   assert.equal((await request("GET", `/api/claude/chat/${ID}?cwd=${encodeURIComponent(cwd)}`)).status, 404);
@@ -741,4 +742,17 @@ test("Claude queue uses the existing process and refuses a second send while run
   await api.sendQueued(ID, cwd, { text:"second" });
   await assert.rejects(api.sendQueued(ID, cwd, { text:"third" }), /Conversation changed/);
   assert.equal(launches().length, 1);
+});
+
+test("Hub stop checks the current Claude foreground turn",async t=>{
+  const {cwd}=useFakeClaude(t);
+  const created=await request("POST","/api/claude/chat",{cwd,text:"long task"});
+  const id=created.body.sessionId;
+  const state=chat.get(id);
+  const token=chat.listRuntimes({taskDetails:true}).find(r=>r.sessionId===id).progress.stopToken;
+  const stop=stopToken=>request("POST","/api/claude/chat/"+id+"/stop-turn",{cwd,stopToken});
+  assert.equal((await stop("old")).status,409);
+  assert.equal(state.running,true);
+  assert.equal((await stop(token)).status,200);
+  await waitFor(()=>!state.running);
 });

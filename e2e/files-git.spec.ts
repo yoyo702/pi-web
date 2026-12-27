@@ -544,6 +544,15 @@ for (const pushed of [false, true]) test(`Amend recommits with a new message and
   await projectLoaded(page);
   await page.getByRole("button", { name: "Show file panel" }).click();
   await page.getByRole("button", { name: "Open Git Review" }).click();
+  await page.route("**/api/git/branch-review",route=>route.fulfill({json:route.request().postDataJSON().action==="check"
+    ? {state:"OPEN",url:"https://example.com/review",ci:"SUCCESS"} : {base:"origin/main",draft:"fix: summary"}}));
+  const journey=page.locator(".workbench-tools").filter({hasText:"Configure a remote"});
+  await journey.locator("summary").click();
+  await journey.getByText("Check PR / MR and CI").click();
+  await expect(journey).toContainText("SUCCESS");
+  await journey.getByText("Draft PR with AI").click();
+  await expect(journey.getByLabel("PR draft")).toHaveValue("fix: summary");
+  await journey.locator("summary").click();
   await page.getByRole("checkbox", { name: "Amend previous commit" }).check();
   await expect(page.getByTestId("amend-target")).toHaveText(/abc1234.*feat: the previous commit/);
   const warning = page.getByTestId("amend-pushed-warning");

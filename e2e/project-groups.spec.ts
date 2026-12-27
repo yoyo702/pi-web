@@ -64,6 +64,13 @@ test("organizes project rail and mobile switcher with persistent collapsible gro
     const group = (await groups()).find((item) => item.name === groupName)!;
     created.add(group.id);
     expect(group.projectRoots).toEqual([roots[0], roots[1]]);
+    if (!isMobile) {
+      const layout = page.getByRole("combobox", {name: "Workspace layout"}).first();
+      await layout.selectOption("focus");
+      await layout.selectOption("browse");
+      await expect(host().getByRole("button",{name:"Collapse project group "+groupName,exact:true})).toBeVisible();
+      expect((await groups()).find(item=>item.id===group.id)?.projectRoots).toEqual([roots[0],roots[1]]);
+    }
     const added = await request.patch("/api/project-groups", { data: { action: "save", name: otherName, projectRoots: [] } });
     expect(added.ok()).toBeTruthy();
     const other = (await added.json()).groups.find((item: ProjectGroup) => item.name === otherName) as ProjectGroup;

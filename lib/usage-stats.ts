@@ -15,6 +15,7 @@ interface HourUsage extends UsageTokens { cost: number; activeMs: number }
 
 /** What one session file adds, per hour (ms since epoch / 1h), so any recent window can be summed. */
 export interface FileUsage {
+  parentSessionId?: string;
   codexQuota?: UsageReport["codexQuota"];
   provider: UsageProvider;
   sessionId: string;
@@ -145,7 +146,10 @@ export async function parseSessionFile(provider: UsageProvider, path: string, fr
     } else {
       const payload = record(entry.payload);
       if (!payload) continue;
-      if (entry.type === "session_meta") { if (!usage.sessionId) usage.sessionId = String(payload.session_id ?? payload.id ?? ""); if (!usage.cwd && typeof payload.cwd === "string") usage.cwd = payload.cwd; continue; }
+      if (entry.type === "session_meta") {
+        const spawn = record(record(record(payload.source)?.subagent)?.thread_spawn);
+        if (typeof spawn?.parent_thread_id === "string") usage.parentSessionId = spawn.parent_thread_id;
+        if (!usage.sessionId) usage.sessionId = String(payload.session_id ?? payload.id ?? ""); if (!usage.cwd && typeof payload.cwd === "string") usage.cwd = payload.cwd; continue; }
       if (entry.type !== "event_msg") continue;
       if (payload.type === "user_message" && !usage.title && typeof payload.message === "string") usage.title = firstLine(payload.message) || null;
       if (payload.type === "token_count" && Number.isFinite(at)) {
@@ -309,8 +313,10 @@ export function summarizeUsage(files: FileUsage[], since: number, projectRootOf:
     }
     if (!activeMs && !tokens.input && !tokens.output && !tokens.cacheRead && !tokens.cacheWrite) continue;
     const key = `${file.provider}:${file.sessionId}`;
+    const childTokens = file.provider === "claude" && basename(dirname(file.path)) === "subagents" ? usageTokenTotal(tokens) : 0;
     const existing = sessions.get(key);
     if (existing) {
+      if (childTokens) existing.childTokens = (existing.childTokens ?? 0) + childTokens;
       existing.activeMs += activeMs; existing.cost += cost;
       for (const name of ["input", "output", "cacheRead", "cacheWrite"] as const) existing.tokens[name] += tokens[name];
       existing.cwd ||= file.cwd ?? "";
@@ -319,7 +325,7 @@ export function summarizeUsage(files: FileUsage[], since: number, projectRootOf:
       if (!file.path.includes("/subagents/")) existing.path = file.path;
       continue;
     }
-    sessions.set(key, { provider: file.provider, id: file.sessionId, path: file.path, cwd: file.cwd ?? "", projectRoot: "", title: file.title, activeMs, tokens, cost, lastActive: file.lastActive });
+    sessions.set(key, { ...(childTokens && {childTokens}), ...(file.parentSessionId && {parentSessionId:file.parentSessionId}), provider: file.provider, id: file.sessionId, path: file.path, cwd: file.cwd ?? "", projectRoot: "", title: file.title, activeMs, tokens, cost, lastActive: file.lastActive });
   }
 
   const totals = emptyTotals();

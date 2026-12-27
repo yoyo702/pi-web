@@ -64,6 +64,23 @@ export function readSessionUsage(entries: SessionEntry[], leafId: string | null)
     id = entry.parentId;
   }
   branch.reverse();
+  const trend: (number|null)[] = [];
+  const models = new Map<string,NonNullable<SessionUsageDetails["models"]>[number]>();
+  for(const entry of branch){
+    if(entry.type!=="message" || entry.message.role!=="assistant") continue;
+    const msg=entry.message as Assistant;
+    const request=requestUsage(msg);
+    const {input,output,cacheRead,cacheWrite}=request;
+    const total=input===null||output===null||cacheRead===null||cacheWrite===null ? null : input+output+cacheRead+cacheWrite;
+    trend.push(total);
+    const name=msg.provider+" / "+msg.model;
+    const row=models.get(name)??{name,requests:0,tokens:0,cost:0};
+    const cost=total===null ? null : usageNumber(msg.usage?.cost?.total);
+    row.requests++;
+    row.tokens=total===null||row.tokens===null?null:row.tokens+total;
+    row.cost=cost===null||row.cost===null?null:row.cost+cost;
+    models.set(name,row);
+  }
   const projection = buildSessionProjection(entries, leafId);
   const lastAssistant = branch.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
   const lastRequest = lastAssistant?.type === "message" ? requestUsage(lastAssistant.message as Assistant) : null;
@@ -81,7 +98,7 @@ export function readSessionUsage(entries: SessionEntry[], leafId: string | null)
   const metadata = modelMessage?.type === "message" ? (modelMessage.message as Assistant).piWebUsage : undefined;
   const window = metadata?.version === 1 ? usageNumber(metadata.contextWindow) : null;
   return {
-    leafId,
+    leafId, trend:trend.slice(-32), models:[...models.values()],
     context: { ...contextTokens(projection, branch, model), model, contextWindow: window && window > 0 ? window : null, windowSource: window && window > 0 ? "recorded" : null },
     lastRequest,
     lastTurn: userIndex >= 0 ? {

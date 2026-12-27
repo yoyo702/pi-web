@@ -129,6 +129,7 @@ export function centerReducer(state: CenterState, action: CenterAction): CenterS
 }
 
 export type SideAction =
+  | { type: "reorder"; id: string; beforeId: string | null }
   | { type: "hydrate"; state: SideState }
   | { type: "openFile"; filePath: string; label: string; sourceSessionId?: string | null }
   | ({ type: "openTurnChanges" } & import("../turn-changes").TurnChangesTarget)
@@ -148,6 +149,15 @@ export function sideReducer(state: SideState, action: SideAction): SideState {
   switch (action.type) {
     case "hydrate":
       return action.state;
+    case "reorder": {
+      const moved = state.tabs.find(t => t.id === action.id);
+      if (!moved || action.id === action.beforeId) return state;
+      const tabs = state.tabs.filter(t => t !== moved);
+      const index = action.beforeId === null ? tabs.length : tabs.findIndex(t => t.id === action.beforeId);
+      if (index < 0) return state;
+      tabs.splice(index, 0, moved);
+      return { ...state, tabs };
+    }
     case "openFile": {
       const id = fileTabId(action.filePath);
       const existing = state.tabs.find((tab) => tab.id === id);

@@ -139,6 +139,7 @@ function checkPosition(position) {
 /** Throws `HubStoreError` `hub_data_damaged` / `hub_data_unavailable` for a file it cannot use. */
 function openStore(dir) {
   const file = path.join(dir, "hub.json");
+  const preferences = require("./drafts.cjs").createDrafts(path.join(dir,"preferences"), { readText, writeFile, HubStoreError });
   const drafts = require("./drafts.cjs").createDrafts(dir, { readText, writeFile, HubStoreError });
   // Reuse atomic, revision-checked private storage with an independent quota.
   const reviews = require("./drafts.cjs").createDrafts(path.join(dir, "reviews"), { readText, writeFile, HubStoreError });
@@ -232,6 +233,24 @@ function openStore(dir) {
 
     snapshot() { return { machines: state.machines.map(copyMachine), bar: state.bar.map(copyEntry) }; },
 
+    forgetConversation(machine, kind, id) {
+      const key = kind === "pi" ? id : kind + ":" + id;
+      for (const [bucket, name] of [[drafts,key], [drafts,"side:"+key], [reviews,"review-v1:"+key], [reading,kind+":"+id]]) {
+        const current = bucket.draft(machine, name);
+        if (current.value) bucket.draft(machine, name, current.revision, "");
+      }
+    },
+    quickReplies(base, items) {
+      if (items !== undefined && (typeof base !== "string" || base.length > 64 ||
+        !Array.isArray(items) || items.length > 20 ||
+        !items.every(item => typeof item === "string" && !!item.trim() && item.trim() === item && item.length <= 400) ||
+        new Set(items).size !== items.length)) {
+        throw new HubStoreError("invalid_replies", "Use up to 20 different replies of 400 characters each.");
+      }
+      const { revision, value, conflict } = preferences.draft("hub","quick-replies",base,
+        items === undefined ? undefined : JSON.stringify(items));
+      return {revision, items: value ? JSON.parse(value) : null, conflict: !!conflict};
+    },
     review: reviews.draft,
     reading: reading.draft,
     draft: drafts.draft,

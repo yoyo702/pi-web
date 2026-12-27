@@ -1,6 +1,7 @@
 import { sessionJson } from "@/lib/session-json";
 import { NextResponse } from "next/server";
-import { listAllSessions } from "@/lib/session-reader";
+import { join } from "node:path";
+import { getAgentDir, listAllSessions } from "@/lib/session-reader";
 import { getRunningRpcSessionIds } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
 import { archivedPiSessionIds } from "@/lib/pi-web-archive";
@@ -16,7 +17,10 @@ export async function GET(request: Request) {
     // The archive overlay is read per request, outside the cached scan.
     const archived = archivedPiSessionIds();
     const sessions = (await listAllSessions()).map((session) => archived.has(session.id) ? { ...session, archived: true } : session);
-    const response = await sessionJson(request, { sessions, runningSessionIds: getRunningRpcSessionIds() });
+    const runningSessionIds = getRunningRpcSessionIds();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require("@/server/notifications.cjs").pruneMissingPi(join(getAgentDir(), "sessions"), new Set([...runningSessionIds, ...sessions.map(session => session.id)]));
+    const response = await sessionJson(request, { sessions, runningSessionIds });
     response.headers.set("Server-Timing", `pi;dur=${(performance.now() - start).toFixed(1)}`);
     return response;
   } catch (error) {

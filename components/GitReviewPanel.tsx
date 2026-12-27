@@ -1,5 +1,6 @@
 "use client";
 
+import { GitJourney } from "./GitJourney";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { workspaceService } from "@/lib/workspace-scope";
 import { confirmAction, promptAction } from "@/lib/confirm-action";
@@ -499,6 +500,7 @@ export function GitReviewPanel({ target, cwd, refreshKey = 0, onRepoChanged }: {
           {GROUPS.map((group) => <Badge key={group.key} label={`${group.label} ${grouped.get(group.key)?.length ?? 0}`} />)}
           {actionError && <span role="alert" style={{ color: STATUS_COLORS.deleted, fontSize: 11, overflowWrap: "anywhere" }}>{actionError}</span>}
         </div>
+        {status?.isGitRepository && repoRoot && <GitJourney key={JSON.stringify([repoRoot,status.branch])} cwd={repoRoot} status={status}/>}
         <div style={{ marginTop: 10, display: "flex", gap: 4 }}>
           {TABS.map((entry) => {
             const active = tab === entry.key;

@@ -16,6 +16,15 @@ export async function POST(
 
   try {
     const body = await req.json() as { type: string; [key: string]: unknown };
+    // A stale Inbox row must never open a runtime or interrupt its successor.
+    if (body.type === "abort_turn") {
+      const live = getRpcSession(id);
+      if (!live?.isAlive() || !body.stopToken || live.taskProgress?.()?.stopToken !== body.stopToken) {
+        return NextResponse.json({ error: "This turn is no longer active." }, { status: 409 });
+      }
+      await live.send({ type: "abort" });
+      return NextResponse.json({ success: true });
+    }
     const session = await getOrStartRpcSession(id);
     let result = await session.send(body);
     // Old HMR wrappers retain their methods; apply the corrected meter at the API boundary too.

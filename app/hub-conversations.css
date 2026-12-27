@@ -69,3 +69,61 @@
 .hub-usage {padding:8px 10px;min-width:0;overflow-wrap:anywhere;font-size:13px}
 .hub-usage article {margin:10px 0;padding:12px;border:1px solid var(--border);border-radius:10px;line-height:1.65}
 .hub-usage small {display:block;color:var(--text-muted);font-size:12px}
+.hub-daily {padding:8px 12px;font-size:13px;min-width:0}
+.hub-daily :is(button,select) {border:0;background:var(--bg-selected);color:var(--text);border-radius:7px;padding:8px 10px;min-height:36px;font-size:13px;cursor:pointer}
+.hub-daily section button {display:block;width:100%;text-align:left;margin-bottom:4px;overflow-wrap:anywhere}
+.hub-daily small {display:block;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hub-daily h3 {font-size:12px;margin:14px 0 6px}
+.hub-launch {padding:12px;overflow:auto;min-height:0;font-size:13px;overflow-wrap:anywhere}
+.hub-launch fieldset,.hub-launch article {border:1px solid var(--border);border-radius:10px;margin:10px 0;padding:10px;min-width:0}
+.hub-launch fieldset {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:8px}
+.hub-launch :is(select,textarea,button){font:inherit;color:inherit;background:var(--bg-selected);padding:8px;border:1px solid var(--border);border-radius:7px;min-width:0;min-height:38px}
+.hub-launch :is(textarea,select:first-of-type){grid-column:1/-1}
+.hub-launch button {cursor:pointer;color:var(--accent);margin:2px}
+.hub-launch button:disabled {opacity:.5;cursor:default}
+.hub-launch p {white-space:pre-wrap;max-height:12em;overflow:auto}
+.hub-launch strong {display:block;margin-bottom:6px}
+@media(pointer:coarse){.hub-launch :is(select,textarea,button){min-height:44px;font-size:16px}}
+.hub-filter:has(+ .hub-switcher-list .hub-launch),.inbox-heading:has(+ .hub-launch) select:not(.inbox-mode) {display:none}
+.inbox-heading:has(+ .hub-launch) .inbox-mode {flex:1}
+.hub-switcher-list .hub-launch button {width:auto;max-width:100%;min-height:42px;overflow-wrap:anywhere}
+.hub-switcher-list .hub-launch > button {display:inline-flex}
+.hub-switcher-list .hub-launch button:hover,.hub-switcher-list .hub-daily button:hover {background:var(--bg-hover)}
+.hub-launch fieldset {box-sizing:border-box}
+.hub-switcher-list:has(.hub-launch) .inbox-heading {position:sticky;top:0;z-index:1;background:var(--bg-panel)}
+.hub-launch fieldset button:only-of-type {grid-column:1/-1}
+.hub-switcher-list .hub-launch fieldset button {width:100%;margin:0;justify-content:center}
+.hub-launch fieldset :is(.hub-launch-check,small) {grid-column:1/-1;line-height:1.5}
+.hub-launch-check p {margin:0 0 8px;color:var(--text-muted);line-height:1.5}
+.hub-launch .workflow {padding:8px 0;border-bottom:1px solid var(--border);margin-bottom:10px}
+.workflow summary {padding:6px 0;cursor:pointer;color:var(--text)}
+.workflow section {padding:10px 0;border-top:1px solid var(--border);margin-top:10px}
+.workflow :is(select,input,textarea) {max-width:100%;box-sizing:border-box;margin-block:4px}
+.workflow input {background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:7px;color:inherit}
+.workflow :is(textarea,section>select:first-of-type) {width:100%;display:block}
+.workflow label {margin-right:8px}
+.workflow input[type=number] {width:72px}
+.hub-launch .workflow[open] ~ * { display:none !important; }
+.hub-launch .workflow[open] {border:0;padding-bottom:24px}
+.hub-launch .workflow > summary {font-weight:600}
+.hub-launch .workflow > p {font-size:12px;color:var(--text-muted);margin:4px 0 10px}
+.hub-launch .workflow > nav {display:flex;gap:3px;flex-wrap:wrap;margin-block:6px 10px}
+.hub-launch .workflow > nav button {font-size:12px;min-height:32px;padding:4px 8px;margin:0;border-radius:16px}
+.hub-launch .workflow > nav [data-state=completed] {color:var(--status-success,var(--accent))}
+.hub-launch .workflow > nav [data-state=failed] {color:var(--status-failed)}
+.hub-launch .workflow > :is(input,select) {width:100%}
+.hub-launch .workflow section {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:6px;border:1px solid var(--border);border-radius:10px;padding:12px}
+.hub-launch .workflow section > * {grid-column:1/-1;min-width:0}
+.hub-launch .workflow section > select:nth-of-type(2) {grid-column:1}
+.hub-launch .workflow section > input {grid-column:2}
+.hub-launch .workflow section > label {display:flex;align-items:center;gap:6px;min-height:32px}
+.hub-launch .workflow section summary {font-size:12px;color:var(--text-muted)}
+.hub-launch .workflow :is(input,textarea,select) {font-size:14px}
+@media(pointer:coarse){.hub-launch .workflow :is(input,textarea,select){font-size:16px}}
+.hub-launch .workflow {scroll-margin-top:60px}
+.hub-switcher-list .hub-launch .workflow > button {display:inline-flex;min-height:34px;padding:6px 9px;align-items:center;vertical-align:middle}
+.hub-launch .workflow section {scroll-margin-top:60px}
+.hub-launch .workflow section > strong {font-size:13px}
+.hub-launch .workflow section textarea {line-height:1.45}
+.hub-launch .workflow section > button {justify-content:center}
+.hub-launch .workflow section > input:nth-of-type(2) {grid-column:1/-1}

@@ -168,7 +168,9 @@ test("renames, archives, restores and deletes through the protocol", () => withC
   assert.equal((await catalog.unarchive(UNNAMED_ID)).archived, false);
   await assert.rejects(catalog.unarchive(UNNAMED_ID), { code: "not_archived" });
 
+  const transcript=(await catalog.requireSession(UNNAMED_ID)).path;
   await catalog.remove(UNNAMED_ID);
+  assert.equal(fs.existsSync(transcript),false);
   await assert.rejects(catalog.requireSession(UNNAMED_ID), { code: "not_found" });
   const methods = requests().map((request) => request.method);
   for (const method of ["thread/name/set", "thread/archive", "thread/unarchive", "thread/delete"]) assert.ok(methods.includes(method), method);
@@ -269,4 +271,12 @@ test("finds the latest turn id by reading backward across chunk boundaries", () 
   fs.appendFileSync(fixture.activeFile, record({ type: "task_started", turn_id: "turn-1" }) + record({ type: "task_started", turn_id: "turn-2", note: "界".repeat(100 * 1024) }));
   for (let index = 0; index < 40; index += 1) fs.appendFileSync(fixture.activeFile, record({ type: "function_call_output", output: "y".repeat(16 * 1024) }));
   assert.equal(await catalog.latestTurnId(ACTIVE_ID), "turn-2");
+}));
+
+test("delete refuses a mismatched rollout without removing either file or catalog entry",()=>withCatalog(async({catalog,requests})=>{
+ const transcript=(await catalog.requireSession(UNNAMED_ID)).path;
+ fs.writeFileSync(transcript,meta(ACTIVE_ID));
+ await assert.rejects(catalog.remove(UNNAMED_ID),{code:"unsafe_rollout"});
+ assert.ok(fs.existsSync(transcript));
+ assert.ok(!requests().some(r=>r.method==="thread/delete"));
 }));

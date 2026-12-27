@@ -1,5 +1,6 @@
 "use client";
 
+import { PushDevices } from "@/components/hub/DeviceChecks";
 import { NoticePreferences } from "@/components/hub/HubNotices";
 import { HubDeliveryHistory, HubPushPreferences } from "@/components/hub/HubPushPreferences";
 import type { HubMachine } from "@/lib/hub-shell";
@@ -181,6 +182,7 @@ export function PushNotificationsToggle({ hub = false, machines = [] }: { hub?: 
       })}
       {lastEvent && <small id="push-events-last">Turn the switch off to stop all notifications.</small>}
     </fieldset>}
+    {hub && <PushDevices endpoint={endpoint} />}
     {hub && <NoticePreferences />}
     {hub && state.subscribed && endpoint && <HubPushPreferences endpoint={endpoint} machines={machines} post={postJson} />}
     {hub && <HubDeliveryHistory endpoint={endpoint} post={postJson} />}

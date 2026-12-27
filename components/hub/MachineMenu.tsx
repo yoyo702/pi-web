@@ -6,8 +6,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Activity, Check, ChevronRight, CircleAlert, Clock3, PanelsTopLeft, ChevronUp, LogOut, Plus, Server, Settings2 } from "lucide-react";
 import { activityDefinition } from "@/components/ActivityCenter";
 import { getProductStatus } from "@/lib/product-status";
-import { readMachine } from "@/lib/hub-read-client";
-import { pollHubTasks } from "@/lib/hub-task-poll";
+import { watchTasks } from "@/lib/hub-task-store";
 import type { HubReadResult } from "@/lib/hub-reader";
 import { formatRunDuration } from "@/lib/run-duration";
 import { machineActivity, type HubRecent, type HubMachine } from "@/lib/hub-shell";
@@ -107,12 +106,7 @@ function MachineTasks({ machine, live, current, workspace, show, open }: {
   useEffect(() => {
     setResult(undefined);
     if (!online) return;
-    return pollHubTasks(async signal => {
-      try {
-        const data = await readMachine({ type: "tasks" }, AbortSignal.any([signal, AbortSignal.timeout(12000)]), id);
-        if (!signal.aborted) setResult(data);
-      } catch { if (!signal.aborted) setResult(null); }
-    });
+    return watchTasks(id, setResult);
   }, [id, online]);
   const rows = online && result ? result.rows.filter(row => row.state).sort((a, b) =>
     taskStates[a.state!][3] - taskStates[b.state!][3] || b.updatedAt - a.updatedAt) : [];

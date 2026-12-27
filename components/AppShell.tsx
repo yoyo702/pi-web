@@ -16,7 +16,7 @@ import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { workspaceService } from "@/lib/workspace-scope";
 import { startVisiblePoll } from "@/lib/visible-poll";
 
-import { useState, useContext, useCallback, useReducer, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import { useSyncExternalStore, useState, useContext, useCallback, useReducer, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { NetworkNotice } from "./NetworkNotice";
 import { observeRequests } from "@/lib/network-metrics";
 import dynamic from "next/dynamic";
@@ -160,6 +160,7 @@ export function AppShell() {
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
   const [mobileSidebarModule, setMobileSidebarModule] = useState<"sessions" | "agents" | "explorer">("sessions");
   const [mobileExplorerRevealKey, setMobileExplorerRevealKey] = useState(0);
+  const [worktreeRequest,requestWorktrees]=useState(0);
   const [explorerRevealRequest, setExplorerRevealRequest] = useState<{ path: string; key: number } | null>(null);
   const [piRevealRequest, setPiRevealRequest] = useState<{ id: string; key: number } | null>(null);
   const [agentRevealRequest, setAgentRevealRequest] = useState<AgentRevealRequest | null>(null);
@@ -1659,6 +1660,15 @@ export function AppShell() {
       if (!workspace || workspace.id === activeProjectId) openDevTasks(target ?? {});
       else openInProject(workspace, devTarget);
     },
+    showWorktrees: () => {
+      setSidebarOpen(true);
+      if(isMobile){
+        prepareMobileOverlayHistory();
+        setMobileSidebarModule("sessions");
+        setRightPanelOpen(false);
+      }
+      requestWorktrees(n=>n+1);
+    },
     quoteRecordedLine: (draft, text) => {
       const candidates = [...chatPorts(scope).entries()].filter(([, port]) => port.draft === draft);
       const target = candidates.find(([id]) => id === activeWorkspaceTabId) ?? candidates[0];
@@ -1694,6 +1704,7 @@ export function AppShell() {
   workspaceActionsRef.current = latestWorkspaceActions;
   const workspaceActions = useMemo<WorkspaceActions>(() => ({
     openDevelopmentTask: (cwd, target) => workspaceActionsRef.current.openDevelopmentTask(cwd, target),
+    showWorktrees: () => workspaceActionsRef.current.showWorktrees?.(),
     quoteRecordedLine: (draft, text) => workspaceActionsRef.current.quoteRecordedLine!(draft, text),
     refreshFiles: () => workspaceActionsRef.current.refreshFiles(),
     insertPiDraft: (prompt, sessionId) => workspaceActionsRef.current.insertPiDraft(prompt, sessionId),
@@ -1731,6 +1742,7 @@ export function AppShell() {
   // Counts across every workspace, like the activity center it opens.
   const { active: activityCount, approval: approvalCount } = activityTotals(workspaceActivity.activityById, workspaceActivity.closedProjects);
   const ports = chatPorts(scope);
+  const chatToolsReady = useSyncExternalStore(ports.subscribe, () => !!ports.get(activeWorkspaceTabId), () => false);
   const [sources, setSources] = useState<Record<string, Pick<Handoff, "from" | "draft" | "entry">>>({});
   const handoff = useCallback(({ target, cwd, text, from, draft, entry }: Handoff) => {
     const origin = ports.get(from);
@@ -1762,12 +1774,49 @@ export function AppShell() {
   const canSplit = !isMobile && chats.length > 1 && chats.some(tab => tab.id === activeWorkspaceTabId);
   const pair = canSplit && splitChats && splitChats.cwd === activeCwd && splitChats.pair.includes(activeWorkspaceTabId)
     && splitChats.pair.every(id => chats.some(tab => tab.id === id)) ? splitChats.pair : null;
-  if (splitChats && !pair) setSplitChats(null);
+  const splitKey = "pi-web:split-chats:" + activeCwd;
+  useEffect(() => {
+    if (!activeCwd || centerHydratedCwd !== activeCwd || isMobile) return;
+    try {
+      const saved = JSON.parse(workspaceStorage.getItem(splitKey) || "null");
+      setSplitChats(Array.isArray(saved) && saved.length === 2 && saved[0] !== saved[1] &&
+        saved.every(id => typeof id === "string") ? { cwd:activeCwd, pair:[saved[0],saved[1]] } : null);
+    } catch { setSplitChats(null); }
+  }, [activeCwd,centerHydratedCwd,isMobile,splitKey,workspaceStorage]);
   const showWorkspaceTabBar = workspaceTabs.length > 1;
   const activityControl = <button type="button" aria-label="Workspace activity" title="Workspace activity" aria-haspopup="dialog" aria-expanded={activityCenterOpen} onClick={openActivityCenter} style={{ display: "flex", alignItems: "center", gap: 5, alignSelf: "stretch", flexShrink: 0, padding: "0 10px", border: 0, borderLeft: "1px solid var(--border)", background: activityCenterOpen ? "var(--bg-selected)" : "transparent", color: approvalCount > 0 ? getProductStatus("approval").color : activityCount > 0 ? "var(--accent)" : "var(--text-dim)", cursor: "pointer", font: "10.5px/1 inherit" }}>
     <Activity size={15} /><span>{activityCount}</span>{approvalCount > 0 && <ProductStatusDot status="approval" size={6} title={`${approvalCount} waiting for your input`} />}<UnreadNotificationBadge />
   </button>;
+  // Scope the left drawer like the existing project-specific right panel.
+  const layoutKey = activeProjectId && "pi-web:layout:left:" + activeProjectId;
+  const [loadedLayout, setLoadedLayout] = useState<string | null>(null);
+  useEffect(() => {
+    if (!layoutKey || isMobile) { setLoadedLayout(null); return; }
+    try { setSidebarOpen(workspaceStorage.getItem(layoutKey) !== "hidden"); } catch { /* private browsing */ }
+    setLoadedLayout(layoutKey);
+  }, [layoutKey, isMobile, workspaceStorage]);
+  useEffect(() => {
+    if (!layoutKey || loadedLayout !== layoutKey || isMobile) return;
+    try { workspaceStorage.setItem(layoutKey, sidebarOpen ? "shown" : "hidden"); } catch { /* private browsing */ }
+  }, [loadedLayout, layoutKey, isMobile, sidebarOpen, workspaceStorage]);
   const topRightControls = <div style={{ display: "flex", alignSelf: "stretch", flexShrink: 0, marginLeft: "auto", marginRight: isMobile || rightPanelOpen ? 0 : 36 }}>
+    {!isMobile && <label style={{position:"relative",display:"grid",placeItems:"center",width:32,color:"var(--text-muted)"}} title="Workspace layout">
+      <Columns2 size={15} />
+      <select aria-label="Workspace layout" value="" style={{position:"absolute",inset:0,width:"100%",opacity:0,cursor:"pointer"}}
+        onChange={e=>{
+          const preset=e.currentTarget.value;
+          setRightPanelFullscreen(false);
+          if(preset==="review"){ void openGitReview("changes"); return; }
+          setSidebarOpen(preset==="browse" || preset==="both");
+          setRightPanelOpen(preset==="both");
+        }}>
+        <option value="" disabled>Workspace layout</option>
+        <option value="focus">Focus chat</option>
+        <option value="browse">Chat and sidebar</option>
+        <option value="both">Show both panels</option>
+        <option value="review">Review changes</option>
+      </select>
+    </label>}
     {activityControl}
   </div>;
   const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
@@ -1819,6 +1868,7 @@ export function AppShell() {
         requestedModule={isMobile ? mobileSidebarModule : undefined}
         onMobileModule={isMobile ? setMobileSidebarModule : undefined}
         explorerRevealKey={isMobile ? mobileExplorerRevealKey : undefined}
+        worktreeRequest={worktreeRequest}
         explorerRevealRequest={explorerRevealRequest}
         cwdResetKey={sidebarCwdResetKey}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -2080,6 +2130,10 @@ export function AppShell() {
             <select aria-label="Split chats" value={pair?.find(id => id !== activeWorkspaceTabId) ?? ""}
               onChange={event => {
                 const other = event.target.value;
+                try {
+                  if (other) workspaceStorage.setItem(splitKey, JSON.stringify([activeWorkspaceTabId, other]));
+                  else workspaceStorage.removeItem(splitKey);
+                } catch { /* Split remains usable in private mode. */ }
                 if (!other) return setSplitChats(null);
                 if (!center.mountedIds.includes(other)) {
                   activateWorkspaceTab(other);
@@ -2269,6 +2323,7 @@ export function AppShell() {
               }}
               onCloseTab={handleCloseFileTab}
               onCloseTabs={handleCloseFileTabs}
+              onReorderTabs={(id, beforeId) => dispatchSide({ type: "reorder", id, beforeId })}
               onToggleTabLocked={handleToggleFileTabLocked}
               onRevealFile={handleRevealFileInExplorer}
             />
@@ -2280,6 +2335,16 @@ export function AppShell() {
               <button type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); openGitReview(); }} style={rightPanelToolItemStyle}><GitBranch size={15} />Git Review</button>
               <button type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); openDevTasks({}); }} style={rightPanelToolItemStyle}><CheckSquare size={15} />Tasks</button>
               <button type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); setRightPanelOpen(false); setSidebarOpen(true); if (isMobile) setMobileSidebarModule("explorer"); }} style={rightPanelToolItemStyle}><Files size={15} />Workspace Files</button>
+              {!chatToolsReady && <small role="status" style={{padding:"6px 10px",color:"var(--text-muted)"}}>Open a chat to use conversation tools</small>}
+              {(["side", "files", "review"] as const).map(view => <button key={view} type="button" role="menuitem"
+                disabled={!chatToolsReady} title={chatToolsReady ? undefined : "Open a conversation to use this tool"}
+                onClick={() => {
+                  setRightPanelMenuOpen(false);
+                  ports.get(activeWorkspaceTabId)?.show(view);
+                }} style={rightPanelToolItemStyle}>
+                {view==="side"?<Bot size={15}/>:view==="files"?<Files size={15}/>:<CheckSquare size={15}/>}
+                {view==="side"?"Side chat":view==="files"?"Conversation outputs":"Review comments"}
+              </button>)}
               {(["shell", "codex", "claude"] as TerminalProvider[]).map((provider) => <button key={provider} type="button" role="menuitem" disabled={!activeCwd} onClick={() => { setRightPanelMenuOpen(false); setNewTerminalProvider(provider); }} style={rightPanelToolItemStyle}><TerminalSquare size={15} />{provider === "shell" ? "Terminal" : provider === "codex" ? "Codex" : "Claude"}</button>)}
             </div>}
           </div>

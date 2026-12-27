@@ -1,3 +1,4 @@
+import { forgetSessionInfo } from "@/lib/session-info-cache";
 import { readSessionLiveState } from "@/lib/session-live-state";
 import { sessionAdvancing } from "@/lib/session-advancing";
 import { NextResponse } from "next/server";
@@ -315,12 +316,15 @@ export async function DELETE(
 
     await stopRpcSession(id);
     unlinkSync(filePath);
-    setPiSessionArchived(id, false);
-    removeFavoriteConversation("pi", id);
-    assignSessionGroup(id, "", null);
     invalidateSessionFileCache(filePath);
     invalidateSessionPathCache(id);
     invalidateSessionListCache();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require("@/server/notifications.cjs").removeTarget("pi", id, header?.cwd);
+    await forgetSessionInfo(filePath);
+    setPiSessionArchived(id, false);
+    removeFavoriteConversation("pi", id);
+    assignSessionGroup(id, "", null);
     return NextResponse.json(reparentFailures.length ? { ok: true, reparentFailures } : { ok: true });
   } catch (error) {
     return errorResponse(error);

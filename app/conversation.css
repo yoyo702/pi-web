@@ -190,3 +190,38 @@
 .restart-action { border:0; border-radius:6px; background:var(--bg-selected); color:var(--accent); cursor:pointer; padding:6px 9px; margin:3px; font-size:12px; }
 .restart-action:disabled { opacity:.5; cursor:default; }
 @media (pointer:coarse) { .restart-action { min-height:40px; } }
+.hub-status-host .hub-latest-task span {max-width:min(18vw,320px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:1399px){.hub-status-host .hub-latest-task{display:none}}
+
+.workbench-tools { margin-block: 6px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; max-height: min(38vh, 400px); overflow: auto; }
+.workbench-tools summary { cursor: pointer; padding: 5px 0; color: var(--text); }
+.workbench-tools :is(button,select,input,textarea) { border-radius: 6px; border: 1px solid var(--border); padding: 5px 8px; margin: 3px 5px 3px 0; background: var(--bg-panel); color: var(--text); max-width:100%; }
+.workbench-tools textarea {display:block;width:100%}
+.workbench-tools :is(button:hover,a) { color: var(--accent); }
+.workbench-tools button:disabled { opacity: .55; }
+
+/* Keep the touch targets full size while the model label wraps between them. */
+.pi-composer-toolbar, .codex-aui-compose-toolbar {
+  --composer-control-gap:clamp(4px, calc(6vw - 15.2px), 10px);
+}
+.pi-composer-toolbar .portrait-model,
+.codex-aui-compose-toolbar button.portrait-model {
+  width:100%; max-width:none; min-height:40px; height:auto; padding:4px 0;
+  color:var(--text-muted); font-size:12px; font-weight:400; line-height:1.25;
+  justify-content:center; text-align:center; overflow-wrap:anywhere;
+}
+.portrait-model > svg { display:none; }
+.codex-aui-compose-toolbar button.portrait-model > span:nth-child(2) { white-space:normal; }
+.codex-aui-compose-toolbar:has(.portrait-model) { gap:var(--composer-control-gap); flex-wrap:wrap; }
+.codex-aui-compose-toolbar:has(.portrait-model) .codex-aui-model-control { flex:1 1 50px; max-width:none; }
+.codex-aui-compose-toolbar:has(.portrait-model) :is(.codex-aui-compose-status,.codex-aui-more summary,.codex-aui-stop) {
+  display:grid; place-items:center; width:38px; height:40px; padding:0; gap:0;
+}
+.codex-aui-compose-toolbar:has(.portrait-model) .codex-aui-stop { background:none; border:0; font-size:16px; }
+.codex-aui-compose-toolbar:has(.portrait-model) .codex-aui-model-menu button { white-space:normal; overflow-wrap:anywhere; min-height:40px; }
+@media (max-width:359px) {
+  .pi-chat .pi-composer-toolbar,
+  .codex-aui-composer .codex-aui-compose-toolbar { padding-inline:2px; }
+  .codex-aui-compose-toolbar button.portrait-model,
+  .pi-composer-toolbar .portrait-model { font-size:11px; letter-spacing:-.02em; }
+}

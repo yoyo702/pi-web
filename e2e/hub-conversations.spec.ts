@@ -43,7 +43,7 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
       route("/api/usage",{since:Date.now()-86400000,totals,providers:{pi:totals,claude:{...totals,tokens:{input:0,output:0,cacheRead:0,cacheWrite:0}},codex:{...totals,tokens:{input:0,output:0,cacheRead:0,cacheWrite:0}}},
         hours:[{hour:Date.now(),tokens:30,activeMs:60000,cost:0}],
         codexQuota:i?[{window:"primary",minutes:300,remaining:74,at:Date.now(),resetsAt:Date.now()+3600000}]:[]});
-      route("/api/agent/running", { messages: [{ type: "running", runningSessionIds: ["same-id"] },
+      route("/api/agent/running", { piProgress: {"same-id":{stopToken:"live-turn",startedAt:Date.now(),updatedAt:Date.now()}}, messages: [{ type: "running", runningSessionIds: ["same-id"] },
         { type: "notifications", notifications: ["completed", "failed"].map((event, index) => ({
           kind: "pi", event, id: "outcome-" + index, targetId: "same-id", cwd: session.cwd, title: "Build " + i,
           createdAt: Date.now() - (2 + index) * 86400000, elapsedMs: 65000, editFiles: ["example.ts"],
@@ -106,6 +106,7 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
           origin: location.origin, data: { type: "hub:test-receipt", testId, shown: true },
         })), body.testId);
       }
+      if (path === "/api/push/devices") return route.fulfill({json:[{name:"Test phone",events:["approval"],state:"failed",reason:410}]});
       if (path === "/api/push/history") return route.fulfill({ json: [{ id: "id", at: Date.now(), machine: "node0", state: "failed", reason: 410 }] });
       if (path === "/api/push" && failStatus) return route.fulfill({ status:503 });
       if (path === "/api/push") return route.fulfill({ json: { publicKey: "AQID", subscribed: true, events: ["completed", "approval"] } });
@@ -147,7 +148,17 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     const manage = page.getByRole("dialog", { name: "Machines" });
     await expect(manage.getByLabel("node1 status")).toContainText("Restart needed");
     await expect(manage.getByLabel("node0 status")).toContainText("No restart needed");
-    await expect(manage.getByLabel("node0 status")).toContainText("v1.0.0");
+    await expect(manage.getByLabel("node0 status")).toContainText("Agent v1.0.0");
+    await expect(manage.getByLabel("node0 status")).toContainText("Server v1.2.3");
+    await expect(manage.getByLabel("node0 status")).toContainText("Different version");
+    const position=async (machineId:string,client:string)=>page.evaluate(async ({machineId,client})=>{
+      const r=await fetch("/api/hub/positions",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({machineId,key:"pi:sample",client:client.repeat(36),cursor:"tip",details:true})});
+      return (await r.json()).peers.length;
+    },{machineId,client});
+    expect(await position("node0","a")).toBe(0);
+    expect(await position("node1","a")).toBe(0);
+    expect(await position("node0","b")).toBe(1);
     await expect(manage.getByLabel("node0 status")).toContainText("Supported");
     await expect(manage.getByLabel("node0 status")).toContainText("4.0 / 8.0 GiB");
     await expect(manage.getByLabel("node0 status")).toContainText("0/4096 records");
@@ -221,6 +232,9 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await panel.getByRole("textbox", { name: "Choice" }).fill("Option B");
     await button("Submit").click();
     await expect(panel.getByText("Response sent")).toBeVisible();
+    await task("Pi review").locator("button").first().click({button:"right"});
+    await expect(task("Pi review").getByText("Copy details")).toBeVisible();
+    await expect(task("Pi review").getByText("Stop turn")).toHaveCount(0);
     await task("Pi review").getByText("Reply", { exact: true }).click();
     await panel.getByLabel("Reply to question").fill("Continue");
     await button("Send reply").click();
@@ -243,6 +257,11 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await button("Search message text").click();
     await panel.getByRole("searchbox").fill("matched");
     await expect(panel.getByText("matched text 1")).toBeVisible({ timeout: 15000 });
+    await expect(panel.getByText("matched text 0")).toBeVisible();
+    await panel.getByLabel("Search scope").selectOption("node1");
+    await expect(panel.getByText("matched text 0")).toHaveCount(0);
+    await expect(panel.getByText("matched text 1")).toBeVisible();
+    await panel.getByLabel("Search scope").selectOption("");
     await expect(panel.getByText("matched text 0")).toBeVisible();
     const save = button("Save offline copy of Title 1");
     await save.dispatchEvent("pointerdown", { pointerId: 4, pointerType: "touch", isPrimary: true, button: 0 });
@@ -341,6 +360,9 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await settings.getByRole("region", { name: "System notifications" }).getByRole("button", { name:"Retry", exact:true }).click();
     await expect(settings.getByRole("switch", { name: "Notify this device" })).toBeChecked();
     await expect(settings.getByLabel("Quiet hours")).toBeVisible();
+    await settings.getByText("Device check · Hub notifications").click();
+    await expect(settings.getByText("Test phone")).toBeVisible();
+    await settings.getByText("Device check · Hub notifications").click();
     if (process.env.PI_WEB_TEST_LOCAL_VOICES) {
       const voices = await page.request.get(hub.url + "/api/hub/voice-packs");
       expect(voices.ok()).toBeTruthy();
@@ -351,6 +373,15 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
       await input.selectOption("project:peon");
       const fixed = await done.locator('option[value^="project:knight:"]').first().getAttribute("value");
       await done.selectOption(fixed!);
+      const star=settings.getByLabel("Favorite phrase for Completed tasks");
+      await star.click();
+      await expect(star).toHaveAttribute("aria-pressed","true");
+      const scope=settings.getByLabel("Voice scope");
+      await scope.selectOption("m:node0");
+      await expect(done).toHaveValue("");
+      await done.selectOption("project:peon");
+      await scope.selectOption("");
+      await expect(done).toHaveValue(fixed!);
       await page.evaluate(() => {
         const start = AudioBufferSourceNode.prototype.start;
         Object.assign(window, { clips: [] });
@@ -426,6 +457,30 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
       expect(response.ok()).toBe(true);
       return response.json();
     };
+    await page.getByRole("button",{name:"Add to chat",exact:true}).click();
+    await page.getByText("Hand off to agent",{exact:true}).click();
+    const transfer=page.getByRole("dialog",{name:"Hand off to agent"});
+    await transfer.getByLabel("Handoff destination").selectOption({label:"node0 · game-hall"});
+    await transfer.getByLabel("Handoff summary").fill("Verify handoff");
+    await expect(transfer.getByText("Send handoff")).toBeEnabled();
+    await expect(transfer.locator("pre")).toContainText("Verify handoff");
+    let releaseHandoff!:()=>void;
+    const delayed=new Promise<void>(resolve=>{releaseHandoff=resolve;});
+    const handoffPath="**/api/hub/nodes/node0/api/codex/chat";
+    await page.route(handoffPath,async route=>{
+      await delayed;
+      await route.fulfill({json:{threadId:"delayed-handoff"}});
+    });
+    const sent=page.waitForRequest(handoffPath);
+    page.once("dialog",d=>d.accept());
+    await transfer.getByText("Send handoff").click();
+    await sent;
+    await transfer.getByRole("button",{name:"Close",exact:true}).click();
+    releaseHandoff();
+    await expect(page.getByText(/Handoff started/)).toBeVisible();
+    await expect(page.locator(".hub-workspace")).toHaveAttribute("data-machine","node1");
+    await page.getByLabel("Dismiss handoff").click();
+    await page.unroute(handoffPath);
     await input.fill("Draft for node 1 only");
     await expect.poll(async () => (await draft()).value).toBe("Draft for node 1 only");
     // A second signed-in browser has no access to the first device's IndexedDB.
@@ -443,6 +498,10 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
       const otherInput = phone.getByPlaceholder(/Message… Type|Steer now/);
       await expect(otherInput).toHaveValue("Draft for node 1 only", { timeout: 15000 });
       expect((await (await read).json()).value).toBe("tip");
+      const peer=phone.getByRole("group",{name:"Session sync"});
+      await peer.getByRole("button",{name:"Sync details"}).click();
+      await expect(peer).toContainText("Same position",{timeout:12000});
+      await phone.keyboard.press("Escape");
       await expect(phone.locator("[data-new-messages]")).toHaveCount(0);
       // An already mounted tab must reconcile the boundary on resume, without scrolling.
       const resumed = page.waitForResponse(response => response.url().endsWith("/api/hub/reading") && response.ok() &&
@@ -451,6 +510,25 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
       await resumed;
       await expect(page.locator("[data-new-messages]")).toHaveCount(0);
       await phone.setViewportSize({ width: 390, height: 812 });
+      // Two browser contexts, one Hub preference. Keep an open mobile editor
+      // intact when the desktop saves a newer revision.
+      for(const client of [phone,page]){
+        await client.getByRole("button",{name:"Add to chat",exact:true}).click();
+        await client.getByRole("button",{name:"Quick replies",exact:true}).click();
+        const sheet=client.getByRole("dialog",{name:"Quick replies"});
+        await sheet.getByLabel("Edit quick replies").click();
+        await sheet.getByLabel("Reply 1",{exact:true}).fill(client===phone?"phone choice":"desktop choice");
+      }
+      const desktopReplies=page.getByRole("dialog",{name:"Quick replies"});
+      const phoneReplies=phone.getByRole("dialog",{name:"Quick replies"});
+      await desktopReplies.getByText("Save replies").click();
+      await expect(desktopReplies.getByText("desktop choice")).toBeVisible();
+      await phoneReplies.getByText("Save replies").click();
+      await expect(phoneReplies.getByRole("alert")).toContainText("Replies changed");
+      await expect(phoneReplies.getByLabel("Reply 1",{exact:true})).toHaveValue("phone choice");
+      await phoneReplies.getByRole("button",{name:"Cancel",exact:true}).click();
+      await expect(phoneReplies.getByText("desktop choice")).toBeVisible();
+      for(const sheet of [desktopReplies,phoneReplies]) await sheet.getByRole("button",{name:"Close",exact:true}).click();
       const reviewKey={machineId:"node1",key:"review-v1:same-id"};
       const remarks=["one.ts","two.ts"].map((source,index)=>({source,id:"r"+index,note:"Fix "+source,status:"Pending"}));
       const savedReview=await hub.api<{revision:string}>(page.request,"POST","reviews",{...reviewKey,base:"",value:JSON.stringify(remarks)});
@@ -818,6 +896,124 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await expect(panel.getByRole("heading", { name: "In progress · 2" })).toBeVisible();
     await page.screenshot({ path: info.outputPath("inbox.png") });
     const mode = panel.getByLabel("Task view");
+    const firstTask=panel.locator(".hub-conversation-row > button:first-of-type").first();
+    await firstTask.dispatchEvent("pointerdown",{pointerId:9,pointerType:"touch",isPrimary:true});
+    await expect(panel.getByText("Stop turn",{exact:true})).toBeVisible();
+    await firstTask.dispatchEvent("pointerup",{pointerId:9,pointerType:"touch",isPrimary:true});
+    await mode.selectOption("report");
+    await expect(panel.getByText("Running now · 2")).toBeVisible();
+    await mode.selectOption("launch");
+    await panel.getByText("Clear results").click();
+    const starts:string[]=[];
+    await page.route(/\/api\/hub\/nodes\/node[01]\/api\/(codex|claude)\/chat$/,route=>{
+      starts.push(route.request().url());
+      return route.fulfill({json:{threadId:"test-a",sessionId:"test-b"}});
+    });
+    const workflow=panel.locator(".workflow");
+    await workflow.locator("summary").first().click();
+    await workflow.getByLabel("Workflow template").selectOption({label:"Release readiness"});
+    await workflow.getByText("Import / export JSON").click();
+    await workflow.getByText("Export template").click();
+    const plan=JSON.parse(await workflow.getByLabel("Workflow JSON").inputValue());
+    expect(plan.steps[1].after).toEqual([0]);
+    await workflow.getByText("Load without running").click();
+    await workflow.getByText("Dependency map").click();
+    for(const label of [1,2,1,2])await workflow.getByLabel("Link step "+label).click();
+    await expect(workflow.locator("svg path[stroke-width]")).not.toHaveCount(0);
+    await workflow.getByText("Dependency map").click();
+    await expect(workflow.getByText("Approve step 2")).toBeDisabled();
+    await workflow.locator("summary").first().click();
+    await panel.getByLabel("Template 1").selectOption({label:"Review changes"});
+    await panel.getByText("+ Add task").click();
+    await panel.getByLabel("Agent 2").selectOption("claude");
+    await panel.getByLabel("Instructions 2").fill("Summarize");
+    await mode.selectOption("report");
+    await mode.selectOption("launch");
+    await expect(panel.getByLabel("Instructions 2")).toHaveValue("Summarize");
+    await expect(panel.getByLabel("Agent 2")).toHaveValue("claude");
+    expect(starts).toHaveLength(0);
+    page.once("dialog",d=>d.accept());
+    await panel.getByText("Review and start").click();
+    const outcomes=panel.locator(".hub-launch article");
+    await expect(outcomes).toHaveCount(2);
+    await expect(outcomes.getByRole("button",{name:/^Open ·/})).toHaveCount(2);
+    await page.route("**/api/hub/nodes/*/api/codex/sessions/test-a?*",route=>route.fulfill({json:{recentMessages:[{role:"assistant",text:"Review complete"}]}}));
+    const codexResult=outcomes.filter({hasText:"codex"});
+    await codexResult.getByText("Refresh response").click();
+    await expect(codexResult).toContainText("Review complete");
+    expect(new Set(starts.map(url=>url.split("/nodes/")[1].split("/")[0])).size).toBe(2);
+    await panel.locator(".hub-launch").screenshot({path:info.outputPath("mobile-launch.png")});
+    await panel.getByLabel("Instructions 1").fill("First succeeds");
+    await panel.getByText("+ Add task").click();
+    await panel.getByLabel("Instructions 2").fill("Retain this instruction");
+    await panel.getByLabel("Agent 2").selectOption("claude");
+    await page.route("**/api/hub/nodes/*/api/claude/chat",route=>route.fulfill({status:503}));
+    await page.route("**/api/hub/nodes/*/api/codex/chat",route=>route.fulfill({json:{threadId:"test-c"}}));
+    page.once("dialog",d=>d.accept());
+    await panel.getByText("Review and start").click();
+    await expect(panel.getByLabel("Instructions 1")).toHaveValue("Retain this instruction");
+    await expect(panel.getByLabel("Agent 1")).toHaveValue("claude");
+    await expect(panel.getByText("Review and start")).toBeDisabled();
+    await panel.getByRole("button",{name:"I checked · Task did not start"}).click({timeout:7000});
+    await expect(panel.getByText("Review and start")).toBeEnabled();
+    page.once("dialog",d=>d.accept());
+    await panel.getByText("Clear drafts").click();
+    await expect(panel.getByLabel("Instructions 1")).toHaveValue("");
+    await workflow.locator("summary").first().click();
+    const calls:{text:string;url:string}[]=[];
+    const launchRoute="**/api/hub/nodes/*/api/codex/chat";
+    const stateRoute="**/api/hub/nodes/node0/api/agent/running?tasks=1";
+    const sessionList="**/api/hub/nodes/node0/api/codex/sessions?limit=100*";
+    await page.route(launchRoute,route=>{
+      calls.push({text:route.request().postDataJSON().text,url:route.request().url()});
+      return route.fulfill({json:{threadId:"flow"+calls.length}});
+    });
+    await page.route(stateRoute,route=>route.fulfill({json:{messages:[{type:"notifications",notifications:[{kind:"codex",targetId:"flow1",event:"completed",cwd:"/game-hall",title:"Check",createdAt:Date.now()}]}]}}));
+    await page.route(sessionList,route=>route.fulfill({json:{sessions:[{id:"flow1"}]}}));
+    await page.route("**/api/hub/nodes/node0/api/codex/sessions/flow1?*",route=>{
+      if (new URL(route.request().url()).searchParams.get("workflowResult") !== "1")
+        return route.fulfill({json:{recentMessages:[{role:"assistant",text:"Preview only"}]}});
+      return route.fulfill({json:{workflowResult:{status:"completed",text:"Workflow evidence",truncated:false}}});
+    });
+    await workflow.getByLabel("Step 1 project").selectOption({label:"node0 · game-hall"});
+    await workflow.getByLabel("Step 2 project").selectOption({label:"node1 · game-hall"});
+    expect(await workflow.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+    await workflow.evaluate(el=>el.scrollIntoView({block:"start"}));
+    await page.screenshot({path:info.outputPath("workflow-phone.png")});
+    page.once("dialog",d=>d.accept());
+    await workflow.getByText("Review automatic run").click();
+    await expect.poll(()=>calls.length,{timeout:12000}).toBe(2);
+    expect(calls[0].url).toContain("/node0/");
+    expect(calls[1].url).toContain("/node1/");
+    expect(calls[1].text).toContain("Workflow evidence");
+    await workflow.getByText("Pause workflow").click();
+    page.once("dialog",d=>d.accept());
+    await workflow.getByText("Reset run").click();
+    let backgroundStarts=0;
+    nodes[0].route("/api/codex/chat", (req,res)=>{
+      req.resume();
+      backgroundStarts++;
+      res.writeHead(200,{"content-type":"application/json"});
+      res.end(JSON.stringify({threadId:"bg-task"}));
+    });
+    await workflow.getByLabel("Step 1 project").selectOption({label:"node0 · game-hall"});
+    await workflow.getByLabel("Step 2 project").selectOption({label:"node1 · game-hall"});
+    await workflow.getByText("Hub background run").click();
+    page.once("dialog",d=>d.accept());
+    await workflow.getByText("Review background run").click({timeout:8000});
+    await expect(workflow.getByText("Pause background run")).toBeVisible();
+    await mode.selectOption("report");
+    await expect.poll(()=>backgroundStarts,{timeout:17000}).toEqual(1);
+    await mode.selectOption("launch");
+    await workflow.locator("summary").first().click();
+    await workflow.getByText("Hub background run").click();
+    await expect(workflow.getByText("Open chat 1")).toBeVisible();
+    await workflow.getByText("Pause background run").click();
+    await expect(workflow.getByText("Resume background run")).toBeVisible();
+    await page.unroute(stateRoute);
+    await page.unroute(sessionList);
+    await page.unroute(launchRoute);
+    await page.evaluate(()=>window.dispatchEvent(new Event("online")));
     await mode.selectOption("usage");
     const usage = panel.getByRole("region",{name:"Machine usage"});
     await expect(usage).toContainText("60 tokens · 2/2 machines");

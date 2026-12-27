@@ -3,6 +3,7 @@ import { mockRunningSession, session } from "./support/mock-running-session";
 import type { SessionUsageDetails } from "../lib/session-usage";
 
 const usage: SessionUsageDetails = {
+  trend:[500,47500], models:[{name:"example",requests:2,tokens:48000,cost:0.25}],
   leafId: "tip",
   context: { tokens: 47500, contextWindow: 200000, source: "usage", windowSource: "recorded", model: { provider: "test", modelId: "test-model" } },
   lastRequest: { input: 2000, output: 500, cacheRead: 45000, cacheWrite: 0, cacheHitPercent: 95.74, requestMs: 10000, outputPerSecond: 50, provider: "test", model: "test-model", status: "stop" },
@@ -29,6 +30,9 @@ test("session info lazily shows branch capacity, request metrics and compaction 
   await page.getByRole("button", { name: "Session info" }).click();
   const panel = page.getByRole("region", { name: "Context usage details" });
   await expect(panel).toContainText("23.8% used", { timeout: 15_000 });
+  await panel.getByText(/Branch usage/).click();
+  await expect(panel.getByText(/example · 2 requests/)).toContainText("$0.2500");
+  await panel.getByText(/Branch usage/).click();
   await expect(panel).toContainText("152,500 tokens remaining");
   await expect(panel.getByRole("meter")).toHaveAttribute("aria-valuenow", "23.75");
   await expect(panel.getByRole("region", { name: "Latest model request" })).toContainText("50.0 tok/s");

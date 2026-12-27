@@ -8,7 +8,8 @@ type Port = {
   draft: string;
   cwd: string;
   insert: (text: string) => void;
-  locate: (id: string) => void;
+  show: (view: "files" | "side" | "review") => void;
+  locate: (id: string, quiet?: boolean) => boolean;
 };
 export const chatPorts = workspaceService(() => {
   const ports = new Map<string, Port>();

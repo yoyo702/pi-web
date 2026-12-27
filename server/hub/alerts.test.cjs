@@ -100,3 +100,22 @@ test("a reconnect omits approvals that were read or whose runtime left approval"
   await alerts.tick();
   assert.deepEqual(sent.map(entry => entry.targetId), ["one:open"]);
 });
+
+test("missing files only retire notifications, explicit deletion clears shared data once", async t => {
+  const forgotten = [];
+  const removed = [{kind:"pi", id:"one", at:1, notificationsOnly:true}];
+  const alerts = createAlerts({
+    status: { state: () => ({ machines: [{id:"node", name:"Node", connection:"online"}] }) },
+    ports: { upstream: () => ({ json: async () => ({status:200, body:{serverNow:Date.now(),
+      messages:[{type:"notifications", notifications:[], removed}]}}) }) },
+    push: { hasSubscribers: () => true, send() {} },
+    forget: (...args) => forgotten.push(args),
+  });
+  t.after(() => alerts.stop());
+  await alerts.tick();
+  assert.deepEqual(forgotten, []);
+  removed[0] = {kind:"pi", id:"one", at:2};
+  await alerts.tick();
+  await alerts.tick();
+  assert.deepEqual(forgotten, [["node","pi","one"]]);
+});

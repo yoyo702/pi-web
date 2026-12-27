@@ -35,6 +35,7 @@ export interface ClaudeForkTarget extends ClaudeChatTarget {
  * of receiving callbacks through props.
  */
 export interface WorkspaceActions {
+  showWorktrees?(): void;
   quoteRecordedLine?(draft: string, text: string): boolean;
   refreshFiles(): void;
   /**

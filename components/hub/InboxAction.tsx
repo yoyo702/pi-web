@@ -5,6 +5,7 @@ import { CodexRequestCard, isCodexCardRequest, type CodexServerRequest } from "@
 import { ClaudePermissionCard, type ClaudePermissionRequest } from "@/components/agents/claude/ClaudePermissionCard";
 import type { HubRecent } from "@/lib/hub-shell";
 import type { HubRow } from "@/lib/hub-reader";
+import { useQuickReplies } from "@/hooks/useReplyList";
 import { nodeApi } from "@/lib/workspace-scope";
 
 type Pending = { runtimeId: string; requests: (ClaudePermissionRequest | CodexServerRequest)[] };
@@ -14,6 +15,7 @@ export function InboxAction({ row, onDone }: { row: HubRecent & HubRow; onDone: 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [reply, setReply] = useState("");
+  const replies = useQuickReplies(true);
   const locked = useRef(false);
   const base = nodeApi(row.machineId, row.kind === "pi" ? "/api/agent/" + encodeURIComponent(row.id)
     : "/api/" + row.kind + "/chat/" + encodeURIComponent(row.id));
@@ -62,6 +64,7 @@ export function InboxAction({ row, onDone }: { row: HubRecent & HubRow; onDone: 
   return <fieldset className="hub-inbox-action" disabled={busy}>
     {error && <p role="alert">{error}</p>}
     {row.kind === "pi" ? <>
+      <div>{replies.slice(0,3).map(text=><button type="button" key={text} onClick={()=>setReply(v=>v?v+"\n"+text:text)}>{text}</button>)}</div>
       <textarea rows={3} value={reply} aria-label="Reply to question" placeholder="Reply to question" onChange={event => setReply(event.target.value)} />
       {reply.trimStart().startsWith("/") && <p>Open the conversation to run a slash command.</p>}
       <button type="button" disabled={!reply.trim() || reply.trimStart().startsWith("/")} onClick={() => void answer("", {})}>Send reply</button>

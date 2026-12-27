@@ -40,7 +40,7 @@ test("a finished reply opens its recorded patch in the side panel and survives r
   await page.getByRole("button", { name: "Add to chat", exact: true }).click();
   const outputs = page.getByRole("dialog");
   await outputs.getByText("Conversation outputs").click();
-  await expect(outputs.getByText("src/parser.ts")).toBeVisible();
+  await expect(outputs.locator(".chat-output").getByText("src/parser.ts")).toBeVisible();
   await outputs.getByRole("button", { name: "Close", exact: true }).click();
   // A weak connection can still serve the patch while new JS chunks fail.
   const chunks = /\/_next\/static\/chunks\/.*\.js(?:\?.*)?$/;

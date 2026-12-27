@@ -233,7 +233,12 @@ export class PiSubagentRuntime {
           job.model = clean(event.message.responseModel ?? event.message.model ?? job.model, 200);
           if (event.message.stopReason === "error") job.error = clean(event.message.errorMessage || "Child model request failed");
           else job.error = undefined;
-          try { execution.onUsage?.(piSubagentSummary(job), usageOf(event.message.usage)); } catch { /* Counting never disturbs the child. */ }
+          const measured = usageOf(event.message.usage);
+          const amount = measured.input + measured.output + measured.cacheRead + measured.cacheWrite;
+          const current = job.metering ?? { tokens: 0, cost: 0, partial: false };
+          job.metering = { tokens: current.tokens + amount, cost: current.cost + measured.cost,
+            partial: current.partial || !amount || !Number.isFinite(event.message.usage?.cost?.total) };
+          try { execution.onUsage?.(piSubagentSummary(job), measured); } catch { /* Counting never disturbs the child. */ }
         }
         if (event.type !== "message_update") publishProgress();
       });

@@ -46,6 +46,16 @@ export function SessionUsageDetails({ sessionId, leafId, revision }: { sessionId
         {ctx.live && ctx.contextWindow && <small>{contextUsageExplanation({ ...ctx, contextWindow: ctx.contextWindow, model: ctx.model ?? undefined, percent })}</small>}
         <small>{ctx.contextWindow ? `${number(Math.max(0, ctx.contextWindow - ctx.tokens))} tokens remaining. ` : ""}{ctx.source === "usage" ? "Based on the latest valid request plus later messages." : "Estimated from saved context; actual provider usage may differ."}{ctx.windowSource === "configured" ? " Capacity uses current local model settings." : ""}</small>
       </div>
+      {percent!==null && percent>=85 && <p role="status">Context nearly full. Compact the chat or use Hand off to agent before continuing.</p>}
+      {!!details.models?.length && <details className="workbench-tools">
+        <summary>Branch usage · {details.models.length} model(s)</summary>
+        <small>Latest {details.trend?.length} requests · tokens including cache and output. Gaps indicate missing usage.</small>
+        <div style={{display:"flex",gap:3,alignItems:"end",height:44}}>
+          {details.trend?.map((value,i)=><span key={i} title={number(value)+" tokens"} style={{flex:1,height:value===null?0:Math.max(2,42*value/Math.max(1,...details.trend!.map(v=>v??0))),background:"var(--accent)",borderRadius:2}}/>)}
+        </div>
+        {details.models.map(row=><p key={row.name}>{row.name} · {row.requests} requests · {number(row.tokens)} tokens · {row.cost===null?"Cost unknown":"$"+row.cost.toFixed(4)}</p>)}
+        <small>Recorded model costs, not a bill. Totals are unknown if any measurement is missing.</small>
+      </details>}
       <div className="session-usage-sections">
         <section aria-label="Latest model request"><h3>Latest model request</h3>{request ? <>
           <p className="session-usage-model">{request.provider} / {request.model}{request.status === "error" ? " · Failed" : request.status === "aborted" ? " · Aborted" : ""}</p>

@@ -1,5 +1,6 @@
 "use client";
 
+import { Ellipsis } from "lucide-react";
 import { RunningSend } from "@/components/composer/RunningSend";
 import { DraftSync } from "@/components/composer/DraftSync";
 import { draftStoreFor } from "@/lib/draft-store";
@@ -1660,11 +1661,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           display: isMobile ? "grid" : "flex",
           gridTemplateColumns: isMobile ? "minmax(0, 1fr) auto" : undefined,
           alignItems: "center",
-          gap: 6,
+          gap: isMobile ? "var(--composer-control-gap)" : 6,
         }}>
 
           {/* LEFT: attach + model selector (idle) or steer/followup toggle (streaming) */}
-          <div style={{ flex: isMobile ? "1 1 auto" : "0 0 auto", minWidth: 0, display: "flex", alignItems: "center", gap: 2 }}>
+          <div style={{ flex: isMobile ? "1 1 auto" : "0 0 auto", minWidth: 0, display: "flex", flexWrap: isMobile ? "wrap" : undefined, alignItems: "center", gap: isMobile ? "var(--composer-control-gap)" : 2 }}>
             <ComposerActions draftText={value} replaceText={setValue} key={draftKey} draftKey={draftKey} cwd={cwd} btwRef={btwRef}
               imagesDisabled={isStreaming}
               onImages={async files => {
@@ -1733,7 +1734,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             )}
             {/* Model selector — visible always, disabled during streaming */}
             {(modelOptions.length > 0 || currentName || modelError) && onModelChange && (
-                <div ref={dropdownRef} style={{ position: "relative", flex: isMobile ? "1 1 auto" : undefined, minWidth: 0 }}>
+                <div ref={dropdownRef} style={{ position: "relative", flex: isMobile ? "1 1 50px" : undefined, minWidth: 0 }}>
                   <button
                     onClick={(e) => {
                       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -1741,12 +1742,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       setModelDropdownOpen((v) => !v);
                     }}
                     disabled={isStreaming}
+                    className={isMobile ? "portrait-model" : undefined}
                     aria-label={currentName ?? "Select model"}
                     title={currentOption ? modelConnectionLabel(currentOption) : modelOptions.length > 0 ? "Change model" : "No available models"}
                     style={{
                       display: "flex", alignItems: "center", gap: 6,
-                      justifyContent: isMobile ? "flex-start" : undefined,
-                      padding: isMobile ? "8px 10px" : "8px 12px",
+                      justifyContent: isMobile ? "center" : undefined,
+                      padding: isMobile ? "4px 0" : "8px 12px",
                       minHeight: 32,
                       width: isMobile ? "100%" : undefined,
                       maxWidth: isMobile ? "100%" : 260,
@@ -1756,8 +1758,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       borderRadius: 9,
                       color: "var(--text-muted)",
                       cursor: isStreaming ? "not-allowed" : "pointer",
-                      fontSize: 12,
-                      opacity: isStreaming ? 0.5 : 1,
+                      fontSize: isMobile ? undefined : 12,
+                      opacity: isStreaming && !isMobile ? 0.5 : 1,
                       transition: "background 0.12s, color 0.12s",
                     }}
                     onMouseEnter={(e) => {
@@ -1778,9 +1780,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       <line x1="20" y1="9" x2="23" y2="9" /><line x1="20" y1="14" x2="23" y2="14" />
                       <line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" />
                     </svg>
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: isMobile ? "normal" : "nowrap", minWidth: 0 }}>
                       <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis" }}>{currentName ?? (modelOptions.length > 0 ? "Select model" : "No models")}</span>
-                      {currentOption && <small style={{ display: "block", fontSize: 10, color: "var(--text-dim)", overflow: "hidden", textOverflow: "ellipsis" }}>{modelAccessLabel(currentOption.access)} · {formatContextWindow(currentOption.contextWindow)}</small>}
+                      {currentOption && <small style={{ display: "block", fontSize: isMobile ? 11 : 10, color: "var(--text-dim)", overflow: "hidden", textOverflow: "ellipsis" }}>{isMobile && currentOption.access === "account" ? "Account" : modelAccessLabel(currentOption.access)} · {formatContextWindow(currentOption.contextWindow)}</small>}
                     </span>
                   </button>
                   {modelDropdownOpen && modelDropdownRect && (() => {
@@ -1842,7 +1844,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                                   ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
                                   : <span style={{ width: 10, flexShrink: 0 }} />}
                                 <span style={{ minWidth: 0, overflow: "hidden" }}>
-                                  <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis" }}>{opt.name}</span>
+                                  <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "normal", overflowWrap: "anywhere" }}>{opt.name}</span>
                                   <small style={{ display: "block", fontSize: 10, fontWeight: 400, color: "var(--text-dim)", whiteSpace: "normal", overflowWrap: "anywhere" }}>{modelConnectionLabel(opt)}</small>
                                 </span>
                               </button>
@@ -1868,6 +1870,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             justifyContent: "flex-end",
             position: "relative",
             marginLeft: isMobile ? 0 : "auto",
+            gap: isMobile ? "var(--composer-control-gap)" : undefined,
           }}>
             {isMobile && (
               <button
@@ -1885,9 +1888,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  width: "100%",
-                  height: 32,
-                  padding: "8px 10px",
+                  width: 38,
+                  height: 40,
+                  padding: 0,
                   background: "none",
                   border: "none",
                   borderRadius: 9,
@@ -1910,7 +1913,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   e.currentTarget.style.color = "var(--text-muted)";
                 }}
               >
-                More
+                <Ellipsis size={19} aria-hidden="true" />
               </button>
             )}
             {isMobile && isStreaming && !controlsMenuOpen && (

@@ -1,5 +1,6 @@
 "use client";
 
+import { subscribePageResume } from "@/lib/page-resume";
 import { createContext, useContext, useEffect } from "react";
 import type { CenterTab } from "@/lib/workspace/tabs";
 import type { HubMachine } from "@/lib/hub-shell";
@@ -106,8 +107,9 @@ export function useHubDelivery(enabled: boolean) {
     }
     const events = new AbortController();
     window.addEventListener("pagehide", stop, events);
-    for (const name of ["pageshow", "online", "hub:subscription"]) window.addEventListener(name, start, events);
+    window.addEventListener("hub:subscription", start, events);
+    const resume = subscribePageResume(start, document, window, false);
     void start();
-    return () => { events.abort(); stop(); };
+    return () => { resume(); events.abort(); stop(); };
   }, [enabled]);
 }

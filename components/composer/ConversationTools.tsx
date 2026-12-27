@@ -3,22 +3,47 @@ import { useState, createContext, useContext } from "react";
 import { ArrowDown, Copy, Trash2, Archive } from "lucide-react";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 
-export const OutlineContext = createContext<() => { text: string; jump: () => void }[]>(() => []);
+export const OutlineContext = createContext<() => { text: string; jump: (done: (found: boolean) => void) => void }[]>(() => []);
 
-export function ConversationOutline({ close }: { close: () => void }) {
+let jumpId = 0;
+export function revealPrompt(row: HTMLElement | null | undefined) {
+  if (!row?.isConnected) return false;
+  row.scrollIntoView({ block: "start", behavior: "instant" });
+  const id = String(++jumpId);
+  row.dataset.outlineTarget = id;
+  setTimeout(() => {
+    if (row.dataset.outlineTarget === id) delete row.dataset.outlineTarget;
+  }, 2500);
+  return true;
+}
+
+export function ConversationOutline({ close, notify }: { close: () => void; notify: (message: string) => void }) {
   const entries = useContext(OutlineContext)();
   const [query, setQuery] = useState("");
   const [result, setResult] = useState("");
   const [limit, setLimit] = useState(60);
-  const rows = entries.filter(row => row.text.toLowerCase().includes(query.trim().toLowerCase())).reverse();
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = entries.map((row, index) => ({ ...row, position: index + 1 })).filter(row => {
+    const text = row.text.toLowerCase();
+    return terms.every(term => text.includes(term));
+  }).reverse();
+  function excerpt(text: string) {
+    const offset = Math.max(0, text.toLowerCase().indexOf(terms[0] ?? "") - 40);
+    return (offset ? "…" : "") + text.slice(offset, offset + 160) + (text.length > offset + 160 ? "…" : "");
+  }
   return <>
     <input type="search" placeholder="Search loaded prompts" aria-label="Search loaded prompts" value={query}
       onChange={event => { setQuery(event.target.value); setLimit(60); }} />
-    <p>{rows.length} of {entries.length} loaded prompts · Newest first</p>
+    <p>{rows.length} of {entries.length} loaded prompts · Select to jump to chat</p>
     {result && <p role="status">{result}</p>}
-    <div className="composer-actions-results">{rows.slice(0, limit).map(({ text, jump }, i) =>
-      <div className="saved-message" key={i}>
-        <button type="button" onClick={() => { close(); requestAnimationFrame(jump); }}>{text.length > 160 ? text.slice(0, 160) + "…" : text}</button>
+    <div className="composer-actions-results">{rows.slice(0, limit).map(({ text, jump, position }) =>
+      <div className="saved-message" key={position}>
+        <button type="button" onClick={() => {
+          close();
+          requestAnimationFrame(() => jump(found => notify(found
+            ? "Jumped to prompt " + position + " of " + entries.length
+            : "Prompt unavailable. Reopen the outline to try again.")));
+        }}><small className="outline-number">#{position}</small><span>{excerpt(text)}</span></button>
         <button type="button" aria-label="Copy prompt" onClick={async () => {
           try { await copyText(text); setResult("Copied"); } catch { setResult("Could not copy"); }
         }}><Copy /></button>

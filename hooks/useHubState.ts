@@ -37,6 +37,9 @@ export function useHubState(): { hub: HubState | null; live: boolean } {
         open();
       }, true);
       const draftsChanged = () => window.dispatchEvent(new Event("hub-drafts-changed"));
+      const repliesChanged = () => window.dispatchEvent(new Event("hub-quick-replies-changed"));
+      current.addEventListener("quick-replies", repliesChanged);
+      current.addEventListener("open", repliesChanged);
       current.addEventListener("drafts", draftsChanged);
       current.addEventListener("open", draftsChanged);
       current.onmessage = (event) => {

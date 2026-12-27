@@ -273,6 +273,7 @@ function payloadFor(subscription, entry, context) {
   const payload = message(entry);
   if (entry.hub) {
     payload.event = entry.event;
+    if (context?.project) payload.project = context.project;
     const prefs = settings(subscription.preferences);
     const persistence = prefs.persistence ?? "important";
     if (persistence === "all" || (persistence === "important" && ["approval", "failed", "stalled"].includes(entry.event))) {

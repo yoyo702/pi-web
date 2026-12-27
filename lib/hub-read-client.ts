@@ -107,7 +107,7 @@ async function tasks(signal: AbortSignal, id: string, root?: string): Promise<Hu
       (item.state === "approval" ? "Waiting for approval" : child?.activity || child?.task || progress?.activity);
     const snippet = background?.count ? [background.mainEnded && "Main turn finished", background.count+" running in background",activity].filter(Boolean).join(" · ") : activity;
     const replyId = snapshot.inboxReplies && item.replyRequested && notifications.find(n => n.kind === "pi" && n.targetId === item.id && n.replyPending)?.id;
-    return { kind: item.kind, id: item.id, ...(replyId && { replyId }), title: (pending?.title || progress?.title || item.label).slice(0, 200), state: item.state,
+    return { kind: item.kind, id: item.id, ...(!item.replyRequested && progress?.stopToken && { stopToken: progress.stopToken }), ...(replyId && { replyId }), title: (pending?.title || progress?.title || item.label).slice(0, 200), state: item.state,
       cwd: record.cwd, projectRoot: record.projectRoot || record.cwd,
       ...(Number.isSafeInteger(elapsed) && elapsed >= 0 && { elapsedMs: elapsed }),
       updatedAt: progress?.updatedAt || (item.kind === "pi" ? Date.parse(item.session.modified) || 0
@@ -141,8 +141,13 @@ async function tasks(signal: AbortSignal, id: string, root?: string): Promise<Hu
 
 export const taskRank = { approval: 0, failed: 1, working: 2, completed: 3 };
 
-export async function projectTasks(id: string, root: string, signal: AbortSignal): Promise<HubReadResult> {
-  const result = await tasks(signal, id, root);
+export async function projectTasks(id: string, root: string, signal: AbortSignal, shared?: HubReadResult): Promise<HubReadResult> {
+  // An incomplete global page cannot prove that this project's tasks were absent.
+  // Clone before enriching the title or sorting so other consumers keep their own order.
+  const result = shared && !shared.truncated && (shared.history?.length ?? 0)<200 ? {
+    rows: shared.rows.filter(row=>row.projectRoot===root).map(row=>({...row})),
+    history: shared.history?.filter(row=>row.projectRoot===root),
+  } : await tasks(signal, id, root);
   const { rows } = result;
   // Runtime snapshots can have only a thread ID. Use the same on-demand catalog
   // as Recent sessions, matching the engine and project as well as the ID.
@@ -186,6 +191,13 @@ export async function readMachine(request: HubRead, signal: AbortSignal, id: str
   if (request.type !== "preview" || !["pi", "claude", "codex"].includes(request.kind)
     || typeof request.id !== "string" || !/^[\w-]{1,200}$/.test(request.id) || typeof request.cwd !== "string") throw new Error();
   const params = new URLSearchParams({ cwd: request.cwd });
+  if (request.kind === "codex" && request.workflowResult) {
+    params.set("workflowResult", "1");
+    const {workflowResult: result} = await get<{workflowResult?: {status:string; text:string; truncated:boolean}}>(
+      "/api/codex/sessions/" + request.id + "?" + params, signal, id);
+    if (!result || result.status !== request.workflowResult || typeof result.text !== "string") throw Error("Workflow result unavailable");
+    return { rows: [], truncated: result.truncated, messages: [{role:"assistant", text: result.text}] };
+  }
   const path = request.kind === "pi" ? "/api/sessions/" + request.id + "/context?limit=80&deferMedia=1&deferThinking=1"
     : request.kind === "claude" ? "/api/claude/chat/" + request.id + "?" + params : "/api/codex/sessions/" + request.id + "?" + params;
   const data = await get<Transcript>(path, signal, id);

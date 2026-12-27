@@ -828,6 +828,10 @@ test("opens the specific terminal behind a project rail activity item", async ({
   // wait for it so the check and the touch below hit the mounted terminal).
   const terminalHeader = page.locator(".agent-terminal-header");
   await expect(terminalHeader).toBeVisible();
+  await terminalHeader.getByRole("button", {name:"More ▾"}).click();
+  await terminalHeader.getByText("Command output").click();
+  await expect(page.getByText(/OSC 133/)).toBeVisible();
+  await page.locator(".agent-terminal .workbench-tools").getByText("Close").click();
   const touchKeys = page.getByLabel("Terminal shortcuts");
   await expect(touchKeys).toHaveCount(1);
   await expect(touchKeys).toBeHidden();
@@ -2982,7 +2986,7 @@ test("unavailable draft storage reports the limitation and still opens the works
   await expect(page.getByRole("alert").filter({ hasText: "Unsent messages could not be saved" })).toBeVisible();
 });
 
-async function openAgentForSyncTest(page: Page, engine: string, busy: boolean, isMobile: boolean) {
+async function openAgentForSyncTest(page: Page, engine: string, busy: boolean, isMobile: boolean, model?: string) {
   const id = "88888888-8888-4888-8888-888888888888";
   const cwd = "/tmp/pi-web-e2e";
   const session = { id, cwd, title: "Side test", name: "Side test", firstMessage: "Hello", lastUserMessage: "Hello", updatedAt: "2026-08-03T00:00:00.000Z", size: 100, runtime: null };
@@ -2991,10 +2995,10 @@ async function openAgentForSyncTest(page: Page, engine: string, busy: boolean, i
   await page.route("**/api/codex/models?*", route => route.fulfill({ json: { result: { data: [] } } }));
   await page.route("**/api/codex/sessions?*", route => route.fulfill({ json: { sessions: engine === "Codex" ? [session] : [], nextCursor: null } }));
   await page.route(`**/api/claude/chat/${id}?*`, route => route.fulfill({ json: {
-    session, history: [{ type: "user", uuid: "h-one", message: { role: "user", content: "Hello" } }], cursor: null, events: [], runtime: busy ? { running: true, runtimeId: "active" } : null, terminal: null,
+    session, history: [{ type: "user", uuid: "h-one", message: { role: "user", content: "Hello" } }], cursor: null, events: [], runtime: busy ? { running: true, runtimeId: "active", model } : null, terminal: null,
   } }));
   await page.route(`**/api/codex/chat/${id}*`, route => route.fulfill({ json: {
-    thread: { thread: { id, status: { type: busy ? "active" : "idle" }, turns: [{ id: "t", status: busy ? "inProgress" : "completed", items: [{ id: "h-one", type: "userMessage", content: [{ type: "text", text: "Hello" }] }] }] } }, history: [], events: [],
+    thread: { thread: { id, model, status: { type: busy ? "active" : "idle" }, turns: [{ id: "t", status: busy ? "inProgress" : "completed", items: [{ id: "h-one", type: "userMessage", content: [{ type: "text", text: "Hello" }] }] }] } }, history: [], events: [],
   } }));
   await page.route("**/api/btw", route => route.fulfill({ json: { text: "Independent answer" } }));
   const posts: string[] = [];
@@ -3020,6 +3024,47 @@ async function openAgentForSyncTest(page: Page, engine: string, busy: boolean, i
 }
 
 for (const engine of ["Codex", "Claude"]) {
+  test(engine + " portrait model stays readable during a turn", async ({page, isMobile}, info) => {
+    test.skip(!isMobile, "portrait");
+    const model = engine === "Codex" ? "gpt-5.6-sol" : "claude-sonnet-4-5-20250929";
+    const {chat} = await openAgentForSyncTest(page, engine, true, isMobile, model);
+    const toolbar = chat.locator(".codex-aui-compose-toolbar");
+    for (const width of [412, 390, 360, 320]) {
+      await page.setViewportSize({width, height:740});
+      const label = toolbar.locator(".portrait-model > span").first();
+      await expect(label).toHaveText(model);
+      await expect(label).toBeInViewport();
+      expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+      await expect(toolbar.getByRole("button", {name:"Stop", exact:true})).toBeInViewport();
+      expect(await toolbar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await expect(label).toHaveCSS("font-size", width < 360 ? "11px" : "12px");
+      const gap = await toolbar.locator("button:visible, summary:visible").evaluateAll(controls => {
+        const boxes = controls.map(control => control.getBoundingClientRect()).sort((a,b) => a.left - b.left);
+        return Math.min(...boxes.slice(1).map((box,i) => box.left - boxes[i].right));
+      });
+      expect(gap).toBeGreaterThanOrEqual(width >= 390 ? 8 : 4);
+      await toolbar.screenshot({path:info.outputPath(engine + width + ".png"),scale:"css"});
+    }
+  });
+
+  test(engine + " direct dictation is reachable and leaves the main draft intact", async ({page, isMobile}) => {
+    await page.addInitScript(() => {
+      for (const key of ["SpeechRecognition", "webkitSpeechRecognition"])
+        Object.defineProperty(window, key, {value: undefined, configurable: true});
+    });
+    const {chat} = await openAgentForSyncTest(page, engine, false, isMobile);
+    const input = chat.locator(".codex-aui-composer textarea");
+    await input.fill("Still writing");
+    const mic = chat.getByRole("button", {name: "Dictate message"});
+    await expect(mic).toBeInViewport();
+    await expect(chat.locator(".codex-aui-send").first()).toBeInViewport();
+    await mic.click();
+    const dialog = page.getByRole("dialog", {name:"Dictation"});
+    await expect(dialog.getByLabel("Reply draft")).toBeVisible();
+    await dialog.getByRole("button", {name:"Close", exact:true}).click();
+    await expect(input).toHaveValue("Still writing");
+  });
+
   test(engine + " idle chat catches up on pageshow and keeps the draft", async ({ page, isMobile }) => {
     const { chat, posts, id, session } = await openAgentForSyncTest(page, engine, false, isMobile);
     const input = chat.locator(".codex-aui-composer textarea");

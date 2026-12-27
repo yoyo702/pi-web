@@ -292,3 +292,32 @@ test("timeline metadata persists bounded file names and valid durations only", t
   assert.equal(failed.elapsedMs, undefined);
   assert.equal(failed.editFiles.length, 12);
 });
+
+test("deletion removes only the matching engine's notification text from disk", t=>{
+ const log=useLog(t,{notifications:[entry("a"),entry("b"),entry("c",{kind:"pi",targetId:"t-a"})]});
+ notifications.removeTarget("codex","t-a");
+ assert.deepEqual(log.saved().map(n=>n.id),["b","c"]);
+ assert.deepEqual(notifications.list().map(n=>n.id),["c","b"]);
+});
+
+test("legacy notifications require both a missing Pi file and absence from active and archived catalogs",t=>{
+ const log=useLog(t);
+ const root=path.join(path.dirname(log.file),"sessions");
+ const dir=path.join(root,"project");
+ fs.mkdirSync(dir,{recursive:true});
+ fs.writeFileSync(path.join(dir,"exists.jsonl"),"");
+ for(const targetId of ["gone","exists","archived","running"])notifications.add({kind:"pi",targetId,event:"completed",path:path.join(dir,targetId+".jsonl")});
+ notifications.add({kind:"pi",targetId:"offline",event:"completed",path:path.join(root,"offline","old.jsonl")});
+ notifications.pruneMissingPi(root,new Set(["archived","running"]));
+ assert.deepEqual(log.saved().map(n=>n.targetId),["exists","archived","running","offline"]);
+});
+
+test("explicit deletion survives restart as a text-free Hub event", t=>{
+  useLog(t);
+  notifications.removeTarget("pi","deleted");
+  notifications._resetForTests();
+  const snap=workspaceStatus.snapshot("notifications",{taskDetails:true});
+  assert.equal(snap.removed[0].id,"deleted");
+  assert.deepEqual(Object.keys(snap.removed[0]).sort(),["at","id","kind"]);
+  assert.equal(workspaceStatus.snapshot("notifications").removed,undefined);
+});

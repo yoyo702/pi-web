@@ -137,6 +137,10 @@ test("outputs, agent handoff and independent split drafts", async ({ page, isMob
   await pi.fill("Pi only");
   await expect(codex).toHaveValue("Other draft");
   await page.screenshot({ path: info.outputPath("split.png") });
+  await page.reload();
+  await expect(codex).toBeVisible();
+  await expect(pi).toBeVisible();
+  await pi.focus();
   await page.getByLabel("Split chats").selectOption("");
   await expect(codex).toBeHidden();
   await expect(pi).toHaveValue("Pi only");
@@ -169,7 +173,7 @@ test("chat templates preview parameters and append without sending", async ({ pa
   await expect(menu.getByRole("button", { name: "Review files", exact: true })).toHaveCount(0);
 });
 
-test("preview a document from the outputs list without opening other files", async ({ page }) => {
+test("preview a document from the outputs list without opening other files", async ({ page,isMobile },info) => {
   const reads: string[] = [];
   await page.route("**/api/files/**", route => {
     const url = new URL(route.request().url());
@@ -183,10 +187,25 @@ test("preview a document from the outputs list without opening other files", asy
   await page.getByRole("button", { name: "Add to chat", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByText("Conversation outputs").click();
+  await expect(dialog.getByRole("status")).toHaveText("Found 2 files in loaded replies");
+  await dialog.screenshot({path:info.outputPath("list.png")});
+  await dialog.getByLabel("Filter outputs").fill("missing");
+  await expect(dialog.getByRole("status")).toHaveText("No matching files");
+  await dialog.getByRole("button",{name:"Clear search"}).click();
+  await dialog.getByLabel("Filter outputs").fill("report");
   await dialog.locator(".chat-output").filter({ hasText: "report.md" }).getByText("Preview").click();
   await expect(page.getByRole("heading", { name: "Generated report" })).toBeVisible();
+  await expect(dialog.getByRole("region",{name:"File preview"})).toBeVisible();
+  await expect(dialog.getByLabel("Filter outputs")).toBeVisible({visible:!isMobile});
+  await dialog.screenshot({path:info.outputPath("output-preview.png")});
+  await dialog.getByRole("button",{name:"Back to file list"}).click();
+  await expect(dialog.getByLabel("Filter outputs")).toHaveValue("report");
   expect(reads.length).toBeGreaterThan(0);
   expect(reads.every(path => path.endsWith("report.md"))).toBe(true);
+  await dialog.getByLabel("Filter outputs").fill("");
+  await dialog.locator(".chat-output").filter({hasText:"demo.html"}).getByText("Preview").click();
+  await expect(dialog.getByRole("region",{name:"File preview"})).toContainText("demo.html");
+  await expect.poll(()=>reads.some(path=>path.endsWith("demo.html"))).toBeTruthy();
 });
 
 test("open an inline report directly in chat without fetching the other paths", async ({ page }) => {
@@ -270,4 +289,20 @@ test("handoff resolves a bare filename on a legacy node and remembers the select
   await page.getByText("Create handoff draft").click();
   await expect(page.locator(".codex-aui-composer textarea:visible").first()).toHaveValue(/Files in scope\n- console\/notes\.md/);
   expect(lookups).toBe(1);
+});
+
+test("outputs show feedback from the workspace menu and the composer",async({page,isMobile},info)=>{
+  await mockRunningSession(page,undefined,{busy:false});
+  const showPanel=page.getByRole("button",{name:"Show file panel",exact:true}).first();
+  if(await showPanel.isVisible())await showPanel.click();
+  await page.getByRole("button",{name:"Open workspace tool",exact:true}).first().click({timeout:6000});
+  await page.getByRole("menuitem",{name:"Conversation outputs"}).click({timeout:5000});
+  const dialog=page.getByRole("dialog",{name:"Conversation outputs"});
+  await expect(dialog.getByRole("status")).toHaveText("No files in loaded replies");
+  await dialog.screenshot({path:info.outputPath("empty.png")});
+  await dialog.getByRole("button",{name:"Close",exact:true}).click();
+  if(isMobile)await page.getByRole("button",{name:/Back to workspace/}).first().click({timeout:4000});
+  await page.getByRole("button",{name:"Add to chat",exact:true}).click();
+  await page.getByText("Conversation outputs",{exact:true}).click();
+  await expect(dialog.getByRole("status")).toHaveText("No files in loaded replies");
 });

@@ -186,7 +186,7 @@ function fromThread(thread) {
     modelProvider: thread.modelProvider || null,
     model: thread.model || null,
     forkedFromId: thread.forkedFromId || null,
-    archived: ARCHIVED_PATH.test(thread.path || ""),
+    archived: thread.archived === true || ARCHIVED_PATH.test(thread.path || ""),
     path: thread.path || null,
   };
 }
@@ -280,6 +280,23 @@ async function requireSession(id) {
   if (!thread) throw error("not_found", "Codex session not found");
   return fromThread(thread);
 }
+// Workflows always start a new chat. Only its first turn is authorized
+// for handoff, never a later user follow-up or an interim commentary.
+async function workflowResult(id, session) {
+  const thread = await codexCatalog.readThread(id, { includeTurns: true });
+  if (!thread || thread.id !== id || thread.archived || !thread.cwd ||
+      path.resolve(thread.cwd) !== path.resolve(session.cwd) || session.archived) {
+    throw error("not_found", "Workflow result unavailable");
+  }
+  const turn = thread.turns?.[0];
+  if (!turn || !["completed", "failed"].includes(turn.status)) {
+    throw error("session_busy", "No settled first turn");
+  }
+  const message = turn.items?.findLast(item => item.type === "agentMessage" &&
+    (!item.phase || item.phase === "final_answer") && typeof item.text === "string" && item.text.trim());
+  const text = message?.text.trim() || "";
+  return { workflowResult: { status: turn.status, text: text.slice(-6000), truncated: text.length > 6000 } };
+}
 async function getSessionPreview(id) {
   const session = withSummary(await requireSession(id));
   return { session, recentMessages: readRecentMessages(session).slice(-6) };
@@ -321,17 +338,51 @@ async function archive(id) {
   const session = await requireSession(id);
   if (session.archived) throw error("already_archived", "Codex session is already archived");
   await codexCatalog.archive(id);
+  fallbackFiles.files = null;
   return { ...session, archived: true };
 }
 async function unarchive(id) {
   const session = await requireSession(id);
   if (!session.archived) throw error("not_archived", "Codex session is not archived");
   await codexCatalog.unarchive(id);
+  fallbackFiles.files = null;
   return { ...session, archived: false };
+}
+// Only the exact transcript selected by the catalog may be unlinked. Never
+// follow a link or remove a replacement file after waiting on thread/delete.
+function rolloutIdentity(session) {
+  const file = session.path;
+  if (!file) return null;
+  const invalid = () => error("unsafe_rollout", "Cannot verify this session file. No file was removed.");
+  if (!path.isAbsolute(file) || !file.endsWith(".jsonl")) throw invalid();
+  let stat;
+  try { stat = fs.lstatSync(file); } catch (cause) { if (cause.code === "ENOENT") return null; throw cause; }
+  const relative = path.relative(CODEX_HOME, file);
+  if (!["sessions","archived_sessions"].includes(relative.split(path.sep)[0]) ||
+      !stat.isFile() || stat.nlink !== 1 ||
+      fs.realpathSync(file) !== path.join(fs.realpathSync(CODEX_HOME),relative)) throw invalid();
+  const header = sessionMeta(file);
+  if ((header?.session_id || header?.id) !== session.id || header.cwd !== session.cwd) throw invalid();
+  return stat;
 }
 async function remove(id) {
   const session = await requireSession(id);
+  if (session.id !== id) throw error("invalid_session","Session changed. Refresh before deleting.");
+  const before = rolloutIdentity(session);
   await codexCatalog.remove(id);
+  fallbackFiles.files = null;
+  metaCache.delete(session.path);
+  summaryCache.delete(session.path);
+  try {
+    const after = rolloutIdentity(session);
+    if (after) {
+      if (!before || before.dev !== after.dev || before.ino !== after.ino ||
+          before.size !== after.size || before.mtimeMs !== after.mtimeMs) throw Error();
+      fs.unlinkSync(session.path);
+    }
+  } catch {
+    throw error("incomplete_delete","Codex removed the catalog entry, but removal of the transcript could not be confirmed.");
+  }
   return session;
 }
 async function rename(id, name) {
@@ -341,4 +392,4 @@ async function rename(id, name) {
   return { ...session, name: name.trim() };
 }
 
-module.exports = { listSessions, requireSession, getSessionPreview, latestTurnId, readRecentMessages, archive, unarchive, remove, rename };
+module.exports = { workflowResult, listSessions, requireSession, getSessionPreview, latestTurnId, readRecentMessages, archive, unarchive, remove, rename };

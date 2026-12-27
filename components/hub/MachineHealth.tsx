@@ -47,10 +47,14 @@ export function MachineHealth({ machine, sharedDrafts, live, refresh }: { shared
     return () => request.abort();
   }, [id, reading]);
   const changed = reading?.changed ?? (legacy?.sample === reading ? legacy?.files : undefined);
-  const version = machine.version ?? reading?.version;
+  const version = reading?.version ?? machine.version;
+  const hubVersion = process.env.NEXT_PUBLIC_APP_VERSION;
   return <section aria-label={machine.name + " status"} className={styles.health}>
     <div><span>{version ? "v" + version : "Version unknown"}{reading?.api ? " · API v" + reading.api : ""}</span>
       <span>{!online ? "Not connected" : state === "failed" ? "Check failed" : state === "checking" ? "Checking…" : reading?.ms + " ms round trip"}</span></div>
+    {machine.version && machine.version!==version && <div><span>Agent v{machine.version}</span><strong data-warning>Server v{version}</strong></div>}
+    {hubVersion && <div><span>Hub v{hubVersion} · API v2</span>
+      <strong data-warning={!!version && (version !== hubVersion || !!reading?.api && reading.api !== 2)}>{!online || !reading?.api || !version ? "Comparison unavailable" : reading.api !== 2 ? "Different API" : version !== hubVersion ? "Different version" : "Same release version"}</strong></div>}
     {resources && <>
       <div><span>CPU · {resources.cores} cores</span><span>{resources.load != null && resources.load.toFixed(2) + " load (1 min)"}</span></div>
       <div><span>Memory in use</span><span>{gib(resources.total - resources.free)} / {gib(resources.total)} GiB</span></div>

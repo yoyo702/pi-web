@@ -452,6 +452,7 @@ async function send(state, { text = "", images = [], uuid, model = "", permissio
   if (!state.title) state.title = text.replace(/\s+/g, " ").trim().slice(0, 120) || "Image";
   cancelIdleShutdown(state);
   state.running = true;
+  state.stopToken = crypto.randomUUID();
   state.turnStartedAt = state.lastEventAt = Date.now();
   state.editFiles = new Set();
   state.activity = "Starting turn";
@@ -587,6 +588,7 @@ function listRuntimes(options) {
   return [...sessions.values()].filter((state) => state.child).map((state) => ({ sessionId: state.sessionId, cwd: state.cwd, title: state.title || null, ...runtimeForSession(state.sessionId),
     ...(options?.taskDetails && state.tasks.size && { backgroundCount: state.tasks.size, mainEnded: !state.running }),
     ...(options?.taskDetails && state.running && state.turnStartedAt && { progress: {
+      stopToken: state.stopToken,
       startedAt: state.turnStartedAt, updatedAt: state.lastEventAt, activity: state.activity,
       question: state.incoming.values().next().value?.request?.input?.questions?.[0]?.question?.slice?.(0, 280),
     } }),

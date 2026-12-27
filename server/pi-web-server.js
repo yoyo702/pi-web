@@ -54,6 +54,7 @@ const recoveryDir = process.env.PI_WEB_NOTIFICATIONS_FILE
   ? path.dirname(process.env.PI_WEB_NOTIFICATIONS_FILE) : path.join(require("node:os").homedir(), ".pi-web");
 const followUps = require("./follow-up-queue.cjs");
 const queue = followUps.createQueue({ dir: path.join(recoveryDir, "queues-" + port), state: followUps.runtimeState, send: followUps.dispatch });
+global.__piWebForgetQueue = queue.forget;
 const restart = require("./agent-restart.cjs").createRestart({
   inspect() {
     const activity = require("./agent-activity.cjs").activity();

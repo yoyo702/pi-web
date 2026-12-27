@@ -11,6 +11,7 @@ export interface PiSubagent extends SubAgentModelInfo {
   activity?: string;
   error?: string;
   tools: string[];
+  metering?: { tokens: number; cost: number; partial: boolean };
   turns: number;
   timeoutSeconds: number;
   /** Working directory of the child; absent on records saved before it was recorded. */
@@ -59,6 +60,7 @@ export function normalizePiSubagentSteps(value: unknown): PiSubagentStep[] {
 export function piSubagentSummary(job: PiSubagentResult): PiSubagent {
   return { id: job.id, name: job.name, status: job.status, startedAt: job.startedAt, updatedAt: job.updatedAt, completedAt: job.completedAt,
     model: job.model, provider: job.provider, modelSource: job.modelSource, thinkingLevel: job.thinkingLevel, thinkingSource: job.thinkingSource,
+    ...(job.metering && { metering: { ...job.metering } }),
     activity: job.activity, error: job.error, tools: [...job.tools], turns: job.turns, timeoutSeconds: job.timeoutSeconds,
     ...(job.cwd !== undefined ? { cwd: job.cwd } : {}),
     ...(job.writeScopeNotice !== undefined ? { writeScopeNotice: job.writeScopeNotice } : {}),
@@ -81,6 +83,8 @@ export function normalizePiSubagents(value: unknown): PiSubagent[] {
       thinkingLevel: text(row.thinkingLevel, 20), thinkingSource: row.thinkingSource === "reported" ? "reported" as const : "configured" as const,
       activity: text(row.activity), error: text(row.error, 2000),
       tools: Array.isArray(row.tools) ? row.tools.filter((tool): tool is string => typeof tool === "string").slice(0, 10).map((tool) => tool.slice(0, 80)) : [],
+      ...(row.metering && Number.isSafeInteger(row.metering.tokens) && row.metering.tokens >= 0 && Number.isFinite(row.metering.cost) && row.metering.cost >= 0 &&
+        { metering: { tokens: row.metering.tokens, cost: row.metering.cost, partial: row.metering.partial !== false } }),
       turns: Number.isSafeInteger(row.turns) && row.turns >= 0 ? row.turns : 0,
       timeoutSeconds: Number.isFinite(row.timeoutSeconds) ? row.timeoutSeconds : 600,
       ...(typeof row.cwd === "string" && row.cwd ? { cwd: row.cwd.slice(0, 4096) } : {}),

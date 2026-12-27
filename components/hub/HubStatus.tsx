@@ -4,7 +4,9 @@ import { useContext, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { Activity, CircleAlert, CircleX, Clock3, GitBranch, ListOrdered, Signal, WifiOff } from "lucide-react";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import type { HubMachine } from "@/lib/hub-shell";
+import { watchTasks } from "@/lib/hub-task-store";
+import type { HubRow } from "@/lib/hub-reader";
+import type { HubRecent, HubMachine } from "@/lib/hub-shell";
 import { formatRunDuration } from "@/lib/run-duration";
 import { startVisiblePoll } from "@/lib/visible-poll";
 import { useMachineHealth } from "@/hooks/useMachineHealth";
@@ -53,7 +55,8 @@ export function MobileLatency({ machine, live, open }: { machine: HubMachine; li
   </button>;
 }
 
-export function HubStatus({ machines, currentId, live, tasks, manage }: {
+export function HubStatus({ machines, currentId, live, tasks, manage, open }: {
+  open:(recent:HubRecent)=>void;
   machines: HubMachine[]; currentId: string | null; live: boolean; tasks: (filter: TaskFilter) => void; manage: () => void;
 }) {
   const online = machines.filter(m => live && m.connection === "online");
@@ -67,6 +70,7 @@ export function HubStatus({ machines, currentId, live, tasks, manage }: {
   ] as const;
   const hint = current?.name + " · Browser–Hub–agent round trip · Manage machines";
   return <>
+    <LatestTask machines={online} open={open}/>
     {counts.map(([label, Icon, count]) => count > 0 && <button key={label} className="hub-indicator"
       data-warning={label !== "Running"} title={label + (label === "Failed" ? " in online projects" : " across online machines")}
       aria-label={label + " tasks (" + count + ")"} onClick={() => tasks(label)}><Icon size={13}/>{count}</button>)}
@@ -131,4 +135,31 @@ export function RunStatus({ running, queued, start, context, usage }: {
     {queued > 0 && <span className="hub-indicator" title="Queued messages"><ListOrdered size={13}/>{queued}</span>}
     {context && usage && <ContextStatus label={context} usage={usage} />}
   </>, host);
+}
+
+function LatestTask({machines,open}:{machines:HubMachine[];open:(recent:HubRecent)=>void}){
+  const ids=JSON.stringify(machines.filter(m=>m.working||m.approval).map(m=>m.id));
+  const [latest,set]=useState<(HubRow&HubRecent)>();
+  useEffect(()=>{
+    const active:string[]=JSON.parse(ids);
+    const wide=window.matchMedia("(min-width: 1400px)");
+    const rows=new Map<string,(HubRow&HubRecent)[]>();
+    let stops:(()=>void)[]=[];
+    function resize(){
+      stops.forEach(stop=>stop());
+      rows.clear();
+      set(undefined);
+      stops=wide.matches ? active.map(machineId=>watchTasks(machineId,data=>{
+        rows.set(machineId,(data?.rows??[]).filter(r=>r.state==="approval"||r.state==="working").map(r=>({...r,machineId})));
+        set(Array.from(rows.values()).flat().sort((a,b)=>b.updatedAt-a.updatedAt)[0]);
+      })) : [];
+    }
+    resize();
+    wide.addEventListener("change",resize);
+    return ()=>{wide.removeEventListener("change",resize);stops.forEach(stop=>stop());};
+  },[ids]);
+  const machine=machines.find(m=>m.id===latest?.machineId&&(m.working||m.approval));
+  if(!latest||!machine)return null;
+  const label=[machine.name,latest.state==="approval"?"Waiting":"Running",latest.elapsedMs!=null&&formatRunDuration(latest.elapsedMs),latest.title,latest.snippet].filter(Boolean).join(" · ");
+  return <button type="button" className="hub-indicator hub-latest-task" title={label} onClick={()=>open(latest)}><span>{label}</span></button>;
 }
