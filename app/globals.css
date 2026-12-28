@@ -1556,16 +1556,6 @@ span.linenumber {
 .codex-aui-toolbar-button{display:flex;align-items:center;justify-content:center;gap:5px;max-width:210px;height:32px;padding:0 10px;border:0;border-radius:9px;background:transparent;color:var(--text-muted);cursor:pointer;font:12px/normal inherit}
 .codex-aui-toolbar-button:hover,.codex-aui-toolbar-button[aria-expanded="true"]{background:var(--bg-hover);color:var(--text)}
 .codex-aui-toolbar-button>span:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.codex-aui-model-menu{position:absolute;left:0;bottom:calc(100% + 6px);z-index:100;min-width:260px;max-width:min(420px,calc(100vw - 32px));max-height:320px;padding:4px;overflow:auto;border:1px solid var(--border);border-radius:8px;background:var(--bg);box-shadow:0 -4px 16px rgb(0 0 0 / 10%)}
-.codex-aui-model-menu button{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border:0;border-radius:6px;background:transparent;color:var(--text-muted);cursor:pointer;text-align:left;font:12px/1.3 inherit;white-space:nowrap}
-.codex-aui-model-menu button:hover{background:var(--bg-hover);color:var(--text)}
-.codex-aui-model-menu button.is-active{background:var(--bg-selected);color:var(--text);font-weight:600}
-.codex-aui-model-custom{display:flex;gap:4px;margin-top:4px;padding:4px 4px 0;border-top:1px solid var(--border)}
-.codex-aui-model-custom input{flex:1;min-width:0;padding:5px 7px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:12px/1.3 var(--font-mono)}
-.codex-aui-model-custom input:invalid{border-color:var(--status-failed)}
-.codex-aui-model-menu .codex-aui-model-custom button{width:auto;flex:none;color:var(--text)}
-.codex-aui-model-check{width:12px;flex-shrink:0;color:var(--accent);text-align:center}
-.codex-aui-model-option>small{display:block;padding:7px 8px 3px;color:var(--text-dim);font:600 10px/1.2 inherit;text-transform:uppercase;letter-spacing:.04em}
 .codex-aui-notice{margin:0 10px 5px;padding:6px 9px;border:1px solid color-mix(in srgb,var(--accent) 28%,var(--border));border-radius:8px;background:color-mix(in srgb,var(--accent) 7%,var(--bg));color:var(--text-muted);font-size:11px}
 .codex-aui-more{position:relative;display:block;flex:none}
 .codex-aui-more>summary{display:flex;align-items:center;height:32px;padding:0 9px;border-radius:9px;color:var(--text-muted);cursor:pointer;font-size:12px;list-style:none}

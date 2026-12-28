@@ -76,7 +76,7 @@
   .codex-aui-compose-toolbar .codex-aui-toolbar-button { max-width: 100%; }
   .codex-aui-compose-toolbar .codex-aui-config-control { position: static; max-width: 30%; }
   .codex-aui-compose-toolbar .codex-aui-compose-status { max-width: 100%; }
-  .codex-aui-compose-toolbar :is(.codex-aui-config-menu,.codex-aui-model-menu) {
+  .codex-aui-compose-toolbar .codex-aui-config-menu {
     inset: auto 0 100%; min-width: 0; width: 100%; max-width: none; max-height: 46dvh; overflow-y: auto;
   }
   .codex-aui-compose-toolbar .codex-aui-more[open] > div { flex-direction: column; align-items: stretch; min-width: 142px; }
@@ -218,7 +218,6 @@
   display:grid; place-items:center; width:38px; height:40px; padding:0; gap:0;
 }
 .codex-aui-compose-toolbar:has(.portrait-model) .codex-aui-stop { background:none; border:0; font-size:16px; }
-.codex-aui-compose-toolbar:has(.portrait-model) .codex-aui-model-menu button { white-space:normal; overflow-wrap:anywhere; min-height:40px; }
 @media (max-width:359px) {
   .pi-chat .pi-composer-toolbar,
   .codex-aui-composer .codex-aui-compose-toolbar { padding-inline:2px; }

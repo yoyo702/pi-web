@@ -21,8 +21,8 @@ test("model connections and windows are explicit and switching replaces stale co
   const { agentPosts } = await mockRunningSession(page, (body) => body.type === "set_model"
     ? { status: 200, json: { success: true, data: { id: body.modelId, provider: body.provider, contextUsage: estimated } } } : null, { busy: false });
   await page.getByRole("button", { name: "Current model", exact: true }).click();
-  const account = page.getByRole("button", { name: "GPT-6.1 Sol", exact: true });
-  const api = page.getByRole("button", { name: "GPT-6.1 Sol API", exact: true });
+  const account = page.getByRole("option", { name: "GPT-6.1 Sol", exact: true });
+  const api = page.getByRole("option", { name: "GPT-6.1 Sol API", exact: true });
   await expect(account).toContainText("openai-codex · Account sign-in · 500K context");
   await expect(api).toContainText("openai · API · 1.05M context");
   const bounds = await api.boundingBox();

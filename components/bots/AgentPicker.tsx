@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Check, ChevronDown } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { CLAUDE_MODEL_OPTIONS } from "@/lib/agents/claude-models";
 import { BOT_ENGINE_LABELS, BOT_ENGINES, type BotAgent, type BotEngine, type BotModel } from "@/lib/bot-types";
 import { fetchJsonFor } from "@/lib/fetch-json";
-import { SearchField } from "../chat-list/ChatListTools";
 import { EngineIcon } from "../EngineIcon";
+import { ModelList, Popover } from "../ModelMenu";
 
 interface ModelChoice { model: BotModel; label: string; note?: string; efforts: string[] }
 export interface AgentCatalog { models: Record<BotEngine, ModelChoice[]>; notes: Partial<Record<BotEngine, string>>; loading: boolean }
@@ -63,61 +63,28 @@ export function AgentPicker({ value, onChange, catalog, label, inherited }: {
   /** What no model means for an agent. */
   inherited(engine: BotEngine): string;
 }) {
-  const [open, setOpen] = useState(false);
-  const [engine, setEngine] = useState(value.engine);
-  const [query, setQuery] = useState("");
-  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
-  const button = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null);
-  const show = () => { setEngine(value.engine); setQuery(""); setOpen(true); };
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => { if (!panel.current?.contains(event.target as Node) && !button.current?.contains(event.target as Node)) setOpen(false); };
-    const keys = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); button.current?.focus(); } };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", keys, true);
-    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", keys, true); };
-  }, [open]);
-  useLayoutEffect(() => {
-    if (!open) return setPlace(null);
-    const put = () => {
-      const from = button.current?.getBoundingClientRect(), size = panel.current?.getBoundingClientRect();
-      if (!from || !size) return;
-      const below = from.bottom + 6 + size.height <= window.innerHeight - 8;
-      setPlace({ left: Math.max(8, Math.min(from.right - size.width, window.innerWidth - size.width - 8)), top: below ? from.bottom + 6 : Math.max(8, from.top - size.height - 6) });
-    };
-    put();
-    window.addEventListener("resize", put); window.addEventListener("scroll", put, true);
-    return () => { window.removeEventListener("resize", put); window.removeEventListener("scroll", put, true); };
-  }, [open, engine]);
-
-  const all = catalog.models[engine], needle = query.trim().toLowerCase();
-  const models = useMemo(() => all.filter((item) => !needle || `${item.label} ${item.note ?? ""} ${item.model.modelId}`.toLowerCase().includes(needle)), [all, needle]);
-  const chosen = value.engine === engine ? keyOf(value.model) : null;
+  const [open, setOpen] = useState(false), [engine, setEngine] = useState(value.engine), mobile = useIsMobile();
+  const button = useRef<HTMLButtonElement>(null);
+  const all = catalog.models[engine];
   const efforts = (value.model && catalog.models[value.engine].find((item) => keyOf(item.model) === keyOf(value.model))?.efforts)
     || (value.engine === "claude" ? CLAUDE_EFFORTS : value.engine === "codex" ? CODEX_EFFORTS : PI_EFFORTS);
   const pick = (model: BotModel | null, offered?: string[]) => onChange({ engine, model, effort: engine === value.engine && (!offered || !value.effort || offered.includes(value.effort)) ? value.effort : "" });
   const name = modelLabel(value, catalog, inherited(value.engine));
 
   return <>
-    <button ref={button} type="button" className="agent-picker" aria-haspopup="dialog" aria-expanded={open} aria-label={`${label}: ${BOT_ENGINE_LABELS[value.engine]}, ${name}${value.effort ? `, ${effortLabel(value.effort)}` : ""}`} onClick={() => open ? setOpen(false) : show()}>
+    <button ref={button} type="button" className="agent-picker" aria-haspopup="dialog" aria-expanded={open} aria-label={`${label}: ${BOT_ENGINE_LABELS[value.engine]}, ${name}${value.effort ? `, ${effortLabel(value.effort)}` : ""}`} onClick={() => { setEngine(value.engine); setOpen(!open); }}>
       <EngineIcon engine={value.engine} /><strong data-inherited={!value.model || undefined}>{name}</strong>{value.effort && <span>{effortLabel(value.effort)}</span>}<ChevronDown size={14} />
     </button>
-    {open && createPortal(<div ref={panel} className="agent-picker-panel" role="dialog" aria-label={label} style={place ? { left: place.left, top: place.top } : { visibility: "hidden" }}>
-      <div className="agent-picker-agents" role="tablist" aria-label="Agents">{BOT_ENGINES.map((item) => <button key={item} type="button" role="tab" aria-selected={engine === item} onClick={() => { setEngine(item); setQuery(""); }}><EngineIcon engine={item} size={16} />{BOT_ENGINE_LABELS[item]}</button>)}</div>
+    {open && <Popover anchor={button} align="end" label={label} className="agent-picker-panel" onClose={() => setOpen(false)}>
+      <div className="agent-picker-agents" role="tablist" aria-label="Agents">{BOT_ENGINES.map((item) => <button key={item} type="button" role="tab" aria-selected={engine === item} onClick={() => setEngine(item)}><EngineIcon engine={item} size={16} />{BOT_ENGINE_LABELS[item]}</button>)}</div>
       <div className="agent-picker-models">
-        {all.length > 7 && <div className="agent-picker-search"><SearchField autoFocus label="Search models" placeholder={`Search ${BOT_ENGINE_LABELS[engine]} models`} value={query} onChange={setQuery} /></div>}
-        <div role="listbox" aria-label={`${BOT_ENGINE_LABELS[engine]} models`}>
-          {!needle && <button type="button" role="option" aria-selected={chosen === ""} onClick={() => pick(null)}><span><strong>{inherited(engine)}</strong></span>{chosen === "" && <Check size={14} />}</button>}
-          {models.map((item) => { const key = keyOf(item.model); return <button key={key} type="button" role="option" aria-selected={chosen === key} onClick={() => pick(item.model, item.efforts)}><span><strong>{item.label}</strong>{item.note && <small>{item.note}</small>}</span>{chosen === key && <Check size={14} />}</button>; })}
-          {catalog.loading && !all.length && <p>Loading models…</p>}
-          {needle && !models.length && <p>No matching model</p>}
-          {catalog.notes[engine] && <p>{catalog.notes[engine]}</p>}
-        </div>
+        <ModelList key={engine} label={`${BOT_ENGINE_LABELS[engine]} models`} models={all.map((item) => ({ key: keyOf(item.model), label: item.label, detail: item.note }))} value={value.engine === engine ? keyOf(value.model) : null}
+          none={inherited(engine)} note={catalog.loading && !all.length ? "Loading models…" : catalog.notes[engine]} autoFocus={!mobile} onPick={(key) => { const item = all.find((entry) => keyOf(entry.model) === key); pick(item?.model ?? null, item?.efforts); }} />
         <div className="agent-picker-effort" role="radiogroup" aria-label="Effort">
           <small>Effort</small>
           {["", ...efforts].map((effort) => <button key={effort} type="button" role="radio" aria-checked={value.effort === effort} disabled={engine !== value.engine} onClick={() => onChange({ ...value, effort })}>{effort ? effortLabel(effort) : "Default"}</button>)}
         </div>
       </div>
-    </div>, document.body)}
+    </Popover>}
   </>;
 }

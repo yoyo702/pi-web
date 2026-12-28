@@ -240,7 +240,10 @@ components/
   ChatWindow.tsx      chat composition + completion sound wrapper
   NoticeShelf.tsx     multiline selectable chat notices, scrollable recent list, copy/dismiss per item or all
   CopyTextButton.tsx  shared clipboard helper button with success/failure feedback
-  ActionMenu.tsx      the "…" menu of a row in any list of chats (Agents, Bots)
+  ActionMenu.tsx      the "…" menu of a row in any list
+  chat-list/          ChatRow.tsx (one chat in any list: Pi sessions, Agents, Bots; renaming, deleting, archiving and starring in place) and ChatListTools.tsx (search field, Active/Archived)
+  ModelMenu.tsx       ModelList and Popover: the menu wherever a model is chosen (Pi, Claude and Codex composers, Bot settings)
+  Switch.tsx, EngineIcon.tsx shared switch and agent icons; styles of these parts are in app/chat-list.css
   ChatDestination.tsx which chat a message goes to, under every message box (Pi, Claude, Codex); a click finds it in the list (`revealChat`); ChatHeading is the title above Claude and Codex
   ReplyReminder.tsx  persistent Pi reply hints above the composer and across workspaces; ReplyQuestion.tsx renders bounded Markdown previews
   ChatInput.tsx       input bar + model/thinking/tools/compact controls
@@ -391,7 +394,7 @@ A Bot (`docs/product/bots.md`) is any Pi, Claude or Codex session whose cwd lies
 - Only the user grants a project, saves its commands or a schedule, lends a session of theirs, merges or discards: the tools ask through `BotCaller.confirm` (Pi's `ctx.ui`; for Claude and Codex a `BotQuestion` above the composer), the page through same-origin `PATCH /api/bots`. Never add a tool that skips it.
 - Tools exist once, in `lib/bot-tools.ts`. Claude and Codex start `server/bot-tools-mcp.cjs`, which posts to `/api/bot-tools` (before the login check: loopback and the chat's own token) and ends in `lib/bot-agents.ts`; the CJS runtimes reach it through `globalThis.__tianforgeBotAgents`. Their role and state note are fixed when their process starts, so tools must read what can change. Codex needs every tool in `config.mcp_servers.*.tools` with `approval_mode: "approve"`.
 - `@handle` (`useBotMention` in both composers) takes the message before the ordinary send and starts a chat of the Bot (`handToBot`). `handoffs.json` ties it to the source chat; the result is the Bot's last reply once nothing it handed out is left (`settleHandoffs`). It is shown there, never sent into that chat.
-- A Bot's chats are ordinary Pi, Claude and Codex chats in the panels every project uses; only what is around them is the Bot's (`BotChats`, `BotStrip`, `BotPanel`). A feature of a chat or of a row in a list belongs in the shared part first, not in one agent's or the Bot's copy.
+- A Bot's chats are ordinary Pi, Claude and Codex chats in the panels every project uses; only what is around them is the Bot's (`BotChats`, `BotStrip`, `BotPanel`). A feature of a chat or of a row in a list belongs in the shared part first (`ChatRow`, `ModelMenu`, `ChatDestination`), not in one agent's or the Bot's copy; a list passes only its own menu items and details.
 - A Bot's settings are a page (`BotPage`, `botPage` in AppShell) over the chat, which stays mounted but hidden; fields save at once and only text with a Save button counts as unsaved. `BotPanel` takes the right panel's place until a file is opened.
 - `workers` are the user's kinds of work (`BotWorker`: name, when to use it, agent, model, effort; never empty, the first is the default). `bot_start_work` picks one by name and the state note lists them. Add settings of work there, not per agent.
 - `agent` (engine, model, effort) is what a Bot's own new chats, schedules and handoffs run on. For Pi, `botPiAgent(cwd)` is applied by `/api/agent/new` (unless the request names a model), and `/api/models` returns it as `defaultModel` for the Bot's folder. `/api/models` without a `cwd` is refused unless the server's own folder is a project, so always pass one.

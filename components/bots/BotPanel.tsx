@@ -17,6 +17,8 @@ export type BotPanelTab = typeof BOT_PANEL_TABS[number];
 const LABELS: Record<BotPanelTab, string> = { tasks: "Tasks", memory: "Memory", files: "Files" };
 const DOTS = { queued: "idle", running: "running", waiting_user: "approval", checking: "running", done: "completed", failed: "failed", stopped: "idle", interrupted: "failed" } as const;
 const SERVICES = { starting: "Starting", ready: "Running", external: "Running", failed: "Failed to start", exited: "Exited" } as const;
+/** The rest of the sentence tells the agent which tool to use. */
+const forUser = (error: string) => error.split(/；(?:会话还在，)?可以用 bot_/)[0];
 const failedCheck = (work: BotWork) => work.checks?.find((check) => !check.ok);
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const took = (from: number, to: number) => { const minutes = Math.max(1, Math.round((to - from) / 60_000)); return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`; };
@@ -96,7 +98,7 @@ function Task({ work, busy, change }: { work: BotWork; busy: string | null; chan
     </button>
     {work.ask && <Ask text={work.ask.text} answerable={work.ask.answerable} title={work.title} disabled={locked} onAnswer={(allow) => void change(work.id, { action: "answer-work", workId: work.id, askId: work.ask!.id, allow })} />}
     {!!work.checks?.length && <div className="bot-checks">{work.checks.map((check) => check.ok ? <span key={check.command} data-ok="true">✓ {check.command}</span> : <details key={check.command} data-ok="false"><summary>✕ {check.command}</summary><pre>{check.output || "No output"}</pre></details>)}</div>}
-    {work.error && !failed && <p>{work.error}</p>}
+    {work.error && !failed && <p>{forUser(work.error)}</p>}
     {open && <div className="bot-task-detail">
       {work.result && <pre>{work.result}</pre>}
       <dl><dt>Agent</dt><dd>{BOT_ENGINE_LABELS[work.engine]}{work.model?.modelId ? ` · ${work.model.modelId}` : ""}{work.effort || work.model?.thinkingLevel ? ` · ${work.effort || work.model?.thinkingLevel}` : ""}</dd><dt>Access</dt><dd>{work.access === "read" ? "Read" : work.worktree ? `Write, on ${work.worktree.branch}` : "Write, in the folder itself"}</dd>{work.startedAt && <><dt>Took</dt><dd>{took(work.startedAt, work.endedAt ?? now())}</dd></>}</dl>
