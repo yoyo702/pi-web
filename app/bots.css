@@ -1,7 +1,6 @@
 /* Bots: their rows in the rail, their chats, the panel beside them, their settings page, and what is handed to them. */
 .bot-avatar { position: relative; flex-shrink: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--bot) 20%, var(--bg)); color: color-mix(in srgb, var(--bot) 82%, var(--text)); font-weight: 650; line-height: 1; white-space: nowrap; }
 .bot-avatar > :not(svg):last-child { position: absolute; right: -2px; bottom: -2px; box-shadow: 0 0 0 2px var(--bg-panel); }
-.engine-pi { flex-shrink: 0; padding-bottom: .14em; display: inline-grid; place-items: center; color: var(--accent); font-family: Georgia, serif; font-weight: 700; line-height: 1; }
 
 .bot-button { flex-shrink: 0; min-height: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: 500 12px/1.2 inherit; font-family: inherit; cursor: pointer; }
 .bot-button:hover:not(:disabled) { background: var(--bg-hover); }
@@ -18,8 +17,7 @@
 .bot-empty > svg { vertical-align: -3px; }
 .bot-more { align-self: start; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text-dim); font: inherit; font-size: 12px; cursor: pointer; }
 .bot-more:hover { background: var(--bg-hover); color: var(--text); }
-:is(.bot-button, .bot-icon-button, .agent-picker, .bot-switch, .bot-chat button, .bot-task-open, .bot-file, .bot-more):focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
-
+:is(.bot-button, .bot-icon-button, .agent-picker, .bot-task-open, .bot-file, .bot-more):focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
 /* Rail */
 .bot-section { padding-bottom: 5px; border-bottom: 1px solid var(--border); }
 .bot-section .project-rail-select { gap: 9px; }
@@ -41,18 +39,8 @@
 .bot-chats-who small { overflow: hidden; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
 .bot-chats-new { flex-shrink: 0; min-height: 34px; display: flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); color: var(--text); font: 550 12.5px/1 inherit; font-family: inherit; cursor: pointer; }
 .bot-chats-new:hover { background: var(--bg-hover); }
-.bot-chats-search, .agent-picker-search { display: flex; align-items: center; gap: 7px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-dim); }
-.bot-chats-search input, .agent-picker-search input { flex: 1; min-width: 0; height: 30px; padding: 0; border: 0; outline: none; background: none; color: var(--text); font: inherit; font-size: 12px; }
 .bot-chats nav { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; }
 .bot-chats nav > .bot-empty { padding: 14px 8px; }
-.bot-chat { flex-shrink: 0; position: relative; display: flex; align-items: center; border-radius: 8px; }
-.bot-chat:hover { background: var(--bg-hover); }
-.bot-chat.is-active { background: var(--bg-selected); }
-.bot-chat > button:first-child { flex: 1; min-width: 0; min-height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 9px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
-.bot-chat > button:first-child > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-chat small { flex-shrink: 0; white-space: nowrap; color: var(--text-dim); font-size: 11px; }
-.bot-chat > input { flex: 1; min-width: 0; height: 32px; box-sizing: border-box; padding: 0 9px; border: 1px solid var(--accent); border-radius: 8px; outline: none; background: var(--bg); color: var(--text); font: inherit; font-size: 12.5px; }
-.bot-chats > .bot-more { display: inline-flex; align-items: center; gap: 6px; }
 .bot-icon-button:disabled { opacity: .4; cursor: default; }
 
 /* The panel beside them */
@@ -171,7 +159,7 @@
 .agent-picker-agents button:hover { background: var(--bg-hover); }
 .agent-picker-agents button[aria-selected="true"] { background: var(--bg-selected); color: var(--text); font-weight: 600; }
 .agent-picker-models { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.agent-picker-search { flex-shrink: 0; margin: 7px 7px 0; }
+.agent-picker-search { flex-shrink: 0; padding: 7px 7px 0; }
 .agent-picker-models > [role="listbox"] { flex: 1; min-height: 0; padding: 7px; overflow-y: auto; }
 .agent-picker-models [role="option"] { width: 100%; min-height: 34px; display: flex; align-items: center; gap: 8px; padding: 5px 9px; border-radius: 8px; }
 .agent-picker-models [role="option"]:hover { background: var(--bg-hover); }
@@ -226,10 +214,6 @@
 .bot-set-row > .bot-input.is-number { flex-basis: 76px; }
 .bot-set-row > select { flex: 0 1 190px; }
 .bot-row-open { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.bot-switch { flex-shrink: 0; width: 36px; height: 21px; padding: 2px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--text-dim) 45%, transparent); cursor: pointer; transition: background .14s; }
-.bot-switch > span { display: block; width: 17px; height: 17px; border-radius: 50%; background: white; box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: transform .14s; }
-.bot-switch[aria-checked="true"] { background: var(--accent); }
-.bot-switch[aria-checked="true"] > span { transform: translateX(15px); }
 
 .bot-page :where(input, textarea, select) { box-sizing: border-box; width: 100%; min-width: 0; min-height: 34px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 9px; background-color: var(--bg); color: var(--text); font: 13px/1.4 inherit; font-family: inherit; }
 .bot-page select { padding-right: 28px; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--text-dim) 50%), linear-gradient(-45deg, transparent 50%, var(--text-dim) 50%); background-position: right 14px center, right 10px center; background-size: 4px 4px; background-repeat: no-repeat; text-overflow: ellipsis; cursor: pointer; }
@@ -349,9 +333,6 @@
   .bot-service > button { grid-column: 2; grid-row: 1; }
   .bot-button, .bot-task-group .bot-button { min-height: 36px; }
   .bot-icon-button { width: 36px; height: 36px; }
-  .bot-chat > button:first-child { min-height: 44px; }
-  .bot-chat > input { height: 42px; font-size: 16px; }
-  .bot-chat .agent-action-trigger { width: 40px !important; height: 40px !important; }
   .bot-side [role="tab"] { padding: 0 11px; font-size: 14px; }
   .bot-side > header, .bot-side-close { min-height: 48px; }
   .bot-side > header { padding-right: 48px; }

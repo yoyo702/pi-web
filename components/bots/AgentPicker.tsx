@@ -2,12 +2,13 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { CLAUDE_MODEL_OPTIONS } from "@/lib/agents/claude-models";
 import { BOT_ENGINE_LABELS, BOT_ENGINES, type BotAgent, type BotEngine, type BotModel } from "@/lib/bot-types";
 import { fetchJsonFor } from "@/lib/fetch-json";
-import { EngineIcon } from "./BotAvatar";
+import { SearchField } from "../chat-list/ChatListTools";
+import { EngineIcon } from "../EngineIcon";
 
 interface ModelChoice { model: BotModel; label: string; note?: string; efforts: string[] }
 export interface AgentCatalog { models: Record<BotEngine, ModelChoice[]>; notes: Partial<Record<BotEngine, string>>; loading: boolean }
@@ -104,7 +105,7 @@ export function AgentPicker({ value, onChange, catalog, label, inherited }: {
     {open && createPortal(<div ref={panel} className="agent-picker-panel" role="dialog" aria-label={label} style={place ? { left: place.left, top: place.top } : { visibility: "hidden" }}>
       <div className="agent-picker-agents" role="tablist" aria-label="Agents">{BOT_ENGINES.map((item) => <button key={item} type="button" role="tab" aria-selected={engine === item} onClick={() => { setEngine(item); setQuery(""); }}><EngineIcon engine={item} size={16} />{BOT_ENGINE_LABELS[item]}</button>)}</div>
       <div className="agent-picker-models">
-        {all.length > 7 && <label className="agent-picker-search"><Search size={13} aria-hidden="true" /><input type="search" autoFocus aria-label="Search models" placeholder={`Search ${BOT_ENGINE_LABELS[engine]} models`} value={query} onChange={(event) => setQuery(event.target.value)} /></label>}
+        {all.length > 7 && <div className="agent-picker-search"><SearchField autoFocus label="Search models" placeholder={`Search ${BOT_ENGINE_LABELS[engine]} models`} value={query} onChange={setQuery} /></div>}
         <div role="listbox" aria-label={`${BOT_ENGINE_LABELS[engine]} models`}>
           {!needle && <button type="button" role="option" aria-selected={chosen === ""} onClick={() => pick(null)}><span><strong>{inherited(engine)}</strong></span>{chosen === "" && <Check size={14} />}</button>}
           {models.map((item) => { const key = keyOf(item.model); return <button key={key} type="button" role="option" aria-selected={chosen === key} onClick={() => pick(item.model, item.efforts)}><span><strong>{item.label}</strong>{item.note && <small>{item.note}</small>}</span>{chosen === key && <Check size={14} />}</button>; })}

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./support/test";
+import { chatAction } from "./support/chat-list";
 
 // Archiving, pins and favorites are pi-web state (the server's archive.json and
 // the browser's workspaces). These tests mock the archive, favorites and
@@ -85,17 +86,14 @@ test("archives a Pi session into the Archived filter and restores it", async ({ 
   await page.goto("/?session=keep-session");
 
   const filter = page.getByRole("group", { name: "Pi session filter" });
-  const row = page.getByText("Put this away").first();
-  await row.hover();
-  await page.getByRole("button", { name: "Archive session" }).first().click();
+  await chatAction(page, "Put this away", "Archive");
   await expect(page.getByText("Put this away")).toHaveCount(0);
   await expect(page.getByText("Keep this one").first()).toBeVisible();
 
   await filter.getByRole("button", { name: "Archived" }).click();
   await expect(filter.getByRole("button", { name: "Archived" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("Keep this one")).toHaveCount(0);
-  await page.getByText("Put this away").first().hover();
-  await page.getByRole("button", { name: "Restore session" }).first().click();
+  await chatAction(page, "Put this away", "Restore");
   await expect(page.getByText("No archived Pi sessions")).toBeVisible();
 
   await filter.getByRole("button", { name: "Active" }).click();
@@ -292,8 +290,7 @@ test("stars a Pi session from the session list", async ({ page }, testInfo) => {
     return route.fulfill({ json: { favorites: patches.length ? [{ kind: "pi", id: "session-fav-pi", title: "Work in fav-pi", cwd: "/tmp/fav-pi", projectRoot: "/tmp/fav-pi", favoritedAt: 1 }] : [] } });
   });
   await page.goto("/");
-  await page.getByText("Work in fav-pi").first().hover();
-  await page.getByRole("button", { name: "Add Work in fav-pi to favorites" }).click();
-  await expect(page.getByRole("button", { name: "Remove Work in fav-pi from favorites" })).toHaveAttribute("aria-pressed", "true");
+  await chatAction(page, "Work in fav-pi", "Add to favorites");
+  await expect(page.locator('[data-chat="session-fav-pi"]').getByLabel("Favorite")).toBeVisible();
   expect(patches).toEqual([{ kind: "pi", id: "session-fav-pi", title: "Work in fav-pi", cwd: "/tmp/fav-pi", projectRoot: "/tmp/fav-pi", favoritedAt: expect.any(Number), favorite: true }]);
 });

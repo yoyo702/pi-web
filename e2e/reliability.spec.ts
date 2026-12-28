@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./support/test";
+import { chatAction, deleteChat } from "./support/chat-list";
 import { mockRunningSession, session } from "./support/mock-running-session";
 
 function assertPostedTypes(agentPosts: Array<Record<string, unknown>>, expected: string[]) {
@@ -1063,14 +1064,11 @@ test("a failed session delete keeps the session and says why", async ({ page }, 
   const row = page.getByText("Refactor the parser").first();
   await expect(row).toBeVisible();
 
-  await row.hover();
-  await page.getByTitle("Delete").first().click();
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await deleteChat(page, "Refactor the parser");
   await expect(page.getByRole("alert").filter({ hasText: "Delete failed: session is running in another window" })).toBeVisible();
   await expect(page.getByText("Refactor the parser").first()).toBeVisible();
 
-  await row.hover();
-  await page.getByTitle("Rename").first().click();
+  await chatAction(page, "Refactor the parser", "Rename");
   await page.keyboard.type("New name");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("alert").filter({ hasText: "Rename failed: disk full" })).toBeVisible();
@@ -1098,8 +1096,7 @@ test("a failed session rename keeps the typed name and can retry", async ({ page
   const row = page.getByText("Refactor the parser").first();
   await expect(row).toBeVisible();
 
-  await row.hover();
-  await page.getByTitle("Rename").first().click();
+  await chatAction(page, "Refactor the parser", "Rename");
   await page.keyboard.type("New name");
   await page.keyboard.press("Enter");
   const alert = page.getByRole("alert").filter({ hasText: "Rename failed: disk full" });
@@ -1183,9 +1180,7 @@ test("deleting a Claude session closes its open Chat tab", async ({ page }, test
   const manage = page.getByRole("button", { name: `Manage ${title}` });
   await manage.scrollIntoViewIfNeeded();
   await expect(manage).toBeVisible();
-  await manage.click();
-  await page.getByRole("menuitem", { name: "Delete…" }).click();
-  await page.getByRole("dialog", { name: "Delete Claude session" }).getByRole("button", { name: "Remove" }).click();
+  await deleteChat(page, title);
 
   await expect(chat).toHaveCount(0);
   await expect(page.getByRole("tab", { name: new RegExp(title) })).toHaveCount(0);
@@ -1528,9 +1523,7 @@ test("confirmed Pi deletion clears browser snapshots and saved text without touc
      tx.oncomplete=()=>{req.result.close();done();};
    };
  }),{key,id:idle.id});
- await row.hover();
- await page.getByTitle("Delete",{exact:true}).first().click();
- await page.getByRole("button",{name:"Delete",exact:true}).click();
+ await deleteChat(page, await page.locator(`[data-chat="${idle.id}"] strong`).innerText());
  await expect(row).toBeHidden();
  expect(deleted).toBeTruthy();
  expect(await page.evaluate(id=>new Promise((done,fail)=>{

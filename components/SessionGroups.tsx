@@ -112,24 +112,19 @@ export function SessionGroupEditor({ group, projectRoot, sessions, groups, initi
   </GroupDialog>;
 }
 
-export function SessionGroupAction({ session, sessions, groups }: { session: SessionInfo; sessions: SessionInfo[]; groups: SessionGroup[] }) {
+export function SessionGroupMove({ session, sessions, groups, onClose }: { session: SessionInfo; sessions: SessionInfo[]; groups: SessionGroup[]; onClose(): void }) {
   const scope = useWorkspaceScope();
   const { changeSessionGroups } = sessionGroupsFor(scope);
 
-  const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [target, setTarget] = useState("");
   const [includeDescendants, setIncludeDescendants] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const projectRoot = session.projectRoot ?? session.cwd;
-  const current = sessionGroupFor(session, groups);
-  const descendants = useMemo(() => open || creating ? sessionForkSubtree(sessions, session.id) : [], [open, creating, sessions, session.id]);
-  return <>
-    <button type="button" aria-label={`Group session: ${getSessionDisplayTitle(session)}`} title={current ? `Group: ${current.name}` : "Move session to a group"}
-      onClick={(event) => { event.stopPropagation(); setTarget(current?.id ?? ""); setIncludeDescendants(false); setError(null); setOpen(true); }}
-      style={{ display: "grid", placeItems: "center", width: 24, height: 28, flexShrink: 0, padding: 0, border: 0, borderRadius: 5, background: "none", color: current ? "var(--accent)" : "var(--text-dim)", cursor: "pointer" }}><Folder size={13} /></button>
-    {open && <GroupDialog title="Move session to group" busy={busy} onClose={() => setOpen(false)}>
+  const [target, setTarget] = useState(sessionGroupFor(session, groups)?.id ?? "");
+  const descendants = useMemo(() => sessionForkSubtree(sessions, session.id), [sessions, session.id]);
+  if (creating) return <SessionGroupEditor projectRoot={projectRoot} sessions={sessions} groups={groups} initialSessionIds={includeDescendants ? descendants.map((item) => item.id) : [session.id]} onClose={onClose} />;
+  return <GroupDialog title="Move session to group" busy={busy} onClose={onClose}>
       <ProjectIdentity path={projectRoot} />
       <div style={{ fontSize: 13, overflowWrap: "anywhere" }}>{getSessionDisplayTitle(session)}</div>
       <select data-autofocus aria-label="Session group" value={target} disabled={busy} onChange={(event) => setTarget(event.target.value)} style={inputStyle}>
@@ -144,17 +139,15 @@ export function SessionGroupAction({ session, sessions, groups }: { session: Ses
       </fieldset>}
       {error && <div role="alert" style={{ color: "#f87171", fontSize: 12 }}>{error}</div>}
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-        <button type="button" disabled={busy} onClick={() => { setOpen(false); setCreating(true); }} style={buttonStyle}><FolderPlus size={13} />New group</button>
+        <button type="button" disabled={busy} onClick={() => setCreating(true)} style={buttonStyle}><FolderPlus size={13} />New group</button>
         <button type="button" disabled={busy} style={buttonStyle} onClick={async () => {
           setBusy(true); setError(null);
-          try { await changeSessionGroups({ action: "assign", sessionId: session.id, groupId: target || null, includeDescendants }); setOpen(false); }
+          try { await changeSessionGroups({ action: "assign", sessionId: session.id, groupId: target || null, includeDescendants }); onClose(); }
           catch (error) { setError(error instanceof Error ? error.message : "Could not move session"); }
           finally { setBusy(false); }
         }}>{busy ? "Moving…" : "Move session"}</button>
       </div>
-    </GroupDialog>}
-    {creating && <SessionGroupEditor projectRoot={projectRoot} sessions={sessions} groups={groups} initialSessionIds={includeDescendants ? descendants.map((item) => item.id) : [session.id]} onClose={() => setCreating(false)} />}
-  </>;
+    </GroupDialog>;
 }
 
 function GroupSection({ collapseKey, name, count, onEdit, onNewSession, activity, revealKey, query, children }: {

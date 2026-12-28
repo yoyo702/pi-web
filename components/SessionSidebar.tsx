@@ -1,9 +1,8 @@
 "use client";
 
-import { confirmAction } from "@/lib/confirm-action";
-import { locateRow } from "@/lib/locate-row";
-import { changeChat } from "@/lib/chat-actions";
-import { relativeTime } from "@/lib/relative-time";
+import { ChatRow } from "./chat-list/ChatRow";
+import { ChatListTools } from "./chat-list/ChatListTools";
+import { MenuButton } from "./ActionMenu";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { sessionNetworkFor } from "@/lib/session-network";
 import { sessionBackgroundSyncFor } from "@/lib/session-background-sync";
@@ -23,10 +22,8 @@ import { getProductStatus } from "@/lib/product-status";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { useWorkspaceStatusMessages, useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 
-import { isFavoriteConversation, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
-import { FAVORITE_COLOR, FavoriteButton } from "./FavoriteButton";
-import { Archive, ArchiveRestore, ChevronDown, Folder, FolderPlus, Search, Settings, Star, X } from "lucide-react";
-import { GroupedSessionList, SessionGroupAction, SessionGroupEditor } from "./SessionGroups";
+import { ChevronDown, Folder, FolderPlus, GitFork, Settings } from "lucide-react";
+import { GroupedSessionList, SessionGroupMove, SessionGroupEditor } from "./SessionGroups";
 import { useSessionGroups } from "@/hooks/useSessionGroups";
 import { sessionGroupFor, sessionProjectLabel, type SessionGroup } from "@/lib/session-groups";
 import { useSessionListCollapse } from "@/hooks/useSessionListCollapse";
@@ -103,8 +100,6 @@ interface WorktreeState {
 const UNREAD_SESSIONS_STORAGE_KEY = "pi-web:unread-session-ids";
 const SESSION_VIEW_STORAGE_KEY = "pi-web:session-view";
 const sidebarSectionHeaderStyle: CSSProperties = { display: "flex", alignItems: "center", gap: 6, width: "100%", flex: "0 0 auto", padding: "7px 10px", border: 0, borderTop: "1px solid var(--border)", background: "none", color: "var(--text-muted)", cursor: "pointer", fontSize: 11, fontWeight: 600, letterSpacing: "0.05em", textTransform: "uppercase", textAlign: "left" };
-const sessionFilterButtonStyle: CSSProperties = { flex: 1, minHeight: 24, padding: "2px 7px", border: 0, borderRadius: 4, background: "transparent", color: "var(--text-dim)", cursor: "pointer", font: "11px/1.2 inherit" };
-const sessionFilterButtonActiveStyle: CSSProperties = { background: "var(--bg-selected)", color: "var(--text)" };
 const sidebarModuleNavStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 3, flex: "0 0 auto", margin: "0 8px 7px", padding: 3, border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg)" };
 
 function SidebarModuleButton({ active, label, title, onClick, className }: { active: boolean; label: string; title: string; onClick: () => void; className?: string }) {
@@ -1393,26 +1388,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
         </div>
       </div>
       {sessionsExpanded && <div style={{ flex: (selectedCwdProp || selectedCwd) && splitExplorer ? `0 1 ${sessionPane.size}px` : "1 1 auto", height: (selectedCwdProp || selectedCwd) && splitExplorer ? sessionPane.size : undefined, overflowY: "auto", padding: "0", minHeight: 80 }}>
-        <label style={{ display: "flex", alignItems: "center", gap: 6, margin: "0 8px 4px", padding: "4px 8px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)" }}>
-          <Search size={13} style={{ flexShrink: 0, opacity: 0.6 }} aria-hidden="true" />
-          <input
-            value={sessionSearch}
-            onChange={(event) => setSessionSearch(event.target.value)}
-            placeholder="Search sessions"
-            aria-label="Search Pi sessions"
-            type="search"
-            style={{ flex: 1, minWidth: 0, border: "none", outline: "none", background: "transparent", font: "12px inherit", color: "var(--text)" }}
-          />
-          {sessionSearch && (
-            <button type="button" onClick={() => setSessionSearch("")} aria-label="Clear session search" title="Clear" style={{ display: "flex", border: "none", background: "none", color: "var(--text-dim)", cursor: "pointer", padding: 0 }}>
-              <X size={13} aria-hidden="true" />
-            </button>
-          )}
-        </label>
-        <div role="group" aria-label="Pi session filter" style={{ display: "flex", gap: 2, margin: "0 8px 4px", padding: 2, border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)" }}>
-          <button type="button" onClick={() => setShowArchivedSessions(false)} aria-pressed={!showArchivedSessions} style={{ ...sessionFilterButtonStyle, ...(!showArchivedSessions ? sessionFilterButtonActiveStyle : {}) }}>Active</button>
-          <button type="button" onClick={() => setShowArchivedSessions(true)} aria-pressed={showArchivedSessions} style={{ ...sessionFilterButtonStyle, ...(showArchivedSessions ? sessionFilterButtonActiveStyle : {}) }}>Archived</button>
-        </div>
+        <div style={{ margin: "0 8px 6px" }}><ChatListTools kind="Pi" query={sessionSearch} archived={showArchivedSessions} onQuery={setSessionSearch} onArchived={setShowArchivedSessions} /></div>
         {loading && (
           <div style={{ padding: "16px 14px", color: "var(--text-muted)", fontSize: 12 }}>
             Loading...
@@ -1779,69 +1755,6 @@ function SessionViewButton({ view, active, onClick }: { view: "tree" | "recent" 
   );
 }
 
-function RunningSessionIndicator() {
-  return (
-    <span
-      title="Agent running…"
-      aria-label="Agent running"
-      style={{
-        width: 14,
-        height: 14,
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
-        color: getProductStatus("running").color,
-      }}
-    >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ display: "block" }}>
-        <g>
-          <path
-            d="M21 12a9 9 0 1 1-3.8-7.4"
-            stroke="currentColor"
-            strokeWidth="2.8"
-            strokeLinecap="round"
-          />
-          <animateTransform
-            attributeName="transform"
-            type="rotate"
-            from="0 12 12"
-            to="360 12 12"
-            dur="0.9s"
-            repeatCount="indefinite"
-          />
-        </g>
-      </svg>
-    </span>
-  );
-}
-
-function UnreadSessionIndicator() {
-  return (
-    <span
-      title="New activity"
-      aria-label="New session activity"
-      style={{
-        width: 14,
-        height: 14,
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
-        color: getProductStatus("unread").color,
-      }}
-    >
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true" style={{ display: "block" }}>
-        <circle cx="7" cy="7" r="2.5" fill="currentColor" />
-        <circle cx="7" cy="7" r="3" stroke="currentColor" strokeWidth="1.4" opacity="0.32">
-          <animate attributeName="r" values="3;6;3" dur="1.6s" repeatCount="indefinite" />
-          <animate attributeName="opacity" values="0.32;0;0.32" dur="1.6s" repeatCount="indefinite" />
-        </circle>
-      </svg>
-    </span>
-  );
-}
-
 const SessionItem = memo(function SessionItem({
   session,
   groupCandidates,
@@ -1875,382 +1788,25 @@ const SessionItem = memo(function SessionItem({
   onToggleCollapse?: () => void;
   listOrigin?: { isFork: boolean; label: string; title: string };
 }) {
-  const scope = useWorkspaceScope();
-  const { useSessionGroupSnapshot } = sessionGroupsFor(scope);
-
-  const rowRef = useRef<HTMLDivElement>(null);
+  const { useSessionGroupSnapshot } = sessionGroupsFor(useWorkspaceScope());
   const replyRequested = useWorkspaceStatusSelector((snapshot) => snapshot.notifications?.find((entry) => entry.kind === "pi" && entry.targetId === session.id && entry.replyPending)?.detail ?? null);
-  useEffect(() => {
-    if (revealKey === undefined) return;
-    const frame = requestAnimationFrame(() => {
-      if (rowRef.current) locateRow(rowRef.current);
-      onRevealHandled?.();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [revealKey, onRevealHandled]);
-  const [hovered, setHovered] = useState(false);
-  const [renaming, setRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!actionError) return;
-    const timer = setTimeout(() => setActionError(null), 6000);
-    return () => clearTimeout(timer);
-  }, [actionError]);
-
-  const title = getSessionDisplayTitle(session);
-  const sessionGroups = useSessionGroupSnapshot();
-  const sessionGroup = sessionGroupFor(session, sessionGroups);
-  const starred = isFavoriteConversation(useFavoriteConversations(), { kind: "pi", id: session.id });
-
-  const startRename = useCallback((e: React.MouseEvent) => {
-    e.stopPropagation();
-    setRenameValue(session.name ?? "");
-    setRenaming(true);
-    setTimeout(() => inputRef.current?.select(), 0);
-  }, [session.name]);
-
-  const commitRename = useCallback(async () => {
-    const name = renameValue.trim();
-    if (name === (session.name ?? "")) { setRenaming(false); return; }
-    try {
-      await changeChat(scope, { engine: "pi", id: session.id, cwd: session.cwd }, "rename", name);
-      setActionError(null);
-      setRenaming(false);
-      onRenamed?.();
-    } catch (error) {
-      setActionError(`Rename failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }, [renameValue, scope, session.cwd, session.name, session.id, onRenamed]);
-
-  const toggleArchived = useCallback(async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    const archived = !session.archived;
-    try {
-      await changeChat(scope, { engine: "pi", id: session.id, cwd: session.cwd }, archived ? "archive" : "unarchive");
-      setActionError(null);
-      onRenamed?.();
-    } catch (error) {
-      setActionError(`${archived ? "Archive" : "Restore"} failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }, [scope, session.archived, session.cwd, session.id, onRenamed]);
-
-  const handleDeleteClick = useCallback((e: React.MouseEvent) => {
-    e.stopPropagation();
-    setConfirmDelete(true);
-  }, []);
-
-  const handleDeleteConfirm = useCallback(async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setConfirmDelete(false);
-    setDeleting(true);
-    try {
-      const warning = await changeChat(scope, { engine: "pi", id: session.id, cwd: session.cwd }, "delete");
-      onDeleted?.(session.id);
-      if (warning) void confirmAction(warning);
-    } catch (error) {
-      setDeleting(false);
-      setActionError(`Delete failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }, [scope, session.id, session.cwd, onDeleted]);
-
-  const handleDeleteCancel = useCallback((e: React.MouseEvent) => {
-    e.stopPropagation();
-    setConfirmDelete(false);
-  }, []);
-
-  // Fixed-height outer wrapper — content swaps in place so the list never reflows
-  const ITEM_HEIGHT = 54;
-
-  return (
-    <div
-      aria-current={isSelected ? "true" : undefined}
-      data-pi-session-id={session.id}
-      ref={rowRef}
-      tabIndex={-1}
-      onClick={confirmDelete || renaming ? undefined : () => onSelect(session)}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => { setHovered(false); }}
-      style={{
-        height: ITEM_HEIGHT,
-        display: "flex",
-        alignItems: "center",
-        paddingLeft: depth > 0 ? depth * 12 + 14 : 14,
-        paddingRight: 8,
-        cursor: confirmDelete || renaming ? "default" : "pointer",
-        background: confirmDelete
-          ? "rgba(239,68,68,0.06)"
-          : isSelected ? "rgba(59, 130, 246, 0.12)" : hovered ? "var(--bg-hover)" : "transparent",
-        borderLeft: confirmDelete
-          ? "3px solid #ef4444"
-          : isSelected ? "3px solid var(--accent)" : "3px solid transparent",
-        transition: "background 0.1s",
-        opacity: deleting ? 0.5 : 1,
-        gap: 6,
-        overflow: "hidden",
-      }}
-    >
-      {confirmDelete ? (
-        /* ── Delete confirmation: same height, two flat buttons ── */
-        <>
-          <div style={{ flex: 1, minWidth: 0, fontSize: 12, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            Delete chat and saved copies here?<br/><span style={{ fontWeight: 600 }}>&ldquo;{title.slice(0, 22)}{title.length > 22 ? "…" : ""}&rdquo;</span>
-          </div>
-          <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
-            <button
-              onClick={handleDeleteConfirm}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "center", gap: 4,
-                height: 30, padding: "0 11px",
-                background: "#ef4444", border: "none",
-                borderRadius: 6, color: "#fff",
-                cursor: "pointer", fontSize: 12, fontWeight: 600,
-                whiteSpace: "nowrap",
-              }}
-            >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="3 6 5 6 21 6" />
-                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                <path d="M10 11v6M14 11v6" />
-                <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-              </svg>
-              Delete
-            </button>
-            <button
-              onClick={handleDeleteCancel}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "center",
-                height: 30, padding: "0 11px",
-                background: "var(--bg)", border: "1px solid var(--border)",
-                borderRadius: 6, color: "var(--text-muted)",
-                cursor: "pointer", fontSize: 12, fontWeight: 500,
-                whiteSpace: "nowrap",
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </>
-      ) : renaming ? (
-        /* ── Rename: input fills the same row ── */
-        <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-          <input
-            ref={inputRef}
-            value={renameValue}
-            onChange={(e) => setRenameValue(e.target.value)}
-            onBlur={commitRename}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") commitRename();
-              if (e.key === "Escape") { setActionError(null); setRenaming(false); }
-            }}
-            autoFocus
-            style={{
-              fontSize: 12,
-              padding: "5px 8px",
-              border: "1px solid var(--accent)",
-              borderRadius: 5,
-              outline: "none",
-              background: "var(--bg)",
-              color: "var(--text)",
-              height: 30,
-            }}
-          />
-          {actionError && <div role="alert" title={actionError} style={{ color: "#f87171", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{actionError}</div>}
-        </div>
-      ) : (
-        /* ── Normal view ── */
-        <>
-          {/* Fork indicator for child sessions */}
-          {(depth > 0 || listOrigin?.isFork) && (
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <line x1="6" y1="3" x2="6" y2="15" />
-              <circle cx="18" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
-          )}
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div
-              className="pi-session-name"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 5,
-                minWidth: 0,
-                fontSize: 12,
-                fontWeight: isSelected ? 600 : 400,
-                lineHeight: 1.4,
-                color: "var(--text)",
-              }}
-              title={title}
-            >
-              {starred && <Star size={10} aria-label="Favorite" fill="currentColor" style={{ flexShrink: 0, color: FAVORITE_COLOR }} />}
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-                {title}
-              </span>
-              {isSelected && <svg role="img" aria-label="Current session" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginLeft: "auto" }}><path d="m5 12 4 4L19 6" /></svg>}
-            </div>
-            {!isBotWorkspace(session.cwd) && <div title={`Project: ${session.projectRoot ?? session.cwd}\nWorking directory: ${session.cwd}${sessionGroup ? `\nGroup: ${sessionGroup.name}` : ""}`}
-              style={{ marginTop: 2, fontSize: 10, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {sessionProjectLabel(session.projectRoot ?? session.cwd)}{sessionGroup ? ` · ${sessionGroup.name}` : ""}
-            </div>}
-            {actionError ? (
-              <div role="alert" title={actionError} style={{ marginTop: 2, color: "#f87171", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{actionError}</div>
-            ) : (
-              <div style={{ marginTop: 2, display: "flex", alignItems: "center", gap: listOrigin ? 6 : 8, color: "var(--text-dim)", fontSize: 11, minWidth: 0 }}>
-                {replyRequested && !isRunning ? <span title={replyRequested} style={{ color: getProductStatus("approval").color, fontWeight: 600 }}>Reply requested</span> : listOrigin ? (
-                  <>
-                    {isRunning ? <RunningSessionIndicator /> : isUnread ? <UnreadSessionIndicator /> : null}
-                    <span title={listOrigin.title} style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: listOrigin.isFork ? "var(--text-muted)" : "var(--text-dim)" }}>
-                      {listOrigin.label}
-                    </span>
-                    <span title={`${session.modified} · ${session.messageCount} messages`} style={{ flexShrink: 0 }}>{relativeTime(session.modified, true)}</span>
-                  </>
-                ) : (
-                  <>
-                    {isRunning ? (
-                      <RunningSessionIndicator />
-                    ) : isUnread ? (
-                      <UnreadSessionIndicator />
-                    ) : (
-                      <span title={session.modified}>{relativeTime(session.modified, true)}</span>
-                    )}
-                    <span>{session.messageCount} msgs</span>
-                  </>
-                )}
-                {!listOrigin && session.worktreeBranch && (
-                  <span
-                    title={`Worktree: ${session.cwd}`}
-                    style={{ display: "flex", alignItems: "center", gap: 3, color: "var(--accent)", minWidth: 0, overflow: "hidden" }}
-                  >
-                    <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                      <line x1="6" y1="3" x2="6" y2="15" />
-                      <circle cx="18" cy="6" r="3" />
-                      <circle cx="6" cy="18" r="3" />
-                      <path d="M18 9a9 9 0 0 1-9 9" />
-                    </svg>
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{session.worktreeBranch}</span>
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Action buttons — shown on hover, before what is always there: that must not move under the pointer. */}
-          {hovered && (
-            <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
-              <FavoriteButton conversation={{ kind: "pi", id: session.id, title, cwd: session.cwd, projectRoot: session.projectRoot }} starred={starred} size={14} style={{ width: 32, height: 32, background: "var(--bg-hover)", border: "1px solid var(--border)", borderRadius: 7 }} />
-              <button
-                onClick={startRename}
-                title="Rename"
-                style={{
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                  width: 32, height: 32, padding: 0,
-                  background: "var(--bg-hover)", border: "1px solid var(--border)",
-                  borderRadius: 7, color: "var(--text-muted)",
-                  cursor: "pointer", flexShrink: 0,
-                  transition: "background 0.12s, color 0.12s, border-color 0.12s",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = "var(--bg-selected)";
-                  e.currentTarget.style.color = "var(--accent)";
-                  e.currentTarget.style.borderColor = "rgba(37,99,235,0.35)";
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = "var(--bg-hover)";
-                  e.currentTarget.style.color = "var(--text-muted)";
-                  e.currentTarget.style.borderColor = "var(--border)";
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
-                </svg>
-              </button>
-              <button
-                onClick={toggleArchived}
-                title={session.archived ? "Restore" : "Archive"}
-                aria-label={session.archived ? "Restore session" : "Archive session"}
-                style={{
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                  width: 32, height: 32, padding: 0,
-                  background: "var(--bg-hover)", border: "1px solid var(--border)",
-                  borderRadius: 7, color: "var(--text-muted)",
-                  cursor: "pointer", flexShrink: 0,
-                  transition: "background 0.12s, color 0.12s, border-color 0.12s",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = "var(--bg-selected)";
-                  e.currentTarget.style.color = "var(--accent)";
-                  e.currentTarget.style.borderColor = "rgba(37,99,235,0.35)";
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = "var(--bg-hover)";
-                  e.currentTarget.style.color = "var(--text-muted)";
-                  e.currentTarget.style.borderColor = "var(--border)";
-                }}
-              >
-                {session.archived ? <ArchiveRestore size={14} aria-hidden="true" /> : <Archive size={14} aria-hidden="true" />}
-              </button>
-              <button
-                onClick={handleDeleteClick}
-                title="Delete"
-                style={{
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                  width: 32, height: 32, padding: 0,
-                  background: "var(--bg-hover)", border: "1px solid var(--border)",
-                  borderRadius: 7, color: "var(--text-muted)",
-                  cursor: "pointer", flexShrink: 0,
-                  transition: "background 0.12s, color 0.12s, border-color 0.12s",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = "rgba(239,68,68,0.08)";
-                  e.currentTarget.style.color = "#ef4444";
-                  e.currentTarget.style.borderColor = "rgba(239,68,68,0.35)";
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = "var(--bg-hover)";
-                  e.currentTarget.style.color = "var(--text-muted)";
-                  e.currentTarget.style.borderColor = "var(--border)";
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="3 6 5 6 21 6" />
-                  <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                  <path d="M10 11v6M14 11v6" />
-                  <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                </svg>
-              </button>
-            </div>
-          )}
-
-          {!isBotWorkspace(session.cwd) && <SessionGroupAction session={session} sessions={groupCandidates} groups={sessionGroups} />}
-          {/* Collapse toggle — always visible when has children */}
-          {hasChildren && (
-            <button
-              onClick={(e) => { e.stopPropagation(); onToggleCollapse?.(); }}
-              title={collapsed ? "Expand forks" : "Collapse forks"}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "center",
-                width: 20, height: 20, padding: 0, flexShrink: 0,
-                background: "none", border: "none",
-                color: "var(--text-dim)", cursor: "pointer",
-                transform: collapsed ? "rotate(-90deg)" : "none",
-                transition: "transform 0.15s",
-              }}
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="2 3.5 5 6.5 8 3.5" />
-              </svg>
-            </button>
-          )}
-        </>
-      )}
-    </div>
-  );
+  const groups = useSessionGroupSnapshot(), group = sessionGroupFor(session, groups);
+  const [moving, setMoving] = useState(false);
+  const title = getSessionDisplayTitle(session), project = session.projectRoot ?? session.cwd;
+  const waits = replyRequested && !isRunning;
+  return <>
+    <ChatRow chat={{ engine: "pi", id: session.id, cwd: session.cwd, projectRoot: session.projectRoot, title }} givenName={session.name ?? ""} archived={Boolean(session.archived)} selected={isSelected} at={session.modified} depth={depth}
+      status={isRunning ? "running" : waits ? "approval" : isUnread ? "unread" : null}
+      tooltip={[title, `Project: ${project}`, `Working directory: ${session.cwd}`, group && `Group: ${group.name}`, session.worktreeBranch && `Worktree: ${session.worktreeBranch}`, listOrigin?.title, `${session.modified} · ${session.messageCount} messages`].filter(Boolean).join("\n")}
+      leading={(depth > 0 || listOrigin?.isFork) && <GitFork size={12} color="var(--text-dim)" aria-label="Fork" />}
+      detail={waits ? <span title={replyRequested} style={{ color: getProductStatus("approval").color, fontWeight: 600 }}>Reply requested</span>
+        : listOrigin ? listOrigin.label : [sessionProjectLabel(project), group?.name, session.worktreeBranch, `${session.messageCount} msgs`].filter(Boolean).join(" · ")}
+      menu={<MenuButton onClick={() => setMoving(true)}>{group ? `Group: ${group.name}…` : "Move to group…"}</MenuButton>}
+      trailing={hasChildren && <button type="button" className="chat-row-arrow" aria-expanded={!collapsed} title={collapsed ? "Expand forks" : "Collapse forks"} onClick={onToggleCollapse}><ChevronDown size={13} aria-hidden="true" /></button>}
+      revealKey={revealKey} onRevealed={onRevealHandled} onOpen={() => onSelect(session)}
+      onChanged={(action) => { if (action === "delete") onDeleted?.(session.id); else onRenamed?.(); }} />
+    {moving && <SessionGroupMove session={session} sessions={groupCandidates} groups={groups} onClose={() => setMoving(false)} />}
+  </>;
 });
 
 const sessionSidebarFor = workspaceService(scope => {

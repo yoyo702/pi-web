@@ -1,7 +1,5 @@
 import { Bot as BotIcon } from "lucide-react";
-import ClaudeIcon from "@lobehub/icons/es/Claude/components/Color";
-import OpenAIIcon from "@lobehub/icons/es/OpenAI/components/Mono";
-import type { BotEngine, BotView } from "@/lib/bot-types";
+import type { BotView } from "@/lib/bot-types";
 import type { WorkspaceActivityState } from "@/lib/rail-activity";
 import type { ProductStatusId } from "@/lib/product-status";
 import { ProductStatusDot } from "../ProductStatus";
@@ -14,10 +12,4 @@ export function BotAvatar({ bot, size = 28, state }: { bot: Pick<BotView, "avata
     {bot.avatar.text || <BotIcon size={Math.round(size * .56)} />}
     {state && state !== "idle" && <ProductStatusDot status={DOTS[state]} size={Math.max(8, Math.round(size * .3))} />}
   </span>;
-}
-
-export function EngineIcon({ engine, size = 15 }: { engine: BotEngine; size?: number }) {
-  if (engine === "claude") return <ClaudeIcon size={size} />;
-  if (engine === "codex") return <OpenAIIcon size={size} />;
-  return <span className="engine-pi" aria-hidden="true" style={{ width: size, height: size, fontSize: Math.round(size * .92) }}>π</span>;
 }

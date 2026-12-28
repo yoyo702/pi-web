@@ -66,6 +66,8 @@ export function ActionMenu({ label, children }: { label: string; children: React
   </>;
 }
 
+export const MenuDivider = () => <span role="separator" style={{ display: "block", height: 1, margin: "4px 5px", background: "var(--border)" }} />;
+
 export function MenuButton({ children, danger, disabled, title, onClick }: { children: ReactNode; danger?: boolean; disabled?: boolean; title?: string; onClick: () => void }) {
   return <button className="agent-action-menu-item" role="menuitem" type="button" disabled={disabled} title={title} onClick={onClick} style={{ ...menuButtonStyle, color: danger ? "#f87171" : "var(--text)", ...(disabled && { opacity: .5, cursor: "default" }) }}>{children}</button>;
 }

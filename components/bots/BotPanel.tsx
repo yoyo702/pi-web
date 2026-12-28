@@ -10,7 +10,7 @@ import { encodeFilePathForApi } from "@/lib/file-paths";
 import { CopyTextButton } from "../CopyTextButton";
 import { ProductStatusDot } from "../ProductStatus";
 import { useWorkspaceActions } from "../workspace/WorkspaceActions";
-import { EngineIcon } from "./BotAvatar";
+import { EngineIcon } from "../EngineIcon";
 
 export const BOT_PANEL_TABS = ["tasks", "memory", "files"] as const;
 export type BotPanelTab = typeof BOT_PANEL_TABS[number];

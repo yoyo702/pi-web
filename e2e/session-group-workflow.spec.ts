@@ -55,7 +55,7 @@ test("group headers retain activity, create a grouped chat, and move an entire t
   if (isMobile) await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
   const feature = page.getByRole("region", { name: "Session group: Feature", exact: true });
   const verification = page.getByRole("region", { name: "Session group: Verification", exact: true });
-  const row = (id: string) => page.locator(`[data-pi-session-id="${id}"]`);
+  const row = (id: string) => page.locator(`[data-chat="${id}"]`);
   await expect(feature.getByRole("status", { name: "1 running", exact: true })).toBeVisible();
   await expect(feature.getByRole("status", { name: "1 awaiting reply", exact: true })).toBeVisible();
   await feature.getByRole("button", { name: "Collapse group: Feature", exact: true }).click();
@@ -84,8 +84,9 @@ test("group headers retain activity, create a grouped chat, and move an entire t
     await expect(page).toHaveURL(/session=created-in-group/);
     await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
   }
-  await expect(feature.locator(`[data-pi-session-id="${created.id}"]`)).toBeVisible();
-  await row(session.id).getByRole("button", { name: "Group session: Start the task", exact: true }).click();
+  await expect(feature.locator(`[data-chat="${created.id}"]`)).toBeVisible();
+  await row(session.id).getByRole("button", { name: "Manage Start the task", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^(Move to group|Group: )/ }).click();
   const move = page.getByRole("dialog", { name: "Move session to group", exact: true });
   await expect(move.getByRole("radio", { name: "Only this session", exact: true })).toBeChecked();
   await move.getByRole("radio", { name: "Entire fork tree (3)", exact: true }).check();
@@ -95,11 +96,11 @@ test("group headers retain activity, create a grouped chat, and move an entire t
   await move.getByRole("button", { name: "Move session", exact: true }).click();
   await expect(move).toBeHidden();
   expect(moves.at(-1)).toEqual({ action: "assign", sessionId: session.id, groupId: "verification", includeDescendants: true });
-  await expect(verification.locator(`[data-pi-session-id="${session.id}"]`)).toBeVisible();
-  await expect(verification.locator(`[data-pi-session-id="${child.id}"]`)).toBeVisible();
-  await expect(feature.locator(`[data-pi-session-id="${separate.id}"]`)).toBeVisible();
+  await expect(verification.locator(`[data-chat="${session.id}"]`)).toBeVisible();
+  await expect(verification.locator(`[data-chat="${child.id}"]`)).toBeVisible();
+  await expect(feature.locator(`[data-chat="${separate.id}"]`)).toBeVisible();
   await expect(verification.getByRole("status", { name: "1 running", exact: true })).toBeVisible();
   await expect(verification.getByRole("status", { name: "1 awaiting reply", exact: true })).toBeVisible();
   await page.getByRole("group", { name: "Pi session filter", exact: true }).getByRole("button", { name: "Archived", exact: true }).click();
-  await expect(verification.locator(`[data-pi-session-id="${archived.id}"]`)).toBeVisible();
+  await expect(verification.locator(`[data-chat="${archived.id}"]`)).toBeVisible();
 });

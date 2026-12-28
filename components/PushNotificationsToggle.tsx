@@ -1,6 +1,7 @@
 "use client";
 
 import { PushDevices } from "@/components/hub/DeviceChecks";
+import { Switch } from "./Switch";
 import { NoticePreferences } from "@/components/hub/HubNotices";
 import { HubDeliveryHistory, HubPushPreferences } from "@/components/hub/HubPushPreferences";
 import type { HubMachine } from "@/lib/hub-shell";
@@ -168,7 +169,7 @@ export function PushNotificationsToggle({ hub = false, machines = [] }: { hub?: 
         <small style={{ color: error ? "#f87171" : "var(--text-dim)", fontSize: 10, lineHeight: 1.35 }} role={error || checkFailed ? "alert" : undefined}>{checkFailed ? "Could not verify this browser’s subscription." : error ? `Unable to change notifications: ${error}` : hint}</small>
       </span>
       {checkFailed ? <button type="button" className="settings-action-row" onClick={() => void refresh()}>Retry</button>
-        : <button type="button" role="switch" aria-checked={state.subscribed} aria-label="Notify this device" disabled={disabled} onClick={() => void toggle()} className={`activity-center-switch${state.subscribed ? " is-on" : ""}`}><span /></button>}
+        : <Switch label="Notify this device" checked={state.subscribed} disabled={disabled} onChange={() => void toggle()} />}
     </div>
     {state.subscribed && <fieldset className="activity-center-push-events">
       <legend>Notify for</legend>

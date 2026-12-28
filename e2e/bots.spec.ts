@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import { chatAction, deleteChat } from "./support/chat-list";
 import type { BotView } from "@/lib/bot-types";
 import { test, expect } from "./support/test";
 import { fakeCodexStreams } from "./support/chat-streams";
@@ -275,7 +276,7 @@ test("a Bot on Claude opens its chats there and starts new ones with its model",
   const column = page.locator(".sidebar-container"), openColumn = async () => { if (isMobile) await page.getByRole("button", { name: "Show sidebar" }).click(); };
   await openColumn();
   const chatRow = column.locator(`[data-chat="${id}"]`);
-  await expect(chatRow).toHaveAttribute("aria-current", "page");
+  await expect(chatRow).toHaveAttribute("aria-current", "true");
   // The line that names the chat finds it in the list, also when the list is hidden.
   if (isMobile) await page.locator(".sidebar-overlay-backdrop").click({ position: { x: page.viewportSize()!.width - 8, y: 300 } });
   else await page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
@@ -286,24 +287,23 @@ test("a Bot on Claude opens its chats there and starts new ones with its model",
   await expect(page.locator(".codex-aui-composer:visible").getByRole("button", { name: /Opus/ })).toBeVisible();
   await openColumn();
   // Put away, found again, and brought back.
-  const manage = async (action: string, title = "Is the callback idempotent?") => { await column.getByRole("button", { name: `Manage ${title}` }).click(); await page.getByRole("menuitem", { name: action }).click(); };
+  const manage = (action: string) => chatAction(page, "Is the callback idempotent?", action, column);
   await manage("Rename");
   await column.getByLabel("New name of Is the callback idempotent?").fill("Callback");
   await column.getByLabel("New name of Is the callback idempotent?").press("Enter");
-  await expect(column.locator(".bot-chat")).toContainText("Callback");
+  await expect(chatRow).toContainText("Callback");
   chats[0].title = "Is the callback idempotent?";
   expect(renamed).toEqual({ cwd: bot.workspace, name: "Callback" });
   await column.getByRole("button", { name: "Archived", exact: true }).click();
-  await column.getByRole("button", { name: "Archived chats" }).click();
+  await column.getByRole("button", { name: "Active", exact: true }).click();
   await manage("Archive");
   await expect(column).toContainText("No chats yet");
   await column.getByRole("button", { name: "Archived", exact: true }).click();
   await page.screenshot({ path: testInfo.outputPath("bot-archived.png") });
   await manage("Restore");
   await expect(column).toContainText("Nothing archived.");
-  await column.getByRole("button", { name: "Archived chats" }).click();
-  page.once("dialog", (dialog) => void dialog.accept());
-  await manage("Delete…");
+  await column.getByRole("button", { name: "Active", exact: true }).click();
+  await deleteChat(page, "Is the callback idempotent?", column);
   await expect(column).toContainText("No chats yet");
   await removeBot(page, bot.id);
 });

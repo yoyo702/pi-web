@@ -1,11 +1,12 @@
 "use client";
 
 import { taskTemplateRunFor } from "@/components/agents/task-template-run";
+import { GitFork } from "lucide-react";
 import { locateRow } from "@/lib/locate-row";
 import { activityNotificationsFor } from "@/lib/activity-notifications";
-import { changeChat } from "@/lib/chat-actions";
-import { relativeTime } from "@/lib/relative-time";
 import { ActionMenu, MenuButton } from "@/components/ActionMenu";
+import { ChatRow } from "@/components/chat-list/ChatRow";
+import { ChatListTools } from "@/components/chat-list/ChatListTools";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
@@ -49,8 +50,6 @@ interface CatalogModel { id: string; label: string; description: string; isDefau
 interface ProjectScript { name: string; command: string }
 interface TaskNotice { terminal: TerminalSession; notificationId: string; title: string; summary: string }
 type PendingAction =
-  | { kind: "session"; action: "rename" | "archive" | "unarchive" | "delete"; session: CodexSession }
-  | { kind: "claude-session"; action: "rename" | "archive" | "unarchive" | "delete"; session: ClaudeSession }
   | { kind: "terminal"; action: "stop" | "remove"; terminal: TerminalSession }
   | { kind: "clear"; provider?: TerminalProvider; count: number }
   | { kind: "template"; action: "run" | "delete"; template: TaskTemplate };
@@ -123,7 +122,6 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
   const [catalogModels, setCatalogModels] = useState<CatalogModel[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
-  const [renameValue, setRenameValue] = useState("");
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [templateError, setTemplateError] = useState<string | null>(null);
@@ -400,7 +398,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
   const codexHistory = showArchived ? sessions : sessions.filter((session) => !liveCodexSessionIds.has(session.id));
   useEffect(() => {
     if (!revealing) return;
-    const selector = revealing.terminalId ? `[data-agent-terminal="${CSS.escape(revealing.terminalId)}"]` : `[data-agent-session="${CSS.escape(revealing.sessionId ?? "")}"]`;
+    const selector = revealing.terminalId ? `[data-agent-terminal="${CSS.escape(revealing.terminalId)}"]` : `[data-chat="${CSS.escape(revealing.sessionId ?? "")}"]`;
     const row = document.querySelector<HTMLElement>(selector);
     if (!row) return;
     locateRow(row);
@@ -408,27 +406,6 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
   }, [revealing, open, codexOpen, claudeOpen, shellOpen, codexHistory, claudeHistory, terminals]);
   const matchingProjectScripts = projectScripts.filter((script) => `${script.name} ${script.command}`.toLowerCase().includes(projectScriptQuery.trim().toLowerCase()));
   const visibleProjectScripts = showAllProjectScripts || projectScriptQuery ? matchingProjectScripts : matchingProjectScripts.slice(0, 8);
-
-  const manageSession = useCallback(async (session: CodexSession, action: "rename" | "archive" | "unarchive" | "delete", requestedName?: string) => {
-    let nextName: string | undefined;
-    if (action === "rename") {
-      const name = requestedName?.trim();
-      if (!name || name === session.name) return;
-      nextName = name;
-    }
-    setBusyId(session.id);
-    setActionError(null);
-    try {
-      const warning = await changeChat(scope, { engine: "codex", id: session.id, cwd }, action, requestedName?.trim());
-      if (warning) setActionError(warning);
-      onCodexSessionChanged?.({ id: session.id, action, name: nextName });
-      await loadSessions(true);
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : `Unable to ${action} session`);
-    } finally {
-      setBusyId(null);
-    }
-  }, [cwd, scope, loadSessions, onCodexSessionChanged]);
 
   const configureLaunch = useCallback((session: CodexSession, surface: "chat" | "terminal", mode: "resume" | "fork") => {
     setActionError(null);
@@ -507,30 +484,6 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
   }, [cwd, onOpenClaudeChat]);
 
   const { reload: reloadClaudeSessions } = claudeCatalog;
-  const manageClaudeSession = useCallback(async (session: ClaudeSession, action: "rename" | "archive" | "unarchive" | "delete", requestedName?: string) => {
-    if (action === "rename") {
-      const name = requestedName?.trim();
-      if (!name || name === session.title) return;
-    }
-    setBusyId(session.id);
-    setClaudeError(null);
-    try {
-      const warning = await changeChat(scope, { engine: "claude", id: session.id, cwd }, action, requestedName?.trim());
-      if (warning) setClaudeError(warning);
-      await reloadClaudeSessions(true);
-      onCodexSessionChanged?.({ id: session.id, action, name: action === "rename" ? requestedName?.trim() : undefined });
-    } catch (cause) {
-      setClaudeError(cause instanceof Error ? cause.message : `Unable to ${action} session`);
-    } finally {
-      setBusyId(null);
-    }
-  }, [cwd, scope, reloadClaudeSessions, onCodexSessionChanged]);
-
-  const requestClaudeSessionAction = useCallback((session: ClaudeSession, action: "rename" | "archive" | "unarchive" | "delete") => {
-    setRenameValue(session.title);
-    setPendingAction({ kind: "claude-session", action, session });
-  }, []);
-
   const stopTerminal = useCallback(async (terminal: TerminalSession) => {
     setActionError(null);
     try {
@@ -676,20 +629,11 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
   const confirmPendingAction = useCallback(() => {
     const pending = pendingAction;
     if (!pending) return;
-    if (pending.kind === "session" && pending.action === "rename" && (!renameValue.trim() || renameValue.trim() === pending.session.name)) return;
-    if (pending.kind === "claude-session" && pending.action === "rename" && (!renameValue.trim() || renameValue.trim() === pending.session.title)) return;
     setPendingAction(null);
-    if (pending.kind === "session") void manageSession(pending.session, pending.action, renameValue);
-    else if (pending.kind === "claude-session") void manageClaudeSession(pending.session, pending.action, renameValue);
-    else if (pending.kind === "terminal") void (pending.action === "stop" ? stopTerminal(pending.terminal) : removeTerminalRecord(pending.terminal));
+    if (pending.kind === "terminal") void (pending.action === "stop" ? stopTerminal(pending.terminal) : removeTerminalRecord(pending.terminal));
     else if (pending.kind === "template") void (pending.action === "run" ? runTemplate(pending.template) : deleteTemplate(pending.template));
     else void clearEndedTerminalRecords(pending.provider);
-  }, [clearEndedTerminalRecords, manageClaudeSession, deleteTemplate, manageSession, pendingAction, removeTerminalRecord, renameValue, runTemplate, stopTerminal]);
-
-  const requestSessionAction = useCallback((session: CodexSession, action: "rename" | "archive" | "unarchive" | "delete") => {
-    setRenameValue(session.name);
-    setPendingAction({ kind: "session", action, session });
-  }, []);
+  }, [clearEndedTerminalRecords, deleteTemplate, pendingAction, removeTerminalRecord, runTemplate, stopTerminal]);
 
   return <><section style={{ borderTop: "1px solid var(--border)", display: "flex", flexDirection: "column", flex: "0 0 auto", minHeight: 0, overflow: "hidden", ...style }}>
     <button type="button" onClick={() => { const next = !open; setOpen(next); onExpandedChange?.(next); }} aria-expanded={open} style={headerStyle}>
@@ -765,103 +709,50 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
       </div>}
       <ProviderRow provider="codex" label="Codex" badge="C" badgeColor="var(--accent)" open={codexOpen} count={codexTerminals.length + codexHistory.length} running={codexTerminals.filter(terminalIsBusy).length + sessions.filter((session) => session.runtime?.state === "running" || session.runtime?.state === "approval").length} onToggle={() => setCodexOpen((value) => !value)} onNewAgent={onNewAgent} onNewChat={onNewCodexChat ? () => onNewCodexChat(cwd) : undefined} />
       {codexOpen && <div style={sessionListStyle}>
-        <div style={sessionToolsStyle}>
-          <label style={searchStyle}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>
-            <input value={sessionQuery} onChange={(event) => setSessionQuery(event.target.value)} placeholder="Search sessions" aria-label="Search Codex sessions" style={searchInputStyle} />
-            {sessionQuery && <button type="button" onClick={() => setSessionQuery("")} aria-label="Clear session search" title="Clear" style={searchClearStyle}>×</button>}
-          </label>
-          <div style={sessionFilterStyle}>
-            <button type="button" onClick={() => setShowArchived(false)} aria-pressed={!showArchived} style={{ ...filterButtonStyle, ...(!showArchived ? filterButtonActiveStyle : {}) }}>Active</button>
-            <button type="button" onClick={() => setShowArchived(true)} aria-pressed={showArchived} style={{ ...filterButtonStyle, ...(showArchived ? filterButtonActiveStyle : {}) }}>Archived</button>
-          </div>
-        </div>
+        <div style={{ margin: "3px 0 6px" }}><ChatListTools kind="Codex" query={sessionQuery} archived={showArchived} onQuery={setSessionQuery} onArchived={setShowArchived} /></div>
         {actionError && <div role="alert" style={errorStyle}>{actionError}</div>}
         {!showArchived && codexTerminals.some((terminal) => terminal.state !== "running") && <button type="button" onClick={() => setPendingAction({ kind: "clear", provider: "codex", count: codexTerminals.filter((terminal) => terminal.state !== "running").length })} style={clearEndedStyle}>Clear ended terminals</button>}
         {!showArchived && codexTerminals.map((terminal) => <TerminalRow key={terminal.id} terminal={terminal} current={active?.terminalId === terminal.id} preferredLabel={sessions.find((session) => session.id === terminal.sourceSessionId)?.name} onOpen={onOpenTerminal} onStop={(item) => setPendingAction({ kind: "terminal", action: "stop", terminal: item })} onRemove={(item) => setPendingAction({ kind: "terminal", action: "remove", terminal: item })} />)}
         {loading ? <InlineMessage>Loading sessions…</InlineMessage>
           : error ? <button type="button" onClick={() => void loadSessions()} style={retryStyle}>Couldn&apos;t load sessions · Retry</button>
             : codexHistory.length === 0 && (showArchived || codexTerminals.length === 0) ? <InlineMessage>{sessionQuery ? "No matching sessions" : `No ${showArchived ? "archived" : "active"} Codex sessions`}</InlineMessage>
-              : codexHistory.map((session) => <div key={session.id} style={active?.sessionId === session.id ? currentSessionContainerStyle : sessionContainerStyle}>
-                <button
-                  type="button"
-                  data-agent-session={session.id}
-                  aria-current={active?.sessionId === session.id || undefined}
-                  disabled={busyId === session.id}
-                  style={{ ...sessionMainStyle, cursor: showArchived ? "default" : "pointer" }}
-                  title={[session.name, session.cwd, session.model && `Model: ${session.model}`, session.forkedFromId && `Forked from ${sessionNames.get(session.forkedFromId) || session.forkedFromId}`].filter(Boolean).join("\n")}
-                  onClick={() => { if (!showArchived) configureLaunch(session, "chat", "resume"); }}
-                >
-                  <StatusDot state={session.runtime?.state} />
-                  <span style={{ minWidth: 0, flex: 1 }}>
-                    <span style={sessionNameStyle}>{session.name}</span>
-                    <span style={sessionMetaStyle}>{session.lastUserMessage || "No prompt yet"}</span>
-                    {(session.forkedFromId || session.model) && <span style={sessionMetaStyle}>{[session.forkedFromId && `Fork of ${sessionNames.get(session.forkedFromId) || session.forkedFromId.slice(0, 8)}`, session.model].filter(Boolean).join(" · ")}</span>}
-                  </span>
-                  <span style={timeStyle}>{busyId === session.id ? "…" : relativeTime(session.updatedAt)}</span>
-                </button>
-                <ActionMenu label={`Manage ${session.name}`}>
-                    {!showArchived && <><MenuButton onClick={() => configureLaunch(session, "chat", "resume")}>Open in Chat…</MenuButton>
-                    <MenuButton onClick={() => configureLaunch(session, "terminal", "resume")}>Resume in Terminal…</MenuButton>
-                    <MenuButton onClick={() => configureLaunch(session, "chat", "fork")}>Fork to Chat…</MenuButton>
-                    <MenuButton onClick={() => configureLaunch(session, "terminal", "fork")}>Fork to Terminal…</MenuButton>
-                    <span style={menuDividerStyle} /></>}
-                    <MenuButton onClick={() => requestSessionAction(session, "rename")}>Rename</MenuButton>
-                    {showArchived ? <MenuButton onClick={() => requestSessionAction(session, "unarchive")}>Restore</MenuButton> : <MenuButton onClick={() => requestSessionAction(session, "archive")}>Archive</MenuButton>}
-                    <MenuButton danger onClick={() => requestSessionAction(session, "delete")}>Delete…</MenuButton>
-                </ActionMenu>
-              </div>)}
+              : codexHistory.map((session) => <ChatRow key={session.id} chat={{ engine: "codex", id: session.id, cwd: session.cwd || cwd, title: session.name }} archived={showArchived} selected={active?.sessionId === session.id} at={session.updatedAt}
+                status={session.runtime?.state === "running" ? "running" : session.runtime?.state === "approval" ? "approval" : null}
+                tooltip={[session.name, session.cwd, session.model && `Model: ${session.model}`, session.forkedFromId && `Forked from ${sessionNames.get(session.forkedFromId) || session.forkedFromId}`].filter(Boolean).join("\n")}
+                leading={session.forkedFromId && <GitFork size={12} color="var(--text-dim)" aria-label="Fork" />}
+                detail={[session.forkedFromId && `Fork of ${sessionNames.get(session.forkedFromId) || session.forkedFromId.slice(0, 8)}`, session.lastUserMessage || "No prompt yet", session.model].filter(Boolean).join(" · ")}
+                onOpen={showArchived ? undefined : () => configureLaunch(session, "chat", "resume")}
+                onChanged={(action, name) => { onCodexSessionChanged?.({ id: session.id, action, name }); void loadSessions(true); }}
+                menu={!showArchived && <>
+                  <MenuButton onClick={() => configureLaunch(session, "chat", "resume")}>Open in Chat…</MenuButton>
+                  <MenuButton onClick={() => configureLaunch(session, "terminal", "resume")}>Resume in Terminal…</MenuButton>
+                  <MenuButton onClick={() => configureLaunch(session, "chat", "fork")}>Fork to Chat…</MenuButton>
+                  <MenuButton onClick={() => configureLaunch(session, "terminal", "fork")}>Fork to Terminal…</MenuButton>
+                </>} />)}
         {!loading && !error && nextCursor && <button type="button" disabled={loadingMore} onClick={() => void loadMoreSessions()} style={retryStyle}>{loadingMore ? "Loading…" : "Load more sessions"}</button>}
       </div>}
       <ProviderRow provider="claude" label="Claude" badge="A" badgeColor="#d97706" open={claudeOpen} count={claudeTerminals.length + claudeHistory.length} running={claudeTerminals.filter(terminalIsBusy).length + claudeHistory.filter((session) => session.runtime?.owner === "chat" && session.runtime.state !== "idle").length} onToggle={() => setClaudeOpen((value) => !value)} onNewAgent={onNewAgent} onNewChat={onNewClaudeChat ? () => onNewClaudeChat(cwd) : undefined} />
       {claudeOpen && <div style={sessionListStyle}>
-        <div style={sessionToolsStyle}>
-          <label style={searchStyle}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>
-            <input value={claudeQuery} onChange={(event) => setClaudeQuery(event.target.value)} placeholder="Search sessions" aria-label="Search Claude sessions" style={searchInputStyle} />
-            {claudeQuery && <button type="button" onClick={() => setClaudeQuery("")} aria-label="Clear Claude session search" title="Clear" style={searchClearStyle}>×</button>}
-          </label>
-          <div style={sessionFilterStyle}>
-            <button type="button" onClick={() => setClaudeShowArchived(false)} aria-pressed={!claudeShowArchived} style={{ ...filterButtonStyle, ...(!claudeShowArchived ? filterButtonActiveStyle : {}) }}>Active</button>
-            <button type="button" onClick={() => setClaudeShowArchived(true)} aria-pressed={claudeShowArchived} style={{ ...filterButtonStyle, ...(claudeShowArchived ? filterButtonActiveStyle : {}) }}>Archived</button>
-          </div>
-        </div>
+        <div style={{ margin: "3px 0 6px" }}><ChatListTools kind="Claude" query={claudeQuery} archived={claudeShowArchived} onQuery={setClaudeQuery} onArchived={setClaudeShowArchived} /></div>
         {claudeError && !claudeLaunch && <div role="alert" style={errorStyle}>{claudeError}</div>}
         {!claudeShowArchived && claudeTerminals.some((terminal) => terminal.state !== "running") && <button type="button" onClick={() => setPendingAction({ kind: "clear", provider: "claude", count: claudeTerminals.filter((terminal) => terminal.state !== "running").length })} style={clearEndedStyle}>Clear ended terminals</button>}
         {!claudeShowArchived && claudeTerminals.map((terminal) => <TerminalRow key={terminal.id} terminal={terminal} current={active?.terminalId === terminal.id} preferredLabel={claudeCatalog.sessions.find((session) => session.id === terminal.sourceSessionId && terminal.launchMode === "resume")?.title} onOpen={onOpenTerminal} onStop={(item) => setPendingAction({ kind: "terminal", action: "stop", terminal: item })} onRemove={(item) => setPendingAction({ kind: "terminal", action: "remove", terminal: item })} />)}
         {claudeCatalog.loading && claudeCatalog.sessions.length === 0 ? <InlineMessage>Loading sessions…</InlineMessage>
           : claudeCatalog.error ? <button type="button" onClick={() => void claudeCatalog.reload()} style={retryStyle}>Couldn&apos;t load sessions · Retry</button>
             : claudeHistory.length === 0 && (claudeShowArchived || claudeTerminals.length === 0) ? <InlineMessage>{claudeQuery ? "No matching sessions" : `No ${claudeShowArchived ? "archived" : "active"} Claude sessions`}</InlineMessage>
-              : claudeHistory.map((session) => <div key={session.id} style={active?.sessionId === session.id ? currentSessionContainerStyle : sessionContainerStyle}>
-                <button
-                  type="button"
-                  data-agent-session={session.id}
-                  aria-current={active?.sessionId === session.id || undefined}
-                  disabled={busyId === session.id}
-                  style={{ ...sessionMainStyle, cursor: claudeShowArchived ? "default" : "pointer" }}
-                  title={[session.title, session.firstMessage !== session.title && session.firstMessage, session.gitBranch && `Branch: ${session.gitBranch}`, session.id].filter(Boolean).join("\n")}
-                  onClick={() => { if (!claudeShowArchived) openClaudeSession(session); }}
-                >
-                  <StatusDot state={session.runtime?.owner === "chat" ? session.runtime.state : "idle"} />
-                  <span style={{ minWidth: 0, flex: 1 }}>
-                    <span style={sessionNameStyle}>{session.title}</span>
-                    <span style={sessionMetaStyle}>{[session.firstMessage !== session.title && session.firstMessage, formatBytes(session.size)].filter(Boolean).join(" · ")}</span>
-                  </span>
-                  <span style={timeStyle}>{busyId === session.id ? "…" : relativeTime(session.updatedAt)}</span>
-                </button>
-                <ActionMenu label={`Manage ${session.title}`}>
-                  {!claudeShowArchived && <>
-                    {onOpenClaudeChat && <MenuButton onClick={() => onOpenClaudeChat({ sessionId: session.id, sessionName: session.title, cwd })}>Open in Chat</MenuButton>}
-                    {onForkClaudeChat && <MenuButton onClick={() => onForkClaudeChat({ sessionId: session.id, sessionName: session.title, cwd })}>Fork to Chat</MenuButton>}
-                    <MenuButton onClick={() => { setClaudeError(null); setClaudeLaunch({ session, mode: "resume", permission: "confirm" }); }}>Resume in Terminal…</MenuButton>
-                    <MenuButton onClick={() => { setClaudeError(null); setClaudeLaunch({ session, mode: "fork", permission: "confirm" }); }}>Fork to Terminal…</MenuButton>
-                    <span style={menuDividerStyle} />
-                  </>}
-                  <MenuButton onClick={() => requestClaudeSessionAction(session, "rename")}>Rename</MenuButton>
-                  {claudeShowArchived ? <MenuButton onClick={() => requestClaudeSessionAction(session, "unarchive")}>Restore</MenuButton> : <MenuButton onClick={() => requestClaudeSessionAction(session, "archive")}>Archive</MenuButton>}
-                  <MenuButton danger onClick={() => requestClaudeSessionAction(session, "delete")}>Delete…</MenuButton>
-                </ActionMenu>
-              </div>)}
+              : claudeHistory.map((session) => <ChatRow key={session.id} chat={{ engine: "claude", id: session.id, cwd, title: session.title }} archived={claudeShowArchived} selected={active?.sessionId === session.id} at={session.updatedAt}
+                status={session.runtime?.owner !== "chat" ? null : session.runtime.state === "running" ? "running" : session.runtime.state === "approval" ? "approval" : null}
+                tooltip={[session.title, session.firstMessage !== session.title && session.firstMessage, session.gitBranch && `Branch: ${session.gitBranch}`, session.id].filter(Boolean).join("\n")}
+                detail={[session.firstMessage !== session.title && session.firstMessage, formatBytes(session.size)].filter(Boolean).join(" · ")}
+                deleteNote="With its sub-agents' transcripts and saved copies in this browser"
+                onOpen={claudeShowArchived ? undefined : () => openClaudeSession(session)}
+                onChanged={(action, name) => { onCodexSessionChanged?.({ id: session.id, action, name }); void reloadClaudeSessions(true); }}
+                menu={!claudeShowArchived && <>
+                  {onOpenClaudeChat && <MenuButton onClick={() => onOpenClaudeChat({ sessionId: session.id, sessionName: session.title, cwd })}>Open in Chat</MenuButton>}
+                  {onForkClaudeChat && <MenuButton onClick={() => onForkClaudeChat({ sessionId: session.id, sessionName: session.title, cwd })}>Fork to Chat</MenuButton>}
+                  <MenuButton onClick={() => { setClaudeError(null); setClaudeLaunch({ session, mode: "resume", permission: "confirm" }); }}>Resume in Terminal…</MenuButton>
+                  <MenuButton onClick={() => { setClaudeError(null); setClaudeLaunch({ session, mode: "fork", permission: "confirm" }); }}>Fork to Terminal…</MenuButton>
+                </>} />)}
         {!claudeCatalog.loading && !claudeCatalog.error && claudeCatalog.nextCursor && <button type="button" disabled={claudeCatalog.loadingMore} onClick={() => void claudeCatalog.loadMore()} style={retryStyle}>{claudeCatalog.loadingMore ? "Loading…" : claudeCatalog.loadMoreError ? "Couldn't load more · Retry" : "Load more sessions"}</button>}
       </div>}
     </div>}
@@ -905,7 +796,10 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
         setTerminals((current) => current.some((item) => item.id === terminal.id) ? current : [...current, terminal]);
         onOpenTerminal?.(terminal, title);
       }} />}
-    {pendingAction && <AgentActionDialog action={pendingAction} renameValue={renameValue} busy={Boolean(busyId)} onRenameChange={setRenameValue} onCancel={() => setPendingAction(null)} onConfirm={confirmPendingAction} />}
+    {pendingAction && (() => {
+      const { title, description, confirmLabel } = actionDialogText(pendingAction);
+      return <ConfirmDialog title={title} description={description} confirmLabel={confirmLabel} destructive onCancel={() => setPendingAction(null)} onConfirm={confirmPendingAction} />;
+    })()}
     {taskNotices.length > 0 && createPortal(<div aria-live="polite" style={taskNoticesStackStyle}>{taskNotices.map((notice) => <div key={notice.terminal.id} role="status" style={taskNoticeStyle}>
       <button type="button" onClick={() => { void markNotificationsRead({ ids: [notice.notificationId] }); onOpenTerminal?.(notice.terminal, notice.terminal.title); setTaskNotices((current) => current.filter((item) => item.terminal.id !== notice.terminal.id)); }} style={taskNoticeMainStyle}><strong>{notice.title}</strong><span>{notice.summary}</span></button>
       <button type="button" aria-label="Dismiss task notification" onClick={() => setTaskNotices((current) => current.filter((item) => item.terminal.id !== notice.terminal.id))} style={taskNoticeCloseStyle}>×</button>
@@ -913,33 +807,8 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
   </>;
 }
 
-function AgentActionDialog({ action, renameValue, busy, onRenameChange, onCancel, onConfirm }: { action: PendingAction; renameValue: string; busy: boolean; onRenameChange: (value: string) => void; onCancel: () => void; onConfirm: () => void }) {
-  const rename = (action.kind === "session" || action.kind === "claude-session") && action.action === "rename";
-  const destructive = action.kind === "session" || action.kind === "claude-session" ? action.action === "delete" : true;
-  const { title, description, confirmLabel } = actionDialogText(action);
-  const currentName = action.kind === "session" ? action.session.name : action.kind === "claude-session" ? action.session.title : "";
-  const confirmDisabled = busy || rename && (!renameValue.trim() || renameValue.trim() === currentName);
-  return <ConfirmDialog title={title} description={description} confirmLabel={confirmLabel} destructive={destructive} busy={busy} confirmDisabled={confirmDisabled} onCancel={onCancel} onConfirm={onConfirm}>
-    {rename && <input autoFocus value={renameValue} maxLength={120} onChange={(event) => onRenameChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !confirmDisabled) onConfirm(); }} style={{ ...inputStyle, marginTop: 14 }} />}
-  </ConfirmDialog>;
-}
-
 function actionDialogText(action: PendingAction): { title: string; description: string; confirmLabel: string } {
   switch (action.kind) {
-    case "session": {
-      const name = action.session.name;
-      if (action.action === "rename") return { title: "Rename Codex session", description: "Choose a concise name that identifies this session.", confirmLabel: "Rename" };
-      if (action.action === "archive") return { title: "Archive Codex session", description: `“${name}” will move out of the active session list.`, confirmLabel: "Archive" };
-      if (action.action === "unarchive") return { title: "Restore Codex session", description: `“${name}” will return to the active session list.`, confirmLabel: "Restore" };
-      return { title: "Delete Codex session", description: `“${name}” will be permanently deleted. Saved chat copies in this browser will also be removed. This cannot be undone.`, confirmLabel: "Remove" };
-    }
-    case "claude-session": {
-      const title = action.session.title;
-      if (action.action === "rename") return { title: "Rename Claude session", description: "Choose a name that identifies this session.", confirmLabel: "Rename" };
-      if (action.action === "archive") return { title: "Archive Claude session", description: `“${title}” will move out of the active session list.`, confirmLabel: "Archive" };
-      if (action.action === "unarchive") return { title: "Restore Claude session", description: `“${title}” will return to the active session list.`, confirmLabel: "Restore" };
-      return { title: "Delete Claude session", description: `“${title}” and its sub-agent transcripts will be permanently deleted. Saved chat copies in this browser will also be removed. This cannot be undone.`, confirmLabel: "Remove" };
-    }
     case "terminal":
       return action.action === "stop"
         ? { title: `Stop ${action.terminal.provider} terminal`, description: "The running process will be interrupted. Its session history will remain available.", confirmLabel: "Stop terminal" }
@@ -1118,13 +987,6 @@ const taskNoticesStackStyle: CSSProperties = { position: "fixed", right: 14, bot
 const taskNoticeStyle: CSSProperties = { display: "flex", overflow: "hidden", border: "1px solid var(--border)", borderRadius: 9, background: "var(--bg-panel)", boxShadow: "0 14px 40px rgb(0 0 0 / 35%)", color: "var(--text)" };
 const taskNoticeMainStyle: CSSProperties = { display: "grid", gap: 3, minWidth: 0, flex: 1, padding: "10px 12px", border: 0, background: "transparent", color: "inherit", cursor: "pointer", textAlign: "left", font: "11px/1.35 inherit" };
 const taskNoticeCloseStyle: CSSProperties = { width: 34, padding: 0, border: 0, borderLeft: "1px solid var(--border)", background: "transparent", color: "var(--text-dim)", cursor: "pointer", fontSize: 16 };
-const sessionToolsStyle: CSSProperties = { display: "grid", gap: 6, margin: "3px 0 6px", padding: "8px", border: "1px solid var(--border)", borderRadius: 8, background: "color-mix(in srgb, var(--bg) 76%, transparent)" };
-const sessionFilterStyle: CSSProperties = { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 2, padding: 2, borderRadius: 6, background: "var(--bg-panel)" };
-const filterButtonStyle: CSSProperties = { minHeight: 27, padding: "4px 7px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text-dim)", cursor: "pointer", font: "10.5px/1.2 inherit" };
-const filterButtonActiveStyle: CSSProperties = { background: "var(--bg-selected)", color: "var(--text)" };
-const searchStyle: CSSProperties = { display: "flex", alignItems: "center", gap: 7, minHeight: 32, padding: "0 9px", border: "1px solid var(--border)", borderRadius: 7, background: "var(--bg-panel)", color: "var(--text-dim)" };
-const searchInputStyle: CSSProperties = { minWidth: 0, flex: 1, padding: 0, border: 0, outline: 0, background: "transparent", color: "var(--text)", font: "11.5px/1.3 inherit" };
-const searchClearStyle: CSSProperties = { width: 18, height: 18, padding: 0, border: 0, borderRadius: 4, background: "transparent", color: "var(--text-dim)", cursor: "pointer", font: "15px/1 inherit" };
 const sessionRowStyle: CSSProperties = { display: "flex", alignItems: "center", gap: 8, width: "100%", minHeight: 44, padding: "6px 7px 6px 9px", border: 0, borderRadius: 7, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", font: "inherit" };
 const sessionContainerStyle: CSSProperties = { position: "relative", display: "flex", alignItems: "stretch", minWidth: 0, borderRadius: 6 };
 const currentSessionContainerStyle: CSSProperties = { ...sessionContainerStyle, background: "var(--bg-selected)", boxShadow: "inset 2px 0 0 var(--accent)" };
@@ -1137,7 +999,6 @@ const retryStyle: CSSProperties = { margin: "3px 4px 5px 23px", padding: "5px 8p
 const clearEndedStyle: CSSProperties = { alignSelf: "flex-end", margin: "2px 5px 3px", padding: "3px 6px", border: 0, borderRadius: 4, background: "transparent", color: "var(--text-dim)", cursor: "pointer", font: "10px/1.2 inherit" };
 const addStyle: CSSProperties = { display: "grid", width: 28, height: 28, marginRight: 3, padding: 0, placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", font: "16px/1 inherit" };
 const errorStyle: CSSProperties = { margin: "3px 5px", padding: "6px 8px", borderRadius: 5, background: "rgb(239 68 68 / 10%)", color: "#f87171", fontSize: 10.5, lineHeight: 1.35 };
-const menuDividerStyle: CSSProperties = { display: "block", height: 1, margin: "4px 5px", background: "var(--border)" };
 const dialogGridStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 9, marginTop: 14 };
 const fieldStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: 5, marginTop: 11, color: "var(--text-muted)", fontSize: 11.5 };
 const inputStyle: CSSProperties = { width: "100%", boxSizing: "border-box", padding: "7px 8px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)", color: "var(--text)", font: "12px/1.35 inherit" };

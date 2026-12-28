@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./support/test";
+import { chatAction, deleteChat } from "./support/chat-list";
 import { fakeCodexStreams } from "./support/chat-streams";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -1596,19 +1597,15 @@ test("pages Codex sessions and shows fork source, model and busy errors", async 
   expect(cursors.every((cursor) => cursor === null)).toBe(true);
   await page.getByRole("button", { name: "Load more sessions" }).click();
   await expect(page.getByText("Forked work", { exact: true })).toBeVisible();
-  await expect(page.getByText("Fork of Parent work · gpt-5.5", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Fork of Parent work · .*gpt-5\.5$/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Load more sessions" })).toHaveCount(0);
   expect(cursors).toContain("page-2");
 
-  await page.getByRole("button", { name: "Manage Parent work" }).click();
-  await page.getByRole("menuitem", { name: "Archive" }).click();
-  await page.getByRole("dialog", { name: "Archive Codex session" }).getByRole("button", { name: "Archive" }).click();
+  await chatAction(page, "Parent work", "Archive");
   await expect(page.getByRole("alert").filter({ hasText: "This Codex session is running" })).toBeVisible();
 
   // A refresh re-reads every loaded page, so a row deleted from page 2 goes away.
-  await page.getByRole("button", { name: "Manage Forked work" }).click();
-  await page.getByRole("menuitem", { name: "Delete…" }).click();
-  await page.getByRole("dialog", { name: "Delete Codex session" }).getByRole("button", { name: "Remove" }).click();
+  await deleteChat(page, "Forked work");
   await expect(page.getByText("Forked work", { exact: true })).toHaveCount(0);
   await expect(page.getByText("Parent work", { exact: true })).toBeVisible();
 });
@@ -1664,11 +1661,11 @@ test("lists Claude sessions, resumes one in a terminal and shows delete conflict
   await expect(page.getByText("Refactor login", { exact: true })).toBeVisible();
   await expect(page.getByText("Refactor login prompt · 2.0 KB", { exact: true })).toBeVisible();
 
-  await page.getByRole("textbox", { name: "Search Claude sessions" }).fill("docs");
+  await page.getByRole("searchbox", { name: "Search Claude sessions" }).fill("docs");
   await expect(page.getByText("Refactor login", { exact: true })).toHaveCount(0);
   await expect(page.getByText("Write docs", { exact: true })).toBeVisible();
   expect(queries).toContain("docs");
-  await page.getByRole("button", { name: "Clear Claude session search" }).click();
+  await page.getByRole("button", { name: "Clear Claude sessions search" }).click();
   await expect(page.getByText("Refactor login", { exact: true })).toBeVisible();
   await expect(page.getByText("Write docs", { exact: true })).toBeVisible();
 
@@ -1678,14 +1675,10 @@ test("lists Claude sessions, resumes one in a terminal and shows delete conflict
     await trigger.hover();
     await trigger.click();
   };
-  await openMenu("Refactor login");
-  await page.getByRole("menuitem", { name: "Delete…" }).click();
-  await page.getByRole("dialog", { name: "Delete Claude session" }).getByRole("button", { name: "Remove" }).click();
+  await deleteChat(page, "Refactor login");
   await expect(page.getByRole("alert").filter({ hasText: "may be writing this session" })).toBeVisible();
 
-  await openMenu("Write docs");
-  await page.getByRole("menuitem", { name: "Delete…" }).click();
-  await page.getByRole("dialog", { name: "Delete Claude session" }).getByRole("button", { name: "Remove" }).click();
+  await deleteChat(page, "Write docs");
   await expect(page.getByText("Write docs", { exact: true })).toHaveCount(0);
 
   await openMenu("Refactor login");
@@ -2140,7 +2133,7 @@ test("steps through every earlier message with the arrow keys in Claude Chat", a
   await expect(page.getByRole("group", { name: "Message destination" })).toContainText("History · #88888888");
   await page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
   await page.getByRole("button", { name: "Locate current session in list" }).click();
-  await expect(page.locator(`[data-agent-session="${id}"]`)).toBeFocused();
+  await expect(page.locator(`[data-chat="${id}"]`)).toBeFocused();
   await input.click();
   for (const text of ["third", "second", "first", "first"]) {
     await input.press("ArrowUp");
@@ -2248,13 +2241,13 @@ test("opens a Claude session in Claude Chat, answers permissions and stops a ter
   await page.keyboard.press("Escape");
   await expect(chat.locator(".thinking-text strong")).toHaveText("login");
   // The list marks the session open in the workspace.
-  await expect(page.locator("button[aria-current=\"true\"]").filter({ hasText: "Refactor login" })).toBeVisible();
+  await expect(page.locator(".chat-row[aria-current]").filter({ hasText: "Refactor login" })).toBeVisible();
   // The tab menu finds the session in the Agents list from another sidebar module.
   await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
   await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Pi" }).click();
   await page.locator("[data-tab-id^=\"claude-chat:\"]").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Reveal in Agents" }).click();
-  await expect(page.locator(`[data-agent-session="${id}"]`)).toBeFocused();
+  await expect(page.locator(`[data-chat="${id}"]`)).toBeFocused();
 
   // A terminal resuming the session owns it until the user stops it here.
   await chat.getByRole("alert").filter({ hasText: "open in a Claude terminal" }).getByRole("button", { name: "Stop terminal" }).click();
@@ -2342,7 +2335,7 @@ test("a message queued in a Claude chat that reopens while its turn runs is sent
   await page.goto("/");
   await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
   await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
-  const open = () => page.locator(`[data-agent-session="${id}"]`).getByText("Queue work", { exact: true }).click();
+  const open = () => page.locator(`[data-chat="${id}"]`).getByText("Queue work", { exact: true }).click();
   await open();
   const chat = page.locator("section").filter({ hasText: "Claude Chat · Queue work" });
   const composer = chat.getByPlaceholder("Queue a message for the next turn…");

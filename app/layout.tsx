@@ -4,6 +4,7 @@ import { Noto_Sans_Mono } from "next/font/google";
 import { getInstanceBranding } from "@/lib/instance-branding";
 import "./globals.css";
 import "./composer-actions.css";
+import "./chat-list.css";
 import "./bots.css";
 import "./conversation.css";
 import "./conversation-display.css";

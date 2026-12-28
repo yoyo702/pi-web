@@ -11,6 +11,7 @@ import { fetchJsonFor } from "@/lib/fetch-json";
 import { AgentPicker, useAgentCatalog, type AgentCatalog } from "./AgentPicker";
 import { BotAvatar } from "./BotAvatar";
 import { BotFolder } from "./BotPanel";
+import { Switch } from "../Switch";
 
 export const BOT_PAGES = ["identity", "agent", "work", "projects", "memory", "schedules", "notifications", "limits", "lifecycle"] as const;
 export type BotPageId = typeof BOT_PAGES[number];
@@ -62,7 +63,6 @@ const Group = ({ title, note, action, children }: { title?: string; note?: strin
   {note && <p>{note}</p>}
 </section>;
 const Row = ({ title, hint, children }: { title: string; hint?: string; children?: ReactNode }) => <div className="bot-set-row"><div><strong>{title}</strong>{hint && <small>{hint}</small>}</div>{children}</div>;
-const Switch = ({ checked, label, onChange }: { checked: boolean; label: string; onChange(next: boolean): void }) => <button type="button" role="switch" className="bot-switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)}><span /></button>;
 
 /** A field that saves by itself: on Enter or when it is left. Empty or refused values go back. */
 function TextField({ value, label, onSave, placeholder, maxLength, required, prefix, className = "" }: { value: string; label: string; onSave(next: string): Promise<boolean> | void; placeholder?: string; maxLength?: number; required?: boolean; prefix?: string; className?: string }) {

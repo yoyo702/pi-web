@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./support/test";
+import { chatAction } from "./support/chat-list";
 import { mockRunningSession, session as piSession } from "./support/mock-running-session";
 
 test("Pi identifies the message destination and moves the current marker when switching sessions", async ({ page, isMobile }, testInfo) => {
@@ -23,10 +24,10 @@ test("Pi identifies the message destination and moves the current marker when sw
   await expect(destination).toContainText("#reliabil");
   if (isMobile) await page.getByRole("button", { name: "Dismiss install tip" }).click();
   if (isMobile) await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
-  const firstRow = page.locator(`[data-pi-session-id="${piSession.id}"]`);
-  const secondRow = page.locator(`[data-pi-session-id="${other.id}"]`);
+  const firstRow = page.locator(`[data-chat="${piSession.id}"]`);
+  const secondRow = page.locator(`[data-chat="${other.id}"]`);
   await expect(firstRow).toHaveAttribute("aria-current", "true");
-  await expect(firstRow.getByRole("img", { name: "Current session" })).toBeVisible();
+
   await secondRow.click();
   await expect(page).toHaveURL(new RegExp(`session=${other.id}`));
   await expect(destination).toBeVisible();
@@ -115,7 +116,7 @@ test("session search filters the sidebar by title", async ({ page }) => {
   // checks that rule directly — Chromium's getComputedStyle(el, pseudo) does
   // not support querying "::-webkit-search-cancel-button", so it can't be
   // asserted from here) so it isn't shown doubled.
-  await expect(page.getByRole("button", { name: "Clear session search" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Clear Pi sessions search" })).toBeVisible();
   await search.fill("");
   await expect(page.getByText("Update docs")).toBeVisible();
 });
@@ -993,23 +994,13 @@ test("renaming and archiving a Claude session updates the Agents panel", async (
   await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
   await expect(page.getByText("Investigate flaky test", { exact: true })).toBeVisible();
 
-  const openMenu = async (name: string) => {
-    const trigger = page.getByRole("button", { name: `Manage ${name}` });
-    await trigger.hover();
-    await trigger.click();
-  };
-
-  await openMenu("Investigate flaky test");
-  await page.getByRole("menuitem", { name: "Rename" }).click();
-  const renameDialog = page.getByRole("dialog", { name: "Rename Claude session" });
-  await renameDialog.getByRole("textbox").fill("Fixed flaky test");
-  await renameDialog.getByRole("button", { name: "Rename" }).click();
+  await chatAction(page, "Investigate flaky test", "Rename");
+  await page.getByLabel("New name of Investigate flaky test").fill("Fixed flaky test");
+  await page.keyboard.press("Enter");
   await expect(page.getByText("Fixed flaky test", { exact: true })).toBeVisible();
   await expect(page.getByText("Investigate flaky test", { exact: true })).toHaveCount(0);
 
-  await openMenu("Fixed flaky test");
-  await page.getByRole("menuitem", { name: "Archive" }).click();
-  await page.getByRole("dialog", { name: "Archive Claude session" }).getByRole("button", { name: "Archive" }).click();
+  await chatAction(page, "Fixed flaky test", "Archive");
   await expect(page.getByText("Fixed flaky test", { exact: true })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Archived" }).click();
