@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { DEV_TASK_WAKE } from "./dev-tasks-wake";
 import { installWriteScope } from "./tracked-write";
-import type { BotAsk, BotEngine, BotWork } from "./bot-types";
+import { ASKING_TOOLS, type BotAsk, type BotEngine, type BotWork } from "./bot-types";
 
 export type WorkerEvent =
   | { type: "activity" }
@@ -117,8 +117,6 @@ type ClaudeRuntime = {
   subscribe(state: ClaudeState, listener: (record: ClaudeRecord) => void, after: number): () => void;
 };
 const claude = () => require("../server/agents/claude-chat-runtime.cjs") as ClaudeRuntime;
-/** Tools with which Claude asks the user, which only a person at the chat could answer. */
-const ASKING_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
 
 async function claudeSession(setup: WorkerSetup, id: string | null): Promise<WorkerSession> {
   const runtime = claude();
@@ -143,10 +141,15 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
     try { (require("../server/agents/claude-sessions.cjs") as { rename(id: string, cwd: string, name: string): unknown }).rename(state.sessionId, setup.cwd, setup.title); } catch { /* It keeps its own title. */ }
   };
   const permissionMode = setup.access === "read" ? "default" : setup.approvals === "auto" ? "bypassPermissions" : "acceptEdits";
+  let stopping = false;
   return {
     id: state.sessionId,
     async send(message) { state.quiet = true; await runtime.send(state, { text: message, model: setup.model?.provider ? "" : setup.model?.modelId ?? "", permissionMode, effort: setup.effort ?? "" }); },
-    async stop() { if (state.running || state.tasks.size) await runtime.interrupt(state); },
+    async stop() {
+      if (!state.running && !state.tasks.size) return;
+      stopping = true;
+      try { await runtime.interrupt(state); } finally { stopping = false; }
+    },
     busy: () => !!(state.running || state.starting || state.tasks.size),
     async answer(id, allow) { runtime.respond(state, id, { decision: allow ? "allow" : "deny" }); },
     watch(listener) {
@@ -173,7 +176,9 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
         } else if (record.type === "system" && record.subtype === "task_notification") settle();
         else if (record.type === "pi/closed" || record.type === "pi/stopped") {
           if (ended) { ended = null; clearTimeout(timer); }
-          listener({ type: "end", status: "interrupted", error: record.error ? `Claude 退出了：${record.error}` : CLOSED });
+          // With only background agents left, stopping them ends the process.
+          if (stopping && record.type === "pi/stopped") listener({ type: "end", status: "stopped", text: reply });
+          else listener({ type: "end", status: "interrupted", error: record.error ? `Claude 退出了：${record.error}` : CLOSED });
         }
       }, state.nextEventSeq - 1);
       return () => { clearTimeout(timer); off(); state.quiet = false; };
@@ -189,7 +194,8 @@ type CodexState = { threadId: string; activeTurnId: string | null; quiet?: boole
 type CodexRuntime = {
   start(input: { threadId: string; cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): CodexState & { ready: Promise<unknown> };
   create(input: { cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): Promise<CodexState>;
-  prompt(state: CodexState, text: string, model: string | null, approvalPolicy: string, images: string[], messageId: null, effort: string | null): Promise<unknown>;
+  get(id: string): CodexState | null;
+  prompt(state: CodexState, text: string, model: string | null, approvalPolicy: string, images: string[], messageId: null, effort: string | null, serviceTier: null, sandbox: string): Promise<unknown>;
   interrupt(state: CodexState): Promise<unknown>;
   respond(state: CodexState, id: string, answer: object): void;
   subscribe(state: CodexState, listener: (message: CodexMessage) => void, after: number): () => void;
@@ -222,7 +228,7 @@ async function codexSession(setup: WorkerSetup, id: string | null): Promise<Work
     id: state.threadId,
     async send(message) {
       state.quiet = true;
-      await runtime.prompt(state, message, model, approvalPolicy, [], null, setup.effort || null);
+      await runtime.prompt(state, message, model, approvalPolicy, [], null, setup.effort || null, null, sandbox);
       if (!id) void state.request("thread/name/set", { threadId: state.threadId, name: setup.title }).catch(() => undefined);
     },
     async stop() { if (state.activeTurnId) await runtime.interrupt(state); },
@@ -274,21 +280,26 @@ export function sessionState(engine: BotEngine, id: string): "running" | "waitin
   return terminal ? "running" : "idle";
 }
 
+const UNITS: Record<string, number> = { d: 86_400_000, 天: 86_400_000, h: 3_600_000, 小: 3_600_000, m: 60_000, 分: 60_000, s: 1000, 秒: 1000 };
 /** When a refused request may work again, for errors about a usage limit; null for every other error. */
 export function limitResetAt(error: string, now = Date.now()): number | null {
   if (!/usage limit|rate.?limit|hit your limit|limit reached|too many requests|\b429\b|quota|insufficient_quota|限额|额度|限流/i.test(error)) return null;
-  // A quota that needs money or a new key does not come back by waiting.
-  if (/billing|insufficient_quota|payment|余额|欠费|充值/i.test(error)) return null;
+  // A quota that needs money or a new key does not come back by waiting, and neither does a full context.
+  if (/billing|insufficient_quota|payment|余额|欠费|充值|context/i.test(error)) return null;
   const epoch = error.match(/\b(1[6-9]\d{8})(\d{3})?\b/);
   if (epoch) { const at = Number(epoch[1]) * 1000; if (at > now) return at + 60_000; }
-  const relative = error.match(/(?:in|after|retry)\D{0,12}(\d+)\s*(second|minute|hour|秒|分|小时|s\b|m\b|h\b)/i);
-  if (relative) return now + Number(relative[1]) * (/^(?:h|小)/i.test(relative[2]) ? 3_600_000 : /^(?:m|分)/i.test(relative[2]) ? 60_000 : 1000) + 30_000;
-  const clock = error.match(/resets?\s*(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  // "in 3 days 4 hours", "after 30s", "1 小时 20 分钟后"
+  const span = (error.match(/(?:in|after|retry|wait)\D{0,12}((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[\s,]*(?:and\s+)?)+)/i) ?? error.match(/((?:\d+\s*(?:天|个?小时|分钟?|秒)\s*)+)[之以]?后/))?.[1];
+  if (span) return now + 30_000 + [...span.matchAll(/(\d+(?:\.\d+)?)\s*个?([a-z天小分秒])/gi)].reduce((sum, [, amount, unit]) => sum + Number(amount) * UNITS[unit.toLowerCase()], 0);
+  // "try again at Dec 31st, 2026 9:05 AM"
+  const dated = error.match(/\bat ([a-z]{3,9} \d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}:\d{2}\s*(?:am|pm)?)/i), date = dated ? Date.parse(`${dated[1]}, ${dated[2]} ${dated[3]}`) : NaN;
+  if (date > now) return date + 60_000;
+  const clock = error.match(/(?:resets?\s*(?:at\s*)?|(?:again|retry)\s+at\s+)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
   if (clock) {
     const hour = (Number(clock[1]) % 12) + (/pm/i.test(clock[3] ?? "") ? 12 : 0), at = new Date(now);
     at.setHours(clock[3] ? hour : Number(clock[1]), Number(clock[2] ?? 0), 0, 0);
     if (at.getTime() <= now) at.setDate(at.getDate() + 1);
     return at.getTime() + 60_000;
   }
-  return now + 15 * 60_000;
+  return /用尽|用完|耗尽/.test(error) ? null : now + 15 * 60_000;
 }

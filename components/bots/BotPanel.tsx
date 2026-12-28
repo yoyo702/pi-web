@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ArrowUp, ChevronRight, File, Folder, Settings } from "lucide-react";
 import { botsFor, useBots } from "@/hooks/useBots";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { BOT_ENGINE_LABELS, BOT_WORK_ENDED, BOT_WORK_LABELS, botWorkToDecide as toDecide, type BotView, type BotWork } from "@/lib/bot-types";
+import { BOT_ENGINE_LABELS, BOT_WORK_ENDED, BOT_WORK_LABELS, botWorkDeliverable, botWorkToDecide as toDecide, type BotView, type BotWork } from "@/lib/bot-types";
 import { confirmAction } from "@/lib/confirm-action";
 import { encodeFilePathForApi } from "@/lib/file-paths";
 import { CopyTextButton } from "../CopyTextButton";
@@ -12,8 +12,8 @@ import { ProductStatusDot } from "../ProductStatus";
 import { useWorkspaceActions } from "../workspace/WorkspaceActions";
 import { EngineIcon } from "../EngineIcon";
 
-export const BOT_PANEL_TABS = ["tasks", "memory", "files"] as const;
-export type BotPanelTab = typeof BOT_PANEL_TABS[number];
+const PANEL_TABS = ["tasks", "memory", "files"] as const;
+export type BotPanelTab = typeof PANEL_TABS[number];
 const LABELS: Record<BotPanelTab, string> = { tasks: "Tasks", memory: "Memory", files: "Files" };
 const DOTS = { queued: "idle", running: "running", waiting_user: "approval", checking: "running", done: "completed", failed: "failed", stopped: "idle", interrupted: "failed" } as const;
 const SERVICES = { starting: "Starting", ready: "Running", external: "Running", failed: "Failed to start", exited: "Exited" } as const;
@@ -47,7 +47,7 @@ export function BotPanel({ workspace, tab, onTab }: { workspace: string; tab: Bo
   if (!bot) return null;
   const waiting = bot.works.filter((work) => work.status === "waiting_user").length + (bot.questions?.length ?? 0), decide = bot.works.filter(toDecide).length;
   return <section className="bot-side" aria-label={`${bot.name} panel`}>
-    <header><div role="tablist" aria-label="Bot panel">{BOT_PANEL_TABS.map((id) => {
+    <header><div role="tablist" aria-label="Bot panel">{PANEL_TABS.map((id) => {
       const count = id === "tasks" ? waiting + decide : id === "memory" ? bot.memories.length : 0;
       return <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => onTab(id)}>{LABELS[id]}{count > 0 && <small data-waiting={id === "tasks" && waiting > 0 || undefined}>{count}</small>}</button>;
     })}</div><button type="button" className="bot-icon-button" aria-label={`Settings of ${bot.name}`} title="Bot settings" onClick={() => manageBots(bot.id)}><Settings size={15} /></button></header>
@@ -89,7 +89,7 @@ function Task({ work, busy, change }: { work: BotWork; busy: string | null; chan
   const { openSession } = useWorkspaceActions();
   const [open, setOpen] = useState(false);
   const failed = failedCheck(work), ended = BOT_WORK_ENDED.has(work.status), locked = busy !== null;
-  const merge = () => void change(work.id, { action: "merge-work", workId: work.id }, `Merge “${work.title}” into ${work.worktree!.base} of ${work.projectLabel} as one commit? ${failed ? `The check “${failed.command}” FAILED.` : work.checks?.length ? "Its checks passed." : "No checks ran on it."} Nothing is pushed.`);
+  const merge = () => void change(work.id, { action: "merge-work", workId: work.id, endedAt: work.endedAt }, `Merge “${work.title}” into ${work.worktree!.base} of ${work.projectLabel} as one commit? ${failed ? `The check “${failed.command}” FAILED.` : work.checks?.length ? "Its checks passed." : "No checks ran on it."} Nothing is pushed.`);
   return <li data-state={work.status}>
     <button type="button" className="bot-task-open" aria-expanded={open} onClick={() => setOpen(!open)}>
       <span className="bot-task-line"><ProductStatusDot status={work.quietSince ? "approval" : DOTS[work.status]} size={7} /><strong title={work.title}>{work.title}</strong><ChevronRight size={13} /></span>
@@ -106,8 +106,9 @@ function Task({ work, busy, change }: { work: BotWork; busy: string | null; chan
     <span className="bot-actions">
       {work.sessionId && <button type="button" className="bot-button" aria-label={`Open ${work.title}`} onClick={() => openSession({ kind: work.engine, sessionId: work.sessionId!, cwd: work.cwd ?? work.projectRoot, projectRoot: work.projectRoot, title: work.title })}>Open session</button>}
       {!ended && <button type="button" className="bot-button" disabled={locked} aria-label={`Stop ${work.title}`} onClick={() => void change(work.id, { action: "stop-work", workId: work.id })}>Stop</button>}
-      {toDecide(work) && <><button type="button" className={`bot-button${failed ? "" : " is-primary"}`} disabled={locked} aria-label={`Merge ${work.title}`} onClick={merge}>{busy === work.id ? "Working…" : "Merge"}</button>
-        <button type="button" className="bot-button" disabled={locked} aria-label={`Discard ${work.title}`} onClick={() => void change(work.id, { action: "discard-work", workId: work.id }, `Discard every change of “${work.title}”? Its worktree and branch are deleted.`)}>Discard</button></>}
+      {toDecide(work) && <button type="button" className={`bot-button${failed ? "" : " is-primary"}`} disabled={locked} aria-label={`Merge ${work.title}`} onClick={merge}>{busy === work.id ? "Working…" : "Merge"}</button>}
+      {/* Also without a change to merge: its worktree is still there. */}
+      {botWorkDeliverable(work) && <button type="button" className="bot-button" disabled={locked} aria-label={`Discard ${work.title}`} onClick={() => void change(work.id, { action: "discard-work", workId: work.id, endedAt: work.endedAt }, `Discard ${toDecide(work) ? "every change" : "the worktree"} of “${work.title}”? ${work.change?.files === 0 ? "It changed no files. " : work.change ? "" : "What it changed could not be read. "}Its worktree and branch are deleted.`)}>Discard</button>}
     </span>
   </li>;
 }

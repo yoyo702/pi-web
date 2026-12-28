@@ -2,6 +2,7 @@
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { setDialogHost } from "@/lib/confirm-action";
+import { isComposingKeyEvent } from "@/lib/keyboard";
 import { questionText } from "@/lib/question-text";
 import { ConfirmDialog } from "./agents/ConfirmDialog";
 
@@ -24,6 +25,6 @@ export function AppDialogs() {
   const { title, detail, action, danger } = questionText(question.message), asks = question.kind === "prompt" || /\?/.test(question.message);
   return <ConfirmDialog key={question.id} role="alertdialog" title={title} description={detail} confirmLabel={action} destructive={danger} cancelLabel={asks ? "Cancel" : null} question={{ kind: question.kind, message: question.message }}
     onCancel={cancel} onConfirm={() => question.answer(question.kind === "prompt" ? input.current?.value ?? "" : true)}>
-    {question.kind === "prompt" && <input ref={input} aria-label={title} defaultValue={question.value} autoComplete="off" onFocus={(event) => event.currentTarget.select()} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); question.answer(event.currentTarget.value); } }} />}
+    {question.kind === "prompt" && <input ref={input} aria-label={title} defaultValue={question.value} autoComplete="off" onFocus={(event) => event.currentTarget.select()} onKeyDown={(event) => { if (event.key === "Enter" && !event.repeat && !isComposingKeyEvent(event)) { event.preventDefault(); question.answer(event.currentTarget.value); } }} />}
   </ConfirmDialog>;
 }

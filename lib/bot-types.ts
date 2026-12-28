@@ -94,6 +94,8 @@ export interface Bot {
 
 export type BotWorkStatus = "queued" | "running" | "waiting_user" | "checking" | "done" | "failed" | "stopped" | "interrupted";
 export const BOT_WORK_ENDED: ReadonlySet<BotWorkStatus> = new Set(["done", "failed", "stopped", "interrupted"]);
+/** Tools with which Claude asks the user, which only a person at the chat could answer: work is refused them. */
+export const ASKING_TOOLS: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode"]);
 export const BOT_WORK_LABELS: Record<BotWorkStatus, string> = {
   queued: "Queued", running: "Running", waiting_user: "Needs you", checking: "Checking", done: "Done", failed: "Failed", stopped: "Stopped", interrupted: "Interrupted",
 };
@@ -105,6 +107,8 @@ export interface BotWorktree {
   base: string;
   baseSha: string;
   repoRoot: string;
+  /** Files copied into it for tests that the project does not have in Git; they are never merged. */
+  local?: string[];
 }
 
 export interface BotWorkChange { files: number; added: number; removed: number }
@@ -164,8 +168,10 @@ export interface BotWork {
   reportPending?: true;
   createdAt: number;
   startedAt: number | null;
-  /** Start of the current run, for the time limit. */
+  /** Start of the current run, for the time limit; moved on by the time it waited for the user. */
   runAt?: number;
+  /** Waits for the user since then. */
+  askedAt?: number;
   endedAt: number | null;
 }
 

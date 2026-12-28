@@ -96,11 +96,14 @@ export type WakeDeps = {
   disabled?(): boolean;
   /** The message with these entries reached the chat and its run settled. */
   delivered?(sessionId: string, entries: WakeEntry[]): void;
+  /** Given up: the chat is gone, or could not be woken for a day. */
+  dropped?(sessionId: string, entries: WakeEntry[], reason: "gone" | "failed"): void;
 };
 export type WakeDispatcher = {
   enqueue(input: WakeInput): void;
   deliver(sessionId: string): Promise<void>;
-  retryWakes(taskId: string): void;
+  /** After the user acted on the task; also releases their Stop, unless `keepHold`. */
+  retryWakes(taskId: string, keepHold?: boolean): void;
   start(): void;
   stop(): void;
   /** Resolves when no delivery is scheduled or in flight (tests and diagnostics). */
@@ -213,6 +216,7 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
       failures.delete(sessionId);
       for (const entry of entries) deps.store.remove(entry.id);
       warn(`dropped wakes for chat ${sessionId}: the chat no longer exists`);
+      deps.dropped?.(sessionId, entries, "gone");
       return;
     }
     const record = failures.get(sessionId) ?? { count: 0, since: now() };
@@ -221,6 +225,7 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
       failures.delete(sessionId);
       for (const entry of entries) deps.store.remove(entry.id);
       warn(`gave up waking chat ${sessionId} after 24 hours (${entries.map((entry) => entry.taskId).join(", ")}): ${describe(error)}`);
+      deps.dropped?.(sessionId, entries, "failed");
       return;
     }
     schedule(sessionId, Math.min(MAX_BACKOFF, backoffMs * 2 ** (record.count - 1)));
@@ -368,12 +373,13 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
       schedule(input.sessionId, coalesceMs);
     },
     deliver,
-    retryWakes(taskId) {
+    retryWakes(taskId, keepHold = false) {
       let entries: WakeEntry[] = [];
       try { entries = deps.store.list(); } catch (error) { warn(describe(error)); }
       // Called after the user's resume/budget actions: those also release a Stop hold.
       for (const sessionId of new Set(entries.filter((entry) => entry.taskId === taskId).map((entry) => entry.sessionId))) {
-        held.delete(sessionId); unpark(sessionId, taskId); unwait(sessionId); schedule(sessionId, 0);
+        if (!keepHold) held.delete(sessionId);
+        unpark(sessionId, taskId); unwait(sessionId); schedule(sessionId, 0);
       }
     },
     userAction(sessionId, kind) {

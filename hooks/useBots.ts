@@ -24,15 +24,20 @@ export const botsFor = workspaceService((scope) => {
   const { fetchJsonWithTimeout } = fetchJsonFor(scope);
   const store = serverListStoreFor(scope).createServerListStore<BotView>("/api/bots", "bots");
   let seen: string | null = null;
+  /** Until this revision is here, or a newer one is asked for. The list also reloads when the page is shown again. */
+  const read = async (revision: string, ask: () => Promise<boolean>, wait = 1000) => {
+    if (await ask() || wait > 30_000) return;
+    setTimeout(() => { if (seen === revision) void read(revision, store.refresh, wait * 2); }, wait);
+  };
   return {
     store,
     /** Several components follow the same revision; one reload is enough. */
     follow(revision: string) {
       if (seen === revision) return;
-      const first = seen === null;
-      seen = revision;
       // The first one belongs to the read that useItems starts.
-      if (!first) void store.refresh();
+      const ask = seen === null ? store.load : store.refresh;
+      seen = revision;
+      void read(revision, ask);
     },
     /** Changes a Bot or its work; a refusal is thrown with the server's reason. Merging can take a while. */
     async changeBots(body: Record<string, unknown>): Promise<{ id?: string; bots: BotView[] }> {
@@ -40,8 +45,10 @@ export const botsFor = workspaceService((scope) => {
       const { response, body: result } = await fetchJsonWithTimeout<{ bots: BotView[]; id?: string; error?: string }>("/api/bots", {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       }, 120_000);
-      if (!response.ok) throw new Error(result.error || "Could not change this Bot");
-      store.set(result.bots, change);
+      // A list that was on its way was given up for this answer.
+      if (!response.ok) { void store.refresh(); throw new Error(result.error || "Could not change this Bot"); }
+      // The request that came between can be from before the change.
+      if (!store.set(result.bots, change)) void store.refresh();
       return { id: result.id, bots: result.bots };
     },
   };

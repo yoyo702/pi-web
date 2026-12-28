@@ -39,7 +39,7 @@ import { createPiSubagentExtension, createPiSubagentRuntime } from "./pi-subagen
 import { createDevTasksExtension } from "./dev-tasks-extension";
 import { isGatedDevTaskTool } from "./dev-tasks-tools";
 import { noteWakeUserAction } from "./dev-tasks-wake";
-import { botRunNotice, noteBotUserAction } from "./bots";
+import { botDoneMuted, botRunNotice, noteBotUserAction } from "./bots";
 import { botIdOfCwd, botWorkspace, getBot } from "./bot-store";
 import { createBotExtension } from "./bot-extension";
 import type { PiSubagentRuntime } from "./pi-subagent-runtime";
@@ -254,7 +254,7 @@ export class AgentSessionWrapper {
   get usageRecordingVersion(): number { return 2; }
   get contextMeterVersion(): number { return 2; }
   get devTasksVersion(): number { return 14; }
-  get botsVersion(): number { return 3; }
+  get botsVersion(): number { return 4; }
 
   get sessionId(): string {
     return this.inner.sessionId;
@@ -410,7 +410,7 @@ export class AgentSessionWrapper {
         // A Bot's work session answers its Bot, even when it ends in a question; the Bot's own last word counts.
         const notice = botRunNotice(this.sessionId, cwd, this.runStartedAt);
         if (notice === "skip" || (notice === null && !outcome.replyPending)) return;
-      }
+      } else if (outcome.event === "completed" && !outcome.replyPending && botDoneMuted(cwd)) return;
       const entry = {
         kind: "pi" as const,
         ...outcome,
@@ -1674,7 +1674,7 @@ export async function getOrStartRpcSession(sessionId: string): Promise<AgentSess
   // Next HMR keeps the old registry and wrapper class alive. Reopen an idle
   // pre-fix wrapper so Recover context and the next prompt actually use the
   // guard; never replace a wrapper that is still running a foreground turn.
-  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 16 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 14 || existing.botsVersion !== 3)
+  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 16 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 14 || existing.botsVersion !== 4)
     && !existing.getPendingUiRequests?.().length && !(existing.inner.pendingMessageCount > 0)) {
     await stopRpcSession(sessionId);
     return getOrStartRpcSession(sessionId);

@@ -3,8 +3,7 @@
 import { InterruptedTurn } from "@/components/ServerRestartNotice";
 
 import { ChatHeading } from "@/components/ChatDestination";
-import { BotStrip, ChatSource } from "@/components/bots/BotStrip";
-import type { BotHandoffSource } from "@/lib/bot-types";
+import { BotStrip, ChatSource, useChatPlace } from "@/components/bots/BotStrip";
 import { DisplayMenu } from "@/components/ConversationDisplay";
 
 import { readingAnchor } from "@/hooks/useReadingPosition";
@@ -514,7 +513,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
   };
   const modelLabel = claudeModelLabel(model, reportedModel, models, defaultModel);
   const modelOptions = useMemo(() => [...models, ...(model && !models.some((option) => option.id === model) ? [{ id: model, label: model }] : [])].map((option) => ({ id: option.id, label: claudeModelMenuLabel(option) })), [model, models]);
-  const chatSource = useMemo<BotHandoffSource>(() => ({ engine: "claude", sessionId: sessionId ?? "", cwd, title }), [cwd, sessionId, title]);
+  const chatSource = useChatPlace({ engine: "claude", sessionId: sessionId ?? "", cwd, title, draft: draftKey });
   return <ChatSource.Provider value={chatSource}><section style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)" }}>
     <header style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
       <ChatHeading label="Claude Chat" title={title} cwd={cwd} isNew={!sessionId} />
@@ -534,7 +533,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
     {runtimeAgents.some((agent) => !agent.status || agent.status === "running") && <BackgroundWork agents={runtimeAgents.filter((agent) => !agent.status || agent.status === "running")} onStop={stop} disabled={running || sending} />}
     <div style={{ flex: 1, minHeight: 0 }}><ClaudeAgentContext.Provider value={agents}>
       <CodexAssistantThread active={active} startedAt={turnStartedAt}
-        aboveComposer={active && <BotStrip engine="claude" sessionId={sessionId} cwd={cwd} />}
+        aboveComposer={active && <BotStrip engine="claude" sessionId={sessionId} cwd={cwd} draft={draftKey} />}
         changeSource={sessionId ? { provider: "claude", sessionId } : undefined}
         items={items}
         // Base64 grows it to the API's 5 MB image limit.

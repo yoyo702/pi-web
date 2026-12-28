@@ -233,7 +233,8 @@ function handleRecord(state, record) {
       return;
     }
     state.incoming.set(String(record.request_id), record);
-    notifications.add({ kind: "claude", event: "approval", targetId: state.sessionId, cwd: state.cwd, title: state.title || "Claude chat" });
+    // A Bot's work answers some requests itself, and the user may not want to hear of its Bot's questions.
+    if (!global.__tianforgeBotAgents?.quietAsk(state, record.request?.tool_name)) notifications.add({ kind: "claude", event: "approval", targetId: state.sessionId, cwd: state.cwd, title: state.title || "Claude chat" });
     workspaceStatus.notify("claude_runtimes");
     emit(state, { type: "control_request", request_id: record.request_id, request: record.request });
     return;
@@ -391,8 +392,9 @@ function spawnChild(state, { model, permissionMode, effort }) {
   const args = [
     ...runtimeOptions.args, ...PROTOCOL_ARGS,
     ...(bot ? [
-      "--append-system-prompt", bot.prompt,
-      "--mcp-config", JSON.stringify({ mcpServers: { [bot.mcp.name]: { command: bot.mcp.command, args: bot.mcp.args, env: bot.mcp.env } } }),
+      // As files: other users of this machine can read the arguments of a process.
+      "--append-system-prompt-file", bot.files.prompt,
+      "--mcp-config", bot.files.mcp,
       // They ask the user themselves where it matters.
       "--allowedTools", `mcp__${bot.mcp.name}`,
       ...(bot.folders.length ? ["--add-dir", ...bot.folders] : []),
@@ -403,6 +405,7 @@ function spawnChild(state, { model, permissionMode, effort }) {
     ...(permissionMode ? ["--permission-mode", permissionMode] : []),
   ];
   const child = spawn(runtimeOptions.command, args, { cwd: state.cwd, env: runtimeOptions.env, stdio: ["pipe", "pipe", "pipe"] });
+  if (bot) { child.once("exit", bot.done); child.once("error", bot.done); }
   state.child = child;
   state.buffer = "";
   state.compacting = false;

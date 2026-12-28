@@ -2216,8 +2216,6 @@ html.dark .turn-changes-counts > span:last-child { color: #f87171; }
   .sidebar-module-nav button[aria-pressed="true"], .project-mobile-tabs button[aria-selected="true"] {
     background: var(--bg) !important; box-shadow: 0 1px 4px rgb(0 0 0 / 7%); color: var(--text);
   }
-  .sidebar-container [data-pi-session-id] { border-radius: 10px; margin-inline: 6px; }
-  .sidebar-container [data-pi-session-id] { height: 64px !important; }
   .sidebar-container label:has(> input[type="search"]) { min-height: 40px; border-radius: 12px !important; }
   .sidebar-container [aria-label="Pi session filter"] button { min-height: 32px; font-size: 13px; }
   .sidebar-container input[type="search"] { font-size: 16px !important; }

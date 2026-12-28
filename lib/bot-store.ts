@@ -26,6 +26,16 @@ const botDir = (id: string): string => {
   return join(botsRoot(), id);
 };
 export const botWorkspace = (id: string): string => join(botDir(id), "workspace");
+/** What a running Claude process of the Bot was started with; it holds the token of its tools. */
+const launchDir = (id: string) => join(botDir(id), "launch");
+export function writeLaunchFile(id: string, name: string, content: string): string {
+  mkdirSync(launchDir(id), { recursive: true, mode: 0o700 });
+  const file = join(launchDir(id), name);
+  writePrivate(file, content);
+  return file;
+}
+/** Left behind when the server was killed. */
+export function clearLaunchFiles(): void { for (const { id } of listBots()) rmSync(launchDir(id), { recursive: true, force: true }); }
 
 /** The Bot whose workspace `cwd` is or lies in, by path alone; null for every other folder. */
 export function botIdOfCwd(cwd: string | null | undefined): string | null {
@@ -52,6 +62,17 @@ function readJson(file: string): unknown {
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
+  }
+}
+/** A damaged list starts anew instead of stopping every Bot; the old file stays beside it. */
+function readList(file: string): unknown {
+  try { return readJson(file); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const aside = file.replace(/\.json$/, `.damaged-${Date.now()}.json`);
+    renameSync(file, aside);
+    console.error(`[bots] ${file} was damaged and starts anew; it is kept as ${aside}`);
+    return null;
   }
 }
 
@@ -217,7 +238,7 @@ export function requireBot(id: string): Bot {
 
 /** Every Bot, by name. One damaged file never hides the others. */
 const orderFile = () => join(botsRoot(), "order.json");
-const readOrder = (): string[] => { const value = readJson(orderFile()); return Array.isArray(value) ? value.filter((id) => typeof id === "string") : []; };
+const readOrder = (): string[] => { const value = readList(orderFile()); return Array.isArray(value) ? value.filter((id) => typeof id === "string") : []; };
 /** Puts a Bot beside another one in every list. */
 export function moveBot(id: string, targetId: string, position: "before" | "after"): void {
   requireBot(id); requireBot(targetId);
@@ -272,10 +293,10 @@ export function updateBot(id: string, revision: number | null, input: BotInput):
   return next;
 }
 
-/** Adds a project the user allowed from a dialog, or raises its access. */
+/** Adds a project the user allowed from a dialog, or raises its access; its commands and other settings stay. */
 export function addGrant(id: string, grant: BotGrant): Bot {
-  const bot = requireBot(id);
-  return updateBot(id, null, { grants: [...bot.grants.filter((item) => item.projectRoot !== grant.projectRoot), grant] });
+  const { grants } = requireBot(id), known = grants.some((item) => item.projectRoot === grant.projectRoot);
+  return updateBot(id, null, { grants: known ? grants.map((item) => item.projectRoot === grant.projectRoot && grant.access === "write" ? { ...item, access: "write" as const } : item) : [...grants, grant] });
 }
 
 /** Notes that a schedule ran (or could not) and when it runs next; leaves the revision alone, so an open editor still saves. */
@@ -299,9 +320,10 @@ export function deleteBot(id: string): void {
 // Ledger. `rounds` counts the reports in a row that woke a chat, by chat.
 
 interface Ledger { works: BotWork[]; rounds: Record<string, number> }
+const ledgerFile = (id: string) => join(botDir(id), "work.json");
 
 function readLedger(id: string): Ledger {
-  const value = readJson(join(botDir(id), "work.json")) as Partial<Ledger> | null;
+  const value = readList(ledgerFile(id)) as Partial<Ledger> | null;
   return { works: Array.isArray(value?.works) ? value.works : [], rounds: value?.rounds && typeof value.rounds === "object" ? value.rounds : {} };
 }
 
@@ -310,11 +332,21 @@ function saveLedger(id: string, ledger: Ledger): void {
   const keep = (work: BotWork) => !BOT_WORK_ENDED.has(work.status) || work.reportPending || (!!work.worktree && !work.delivery);
   let surplus = ledger.works.length - BOT_LIMITS.works;
   const works = surplus > 0 ? ledger.works.filter((work) => keep(work) || surplus-- <= 0) : ledger.works;
-  writePrivate(join(botDir(id), "work.json"), JSON.stringify({ works, rounds: ledger.rounds }));
+  writePrivate(ledgerFile(id), JSON.stringify({ works, rounds: ledger.rounds }));
 }
 
+// Read for every event of a running session, so it is parsed again only when the file changed. Shared: never change an entry.
+const parsed = new Map<string, { version: string; works: BotWork[] }>();
 /** In the order they were handed out. */
-export const readWorks = (id: string): BotWork[] => readLedger(id).works.map((work) => work.engine ? work : { ...work, engine: "pi" });
+export function readWorks(id: string): BotWork[] {
+  const file = ledgerFile(id), stat = statSync(file, { throwIfNoEntry: false });
+  if (!stat) { parsed.delete(file); return []; }
+  const version = `${stat.ino} ${stat.mtimeMs} ${stat.size}`, known = parsed.get(file);
+  if (known?.version === version) return [...known.works];
+  const works = readLedger(id).works.map((work) => work.engine ? work : { ...work, engine: "pi" as const });
+  parsed.set(file, { version, works });
+  return [...works];
+}
 
 export function addWork(work: BotWork): void {
   const ledger = readLedger(work.botId);
@@ -338,7 +370,7 @@ export function patchWork(botId: string, workId: string, patch: Partial<BotWork>
 const HANDOFFS = 50;
 const handoffFile = (id: string) => join(botDir(id), "handoffs.json");
 export function readHandoffs(id: string): BotHandoff[] {
-  const value = readJson(handoffFile(id));
+  const value = readList(handoffFile(id));
   return Array.isArray(value) ? value as BotHandoff[] : [];
 }
 export function saveHandoff(handoff: BotHandoff): void {

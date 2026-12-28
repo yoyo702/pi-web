@@ -181,7 +181,7 @@ function recordNotification(state, message) {
     // `quiet`: a Bot's work, whose Bot tells the user.
     else if (turn?.status === "completed" && !state.quiet && !global.__tianforgeBotAgents?.quiet(state)) notifications.add({ ...base, event: "completed" });
     state.botWake = undefined;
-  } else if (message.id != null && message.method) {
+  } else if (message.id != null && message.method && !global.__tianforgeBotAgents?.quietAsk(state, message.method)) {
     notifications.add({ ...base, event: "approval" });
   }
 }
@@ -225,6 +225,7 @@ function spawnRuntime(threadId, cwd) {
 function botOptions(state) {
   const bot = global.__tianforgeBotAgents?.launch("codex", state);
   if (!bot) return {};
+  state.child.once("exit", bot.done); state.child.once("error", bot.done);
   return { developerInstructions: bot.prompt, config: { mcp_servers: { [bot.mcp.name]: {
     command: bot.mcp.command, args: bot.mcp.args, env: bot.mcp.env,
     // A tool waits for the user's answer; the tools ask themselves where it matters.
@@ -238,6 +239,7 @@ function start({ threadId, cwd, model, serviceTier, approvalPolicy = "untrusted"
   const state = spawnRuntime(threadId, cwd);
   // What a chat reopened without its tab should show (listed on codex_runtimes).
   state.settings = { model: model || null, reasoningEffort: null, serviceTier: serviceTier || null, approvalPolicy };
+  state.sandbox = sandbox;
   sessions.set(threadId, state); workspaceStatus.notify("codex_runtimes");
   state.ready = state.request("initialize", INITIALIZE).then(() => state.request("thread/resume", { ...botOptions(state), threadId, cwd, model: model || null, serviceTier: serviceTier || null, approvalPolicy, ...(sandbox ? { sandbox } : {}) })).then((result) => { state.title = state.title || result?.thread?.name || result?.thread?.preview || ""; return result; });
   // A runtime that never resumed is useless; drop it so the next request retries.
@@ -249,6 +251,7 @@ function start({ threadId, cwd, model, serviceTier, approvalPolicy = "untrusted"
 async function create({ cwd, model, serviceTier, approvalPolicy = "untrusted", sandbox }) {
   const state = spawnRuntime(null, cwd);
   state.settings = { model: model || null, reasoningEffort: null, serviceTier: serviceTier || null, approvalPolicy };
+  state.sandbox = sandbox;
   try {
     await state.request("initialize", INITIALIZE);
     const result = await state.request("thread/start", { ...botOptions(state), cwd, model: model || null, serviceTier: serviceTier || null, approvalPolicy, ...(sandbox ? { sandbox } : {}) });
@@ -264,7 +267,9 @@ async function create({ cwd, model, serviceTier, approvalPolicy = "untrusted", s
   scheduleIdleShutdown(state);
   return state;
 }
-async function prompt(state, text, model = null, approvalPolicy = null, images = [], clientUserMessageId = null, effort = null, serviceTier = null) { await state.ready; if (!state.title && text) state.title = text; const result = await state.request("turn/start", { threadId: state.threadId, cwd: state.cwd, input: [...(text ? [{ type: "text", text }] : []), ...images.map((url) => ({ type: "image", url }))], clientUserMessageId, approvalPolicy, model, effort, serviceTier, summary: "auto" }); if (state.settings) { if (model) state.settings.model = model; if (effort) state.settings.reasoningEffort = effort; if (serviceTier) state.settings.serviceTier = serviceTier; if (approvalPolicy) state.settings.approvalPolicy = approvalPolicy; } state.activeTurnId = result?.turn?.id || result?.id || state.activeTurnId; if (state.activeTurnId) cancelIdleShutdown(state); workspaceStatus.notify("codex_runtimes"); return result; }
+// `sandbox` also applies to a thread that was loaded with another one.
+const SANDBOX_POLICIES = { "read-only": "readOnly", "workspace-write": "workspaceWrite" };
+async function prompt(state, text, model = null, approvalPolicy = null, images = [], clientUserMessageId = null, effort = null, serviceTier = null, sandbox = null) { await state.ready; if (!state.title && text) state.title = text; const result = await state.request("turn/start", { threadId: state.threadId, cwd: state.cwd, input: [...(text ? [{ type: "text", text }] : []), ...images.map((url) => ({ type: "image", url }))], clientUserMessageId, approvalPolicy, model, effort, serviceTier, summary: "auto", ...(sandbox && sandbox !== state.sandbox ? { sandboxPolicy: { type: SANDBOX_POLICIES[sandbox] } } : {}) }); if (sandbox) state.sandbox = sandbox; if (state.settings) { if (model) state.settings.model = model; if (effort) state.settings.reasoningEffort = effort; if (serviceTier) state.settings.serviceTier = serviceTier; if (approvalPolicy) state.settings.approvalPolicy = approvalPolicy; } state.activeTurnId = result?.turn?.id || result?.id || state.activeTurnId; if (state.activeTurnId) cancelIdleShutdown(state); workspaceStatus.notify("codex_runtimes"); return result; }
 // Adds input to the running turn. Codex refuses it if that turn has already ended.
 async function steer(state, text, images = [], clientUserMessageId = null) {
   await state.ready;

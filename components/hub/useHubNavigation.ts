@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { EMPTY_SHELL, HUB_PLACE_STORAGE_KEY, forgetPage, parsePlace, restorePlace, syncMachines, type HubState, type ShellState } from "@/lib/hub-shell";
+import { EMPTY_SHELL, HUB_PLACE_STORAGE_KEY, forgetPage, parsePlace, restorePlace, resumeChoice, syncMachines, type HubState, type ShellState } from "@/lib/hub-shell";
 import { confirmAction } from "@/lib/confirm-action";
 import type { Runtime } from "@/hooks/useHubWorkspace";
 
@@ -10,6 +10,8 @@ export function useHubNavigation(hub: HubState | null, unified: boolean, runtime
   // Messages and answers arrive between renders and must build on the latest state.
   const shellRef = useRef(shell);
   const removing = useRef<string | null>(null);
+  const machines = useRef<string[]>([]);
+  useLayoutEffect(() => { machines.current = hub?.machines.map(({ id }) => id) ?? []; }, [hub]);
   const update = useCallback((next: ShellState, syncing = false) => {
     const previous = shellRef.current.current?.machineId;
     if (unified && previous && previous !== next.current?.machineId) {
@@ -18,7 +20,9 @@ export function useHubNavigation(hub: HubState | null, unified: boolean, runtime
         if (!syncing) void confirmAction("Switch machines and discard unsaved edits?").then((ok) => {
           // Only from where it was asked.
           if (!ok || shellRef.current.current?.machineId !== previous) return;
-          shellRef.current = forgetPage(next, previous);
+          const choice = resumeChoice(shellRef.current, next, machines.current);
+          if (!choice) return;
+          shellRef.current = forgetPage(choice, previous);
           setShell(shellRef.current);
         });
         return;

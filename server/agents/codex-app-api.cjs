@@ -167,6 +167,7 @@ async function handle(req, res, url) {
     }
     if (action === "stop-turn") {
       const current = appServer.inbox(id, terminals.authorizedCwd);
+      global.__tianforgeBotAgents?.userAction(id, session.cwd, "abort");
       return send(res, 200, { result: await appServer.interrupt(current, null, body.stopToken ?? null) });
     }
     if (action === "interrupt") {
@@ -193,7 +194,9 @@ async function handle(req, res, url) {
         await claim(session, "ignore");
         // The runtime may have closed while claiming; do not start a new one for it.
         if (!appServer.isClaimed(id)) throw requestError("No active turn to add this message to", "no_active_turn");
-        return send(res, 202, { turn: await appServer.steer(runtime(session, url), text, images, clientMessageId) });
+        const turn = await appServer.steer(runtime(session, url), text, images, clientMessageId);
+        global.__tianforgeBotAgents?.userAction(id, session.cwd, "prompt");
+        return send(res, 202, { turn });
       }
       const options = turnOptions(body);
       await claim(session, body.terminals);
@@ -225,6 +228,8 @@ async function sendQueued(id, cwd, body, allowStart = false) {
   const options = turnOptions(body);
   const thread = runtime(session, new URL("http://localhost/"));
   if (!images.length && (text === "/compact" || text === "/review")) return appServer.command(thread, text.slice(1));
-  return appServer.prompt(thread, text, options.model, options.approvalPolicy, images, clientMessageId, options.effort, options.serviceTier);
+  const turn = await appServer.prompt(thread, text, options.model, options.approvalPolicy, images, clientMessageId, options.effort, options.serviceTier);
+  global.__tianforgeBotAgents?.userAction(id, cwd, "prompt");
+  return turn;
 }
 module.exports = { isPath, handle, sendQueued };

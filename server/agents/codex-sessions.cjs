@@ -297,6 +297,12 @@ async function workflowResult(id, session) {
   const text = message?.text.trim() || "";
   return { workflowResult: { status: turn.status, text: text.slice(-6000), truncated: text.length > 6000 } };
 }
+/** The final reply of the latest turn in full; null when that turn did not end with one. */
+async function lastReply(id) {
+  const turn = (await codexCatalog.readThread(id, { includeTurns: true }))?.turns?.at(-1);
+  if (!turn || turn.status === "failed" || turn.status === "interrupted") return null;
+  return turn.items?.findLast((item) => item.type === "agentMessage" && item.text?.trim())?.text.trim() ?? null;
+}
 async function getSessionPreview(id) {
   const session = withSummary(await requireSession(id));
   return { session, recentMessages: readRecentMessages(session).slice(-6) };
@@ -392,4 +398,4 @@ async function rename(id, name) {
   return { ...session, name: name.trim() };
 }
 
-module.exports = { workflowResult, listSessions, requireSession, getSessionPreview, latestTurnId, readRecentMessages, archive, unarchive, remove, rename };
+module.exports = { lastReply, workflowResult, listSessions, requireSession, getSessionPreview, latestTurnId, readRecentMessages, archive, unarchive, remove, rename };

@@ -20,6 +20,8 @@ const RESTARTED = "服务重启时它还在运行，已中断；会话还在，�
 /** How often failed checks go back to the session, and how often one piece of work waits for a limit. */
 const CHECK_ROUNDS = 2;
 const LIMIT_WAITS = 12;
+/** A worktree without any change is kept this long for a follow-up. */
+const UNCHANGED_KEPT = 24 * 3_600_000;
 const MINUTE = 60_000;
 
 export interface BotWorkDeps {
@@ -76,11 +78,13 @@ export type BotWorkManager = ReturnType<typeof createBotWorkManager>;
 
 export function createBotWorkManager(deps: BotWorkDeps) {
   const now = () => deps.now?.() ?? Date.now();
-  type Follow = { session?: WorkerSession; off?(): void; lastAt: number; /** Its turn was stopped only to send `inbox`. */ interrupted?: boolean; checks?: AbortController };
+  type Follow = { session?: WorkerSession; off?(): void; lastAt: number; /** Its turn was stopped only to send `inbox`. */ interrupted?: boolean; checks?: AbortController; /** The session was closed during the checks, and is opened again if they send something back. */ closed?: boolean };
   /** Runs this process follows, by work id. */
   const following = new Map<string, Follow>();
   let pumping: Promise<void> = Promise.resolve();
   let closed = false;
+  /** Work whose change is being merged or discarded. */
+  const delivering = new Set<string>();
 
   function update(work: BotWork, patch: Partial<BotWork>): BotWork | null {
     const next = patchWork(work.botId, work.id, patch);
@@ -108,23 +112,40 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     if (outcome.status !== "stopped" && latest?.status === "stopped") return;
     // A message that came in at the very end is work still to do, not an outcome.
     const again = outcome.status === "done" && !!latest?.inbox?.length;
-    const saved = update(work, { ...outcome, ...change, ...(again ? { status: "queued" as const } : {}), endedAt: again ? null : now(), ask: undefined, quietSince: undefined, resumeAt: undefined, reportPending: report && !again ? true : undefined });
+    const saved = update(work, { ...outcome, ...change, ...(again ? { status: "queued" as const } : {}), endedAt: again ? null : now(), ask: undefined, quietSince: undefined, askedAt: undefined, resumeAt: undefined, reportPending: report && !again ? true : undefined });
     if (saved && report && !again) deps.report(saved);
     void pump();
   }
   const fail = (work: BotWork, error: unknown) => finish(work, { status: "failed", error: (error instanceof Error ? error.message : String(error)).slice(0, 2000) });
 
+  async function send(work: BotWork, session: WorkerSession, message: string): Promise<void> {
+    await session.send(message);
+    // Stopped while the turn was starting, when there was nothing to stop yet.
+    if (current(work)?.status === "stopped") await session.stop();
+  }
+
   /** The next turn of a session that is followed already. */
   async function next(work: BotWork, session: WorkerSession, message: string): Promise<void> {
-    update(work, { status: "running", runAt: now(), quietSince: undefined });
     const follow = following.get(work.id);
+    if (follow?.closed) {
+      release(work.id);
+      update(work, { status: "queued", inbox: [message] });
+      return void pump();
+    }
+    update(work, { status: "running", runAt: now(), quietSince: undefined });
     if (follow) follow.lastAt = now();
-    await session.send(message);
+    await send(work, session, message);
   }
 
   async function onEnd(work: BotWork, session: WorkerSession, event: Extract<WorkerEvent, { type: "end" }>): Promise<void> {
     const saved = current(work), state = following.get(work.id);
     if (!saved || !state || BOT_WORK_ENDED.has(saved.status)) return;
+    if (saved.status === "checking") {
+      // An idle session is closed after a while; its turn had ended, and the checks go on without it.
+      if (event.status === "interrupted") { state.closed = true; return; }
+      // The user went on in it: what is checked is no longer what there is.
+      state.checks?.abort();
+    }
     const result = event.text ? { result: event.text.slice(0, BOT_LIMITS.result) } : {};
     if (saved.inbox?.length && (event.status === "done" || (event.status === "stopped" && state.interrupted))) {
       state.interrupted = false;
@@ -175,7 +196,9 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       }
       const { ask } = event;
       if ((saved.ask?.id ?? null) === (ask?.id ?? null) && (saved.status === "waiting_user") === !!ask) return;
-      const changed = update(work, { status: ask ? "waiting_user" : "running", ask: ask ?? undefined, quietSince: undefined });
+      // The user's time to answer does not count towards the limit of the run.
+      const waited = !ask && saved.askedAt ? { runAt: (saved.runAt ?? now()) + now() - saved.askedAt } : {};
+      const changed = update(work, { status: ask ? "waiting_user" : "running", ask: ask ?? undefined, askedAt: ask ? saved.askedAt ?? now() : undefined, quietSince: undefined, ...waited });
       if (changed && ask) deps.asking(changed);
     });
   }
@@ -187,15 +210,16 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     try {
       const grant = findGrant(bot, work.projectRoot), waiting = work.inbox ?? [];
       let message: string;
+      if ((work.sessionId || work.worktree) && work.cwd && !existsSync(work.cwd)) throw conflict("它的工作目录已经不在了，请另派一个新活");
       if (work.sessionId) {
-        if (work.cwd && !existsSync(work.cwd)) throw conflict("它的工作目录已经不在了，请另派一个新活");
         message = waiting.length ? waiting.join("\n\n") : work.adopted ? workBrief(work, bot.name, { checks: grant?.checks }) : "请继续。";
       } else {
         if (!existsSync(work.projectRoot)) throw notFound(`项目目录不存在：${work.projectRoot}`);
         const cut = work.access === "write" && grant?.worktree !== false && !work.worktree ? await createBotWorktree(work.projectRoot, work.id) : null;
         // Saved before the session starts: a failure from here on still knows its worktree.
         // The real folder: agents record their sessions under it, also when the project is reached through a link.
-        work = update(work, { cwd: cut?.cwd ?? realpathSync(work.projectRoot), ...(cut ? { worktree: cut.worktree } : {}) }) ?? work;
+        // An earlier attempt may have got as far as its worktree: it goes on there, never in the project folder.
+        work = update(work, { cwd: cut?.cwd ?? (work.worktree ? work.cwd : realpathSync(work.projectRoot)), ...(cut ? { worktree: cut.worktree } : {}) }) ?? work;
         // Other work for this project waited to see whether this one keeps to itself.
         if (cut) void pump();
         message = [workBrief(work, bot.name, { uncommitted: cut?.uncommitted, checks: grant?.checks }), ...waiting].join("\n\n");
@@ -207,7 +231,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       if (stopped()) return void following.delete(work.id);
       follow(work, session);
       update(work, { inbox: undefined, runAt: now(), error: undefined });
-      await session.send(message);
+      await send(work, session, message);
     } catch (error) {
       if (stopped()) following.delete(work.id);
       else await fail(work, error);
@@ -238,7 +262,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
   /** Starts everything that may run now. Passes run one after another. */
   function pump(): Promise<void> {
     pumping = pumping.then(async () => {
-      for (const { id } of listBots()) {
+      for (const { id } of listBots()) try {
         for (;;) {
           const bot = getBot(id);
           if (!bot || bot.paused || closed) break;
@@ -251,7 +275,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
           const work = update(ready.work, { status: "running", startedAt: ready.work.startedAt ?? now(), runAt: now(), endedAt: null, resumeAt: undefined });
           if (work) void launch(bot, work);
         }
-      }
+      } catch (error) { console.error(`[bots] could not start queued work of ${id}:`, error); }
     }).catch((error) => console.error("[bots] could not start queued work:", error));
     return pumping;
   }
@@ -259,7 +283,8 @@ export function createBotWorkManager(deps: BotWorkDeps) {
   /** Every half minute: work that went silent, runs too long, or whose usage limit has reset. */
   function tick(): void {
     let due = false;
-    for (const bot of listBots()) for (const work of readWorks(bot.id)) {
+    for (const bot of listBots()) for (const work of worksOf(bot)) {
+      if (botWorkDeliverable(work) && work.change?.files === 0 && now() - (work.endedAt ?? now()) > UNCHANGED_KEPT) void tidy(work);
       if (work.status === "queued" && work.resumeAt && work.resumeAt <= now()) due = true;
       const session = following.get(work.id)?.session;
       if (work.status !== "running" || !session) continue;
@@ -272,6 +297,31 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       }
     }
     if (due) void pump();
+  }
+
+  /** One Bot whose files cannot be read never holds up the others. */
+  function worksOf(bot: Bot): BotWork[] {
+    try { return readWorks(bot.id); } catch (error) { console.error(`[bots] cannot read the work of ${bot.id}:`, error); return []; }
+  }
+
+  /** Runs `act` while nothing else can merge, discard or continue the work. `seen` is when the run ended that the user decided on. */
+  async function deliver(botId: string, workId: string, refusal: string, seen: number | undefined, act: (work: BotWork) => Promise<BotWork["delivery"]>): Promise<BotWork> {
+    const work = find(botId, workId);
+    if (delivering.has(workId)) throw conflict("这个活正在合并或丢弃");
+    if (!botWorkDeliverable(work)) throw conflict(refusal);
+    if (seen !== undefined && work.endedAt !== seen) throw conflict("这个活在你确认之前又跑过一次：看过新的改动再决定");
+    delivering.add(workId);
+    try { return update(work, { delivery: await act(work) }) ?? work; } finally { delivering.delete(workId); }
+  }
+  /** Removes the worktree of work that changed nothing and was not taken up again. */
+  async function tidy(work: BotWork): Promise<void> {
+    if (delivering.has(work.id)) return;
+    if (existsSync(work.worktree!.path)) {
+      const { change } = await changeOf(work);
+      if (change?.files !== 0) { update(work, { change }); return; }
+    }
+    await deliver(work.botId, work.id, "", work.endedAt ?? undefined, async (found) => { await discardBotWork(found); return { state: "discarded", at: now() }; })
+      .catch((error) => { console.warn(`[bots] the unused worktree of ${work.id} is still there: ${String(error)}`); update(work, { change: undefined }); });
   }
 
   return {
@@ -287,6 +337,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       if (bot.paused) throw conflict("这个 Bot 已暂停，不能派新活");
       const title = input.title.trim().replace(/\s+/g, " ").slice(0, BOT_LIMITS.workTitle), prompt = input.prompt.trim();
       if (!title || !prompt) throw badRequest("需要标题和任务说明");
+      if (input.access !== "read" && input.access !== "write") throw badRequest("access 只能是 read 或 write");
       if (prompt.length > BOT_LIMITS.prompt) throw badRequest(`任务说明最多 ${BOT_LIMITS.prompt} 字`);
       const grant = input.once ?? findGrant(bot, input.project);
       if (!grant) throw notFound(`「${input.project}」不在授权的项目里`);
@@ -312,11 +363,12 @@ export function createBotWorkManager(deps: BotWorkDeps) {
      * Another message for work: after its running turn, instead of the rest of that turn (`interrupt`), or as
      * a new run of the session it had.
      */
-    async message(botId: string, workId: string, text: string, chatId: string, interrupt = false): Promise<BotWork> {
+    async message(botId: string, workId: string, text: string, chat: { id: string; engine: BotEngine }, interrupt = false): Promise<BotWork> {
       const message = text.trim();
       if (!message || message.length > BOT_LIMITS.prompt) throw badRequest(`消息需要 1–${BOT_LIMITS.prompt} 字`);
       const work = find(botId, workId);
       if (requireBot(botId).paused) throw conflict("这个 Bot 已暂停");
+      if (delivering.has(work.id)) throw conflict("这个活正在合并或丢弃：等它结束");
       if (work.delivery) throw conflict(`这个活的改动已${work.delivery.state === "merged" ? "合并" : "丢弃"}，工作树也删了：请另派一个新活`);
       if (!BOT_WORK_ENDED.has(work.status)) {
         const saved = update(work, { inbox: [...(work.inbox ?? []), message] }) ?? work;
@@ -324,7 +376,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
         if (interrupt && state?.session?.busy()) { state.interrupted = true; await state.session.stop(); }
         return saved;
       }
-      const saved = update(work, { status: "queued", inbox: [message], chatId, after: undefined, error: undefined, checks: undefined, checkRounds: undefined, checkedState: undefined, limitWaits: undefined, reportPending: undefined });
+      const saved = update(work, { status: "queued", inbox: [...(work.inbox ?? []), message], chatId: chat.id, chatEngine: chat.engine === "pi" ? undefined : chat.engine, after: undefined, error: undefined, checks: undefined, checkRounds: undefined, checkedState: undefined, limitWaits: undefined, reportPending: undefined });
       void pump();
       return saved ?? work;
     },
@@ -347,23 +399,19 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       return find(botId, workId);
     },
 
-    async merge(botId: string, workId: string): Promise<BotWork> {
-      const work = find(botId, workId);
-      if (!botWorkDeliverable(work)) throw conflict("这个活没有等着合并的改动");
+    merge: (botId: string, workId: string, seen?: number): Promise<BotWork> => deliver(botId, workId, "这个活没有等着合并的改动", seen, async (work) => {
       const { commitSha } = await mergeBotWork(work, requireBot(botId).name);
-      return update(work, { delivery: { state: "merged", at: now(), ...(commitSha ? { commitSha } : {}) } }) ?? work;
-    },
+      return { state: "merged", at: now(), ...(commitSha ? { commitSha } : {}) };
+    }),
 
-    async discard(botId: string, workId: string): Promise<BotWork> {
-      const work = find(botId, workId);
-      if (!botWorkDeliverable(work)) throw conflict("这个活没有可以丢弃的工作树");
+    discard: (botId: string, workId: string, seen?: number): Promise<BotWork> => deliver(botId, workId, "这个活没有可以丢弃的工作树", seen, async (work) => {
       await discardBotWork(work);
-      return update(work, { delivery: { state: "discarded", at: now() } }) ?? work;
-    },
+      return { state: "discarded", at: now() };
+    }),
 
     /** After a restart: runs nobody follows any more are interrupted, and waiting work goes on. */
     recover(): void {
-      for (const bot of listBots()) for (const work of readWorks(bot.id)) {
+      for (const bot of listBots()) for (const work of worksOf(bot)) {
         if (active(work) && !following.has(work.id)) void finish(work, { status: "interrupted", error: RESTARTED });
         else if (work.reportPending) deps.report(work);
       }

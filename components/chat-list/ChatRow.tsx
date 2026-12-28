@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Star } from "lucide-react";
 import { favoriteConversationsFor, isFavoriteConversation, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import type { BotEngine } from "@/lib/bot-types";
 import { changeChat, type ChatAction } from "@/lib/chat-actions";
 import { confirmAction } from "@/lib/confirm-action";
+import { isComposingKeyEvent } from "@/lib/keyboard";
 import { locateRow } from "@/lib/locate-row";
 import type { ProductStatusId } from "@/lib/product-status";
 import { relativeTime } from "@/lib/relative-time";
@@ -46,6 +47,8 @@ export interface ChatRowProps {
   onChanged(action: ChatAction, name?: string): void;
 }
 
+/** The longest name each agent takes. */
+const NAME_LIMIT: Record<BotEngine, number> = { pi: 200, claude: 120, codex: 120 };
 const NAMES: Record<ChatAction, string> = { rename: "Rename", archive: "Archive", unarchive: "Restore", delete: "Delete" };
 
 /** One chat in any list of chats, on any agent: the same row, menu, renaming and deleting everywhere. */
@@ -81,10 +84,17 @@ export function ChatRow({ chat, archived, selected, at, status, detail, tooltip,
     // Stays open when it was refused, so nothing has to be typed again.
     if (await act("rename", name)) setMode("row"); else done.current = false;
   };
-  return <div ref={row} className="chat-row" data-chat={chat.id} data-mode={mode} aria-current={selected ? "true" : undefined} aria-busy={busy || undefined} tabIndex={-1} style={depth ? { paddingLeft: depth * 12 } : undefined}>
+  /** Escape keeps the chat. An Enter still held down from the menu is no answer. */
+  const answering = (event: KeyboardEvent) => {
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
+    if (event.key !== "Escape") return;
+    event.preventDefault(); event.stopPropagation();
+    if (!busy) { setMode("row"); row.current?.focus(); }
+  };
+  return <div ref={row} className="chat-row" data-chat={chat.id} data-mode={mode} data-owns-escape={mode === "delete" || undefined} onKeyDown={mode === "delete" ? answering : undefined} aria-current={selected ? "true" : undefined} aria-busy={busy || undefined} tabIndex={-1} style={depth ? { paddingLeft: depth * 12 } : undefined}>
     {mode === "rename" ? <span className="chat-row-edit">
-      <input aria-label={`New name of ${chat.title}`} autoFocus defaultValue={current} maxLength={200} readOnly={busy} onFocus={(event) => event.currentTarget.select()} onBlur={(event) => void rename(event.currentTarget.value)}
-        onKeyDown={(event) => { if (event.nativeEvent.isComposing) return; if (event.key === "Enter") void rename(event.currentTarget.value); if (event.key === "Escape") { event.stopPropagation(); done.current = true; setError(null); setMode("row"); } }} />
+      <input aria-label={`New name of ${chat.title}`} autoFocus defaultValue={current} maxLength={NAME_LIMIT[chat.engine]} readOnly={busy} onFocus={(event) => event.currentTarget.select()} onBlur={(event) => void rename(event.currentTarget.value)}
+        onKeyDown={(event) => { if (isComposingKeyEvent(event)) return; if (event.key === "Enter") void rename(event.currentTarget.value); if (event.key === "Escape") { event.stopPropagation(); done.current = true; setError(null); setMode("row"); } }} />
       {error && <small role="alert" title={error}>{error}</small>}
     </span> : mode === "delete" ? <>
       <span className="chat-row-text"><strong>Delete “{chat.title}”?</strong><small title={deleteNote}>{deleteNote ?? "With its saved copies in this browser"}</small></span>

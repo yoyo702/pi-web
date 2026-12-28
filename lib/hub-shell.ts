@@ -198,6 +198,12 @@ export function forgetPage(state: ShellState, machineId: string): ShellState {
   return { ...state, frames: state.frames.filter((id) => id !== machineId), activeProjects: without(state.activeProjects, machineId), asked: without(state.asked, machineId) };
 }
 
+/** What the user chose before a question that took a while: `next` was made before it, `state` is from now. Null when that machine is gone. */
+export function resumeChoice(state: ShellState, { current, pending, frames, lastRequestId }: ShellState, ids: string[]): ShellState | null {
+  if (current && !ids.includes(current.machineId)) return null;
+  return { ...state, current, pending, frames: frames.filter((id) => ids.includes(id)), lastRequestId: Math.max(state.lastRequestId, lastRequestId) };
+}
+
 /** Follows the hub's machines. When the one on screen is gone, or there was none, another one is shown. */
 export function syncMachines(state: ShellState, ids: string[]): ShellState {
   const isGone = (id: string) => !ids.includes(id);

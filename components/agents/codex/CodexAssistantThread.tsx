@@ -213,7 +213,7 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
   // While Codex runs, Send adds the message to the current turn (steer); "queue" (or a
   // slash command, or a turn that can no longer take input) waits for the next turn.
   // Without `canSteer` (Claude) every message sent during a turn is queued.
-  const mention = useBotMention({ value, images: images.length, onSent: (text) => { if (textareaRef.current?.value === text) updateDraft("", []); } });
+  const mention = useBotMention({ value, images: images.length, onSent: (text) => setValue((current) => current === text ? "" : current) });
   const toBot = useRef(mention.send);
   toBot.current = mention.send;
   const pickBot = useCallback((text: string) => { updateValue(text); textareaRef.current?.focus(); }, [updateValue]);

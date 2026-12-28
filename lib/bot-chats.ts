@@ -6,10 +6,10 @@ import { botIdOfCwd, botWorkspace, ensureWorkspace, getBot, listBots, readHandof
 import { botQuestions, type CliState } from "./bot-agents";
 import { HANDOFF_PREFIX } from "./bot-context";
 import { piSessions, sessionState } from "./bot-engines";
-import { listProjectSessions, readProjectSession } from "./bot-sessions";
+import { listProjectSessions, readLastReply, readProjectSession } from "./bot-sessions";
 import { BOT_LIMITS, BOT_WORK_ENDED, type BotAgent, type BotChat, type BotEngine, type BotHandoff, type BotHandoffSource } from "./bot-types";
 import { DEV_TASK_WAKE, type WakeSession } from "./dev-tasks-wake";
-import { badRequest, conflict } from "./http-error";
+import { badRequest, conflict, notFound } from "./http-error";
 
 type ClaudeState = CliState & { sessionId: string; running: boolean; starting?: boolean; launchModel: string; permissionMode: string | null; nextEventSeq: number; incoming: Map<string, unknown>; tasks: Map<string, unknown> };
 type CodexState = CliState & { activeTurnId: string | null; nextEventSeq: number; incoming: Map<string, unknown>; ready: Promise<unknown>; settings?: { model: string | null; approvalPolicy: string; reasoningEffort: string | null }; request(method: string, params: object): Promise<unknown> };
@@ -25,6 +25,13 @@ const codex = () => require("../server/agents/codex-app-server.cjs") as {
   prompt(state: CodexState, text: string, model: string | null, approvalPolicy: string, images: string[], messageId: null, effort: string | null): Promise<unknown>;
   subscribe(state: CodexState, listener: (message: { method?: string; id?: unknown }) => void, after: number): () => void;
 };
+const claudeSessions = () => require("../server/agents/claude-sessions.cjs") as {
+  sessionFile(id: string, cwd: string): string | null;
+  readHistory(id: string, cwd: string, page: object): { records: { type: string; parentToolUseId?: string; message?: { model?: string } }[] };
+};
+const codexSessions = () => require("../server/agents/codex-sessions.cjs") as { requireSession(id: string): Promise<unknown> };
+/** The model the user last used in a chat, which its next process would otherwise not know. */
+const lastClaudeModel = (id: string, cwd: string) => claudeSessions().readHistory(id, cwd, {}).records.findLast((record) => record.type === "assistant" && !record.parentToolUseId && record.message?.model && !record.message.model.startsWith("<"))?.message?.model;
 const terminalOwns = (id: string) => (require("../server/agents/terminal-manager.cjs") as { runtimeForSession(id: string): unknown }).runtimeForSession(id);
 /** Codex asks before commands its sandbox does not cover, as in a chat the user opens. */
 const CODEX_POLICY = "on-request";
@@ -73,22 +80,27 @@ export async function cliWakeSession(engine: Exclude<BotEngine, "pi">, id: strin
   const { agent } = requireBot(botIdOfCwd(cwd) ?? "");
   if (start && terminalOwns(id)) throw conflict("This chat is open in a terminal");
   const listeners = new Set<(event: WakeEvent) => void>(), emit = (event: WakeEvent) => { for (const listener of listeners) listener(event); };
-  let state: ClaudeState | CodexState | null, send: (text: string) => Promise<unknown>, busy: () => boolean, watch: (event: (type: "settled" | "answered" | "closed") => void) => () => void;
+  let state: ClaudeState | CodexState | null, send: (text: string) => Promise<unknown>, busy: () => boolean, watch: (event: (type: "accepted" | "settled" | "answered" | "closed") => void) => () => void;
   if (engine === "claude") {
+    // Opening a chat that was deleted would start an empty one with its id.
+    if (start && !claude().get(id) && !claudeSessions().sessionFile(id, cwd)) throw notFound("This chat no longer exists");
     const own = claude().get(id) ?? (start ? claude().open(id, cwd) : null);
     if (!own) return null;
+    const model = own.launchModel || (start && lastClaudeModel(id, cwd)) || modelOf(agent, "claude");
     state = own;
     busy = () => !!(own.running || own.starting || own.tasks.size);
-    send = (text) => claude().send(own, { text, model: own.launchModel || modelOf(agent, "claude"), permissionMode: own.permissionMode || "default" });
-    watch = (event) => claude().subscribe(own, ({ type }) => { if (type === "result") event("settled"); else if (type === "pi/resolved") event("answered"); else if (type === "pi/closed" || type === "pi/stopped") event("closed"); }, own.nextEventSeq - 1);
+    send = (text) => claude().send(own, { text, model, permissionMode: own.permissionMode || "default" });
+    watch = (event) => claude().subscribe(own, ({ type }) => { if (!type.startsWith("pi/") && type !== "user") event("accepted"); if (type === "result") event("settled"); else if (type === "pi/resolved") event("answered"); else if (type === "pi/closed" || type === "pi/stopped") event("closed"); }, own.nextEventSeq - 1);
   } else {
-    const own = codex().get(id) ?? (start ? codex().start({ threadId: id, cwd, model: modelOf(agent, "codex") || null, approvalPolicy: CODEX_POLICY }) : null);
+    if (start && !codex().get(id)) await codexSessions().requireSession(id).catch((error) => { throw (error as { code?: string }).code === "not_found" ? notFound("This chat no longer exists") : error; });
+    // Without a model Codex goes on with the one the chat had.
+    const own = codex().get(id) ?? (start ? codex().start({ threadId: id, cwd, model: null, approvalPolicy: CODEX_POLICY }) : null);
     if (!own) return null;
     if (start) await own.ready;
     state = own;
     busy = () => !!own.activeTurnId;
-    send = (text) => codex().prompt(own, text, own.settings?.model || modelOf(agent, "codex") || null, own.settings?.approvalPolicy || CODEX_POLICY, [], null, own.settings?.reasoningEffort || agent.effort || null);
-    watch = (event) => codex().subscribe(own, ({ method, id: request }) => { if (method === "turn/completed" && request == null) event("settled"); else if (method === "serverRequest/resolved") event("answered"); else if (method === "codex/closed") event("closed"); }, own.nextEventSeq - 1);
+    send = (text) => codex().prompt(own, text, own.settings?.model || null, own.settings?.approvalPolicy || CODEX_POLICY, [], null, own.settings?.reasoningEffort || null);
+    watch = (event) => codex().subscribe(own, ({ method, id: request }) => { if (method === "turn/started") event("accepted"); if (method === "turn/completed" && request == null) event("settled"); else if (method === "serverRequest/resolved") event("answered"); else if (method === "codex/closed") event("closed"); }, own.nextEventSeq - 1);
   }
   const own = state;
   return {
@@ -98,13 +110,14 @@ export async function cliWakeSession(engine: Exclude<BotEngine, "pi">, id: strin
     async send(command) {
       const message = String(command.message ?? "");
       own.botWake = Date.now();
-      await send(message);
-      emit({ type: "message_end", message: { role: "user", content: message } });
+      // The message counts as said once the agent works on it: a program that does not even start never saw it.
+      const off = watch((event) => { if (event !== "accepted" && event !== "closed") return; off(); if (event === "accepted") emit({ type: "message_end", message: { role: "user", content: message } }); });
+      try { await send(message); } catch (error) { off(); throw error; }
       return { promptSequence: ++sequence };
     },
     onEvent(listener) {
       listeners.add(listener);
-      const off = watch((event) => { if (event !== "closed") listener({ type: event === "settled" ? "agent_settled" : "extension_ui_closed" }); });
+      const off = watch((event) => { if (event === "settled" || event === "answered") listener({ type: event === "settled" ? "agent_settled" : "extension_ui_closed" }); });
       return () => { listeners.delete(listener); off(); };
     },
     onDestroy: (listener) => watch((event) => { if (event === "closed") listener(); }),
@@ -149,14 +162,25 @@ export async function handOver(botId: string, text: string, from: BotHandoffSour
 export async function settleHandoffs(changed: () => void): Promise<void> {
   for (const { id: botId } of listBots()) for (const handoff of readHandoffs(botId)) {
     if (handoff.status !== "running" || !handoff.chatId || !resting(handoff)) continue;
-    const messages = await readProjectSession(handoff.engine, handoff.chatId, botWorkspace(botId), 4).catch(() => []);
+    const reply = await readLastReply(handoff.engine, handoff.chatId, botWorkspace(botId), BOT_LIMITS.result).catch(() => null);
     if (!resting(handoff) || !getBot(botId)) continue;
-    const last = messages.at(-1);
-    saveHandoff({ ...handoff, endedAt: Date.now(), ...(last?.role === "assistant" ? { status: "done", result: last.text } : { status: "failed", error: "It ended without a reply" }) });
+    saveHandoff({ ...handoff, endedAt: Date.now(), ...(reply ? { status: "done", result: reply } : { status: "failed", error: "It ended without a reply" }) });
     changed();
   }
 }
-function resting({ botId, chatId, engine }: BotHandoff): boolean {
-  return sessionState(engine, chatId!) === "idle" && !botQuestions(botId).some((question) => question.chatId === chatId)
-    && !readWorks(botId).some((work) => work.chatId === chatId && (!BOT_WORK_ENDED.has(work.status) || work.reportPending));
+/** After a restart: jobs whose chat was cut short, unless work it handed out will still wake it. */
+export function recoverHandoffs(): void {
+  for (const { id } of listBots()) for (const handoff of readHandoffs(id)) {
+    if (handoff.status !== "running" || (handoff.chatId && waitsForWork(handoff))) continue;
+    failHandoff(handoff, "TianForge restarted before it was finished. Open its chat to go on");
+  }
+}
+export function failHandoffs(chatId: string, error: string): void {
+  for (const { id } of listBots()) for (const handoff of readHandoffs(id)) if (handoff.chatId === chatId && handoff.status === "running") failHandoff(handoff, error);
+}
+const failHandoff = (handoff: BotHandoff, error: string) => saveHandoff({ ...handoff, status: "failed", error, endedAt: Date.now() });
+const waitsForWork = ({ botId, chatId }: BotHandoff) => readWorks(botId).some((work) => work.chatId === chatId && (!BOT_WORK_ENDED.has(work.status) || work.reportPending));
+function resting(handoff: BotHandoff): boolean {
+  const { botId, chatId, engine } = handoff;
+  return sessionState(engine, chatId!) === "idle" && !botQuestions(botId).some((question) => question.chatId === chatId) && !waitsForWork(handoff);
 }

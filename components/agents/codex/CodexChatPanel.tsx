@@ -3,8 +3,7 @@
 import { InterruptedTurn } from "@/components/ServerRestartNotice";
 
 import { ChatHeading } from "@/components/ChatDestination";
-import { BotStrip, ChatSource } from "@/components/bots/BotStrip";
-import type { BotHandoffSource } from "@/lib/bot-types";
+import { BotStrip, ChatSource, useChatPlace } from "@/components/bots/BotStrip";
 import { DisplayMenu } from "@/components/ConversationDisplay";
 
 import { streamFailureFor } from "@/lib/agents/stream-failure";
@@ -531,7 +530,8 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
   }, [approvalPolicy, chatModel, fetch, onOpenFork, reasoningEffort, runState, serviceTier, sessionName, setDraft, terminal.cwd, threadId]);
   const forkFrom = useCallback((lastTurnId: string, text: string) => void forkChat(lastTurnId, text), [forkChat]);
 
-  const chatSource = useMemo<BotHandoffSource>(() => ({ engine: "codex", sessionId: threadId ?? "", cwd: terminal.cwd, title: sessionName }), [sessionName, terminal.cwd, threadId]);
+  const draftKey = `codex:${threadId ?? terminal.sourceSessionId ?? workspaceTabId}`;
+  const chatSource = useChatPlace({ engine: "codex", sessionId: threadId ?? "", cwd: terminal.cwd, title: sessionName, draft: draftKey });
   return <ChatSource.Provider value={chatSource}><section style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)" }}>
     <header style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
       <ChatHeading label="Codex Chat" title={sessionName} cwd={terminal.cwd} isNew={!threadId} />
@@ -550,13 +550,13 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
     <div style={{ flex: 1, minHeight: 0 }}>
       <CodexAssistantThread active={active} contextUsage={contextUsage}
         changeSource={threadId ? { provider: "codex", sessionId: threadId } : undefined}
-        aboveComposer={<><SubAgentStatusBar key={threadId ?? workspaceTabId} agents={subAgents} />{active && <BotStrip engine="codex" sessionId={threadId ?? null} cwd={terminal.cwd} />}</>}
+        aboveComposer={<><SubAgentStatusBar key={threadId ?? workspaceTabId} agents={subAgents} />{active && <BotStrip engine="codex" sessionId={threadId ?? null} cwd={terminal.cwd} draft={draftKey} />}</>}
         items={items}
         running={sending || runState === "working" || runState === "approval"}
         loaded={connection !== "loading"}
         approvals={approvals}
         cwd={terminal.cwd}
-        draftKey={`codex:${threadId ?? terminal.sourceSessionId ?? workspaceTabId}`}
+        draftKey={draftKey}
         modelLabel={chatModel || sessionModel || "Model unknown"}
         modelValue={chatModel}
         modelOptions={modelOptions}

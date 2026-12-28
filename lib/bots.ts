@@ -5,11 +5,11 @@
 // persisted, retried, sent once the chat is free, and held after the user's Stop until they write again.
 // Unlike there, a chat that asked the user something still hears of its other work.
 /* eslint-disable @typescript-eslint/no-require-imports */
-import { botIdOfCwd, botWakesFile, getBot, listBots, markSchedule, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
+import { botIdOfCwd, botWakesFile, clearLaunchFiles, getBot, listBots, markSchedule, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
 import { BOT_REPORT_PREFIX, botReport } from "./bot-context";
 import { listServices, startService, stopServices } from "./bot-commands";
 import { installBotAgents } from "./bot-agents";
-import { chatOwner, cliWakeSession, handOver, settleHandoffs, startBotChat } from "./bot-chats";
+import { chatOwner, cliWakeSession, failHandoffs, handOver, recoverHandoffs, settleHandoffs, startBotChat } from "./bot-chats";
 import { openWorker, piSessions } from "./bot-engines";
 import { createBotWorkManager, type BotWorkManager } from "./bot-work";
 import { BOT_WORK_ENDED, type BotHandoff, type BotHandoffSource, type BotSchedule, type BotWork } from "./bot-types";
@@ -19,8 +19,8 @@ const TICK = 30_000;
 const bus = () => require("../server/workspace-status.cjs") as { registerProvider(kind: string, provider: () => object): void; notify(kind: string): void; subscribe(listener: (message: { type: string }) => void): () => void };
 
 type Shared = { manager: BotWorkManager; wakes: WakeDispatcher; store: WakeStore; revision: number;
-  /** Before the server stops its sessions: nothing new starts, and what they were doing is kept for the next start. */
-  close(): void };
+  /** Before the server stops its sessions: nothing new starts, and what they were doing is kept for the next start. Resolves once its services are down. */
+  close(): Promise<unknown> };
 declare global { var __tianforgeBots: Shared | undefined }
 
 /** Pi's dialogs raise no notification of their own, and a Bot's come up while nobody looks. Never throws. */
@@ -43,6 +43,7 @@ const workById = (id: string): BotWork | undefined => {
 };
 /** Tells one outcome of a piece of work from its later ones. */
 const outcomeOf = (work: BotWork) => work.quietSince ? `quiet ${work.quietSince}` : `${work.status} ${work.endedAt}`;
+const wakeOf = (work: BotWork) => ({ cwd: botWakesFile(), taskId: work.id, sessionId: work.chatId, reason: outcomeOf(work) });
 const roundsUsedUp = (work: BotWork) => roundsOf(work.botId, work.chatId) >= (getBot(work.botId)?.limits.maxRounds ?? 0);
 
 /** Sends a schedule's message to a chat of its own, so that runs do not pile up in one conversation. */
@@ -112,6 +113,12 @@ function create(): Shared {
       if (botId) setRounds(botId, chatId, roundsOf(botId, chatId) + 1);
       botsChanged();
     },
+    dropped(chatId, entries, reason) {
+      // A chat that is gone hears of nothing any more; for one that could not be woken it stays until the user writes there.
+      if (reason === "gone") for (const { taskId } of entries) { const work = workById(taskId); if (work) patchWork(work.botId, work.id, { reportPending: undefined }); }
+      failHandoffs(chatId, reason === "gone" ? "Its chat was deleted" : "Its chat could not be woken with the outcome. Open it to go on");
+      botsChanged();
+    },
     async live(id) {
       const owner = chatOwner(id);
       if (owner && owner.engine !== "pi") return await cliWakeSession(owner.engine, id, owner.cwd, false) ?? undefined;
@@ -132,7 +139,7 @@ function create(): Shared {
       // Claude and Codex notify of their own approvals.
       if (work.engine === "pi") notifyAsking({ botId: work.botId, targetId: work.sessionId!, cwd: work.cwd ?? work.projectRoot, projectRoot: work.projectRoot, title: work.title, detail: work.ask?.text ?? "Waiting for your answer in its session" });
     },
-    report(work) { wakes.enqueue({ cwd: botWakesFile(), taskId: work.id, sessionId: work.chatId, reason: outcomeOf(work) }); },
+    report(work) { wakes.enqueue(wakeOf(work)); },
     changed: botsChanged,
   });
   const starting = new Set<string>();
@@ -151,17 +158,19 @@ function create(): Shared {
   }, TICK);
   timer.unref?.();
   const unfollow = followHandoffs();
-  return { manager, wakes, store, revision: 0, close() { clearInterval(timer); unfollow(); manager.close(); wakes.stop(); void stopServices(); } };
+  return { manager, wakes, store, revision: 0, close() { clearInterval(timer); unfollow(); manager.close(); wakes.stop(); return stopServices(); } };
 }
 
 function shared(): Shared {
   if (!globalThis.__tianforgeBots) {
     const created = globalThis.__tianforgeBots = create();
+    clearLaunchFiles();
     const boot = Date.now().toString(36);
     bus().registerProvider("bots", () => ({ revision: `${boot}:${globalThis.__tianforgeBots?.revision ?? 0}` }));
     installBotAgents();
     created.wakes.start();
     created.manager.recover();
+    recoverHandoffs();
   }
   return globalThis.__tianforgeBots;
 }
@@ -196,15 +205,16 @@ export function noteBotUserAction(chatId: string, cwd: string, kind: "abort" | "
     if (kind === "prompt") setRounds(botId, chatId, 0);
     const { wakes } = shared();
     wakes.userAction(chatId, kind);
-    if (kind === "prompt") for (const work of readWorks(botId)) if (work.chatId === chatId && work.reportPending) wakes.retryWakes(work.id);
+    // Also what was given up meanwhile.
+    if (kind === "prompt") for (const work of readWorks(botId)) if (work.chatId === chatId && work.reportPending) { wakes.enqueue(wakeOf(work)); wakes.retryWakes(work.id); }
     botsChanged();
   } catch (error) { console.warn(`[bots] ${error instanceof Error ? error.message : String(error)}`); }
 }
 
-/** After the Bot was resumed or its limits changed. */
+/** After the Bot was resumed or its settings changed. A chat the user stopped still waits for their next message. */
 export function retryBotReports(botId: string): void {
   const { wakes, manager } = shared();
-  for (const work of readWorks(botId)) if (work.reportPending) wakes.retryWakes(work.id);
+  for (const work of readWorks(botId)) if (work.reportPending) wakes.retryWakes(work.id, true);
   void manager.pump();
 }
 
@@ -217,6 +227,11 @@ export function heldReports(botId: string): Record<string, "stopped" | "limit"> 
     else if (roundsUsedUp(work)) held[work.chatId] = "limit";
   }
   return held;
+}
+
+/** Whether the user does not want to hear when this Bot is done, also with what they asked it themselves. */
+export function botDoneMuted(cwd: string): boolean {
+  try { const botId = botIdOfCwd(cwd); return !!botId && getBot(botId)?.notify.done === false; } catch { return false; }
 }
 
 /**

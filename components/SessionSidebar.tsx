@@ -849,7 +849,8 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
   useEffect(() => {
     if (!piRevealRequest || botFolder) return;
     const target = allSessions.find((session) => session.id === piRevealRequest.id);
-    if (!target) return;
+    // A chat of a Bot is in the Bot's own list.
+    if (!target || isBotWorkspace(target.cwd)) return;
     selectSidebarMode("sessions");
     setSessionsExpanded(true);
     setSessionSearch("");
@@ -886,7 +887,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     void loadSessions();
   }, [onSessionDeleted, loadSessions]);
 
-  if (botFolder) return <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}><div style={{ padding: "12px 10px 4px" }}><TianForgeTitle onOpenSettings={onOpenSettings} /></div><BotChats workspace={(selectedCwdProp || selectedCwd)!} activeId={activeChatId} reveal={piRevealRequest} /></div>;
+  if (botFolder) return <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}><div style={{ padding: "12px 10px 4px" }}><TianForgeTitle onOpenSettings={onOpenSettings} /></div><BotChats key={selectedCwdProp || selectedCwd} workspace={(selectedCwdProp || selectedCwd)!} activeId={activeChatId} reveal={piRevealRequest} onRevealed={onPiRevealHandled} /></div>;
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       {/* Header */}
@@ -1451,7 +1452,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
 
       {/* Optional external agents — separate from the Pi session browser and file explorer. */}
       {!filesOnly && sidebarMode === "agents" && (selectedCwdProp || selectedCwd) && onNewAgent && <>
-        <AgentsPanel cwd={(selectedCwdProp || selectedCwd)!} refreshKey={agentsRefreshKey} style={agentsExpanded && splitExplorer ? { flex: `0 1 ${sessionPane.size}px`, height: sessionPane.size, minHeight: 90 } : agentsExpanded ? { flex: "1 1 0", minHeight: 90 } : { flex: "0 0 auto" }} onExpandedChange={setAgentsExpanded} onNewAgent={onNewAgent} onOpenCodexSession={actions.openCodexChat} onNewCodexChat={actions.newCodexChat} onOpenClaudeChat={actions.openClaudeChat} onNewClaudeChat={actions.newClaudeChat} onForkClaudeChat={actions.forkClaudeChat} onOpenTerminal={actions.openTerminal} onTerminalRemoved={onAgentTerminalRemoved} onCodexSessionChanged={onCodexSessionChanged} active={activeAgent} reveal={agentRevealRequest} onRevealHandled={onAgentRevealHandled} />
+        <AgentsPanel cwd={(selectedCwdProp || selectedCwd)!} projectRoot={selectedProject ?? undefined} refreshKey={agentsRefreshKey} style={agentsExpanded && splitExplorer ? { flex: `0 1 ${sessionPane.size}px`, height: sessionPane.size, minHeight: 90 } : agentsExpanded ? { flex: "1 1 0", minHeight: 90 } : { flex: "0 0 auto" }} onExpandedChange={setAgentsExpanded} onNewAgent={onNewAgent} onOpenCodexSession={actions.openCodexChat} onNewCodexChat={actions.newCodexChat} onOpenClaudeChat={actions.openClaudeChat} onNewClaudeChat={actions.newClaudeChat} onForkClaudeChat={actions.forkClaudeChat} onOpenTerminal={actions.openTerminal} onTerminalRemoved={onAgentTerminalRemoved} onCodexSessionChanged={onCodexSessionChanged} active={activeAgent} reveal={agentRevealRequest} onRevealHandled={onAgentRevealHandled} />
       </>}
 
       {/* Shared file explorer — remains mounted below either Pi or Agents. */}

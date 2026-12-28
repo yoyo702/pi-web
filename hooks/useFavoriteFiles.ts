@@ -44,7 +44,7 @@ export const favoriteFilesFor = workspaceService(scope => {
     return kept === files ? Promise.resolve() : favoriteFileStore.change({ path, favorite: false }, kept);
   }
 
-  function loadFavoriteFiles(): Promise<void> {
+  function loadFavoriteFiles(): Promise<boolean> {
     return favoriteFileStore.load();
   }
 

@@ -278,7 +278,8 @@ async function shutdown(code = 0) {
   try { require("./task-scheduler.cjs").defaultScheduler().stop(); } catch { /* Scheduler may not have loaded. */ }
   global.__piDevTaskWakesEnabled = false;
   try { global.__piDevTaskWakes?.stop(); } catch { /* Wakes stay persisted for the next start. */ }
-  try { global.__tianforgeBots?.close(); } catch { /* Their work and reports stay persisted too. */ }
+  let botsStopped = Promise.resolve();
+  try { botsStopped = global.__tianforgeBots?.close() ?? botsStopped; } catch { /* Their work and reports stay persisted too. */ }
   let terminalsStopped = Promise.resolve();
   let piStopped = Promise.resolve();
   try { piStopped = global.__piShutdownSessions?.() ?? piStopped; } catch { /* runtime may not have loaded */ }
@@ -300,7 +301,7 @@ async function shutdown(code = 0) {
   // Wait for stopped terminals' process groups to exit (or be force-killed
   // after their own grace period) so a CLI that ignored SIGTERM doesn't
   // outlive the server itself.
-  await Promise.allSettled([terminalsStopped, piStopped]);
+  await Promise.allSettled([terminalsStopped, piStopped, botsStopped]);
   process.exit(code);
 }
 process.once("SIGINT", () => void shutdown());

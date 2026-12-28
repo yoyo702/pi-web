@@ -28,8 +28,8 @@ import { DevTaskCard } from "@/components/DevTaskCard";
 import { ChatDock } from "@/components/ChatDock";
 import type { DevTaskRoleModel } from "@/lib/dev-tasks-types";
 import { PiSubAgents } from "./PiSubAgents";
-import { BotStrip, ChatSource } from "./bots/BotStrip";
-import { isBotWorkspace, type BotHandoffSource } from "@/lib/bot-types";
+import { BotStrip, ChatSource, useChatPlace } from "./bots/BotStrip";
+import { isBotWorkspace } from "@/lib/bot-types";
 import { currentPiSubAgentModels } from "@/lib/sub-agent-model";
 import { TurnChanges } from "./TurnChanges";
 import { collectTurnChanges } from "@/lib/turn-changes";
@@ -601,7 +601,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
     : null;
 
   const botSourceId = session?.id ?? "", botSourceCwd = session?.cwd ?? newSessionCwd ?? "", botSourceTitle = session ? getSessionDisplayTitle(session) : "";
-  const chatSource = useMemo<BotHandoffSource>(() => ({ engine: "pi", sessionId: botSourceId, cwd: botSourceCwd, title: botSourceTitle }), [botSourceCwd, botSourceId, botSourceTitle]);
+  const chatSource = useChatPlace({ engine: "pi", sessionId: botSourceId, cwd: botSourceCwd, title: botSourceTitle, draft: botSourceId || `new:${botSourceCwd}` });
   const chatInputElement = (
     <ChatSource.Provider value={chatSource}><OutlineContext.Provider value={() => visibleMessages.flatMap((message, index) => {
       const text = getUserInputText(message);
@@ -1050,7 +1050,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
             {/* As wide as the message box, which has the same margins. */}
             <div style={{ padding: `0 ${isMobile ? CHAT_COLUMN_PADDING : CHAT_INPUT_RIGHT_PADDING}px 0 ${CHAT_COLUMN_PADDING}px` }}>
               <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
-              {active && <BotStrip engine="pi" cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} />}
+              {active && <BotStrip engine="pi" cwd={botSourceCwd} draft={chatSource.draft} sessionId={sessionIdRef.current} />}
               {active && devTaskCwd && !isBotWorkspace(devTaskCwd) && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
             </div>
             <DeliveryStatus value={delivery} />
@@ -1147,7 +1147,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
           <div style={{ maxWidth: 820, margin: "0 auto" }}>
             <ExtensionWidgets widgets={belowEditorWidgets} />
             <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
-            {active && <BotStrip engine="pi" cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} />}
+            {active && <BotStrip engine="pi" cwd={botSourceCwd} draft={chatSource.draft} sessionId={sessionIdRef.current} />}
             <PiSubAgents key={sessionIdRef.current} sessionId={sessionIdRef.current} agents={subAgents} onChange={setSubAgents} />
             {subAgentModels.length > 0 && <section className="pi-subagent-models" aria-label="Pi sub-agent models"><strong>Sub-agents</strong><SubAgentModels rows={subAgentModels} /></section>}
             <PiReplyNotice sessionId={sessionIdRef.current} messages={messages} busy={agentRunning || isCompacting || bashRunning} onView={() => void showLatestMessages()} />

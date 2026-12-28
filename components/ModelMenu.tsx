@@ -35,7 +35,7 @@ export function Popover({ anchor, label, className = "", align = "start", onClos
     window.addEventListener("resize", put); window.addEventListener("scroll", put, true);
     return () => { sizes?.disconnect(); window.removeEventListener("resize", put); window.removeEventListener("scroll", put, true); };
   }, [align, anchor]);
-  return createPortal(<div ref={panel} className={`popover ${className}`} role="dialog" aria-label={label} style={place ?? { visibility: "hidden" }}>{children}</div>, document.body);
+  return createPortal(<div ref={panel} className={`popover ${className}`} role="dialog" data-owns-escape aria-label={label} style={place ?? { visibility: "hidden" }}>{children}</div>, document.body);
 }
 
 /** The models one can choose, the same list wherever a model is chosen. `none` is what happens without a choice. */

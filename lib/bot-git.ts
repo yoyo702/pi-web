@@ -26,7 +26,7 @@ async function repositoryOf(folder: string): Promise<string | null> {
  * What tests need and Git does not carry: node_modules (as a copy-on-write clone, which costs neither time
  * nor space on APFS, Btrfs or XFS) and local .env files. Without clones, dependencies are left to the work.
  */
-async function bringLocalFiles(from: string, to: string, repoRoot: string): Promise<void> {
+async function bringLocalFiles(from: string, to: string, repoRoot: string): Promise<string[]> {
   const brought: string[] = [];
   for (const name of readdirSync(from)) {
     if (/^\.env(\..+)?$/.test(name) && !existsSync(join(to, name))) {
@@ -41,17 +41,15 @@ async function bringLocalFiles(from: string, to: string, repoRoot: string): Prom
   }
   // Copied files must never be committed. Those the project does not ignore are excluded by their exact
   // path, so that nothing else of the user's is ignored from now on.
-  const top = await repositoryOf(to) ?? to, exposed: string[] = [];
-  for (const name of brought) {
-    const ignored = await git(to, ["check-ignore", "-q", "--", name]).then(() => true, () => false);
-    if (!ignored) exposed.push(`/${[relative(top, realpathSync(to)), name].filter(Boolean).join("/")}`);
-  }
-  if (!exposed.length) return;
+  const top = await repositoryOf(to) ?? to, exposed: string[] = [], local = brought.map((name) => [relative(top, realpathSync(to)), name].filter(Boolean).join("/"));
+  for (const path of local) if (!await git(top, ["check-ignore", "-q", "--", path]).then(() => true, () => false)) exposed.push(`/${path}`);
+  if (!exposed.length) return local;
   const file = join(resolve(repoRoot, (await git(repoRoot, ["rev-parse", "--git-common-dir"])).trim()), "info", "exclude");
   let current = "";
   try { current = readFileSync(file, "utf8"); } catch { /* Not written yet. */ }
   mkdirSync(dirname(file), { recursive: true });
   appendFileSync(file, `${current && !current.endsWith("\n") ? "\n" : ""}${exposed.join("\n")}\n`);
+  return local;
 }
 
 /**
@@ -68,11 +66,15 @@ export async function createBotWorktree(projectRoot: string, workId: string): Pr
   if (base === "HEAD") throw conflict("项目当前不在任何分支上（detached HEAD），不能创建工作树：先切换到一个分支");
   const branch = `bot/${workId}`, path = join(`${repoRoot}-worktrees`, `bot-${workId}`);
   mkdirSync(dirname(path), { recursive: true });
-  await git(repoRoot, ["worktree", "add", "-b", branch, "--", path, baseSha], GIT_LONG_TIMEOUT_MS);
+  // What an attempt that was cut short left behind: no session ever ran there.
+  await dropUnused(repoRoot, path, branch);
+  try { await git(repoRoot, ["worktree", "add", "-b", branch, "--", path, baseSha], GIT_LONG_TIMEOUT_MS); }
+  catch (error) { await dropUnused(repoRoot, path, branch); throw error; }
   const inside = relative(repoRoot, realpathSync(projectRoot)), cwd = inside ? join(path, inside) : path;
-  try { await bringLocalFiles(projectRoot, cwd, repoRoot); } catch (error) { console.warn(`[bots] local files of ${projectRoot} were not copied: ${reason(error)}`); }
+  let local: string[] = [];
+  try { local = await bringLocalFiles(projectRoot, cwd, repoRoot); } catch (error) { console.warn(`[bots] local files of ${projectRoot} were not copied: ${reason(error)}`); }
   allowFileRoot(path);
-  return { worktree: { path, branch, base, baseSha, repoRoot }, cwd, uncommitted: lines(await git(repoRoot, ["status", "--porcelain"])).length };
+  return { worktree: { path, branch, base, baseSha, repoRoot, ...(local.length ? { local } : {}) }, cwd, uncommitted: lines(await git(repoRoot, ["status", "--porcelain"])).length };
 }
 
 /** What the work changed since it was cut, committed or not. */
@@ -96,19 +98,42 @@ export async function readBotState(folder: string): Promise<string | undefined> 
   } catch { return undefined; }
 }
 
-/** Commits what the work left uncommitted, so that nothing it did is missing from the merge. */
-async function commitRest({ path }: BotWorktree, title: string): Promise<void> {
-  if (!lines(await git(path, ["status", "--porcelain"])).length) return;
-  await git(path, ["add", "-A"]);
-  // The user's hooks are for their own commits; the project's checks already ran.
-  await git(path, ["-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", title], GIT_LONG_TIMEOUT_MS);
+const afterTab = (line: string) => line.slice(line.indexOf("\t") + 1);
+const listed = (paths: string[]) => [...new Set(paths)].slice(0, 10).join("、");
+const raw = (cwd: string, args: string[]) => git(cwd, ["-c", "core.quotePath=false", "diff", "--raw", "--no-renames", ...args]).then(lines);
+/** Repositories inside the worktree that a diff adds as a bare link, without their files. */
+const nested = (diff: string[]) => diff.filter((line) => /^:(?!160000)\d+ 160000 /.test(line)).map(afterTab);
+const refuseNested = (paths: string[]) => { if (paths.length) throw conflict(`没有合并：${listed(paths)} 是工作树里另外的 Git 仓库，合并只会留下一个空链接。让这个活删掉里面的 .git，或把它移出工作树，再合并`); };
+const isLocal = ({ local = [] }: BotWorktree) => (path: string) => local.some((name) => path === name || path.startsWith(`${name}/`));
+
+/** Commits what the work left uncommitted, so that nothing it did is missing from the merge. Returns the tip of its branch. */
+async function commitRest({ path, branch, local = [] }: BotWorktree, title: string): Promise<string> {
+  const on = await git(path, ["symbolic-ref", "-q", "--short", "HEAD"]).then((value) => value.trim(), () => "");
+  if (on !== branch) throw conflict(`没有合并：它的工作树现在${on ? `在分支 ${on} 上` : "不在任何分支上"}，那里的提交不会被合并。让这个活回到 ${branch}，把提交带过来，再合并`);
+  const unresolved = lines(await git(path, ["-c", "core.quotePath=false", "ls-files", "-u"])).map(afterTab);
+  if (unresolved.length) throw conflict(`没有合并：它的工作树里还有没解决的冲突：${listed(unresolved)}。让这个活解决完，再合并`);
+  if (lines(await git(path, ["status", "--porcelain"])).length) {
+    await git(path, ["add", "-A"]);
+    // Files brought along for tests stay out, also when the work changed what the project ignores.
+    if (local.length) await git(path, ["rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", ...local]);
+    const staged = await raw(path, ["--cached", "HEAD"]), inside = nested(staged);
+    if (inside.length) await git(path, ["rm", "-q", "-f", "--cached", "--", ...inside]);
+    refuseNested(inside);
+    const merging = existsSync(resolve(path, (await git(path, ["rev-parse", "--git-path", "MERGE_HEAD"])).trim()));
+    // The user's hooks and signature are for their own commits; the project's checks already ran.
+    if (staged.length || merging) await git(path, ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "commit", "-q", "--no-verify", "-m", title], GIT_LONG_TIMEOUT_MS);
+  }
+  return sha(path, "HEAD");
 }
 
 /** One squashed commit of the work on its base branch, then the worktree and branch are removed. */
 export async function mergeBotWork(work: BotWork, botName: string): Promise<{ commitSha?: string }> {
   const worktree = work.worktree!, { repoRoot, branch, base } = worktree;
-  await commitRest(worktree, work.title);
-  const [target, source] = [await sha(repoRoot, `refs/heads/${base}`), await sha(repoRoot, `refs/heads/${branch}`)];
+  const there = existsSync(worktree.path), source = there ? await commitRest(worktree, work.title) : await sha(repoRoot, `refs/heads/${branch}`);
+  const target = await sha(repoRoot, `refs/heads/${base}`), added = await raw(repoRoot, ["--diff-filter=A", `${target}...${source}`]);
+  refuseNested(nested(added));
+  const carried = added.map(afterTab).filter(isLocal(worktree));
+  if (carried.length) throw conflict(`没有合并：它提交了只为测试带过去的本地文件：${listed(carried)}。让这个活把它们从提交里去掉，再合并`);
   let tree: string;
   try { tree = lines(await git(repoRoot, ["merge-tree", "--write-tree", "--name-only", "--no-messages", target, source]))[0]; }
   catch (error) {
@@ -123,7 +148,7 @@ export async function mergeBotWork(work: BotWork, botName: string): Promise<{ co
     const current = (await git(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
     const listed = await git(repoRoot, ["worktree", "list", "--porcelain"]);
     try {
-      if (current === base) await git(repoRoot, ["merge", "--ff-only", "-q", commitSha], GIT_LONG_TIMEOUT_MS);
+      if (current === base) await git(repoRoot, ["-c", "merge.autoStash=false", "merge", "--ff-only", "-q", commitSha], GIT_LONG_TIMEOUT_MS);
       else if (listed.split("\n").includes(`branch refs/heads/${base}`)) throw new Error(`${base} 在另一个工作树里打开着`);
       else await git(repoRoot, ["update-ref", `refs/heads/${base}`, commitSha, target]);
     } catch (error) {
@@ -131,7 +156,11 @@ export async function mergeBotWork(work: BotWork, botName: string): Promise<{ co
       throw conflict(files.length ? `没有合并：这些文件你也改了，还没有提交：${files.slice(0, 10).join("、")}。先提交或放弃你的改动，再合并` : `没有合并：${reason(error)}`);
     }
   }
-  try { await removeWorktree(worktree); } catch (error) { console.warn(`[bots] merged ${work.id}, but its worktree is still there: ${reason(error)}`); }
+  try {
+    // Something may still have written there: only what was merged is deleted.
+    if (there && (await sha(worktree.path, "HEAD") !== source || lines(await git(worktree.path, ["-c", "core.quotePath=false", "status", "--porcelain"])).some((line) => !isLocal(worktree)(line.slice(3).replace(/\/$/, ""))))) throw new Error("it changed during the merge");
+    await removeWorktree(worktree);
+  } catch (error) { console.warn(`[bots] merged ${work.id}, but its worktree is still there: ${reason(error)}`); }
   return commitSha ? { commitSha } : {};
 }
 
@@ -139,6 +168,15 @@ async function removeWorktree({ repoRoot, path, branch }: BotWorktree): Promise<
   if (existsSync(path)) await git(repoRoot, ["worktree", "remove", "--force", path], GIT_LONG_TIMEOUT_MS);
   else await git(repoRoot, ["worktree", "prune"]);
   await git(repoRoot, ["branch", "-D", branch]);
+}
+
+/** Clears away a worktree no session has used yet, however far it got. */
+async function dropUnused(repoRoot: string, path: string, branch: string): Promise<void> {
+  const quietly = (args: string[]) => git(repoRoot, args, GIT_LONG_TIMEOUT_MS).catch(() => undefined);
+  // Forced twice: an unfinished one is still locked.
+  if (existsSync(path)) await quietly(["worktree", "remove", "--force", "--force", path]);
+  await quietly(["worktree", "prune"]);
+  await quietly(["branch", "-q", "-D", branch]);
 }
 
 /** Deletes the work's worktree and branch with everything in them. */

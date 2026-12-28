@@ -27,6 +27,8 @@ export function ConfirmDialog({ title, description, confirmLabel, cancelLabel = 
     // Enter answers it, as in the browser's own dialogs.
     (dialog.querySelector<HTMLElement>("input, textarea, select") ?? confirm.current)?.focus();
     const keepFocus = (event: KeyboardEvent) => {
+      // Still held down from what opened it: no answer.
+      if (event.key === "Enter" && event.repeat && event.target instanceof HTMLButtonElement) event.preventDefault();
       if (event.key !== "Tab") return;
       const items = [...dialog.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]")];
       const index = items.indexOf(document.activeElement as HTMLElement), next = event.shiftKey ? index - 1 : index + 1;

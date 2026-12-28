@@ -185,6 +185,7 @@ async function handle(req, res, url) {
       if (!state?.running || !body.stopToken || body.stopToken !== state.stopToken || state.cwd !== cwd) {
         throw requestError("This turn is no longer active.", "no_active_turn");
       }
+      global.__tianforgeBotAgents?.userAction(id, cwd, "abort");
       return send(res, 200, { result: await chat.interrupt(state) });
     }
     if (action === "interrupt") {
@@ -215,6 +216,8 @@ async function sendQueued(id, cwd, body, allowStart = false) {
   await assertNoTerminal(id);
   const state = chat.get(id) || (allowStart && chat.open(id, cwd, { title: session.title }));
   if (!state || state.cwd !== cwd || chat.isBusySession(id)) throw requestError("Conversation changed");
-  return chat.send(state, messageInput(body));
+  const result = await chat.send(state, messageInput(body));
+  global.__tianforgeBotAgents?.userAction(id, cwd, "prompt");
+  return result;
 }
 module.exports = { isPath, handle, sendQueued };

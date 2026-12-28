@@ -1,24 +1,41 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { ChevronRight, X } from "lucide-react";
 import { botsFor, useBots } from "@/hooks/useBots";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { botStatus, parseBotMention, type BotEngine, type BotHandoff, type BotHandoffSource, type BotView } from "@/lib/bot-types";
+import { draftStoreFor } from "@/lib/draft-store";
+import { handoffChatsFor } from "@/lib/handoff-chats";
+import { isComposingKeyEvent } from "@/lib/keyboard";
 import { MarkdownBody } from "../MarkdownBody";
 import { ProductStatusDot } from "../ProductStatus";
 import { useWorkspaceActions } from "../workspace/WorkspaceActions";
 import { BotAvatar } from "./BotAvatar";
 import { Ask, useBotChange } from "./BotPanel";
 
+/** `draft` is the key of its draft, which tells new chats apart until they have an id. */
+interface ChatPlace extends BotHandoffSource { draft: string }
 /** The chat a composer belongs to, so that `@bot` can say where a job came from. */
-export const ChatSource = createContext<BotHandoffSource | null>(null);
+export const ChatSource = createContext<ChatPlace | null>(null);
+
+/** The value of ChatSource. When the chat gets its id, what it handed out before stays with it. */
+export function useChatPlace({ engine, sessionId, cwd, title, draft }: ChatPlace): ChatPlace {
+  const { move } = handoffChatsFor(useWorkspaceScope()), last = useRef({ sessionId, draft });
+  useEffect(() => {
+    const before = last.current;
+    last.current = { sessionId, draft };
+    if (sessionId && !before.sessionId) move(before.draft, sessionId);
+  }, [draft, move, sessionId]);
+  return useMemo(() => ({ engine, sessionId, cwd, title, draft }), [cwd, draft, engine, sessionId, title]);
+}
 
 /** Above every composer. In a Bot's chat: what waits for the user, and its state. Elsewhere: jobs given to Bots from here. */
-export function BotStrip({ engine, sessionId, cwd }: { engine: BotEngine; sessionId: string | null; cwd: string }) {
+export function BotStrip({ engine, sessionId, cwd, draft }: { engine: BotEngine; sessionId: string | null; cwd: string; draft: string }) {
+  const { current, subscribe } = handoffChatsFor(useWorkspaceScope()), chats = useSyncExternalStore(subscribe, current, current);
   const bots = useBots(), bot = bots.find((item) => item.workspace === cwd);
   if (bot) return <BotState bot={bot} chatId={sessionId} />;
-  const jobs = bots.flatMap((item) => (item.handoffs ?? []).filter((job) => !job.dismissed && job.from.engine === engine && job.from.cwd === cwd && job.from.sessionId === (sessionId ?? "")).map((job) => ({ bot: item, job })))
+  const jobs = bots.flatMap((item) => (item.handoffs ?? []).filter((job) => !job.dismissed && job.from.engine === engine && job.from.cwd === cwd && [sessionId, draft].includes(job.from.sessionId || (chats[job.id] ?? null))).map((job) => ({ bot: item, job })))
     .sort((a, b) => a.job.createdAt - b.job.createdAt);
   return jobs.length ? <div className="bot-strip">{jobs.map(({ bot: owner, job }) => <HandedOver key={job.id} bot={owner} job={job} />)}</div> : null;
 }
@@ -62,12 +79,17 @@ function HandedOver({ bot, job }: { bot: BotView; job: BotHandoff }) {
  * says so, and is false when the message is an ordinary one. The text stays in the box until the Bot has it.
  */
 export function useBotMention({ value, images, onSent }: { value: string; images: number; onSent(text: string): void }) {
-  const source = useContext(ChatSource), bots = useBots(), { changeBots } = botsFor(useWorkspaceScope());
+  const source = useContext(ChatSource), bots = useBots(), scope = useWorkspaceScope(), { changeBots } = botsFor(scope), { getDraft, setDraft } = draftStoreFor(scope);
+  const here = useRef(source);
+  useEffect(() => { here.current = source; }, [source]);
   const [failure, setFailure] = useState<{ value: string; text: string } | null>(null), busy = useRef(false);
   const others = useMemo(() => source ? bots.filter((bot) => bot.workspace !== source.cwd) : [], [bots, source]);
-  const query = /^\s*@([\w-]*)$/.exec(value)?.[1]?.toLowerCase();
+  // Names are in any script, handles are not.
+  const query = /^\s*@([^\s@/]*)$/.exec(value)?.[1]?.toLowerCase();
+  const [closed, setClosed] = useState<string | null>(null);
+  useEffect(() => setClosed(null), [query]);
   const target = parseBotMention(value, others);
-  const matches = query === undefined || target ? [] : others.filter((bot) => bot.handle.startsWith(query) || bot.name.toLowerCase().includes(query)).slice(0, 6);
+  const matches = query === undefined || target || closed === query ? [] : others.filter((bot) => bot.handle.startsWith(query) || bot.name.toLowerCase().includes(query)).slice(0, 6);
   const send = (): boolean => {
     if (!target || !source) return false;
     const refuse = (text: string) => { setFailure({ value, text }); return true; };
@@ -75,38 +97,45 @@ export function useBotMention({ value, images, onSent }: { value: string; images
     if (!target.text) return refuse(`Write what ${target.bot.name} should do`);
     if (busy.current) return true;
     busy.current = true; setFailure(null);
-    void changeBots({ action: "handoff", id: target.bot.id, text: target.text, from: source })
-      .then(() => onSent(value), (cause) => { refuse(cause instanceof Error ? cause.message : "The Bot did not take this"); })
+    const { draft, ...from } = source;
+    void changeBots({ action: "handoff", id: target.bot.id, text: target.text, from })
+      .then(({ id }) => {
+        if (id && !from.sessionId) handoffChatsFor(scope).note(id, here.current?.sessionId || draft);
+        // Also when the user has gone to another chat meanwhile.
+        const saved = getDraft(draft);
+        if (saved?.value === value) setDraft(draft, { ...saved, value: "" });
+        onSent(value);
+      }, (cause) => { refuse(cause instanceof Error ? cause.message : "The Bot did not take this"); })
       .finally(() => { busy.current = false; });
     return true;
   };
-  return { matches, query, target, send, error: failure?.value === value ? failure.text : null };
+  /** Without the Bots, `@` names a file again. */
+  const dismiss = () => setClosed(query ?? null);
+  return { matches, query, target, send, dismiss, error: failure?.value === value ? failure.text : null };
 }
 
 /** The Bots a leading `@` can mean, above the composer, and whom the message goes to once one is named. */
 export function BotMention({ mention, input, onPick }: { mention: ReturnType<typeof useBotMention>; input: RefObject<HTMLTextAreaElement | null>; onPick(text: string): void }) {
-  const { matches, query, target, error } = mention, open = matches.length > 0;
+  const { matches, query, target, dismiss, error } = mention, shown = matches.length > 0;
   // Nothing is chosen by a bare `@`, so that Enter keeps its meaning for the file list.
   const [index, setIndex] = useState(-1);
-  const [closed, setClosed] = useState<string | null>(null);
-  useEffect(() => { setIndex(query ? 0 : -1); setClosed(null); }, [query]);
-  const shown = open && closed !== query;
+  useEffect(() => setIndex(query ? 0 : -1), [query]);
   useEffect(() => {
     const element = input.current;
     if (!shown || !element) return;
     const keys = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (isComposingKeyEvent(event)) return;
       const chosen = matches[index];
       if (event.key === "ArrowUp") setIndex((current) => current <= 0 ? matches.length - 1 : current - 1);
       else if (event.key === "ArrowDown" && index >= 0 && index < matches.length - 1) setIndex(index + 1);
       else if ((event.key === "Enter" || event.key === "Tab") && chosen && !event.shiftKey) onPick(`@${chosen.handle} `);
-      else if (event.key === "Escape") setClosed(query ?? null);
+      else if (event.key === "Escape") dismiss();
       else return;
       event.preventDefault(); event.stopPropagation();
     };
     element.addEventListener("keydown", keys, true);
     return () => element.removeEventListener("keydown", keys, true);
-  }, [index, input, matches, onPick, query, shown]);
+  }, [dismiss, index, input, matches, onPick, shown]);
   if (error) return <p role="alert" className="bot-mention-note is-error">{error}</p>;
   if (target) return <p role="status" className="bot-mention-note"><BotAvatar bot={target.bot} size={18} />Goes to {target.bot.name}, not to this chat. The result comes back here.</p>;
   if (!shown) return null;

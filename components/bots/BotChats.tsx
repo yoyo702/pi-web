@@ -14,7 +14,7 @@ import { EngineIcon } from "../EngineIcon";
 import { BotAvatar } from "./BotAvatar";
 
 /** The second column in a Bot: who it is and its chats, whichever agent they run on. */
-export function BotChats({ workspace, activeId, reveal }: { workspace: string; activeId: string | null; /** A chat to find in the list; a new key asks again. */ reveal?: { id: string; key: number } | null }) {
+export function BotChats({ workspace, activeId, reveal, onRevealed }: { workspace: string; activeId: string | null; /** A chat to find in the list; a new key asks again. */ reveal?: { id: string; key: number } | null; /** It was found, or is in neither list. */ onRevealed?(): void }) {
   const bot = useBots().find((item) => item.workspace === workspace);
   const scope = useWorkspaceScope(), { fetchJsonWithTimeout } = fetchJsonFor(scope);
   const { openBotChat, newBotChat, manageBots, chatChanged } = useWorkspaceActions();
@@ -37,19 +37,20 @@ export function BotChats({ workspace, activeId, reveal }: { workspace: string; a
   useEffect(() => { const timer = setTimeout(() => void load(), 250); return () => clearTimeout(timer); }, [load, signal, activeId]);
   useEffect(() => { const focus = () => { if (document.visibilityState === "visible") void load(); }; document.addEventListener("visibilitychange", focus); return () => document.removeEventListener("visibilitychange", focus); }, [load]);
 
-  const [found, setFound] = useState<{ id: string; key: number } | null>(null), handled = useRef(reveal?.key), other = useRef(false);
+  const [found, setFound] = useState<{ id: string; key: number } | null>(null), other = useRef(false);
   const show = useCallback((next: boolean) => { latest.current++; setArchived(next); setChats(null); setQuery(""); setError(null); }, []);
   useEffect(() => {
-    if (!reveal || !chats || handled.current === reveal.key) return;
+    if (!reveal || !chats) return;
     if (!chats.some((chat) => chat.id === reveal.id)) {
       // It can be among those put away.
-      if (other.current) { handled.current = reveal.key; other.current = false; } else { other.current = true; show(!archived); }
+      if (other.current) { other.current = false; onRevealed?.(); } else { other.current = true; show(!archived); }
       return;
     }
-    handled.current = reveal.key; other.current = false;
+    other.current = false;
     setQuery("");
     setFound(reveal);
-  }, [archived, chats, reveal, show]);
+    onRevealed?.();
+  }, [archived, chats, onRevealed, reveal, show]);
 
   if (!bot) return <div className="bot-chats"><p className="bot-empty">Loading…</p></div>;
   // Its results are still to come back into the chat.
@@ -64,7 +65,7 @@ export function BotChats({ workspace, activeId, reveal }: { workspace: string; a
       {shown?.map((chat) => <ChatRow key={`${chat.engine}:${chat.id}`} chat={{ ...chat, cwd: workspace }} archived={archived} selected={chat.id === activeId} at={chat.updatedAt}
         status={chat.state === "waiting" ? "approval" : chat.state === "running" ? "running" : null} leading={<EngineIcon engine={chat.engine} size={14} />}
         keep={waits(chat) ? "Its work has not ended" : undefined} deleteNote="Work it handed out stays"
-        revealKey={found?.id === chat.id ? found.key : undefined} onOpen={() => openBotChat(bot, chat)}
+        revealKey={found?.id === chat.id ? found.key : undefined} onRevealed={() => setFound(null)} onOpen={() => openBotChat(bot, chat)}
         onChanged={(action, name) => { chatChanged(chat, action, name); setChats((current) => current?.flatMap((item) => item.id !== chat.id ? [item] : name ? [{ ...item, title: name }] : []) ?? null); void load(); }} />)}
       {chats && !shown?.length && <p className="bot-empty">{needle ? "No chat with this name." : archived ? "Nothing archived." : <><MessageSquare size={15} /> No chats yet. They share its memory, projects and work.</>}</p>}
       {!chats && !error && <p className="bot-empty">Loading…</p>}

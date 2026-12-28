@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import { makeBot, removeBot } from "./support/bots";
 import { chatAction, deleteChat } from "./support/chat-list";
 import type { BotView } from "@/lib/bot-types";
 import { test, expect } from "./support/test";
@@ -31,11 +32,6 @@ const level = (above: Locator, below: Locator) => expect(async () => {
   expect(Math.abs(a!.x - b!.x)).toBeLessThan(2);
   expect(Math.abs(a!.x + a!.width - b!.x - b!.width)).toBeLessThan(2);
 }).toPass();
-const makeBot = async (page: Page, bot: object): Promise<BotView> => {
-  const { id, bots } = await (await page.request.patch("/api/bots", { data: { action: "create", bot } })).json();
-  return bots.find((item: { id: string }) => item.id === id);
-};
-const removeBot = (page: Page, id: string) => page.request.patch("/api/bots", { data: { action: "delete", id } }).catch(() => undefined);
 
 test("a Bot is created on a page of its own and set up page by page", async ({ page, isMobile }, testInfo) => {
   test.setTimeout(90_000);
@@ -180,7 +176,7 @@ test("beside a Bot's chats are its work, what it noted and its files", async ({ 
     work("change", "Add the refund field to the order API", { status: "done", endedAt: Date.now(), worktree: { path: "/tmp/wt", branch: "bot/x", base: "main", baseSha: "a", repoRoot: "/tmp/api" }, change: { files: 3, added: 20, removed: 4 }, checks: [{ command: "npm run typecheck", ok: true, seconds: 3 }, { command: "npm test", ok: false, seconds: 9, output: "1 test failed: refund" }] }),
     work("ask", "Install the client", { status: "waiting_user", engine: "codex", ask: { id: "7", text: "Command: npm install left-pad", answerable: true } }),
     work("fine", "Read the docs", { status: "done", endedAt: 2 }),
-    work("broken", "Update the page", { status: "failed", endedAt: Date.now(), error: "The model request failed" }),
+    work("broken", "Update the page", { status: "failed", endedAt: Date.now(), error: "The model request failed", worktree: { path: "/tmp/wt2", branch: "bot/y", base: "main", baseSha: "a", repoRoot: "/tmp/api" } }),
   ];
   const actions: unknown[] = [];
   await page.route("**/api/bots", async (route) => {
@@ -212,6 +208,9 @@ test("beside a Bot's chats are its work, what it noted and its files", async ({ 
   await expect(panel.getByRole("group", { name: "To merge" })).toContainText("✓ npm run typecheck");
   await expect(panel.getByRole("group", { name: "Working" })).toContainText("Look around");
   await expect(panel.getByRole("group", { name: "Not done" })).toContainText("The model request failed");
+  // Its worktree is still there, although nothing waits to be merged.
+  await expect(panel.getByRole("button", { name: "Discard Update the page" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Merge Update the page" })).toHaveCount(0);
   await expect(panel).not.toContainText("Read the docs");
   expect(await fits(panel.locator(".bot-side-body"))).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("bot-panel.png") });
@@ -226,7 +225,7 @@ test("beside a Bot's chats are its work, what it noted and its files", async ({ 
   page.once("dialog", (dialog) => { expect(dialog.message()).toContain("into main of api"); expect(dialog.message()).toContain("“npm test” FAILED"); void dialog.accept(); });
   await panel.getByRole("button", { name: /^Merge/ }).click();
   await expect(panel.getByRole("alert")).toHaveText("main has uncommitted changes");
-  expect(actions).toEqual([{ action: "answer-work", id: bot.id, workId: "ask", askId: "7", allow: true }, { action: "stop-work", id: bot.id, workId: "run" }, { action: "merge-work", id: bot.id, workId: "change" }]);
+  expect(actions).toEqual([{ action: "answer-work", id: bot.id, workId: "ask", askId: "7", allow: true }, { action: "stop-work", id: bot.id, workId: "run" }, { action: "merge-work", id: bot.id, workId: "change", endedAt: expect.any(Number) }]);
 
   await panel.getByRole("tab", { name: "Memory 1" }).click();
   await panel.getByText("Notes are in Chinese").click();
@@ -347,7 +346,7 @@ test("@handle in any chat hands a job to a Bot, and its result comes back there"
       if (body.action === "handoff") handoffs.push({ id: "h-1", botId: bot.id, from: body.from, text: body.text, chatId: null, engine: "pi", status: "done", result: "Both **fields** are there.", createdAt: 1, endedAt: 2 });
       if (body.action === "dismiss-handoff") handoffs.length = 0;
     }
-    return route.fulfill({ json: { bots: [{ ...bot, handoffs }] } });
+    return route.fulfill({ json: { ...(route.request().method() === "PATCH" && { id: "h-1" }), bots: [{ ...bot, handoffs }] } });
   });
   await page.addInitScript(() => localStorage.setItem("pi-web:project-workspaces:v1", JSON.stringify({ activeId: "/tmp", workspaces: [{ id: "/tmp", projectRoot: "/tmp", cwd: "/tmp", label: "Shared tmp", sessionId: null, lastActive: 1 }] })));
   const prompts: string[] = [];

@@ -20,12 +20,17 @@ const plain = (value: string) => value.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "
 function start(command: string, cwd: string): { child: ChildProcess; log(): string; exited: Promise<number | null>; kill(): Promise<void> } {
   const windows = process.platform === "win32";
   const child = spawn(command, { cwd, shell: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CI: "1", FORCE_COLOR: "0" } });
+  const { runs } = processes();
+  runs.add(child);
   let output = "", over = false;
   const add = (chunk: Buffer) => { output = (output + chunk.toString("utf8")).slice(-LOG_BYTES); };
   child.stdout!.on("data", add); child.stderr!.on("data", add);
   const exited = new Promise<number | null>((resolve) => {
-    child.once("error", (error) => { over = true; add(Buffer.from(`\n${error.message}`)); resolve(null); });
-    child.once("close", (code) => { over = true; resolve(code); });
+    const end = (code: number | null) => { over = true; runs.delete(child); resolve(code); };
+    child.once("error", (error) => { add(Buffer.from(`\n${error.message}`)); end(null); });
+    child.once("close", end);
+    // Something that left the process group can still hold the output, and nothing here ends that.
+    child.once("exit", (code) => { setTimeout(() => { if (over) return; child.stdout!.destroy(); child.stderr!.destroy(); end(code); }, 2000).unref(); });
   });
   const signal = (name: NodeJS.Signals) => { try { if (windows || !child.pid) child.kill(name); else process.kill(-child.pid, name); } catch { /* Already gone. */ } };
   // What the command left running keeps its output open, and would keep a check from ever ending.
@@ -58,17 +63,20 @@ export async function runChecks(commands: string[], cwd: string, signal: AbortSi
   return results;
 }
 
-type Service = BotServiceView & { run?: ReturnType<typeof start>; timer?: ReturnType<typeof setTimeout> };
-declare global { var __tianforgeBotServices: Map<string, Service> | undefined }
-const services = () => {
-  if (!globalThis.__tianforgeBotServices) {
-    const all = globalThis.__tianforgeBotServices = new Map<string, Service>();
-    process.once("exit", () => { for (const { run } of all.values()) if (run?.child.pid) try { process.kill(-run.child.pid, "SIGKILL"); } catch { /* Gone. */ } });
+type Started = { service: BotServiceView; log: string };
+type Service = BotServiceView & { run?: ReturnType<typeof start>; timer?: ReturnType<typeof setTimeout>; started?: Promise<Started> };
+declare global { var __tianforgeBotProcesses: { services: Map<string, Service>; /** Checks too, and services that are being stopped. */ runs: Set<ChildProcess> } | undefined }
+function processes() {
+  if (!globalThis.__tianforgeBotProcesses) {
+    const all = globalThis.__tianforgeBotProcesses = { services: new Map(), runs: new Set() };
+    // Whatever is left when the server ends would go on without it.
+    process.once("exit", () => { for (const { pid } of all.runs) if (pid) try { process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL"); } catch { /* Gone. */ } });
   }
-  return globalThis.__tianforgeBotServices;
-};
-/** Without the process and timer, which do not serialize. */
-const view = (service: Service): BotServiceView => ({ ...service, run: undefined, timer: undefined } as BotServiceView);
+  return globalThis.__tianforgeBotProcesses;
+}
+const services = () => processes().services;
+/** Without the process, timer and promise, which do not serialize. */
+const view = (service: Service): BotServiceView => ({ ...service, run: undefined, timer: undefined, started: undefined } as BotServiceView);
 
 /** Whether anything answers at `url`; its status does not matter, only that a server is there. */
 export function answers(url: string, timeoutMs = 3000): Promise<boolean> {
@@ -98,26 +106,32 @@ export const stopServices = (keep: (service: BotServiceView) => boolean = () => 
  * Starts a service and waits until it answers. One that already answers before is the user's own (or another
  * Bot's): it is used as it is, reported as "external" and never stopped from here.
  */
-export async function startService(input: Pick<BotServiceView, "botId" | "projectRoot" | "projectLabel" | "workId"> & { config: BotServiceConfig; cwd: string; changed(): void; readyTimeoutMs?: number }): Promise<{ service: BotServiceView; log: string }> {
-  const { config, cwd, changed } = input;
+export async function startService(input: Pick<BotServiceView, "botId" | "projectRoot" | "projectLabel" | "workId"> & { config: BotServiceConfig; cwd: string; changed(): void; readyTimeoutMs?: number }): Promise<Started> {
+  const { config } = input;
   const base = { botId: input.botId, projectRoot: input.projectRoot, projectLabel: input.projectLabel, name: config.name, ...(config.url ? { url: config.url } : {}), ...(input.workId ? { workId: input.workId } : {}), startedAt: Date.now() };
   for (const other of services().values()) {
     if (other.projectRoot === input.projectRoot && other.name === config.name && (other.state === "ready" || other.state === "starting")) {
-      if (other.workId === input.workId) return { service: view(other), log: serviceLog(other.id) };
+      if (other.workId === input.workId) return other.state === "starting" && other.started ? other.started : { service: view(other), log: serviceLog(other.id) };
       throw conflict(`「${config.name}」已经从另一个目录启动了：先停掉它，再从这里启动`);
     }
   }
-  if (config.url && await answers(config.url)) return { service: { ...base, id: "external", state: "external" }, log: "" };
-  const run = start(config.command, cwd);
-  const service: Service = { ...base, id: `s-${randomBytes(3).toString("hex")}`, state: "starting", run };
+  // Listed before anything is awaited, so that a second start at the same time finds it.
+  const service: Service = { ...base, id: `s-${randomBytes(3).toString("hex")}`, state: "starting" };
+  services().set(service.id, service);
+  return service.started = bringUp(service, input).catch((error) => { services().delete(service.id); throw error; });
+}
+
+async function bringUp(service: Service, { config, cwd, changed, readyTimeoutMs = READY_TIMEOUT }: { config: BotServiceConfig; cwd: string; changed(): void; readyTimeoutMs?: number }): Promise<Started> {
+  if (config.url && await answers(config.url)) { services().delete(service.id); return { service: { ...view(service), id: "external", state: "external" }, log: "" }; }
+  if (services().get(service.id) !== service) throw conflict("它在启动前就被停止了");
+  const run = service.run = start(config.command, cwd);
   service.timer = setTimeout(() => { void stopService(service.id).then(changed); }, SERVICE_MAX);
   service.timer.unref?.();
-  services().set(service.id, service);
   changed();
   const set = (state: BotServiceState) => { if (service.state !== state) { service.state = state; changed(); } };
   let gone = false;
   void run.exited.then(() => { gone = true; set(service.state === "ready" ? "exited" : "failed"); });
-  const deadline = Date.now() + (input.readyTimeoutMs ?? READY_TIMEOUT);
+  const deadline = Date.now() + readyTimeoutMs;
   // Without an address, a process that is still there after a moment counts as up.
   if (!config.url) await Promise.race([run.exited, new Promise((resolve) => setTimeout(resolve, 3000))]);
   else while (!gone && Date.now() < deadline && !await answers(config.url)) await new Promise((resolve) => setTimeout(resolve, 500));

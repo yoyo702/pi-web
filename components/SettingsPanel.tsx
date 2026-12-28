@@ -7,7 +7,7 @@ import { PushNotificationsToggle } from "@/components/PushNotificationsToggle";
 import { HubNotificationMachines } from "@/hooks/useHubNotifications";
 import { useContext, useEffect, useRef, useState } from "react";
 import { NetworkDiagnostics } from "./NetworkDiagnostics";
-import { Activity, Bell, Bot, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
+import { Activity, Bell, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
 import { useAudio } from "@/hooks/useAudio";
 import { MobileAccessDialog } from "./MobileAccessDialog";
 import { ModelsConfig } from "./ModelsConfig";
@@ -22,7 +22,6 @@ import { confirmAction } from "@/lib/confirm-action";
 
 interface Props {
   initialSection?: SettingsSection;
-  /** Opens this Bot's settings right away. */
   isDark: boolean;
   cwd: string | null;
   sessionId: string | null;
@@ -32,7 +31,7 @@ interface Props {
   onPluginsReloaded?: () => void;
 }
 
-const sectionIcons = { general: Settings, notifications: Bell, access: Wifi, network: Activity, devices: MonitorSmartphone, models: Box, bots: Bot, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
+const sectionIcons = { general: Settings, notifications: Bell, access: Wifi, network: Activity, devices: MonitorSmartphone, models: Box, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
 const sections = SETTINGS_SECTIONS.map((section) => ({ ...section, projectRequired: "projectRequired" in section && section.projectRequired, icon: sectionIcons[section.id] }));
 
 const UNSAVED_MODELS_WARNING = "You have unsaved changes to Models. Discard them?";

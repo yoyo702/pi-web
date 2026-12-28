@@ -27,6 +27,15 @@ function instant(value, timeZone) {
   return candidates.length ? Math.min(...candidates) : null;
 }
 
+/** The instant of a wall time like "2027-01-02T09:00" in `timeZone`, as ISO time. */
+function wallTime(at, timeZone) {
+  const [, year, month, day, hour, minute] = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(String(at).trim()) ?? [];
+  let found = null;
+  try { if (year) found = instant({ year: +year, month: +month, day: +day, hour: +hour, minute: +minute }, timeZone); } catch { throw new Error("Invalid time zone"); }
+  if (found === null) throw new Error("Choose a valid time, such as 2027-01-02T09:00");
+  return new Date(found).toISOString();
+}
+
 function normalizeTiming(input, now) {
   if (!input || !["once", "interval", "daily", "weekly"].includes(input.kind)) throw new Error("Choose a valid schedule");
   const timeZone = input.timeZone;
@@ -65,4 +74,4 @@ function nextTime(timing, after, previous) {
   throw new Error("Could not determine the next scheduled time");
 }
 
-module.exports = { normalizeTiming, nextTime, parts };
+module.exports = { wallTime, normalizeTiming, nextTime, parts };

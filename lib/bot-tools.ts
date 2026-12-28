@@ -2,15 +2,15 @@
 // (bot-extension.ts), Claude and Codex over MCP (bot-agents.ts). What only the user decides goes through a
 // question to them: access to a project that is not granted, commands the server will run for a project,
 // taking over a session of theirs, schedules, and merging or discarding a change.
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, normalize } from "node:path";
-import { addGrant, deleteMemory, listMemories, readWorks, requireBot, saveMemory, updateBot } from "./bot-store";
+import { addGrant, deleteMemory, listMemories, readRole, readWorks, requireBot, saveMemory, updateBot } from "./bot-store";
 import { serviceLog, stopService } from "./bot-commands";
 import { botStateNote, changeText, checksText } from "./bot-context";
 import { findProjectSession, listProjectSessions, readProjectSession } from "./bot-sessions";
 import { findGrant } from "./bot-work";
 import { botsChanged, botServices, botWork, notifyAsking, startBotService } from "./bots";
-import { BOT_ENGINE_LABELS, BOT_ENGINES, BOT_LIMITS, type BotEngine, type BotGrant, type BotServiceConfig, type BotTiming, type BotWork } from "./bot-types";
+import { BOT_ENGINE_LABELS, BOT_ENGINES, BOT_LIMITS, botWorkDeliverable, type BotEngine, type BotGrant, type BotServiceConfig, type BotTiming, type BotWork } from "./bot-types";
 import { resolveProject } from "./worktree";
 
 /** The chat a tool is called from. */
@@ -32,6 +32,12 @@ const ONCE = "只这一次", ALWAYS = "加入授权", DENY = "不允许";
 const ID = { type: "string", minLength: 1, maxLength: 80 } as const;
 const PROJECT = { type: "string", minLength: 1, maxLength: 4096, description: "Name or path of a granted project" } as const;
 const ENGINE = { type: "string", enum: [...BOT_ENGINES] } as const;
+/** A time without an offset is meant in the schedule's zone, not in that of the server. */
+const instantOf = (at: string, timeZone: string): string => {
+  if (/(?:z|[+-]\d{2}:?\d{2})$/i.test(at.trim())) return at;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return (require("../server/task-schedule-time.cjs") as { wallTime(at: string, timeZone: string): string }).wallTime(at, timeZone);
+};
 const fields = <T,>(input: unknown) => input as T;
 
 const summary = (work: BotWork) => ({
@@ -59,11 +65,15 @@ export function botTools(caller: BotCaller): BotTool[] {
       throw new Error(`「${project}」不在授权的项目里。要用别的项目，请给出它的绝对路径，会先请用户授权。已授权：${bot.grants.map((grant) => grant.label).join("、") || "无"}`);
     }
     const root = known?.projectRoot ?? (await resolveProject(path)).projectRoot;
-    const question = `Bot「${bot.name}」想${access === "write" ? "修改" : "读取"}项目 ${root}`;
+    // Named by a folder inside it, or by one of its worktrees.
+    const own = known ?? requireBot(botId).grants.find((grant) => grant.projectRoot === root);
+    if (own && (access === "read" || own.access === "write")) return { project: root };
+    const real = realpathSync(root);
+    const question = `Bot「${bot.name}」想${access === "write" ? "修改" : "读取"}项目 ${root}${real === root ? "" : `（实际位置 ${real}）`}`;
     asking(question);
     const answer = await caller.choose(question, [ONCE, ALWAYS, DENY], signal);
     if (answer !== ONCE && answer !== ALWAYS) throw new Error("用户没有同意使用这个项目：不要再次请求，先问用户想怎么做");
-    const grant: BotGrant = { worktree: true, ...known, projectRoot: root, label: known?.label ?? basename(root), access };
+    const grant: BotGrant = { worktree: true, ...own, projectRoot: root, label: own?.label ?? basename(root), access };
     if (answer === ONCE) return { once: grant, project: root };
     addGrant(botId, grant);
     botsChanged();
@@ -130,7 +140,7 @@ export function botTools(caller: BotCaller): BotTool[] {
       parameters: { type: "object", properties: { id: ID, message: { type: "string", minLength: 1, maxLength: BOT_LIMITS.prompt }, interrupt: { type: "boolean" } }, required: ["id", "message"], additionalProperties: false },
       async run(input) {
         const { id, message, interrupt } = fields<{ id: string; message: string; interrupt?: boolean }>(input);
-        return { work: summary(await botWork().message(botId, id, message, caller.chatId(), interrupt === true)) };
+        return { work: summary(await botWork().message(botId, id, message, { id: caller.chatId(), engine: caller.engine }, interrupt === true)) };
       },
     },
 
@@ -147,11 +157,12 @@ export function botTools(caller: BotCaller): BotTool[] {
         const { id, action } = fields<{ id: string; action: "merge" | "discard" }>(input);
         const work = readWorks(botId).find((item) => item.id === id);
         if (!work?.worktree) throw new Error("这个活没有独立工作树，没有可以合并或丢弃的分支");
+        if (!botWorkDeliverable(work)) throw new Error(work.delivery ? "它的改动已经合并或丢弃了" : "它还没有结束：等它做完再合并或丢弃");
         const question = action === "merge" ? `合并「${work.title}」到 ${work.projectLabel} 的 ${work.worktree.base}？` : `丢弃「${work.title}」的全部改动？`;
         const ok = await confirm(question, [changeText(work) || "没有读到改动统计", checksText(work) ? `检查：${checksText(work)}` : "没有运行过检查",
           action === "merge" ? "压成一个提交，不推送；合并后删除它的工作树。" : "工作树和分支会一起删除，不能恢复。"].join("\n"), signal);
         if (!ok) throw new Error("用户没有同意：改动保持原样");
-        return { work: summary(await (action === "merge" ? botWork().merge(botId, id) : botWork().discard(botId, id))) };
+        return { work: summary(await (action === "merge" ? botWork().merge(botId, id, work.endedAt!) : botWork().discard(botId, id, work.endedAt!))) };
       },
     },
 
@@ -218,7 +229,7 @@ export function botTools(caller: BotCaller): BotTool[] {
     { name: "bot_schedule", label: "Schedules",
       description: "Messages this Bot gets by itself at set times, each run in a new chat of its own. save: a new one, or `id` to replace one; asks the user to confirm. list, delete. Times are in `timeZone`.",
       parameters: { type: "object", properties: { action: { type: "string", enum: ["save", "list", "delete"] }, id: ID, title: { type: "string", minLength: 1, maxLength: BOT_LIMITS.workTitle }, message: { type: "string", minLength: 1, maxLength: BOT_LIMITS.prompt, description: "What to do each time, complete on its own" },
-        kind: { type: "string", enum: ["once", "interval", "daily", "weekly"] }, at: { type: "string", description: "once: ISO time" }, minutes: { type: "integer", minimum: 5, maximum: 43200, description: "interval" }, time: { type: "string", description: "daily, weekly: HH:MM" }, weekday: { type: "integer", minimum: 0, maximum: 6, description: "weekly: 0 is Sunday" }, timeZone: { type: "string", description: "IANA name; the computer's own when left out" },
+        kind: { type: "string", enum: ["once", "interval", "daily", "weekly"] }, at: { type: "string", description: "once: ISO time; without an offset it is read in `timeZone`" }, minutes: { type: "integer", minimum: 5, maximum: 43200, description: "interval" }, time: { type: "string", description: "daily, weekly: HH:MM" }, weekday: { type: "integer", minimum: 0, maximum: 6, description: "weekly: 0 is Sunday" }, timeZone: { type: "string", description: "IANA name; the computer's own when left out" },
       }, required: ["action"], additionalProperties: false },
       async run(input, signal) {
         const { action, id, title, message, kind, at, minutes, time, weekday, timeZone } = fields<{ action: "save" | "list" | "delete"; id?: string; title?: string; message?: string; kind?: BotTiming["kind"]; at?: string; minutes?: number; time?: string; weekday?: number; timeZone?: string }>(input);
@@ -230,8 +241,9 @@ export function botTools(caller: BotCaller): BotTool[] {
           updateBot(botId, null, { schedules: schedules.filter((schedule) => schedule.id !== id) });
         } else {
           if (!title || !message || !kind) throw new Error("save 需要 title、message 和 kind");
-          const timing = { kind, timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, ...(at ? { at } : {}), ...(minutes ? { minutes } : {}), ...(time ? { time } : {}), ...(weekday !== undefined ? { weekday } : {}) };
-          const when = kind === "once" ? at : kind === "interval" ? `每 ${minutes} 分钟` : `${kind === "daily" ? "每天" : `每周${"日一二三四五六"[weekday ?? 0]}`} ${time}`;
+          const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, moment = kind === "once" && at ? instantOf(at, zone) : undefined;
+          const timing = { kind, timeZone: zone, ...(moment ? { at: moment } : {}), ...(minutes ? { minutes } : {}), ...(time ? { time } : {}), ...(weekday !== undefined ? { weekday } : {}) };
+          const when = kind === "once" ? moment && new Date(moment).toLocaleString("sv-SE", { timeZone: zone }).slice(0, 16) : kind === "interval" ? `每 ${minutes} 分钟` : `${kind === "daily" ? "每天" : `每周${"日一二三四五六"[weekday ?? 0]}`} ${time}`;
           if (!await confirm(`保存定时任务「${title}」？`, `${when}（${timing.timeZone}）\n${message}`, signal)) throw new Error("用户没有同意这个定时任务");
           const saved = { id, title, prompt: message, timing, enabled: true };
           const latest = requireBot(botId).schedules;
@@ -264,9 +276,12 @@ export function botTools(caller: BotCaller): BotTool[] {
         return { memory };
       },
     },
-    { name: "bot_state", label: "State", description: "The current state of this Bot: kinds of work, projects, open work, services and memory. You get it when a chat starts; read it again when it may have changed.",
+    { name: "bot_state", label: "State", description: "The current role and state of this Bot: kinds of work, projects, open work, services and memory. You get it when a chat starts; read it again when it may have changed.",
       parameters: { type: "object", properties: {}, additionalProperties: false },
-      async run() { return botStateNote(requireBot(botId), readWorks(botId), listMemories(botId), botServices(botId)); },
+      async run() {
+        const role = readRole(botId).trim();
+        return [...(role ? ["# 你的职责（只有用户能改）", role, ""] : []), botStateNote(requireBot(botId), readWorks(botId), listMemories(botId), botServices(botId))].join("\n");
+      },
     },
   ];
 }

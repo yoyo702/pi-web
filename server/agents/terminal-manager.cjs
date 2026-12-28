@@ -10,6 +10,7 @@ const { PERMISSION_MODES, MAX_PROMPT_LENGTH, isValidModel } = require("./launch-
 const workspaceStatus = require("../workspace-status.cjs");
 const notifications = require("../notifications.cjs");
 const { attachProjectRoot } = require("./project-root.cjs");
+const { localUrl } = require("../local-url.cjs");
 
 const MAX_BUFFER_BYTES = 1024 * 1024;
 const MAX_RUNNING_TERMINALS = 20;
@@ -181,15 +182,6 @@ function claudeHookSettings() {
   return JSON.stringify({ hooks: { UserPromptSubmit: hook("working"), Stop: hook("waiting"), Notification: [...hook("approval", "permission_prompt|elicitation_dialog"), ...hook("idle", "idle_prompt")] } });
 }
 
-// The address the hooks post to: this server, reached over loopback when it
-// listens on every interface.
-function hookUrl() {
-  const host = process.env.PI_WEB_RUNTIME_HOST || "127.0.0.1";
-  const port = process.env.PI_WEB_RUNTIME_PORT || process.env.PI_WEB_INTERNAL_PORT || "30141";
-  const address = ["0.0.0.0", ""].includes(host) ? "127.0.0.1" : ["::", "[::]"].includes(host) ? "[::1]" : host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-  return `${process.env.PI_WEB_RUNTIME_PROTOCOL === "https" ? "https" : "http"}://${address}:${port}/api/terminal-hook`;
-}
-
 // Escape or Ctrl-C interrupts a Claude or Codex turn (or rejects its
 // approval): settle to "waiting" without a notification. For Claude, Enter or
 // a numbered choice answers an approval prompt. Codex titles then catch up.
@@ -348,7 +340,7 @@ function createTerminal({ provider, cwd, title, cols = 100, rows = 30, permissio
   const hookToken = provider === "claude" && process.platform !== "win32" ? crypto.randomBytes(24).toString("base64url") : null;
   if (hookToken) {
     args.unshift("--settings", claudeHookSettings());
-    env.PI_WEB_TERMINAL_HOOK_URL = hookUrl();
+    env.PI_WEB_TERMINAL_HOOK_URL = localUrl("/api/terminal-hook");
     env.PI_WEB_TERMINAL_HOOK_TOKEN = hookToken;
   }
 

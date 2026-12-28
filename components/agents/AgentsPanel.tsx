@@ -56,6 +56,8 @@ type PendingAction =
 
 interface Props {
   cwd: string;
+  /** The project `cwd` belongs to, which can be a worktree of it. */
+  projectRoot?: string;
   refreshKey?: number;
   style?: CSSProperties;
   onExpandedChange?: (expanded: boolean) => void;
@@ -77,7 +79,7 @@ interface Props {
   onRevealHandled?: () => void;
 }
 
-export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, style, onExpandedChange, onNewAgent, onOpenCodexSession, onNewCodexChat, onOpenClaudeChat, onNewClaudeChat, onForkClaudeChat, onOpenTerminal, onTerminalRemoved, onCodexSessionChanged }: Props) {
+export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot, refreshKey, style, onExpandedChange, onNewAgent, onOpenCodexSession, onNewCodexChat, onOpenClaudeChat, onNewClaudeChat, onForkClaudeChat, onOpenTerminal, onTerminalRemoved, onCodexSessionChanged }: Props) {
   const scope = useWorkspaceScope();
   const { workspaceStorage, fetch } = scope;
   const { runTaskTemplate } = taskTemplateRunFor(scope);
@@ -716,7 +718,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
         {loading ? <InlineMessage>Loading sessions…</InlineMessage>
           : error ? <button type="button" onClick={() => void loadSessions()} style={retryStyle}>Couldn&apos;t load sessions · Retry</button>
             : codexHistory.length === 0 && (showArchived || codexTerminals.length === 0) ? <InlineMessage>{sessionQuery ? "No matching sessions" : `No ${showArchived ? "archived" : "active"} Codex sessions`}</InlineMessage>
-              : codexHistory.map((session) => <ChatRow key={session.id} chat={{ engine: "codex", id: session.id, cwd: session.cwd || cwd, title: session.name }} archived={showArchived} selected={active?.sessionId === session.id} at={session.updatedAt}
+              : codexHistory.map((session) => <ChatRow key={session.id} chat={{ engine: "codex", id: session.id, cwd: session.cwd || cwd, projectRoot, title: session.name }} archived={showArchived} selected={active?.sessionId === session.id} at={session.updatedAt}
                 status={session.runtime?.state === "running" ? "running" : session.runtime?.state === "approval" ? "approval" : null}
                 tooltip={[session.name, session.cwd, session.model && `Model: ${session.model}`, session.forkedFromId && `Forked from ${sessionNames.get(session.forkedFromId) || session.forkedFromId}`].filter(Boolean).join("\n")}
                 leading={session.forkedFromId && <GitFork size={12} color="var(--text-dim)" aria-label="Fork" />}
@@ -740,7 +742,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
         {claudeCatalog.loading && claudeCatalog.sessions.length === 0 ? <InlineMessage>Loading sessions…</InlineMessage>
           : claudeCatalog.error ? <button type="button" onClick={() => void claudeCatalog.reload()} style={retryStyle}>Couldn&apos;t load sessions · Retry</button>
             : claudeHistory.length === 0 && (claudeShowArchived || claudeTerminals.length === 0) ? <InlineMessage>{claudeQuery ? "No matching sessions" : `No ${claudeShowArchived ? "archived" : "active"} Claude sessions`}</InlineMessage>
-              : claudeHistory.map((session) => <ChatRow key={session.id} chat={{ engine: "claude", id: session.id, cwd, title: session.title }} archived={claudeShowArchived} selected={active?.sessionId === session.id} at={session.updatedAt}
+              : claudeHistory.map((session) => <ChatRow key={session.id} chat={{ engine: "claude", id: session.id, cwd, projectRoot, title: session.title }} archived={claudeShowArchived} selected={active?.sessionId === session.id} at={session.updatedAt}
                 status={session.runtime?.owner !== "chat" ? null : session.runtime.state === "running" ? "running" : session.runtime.state === "approval" ? "approval" : null}
                 tooltip={[session.title, session.firstMessage !== session.title && session.firstMessage, session.gitBranch && `Branch: ${session.gitBranch}`, session.id].filter(Boolean).join("\n")}
                 detail={[session.firstMessage !== session.title && session.firstMessage, formatBytes(session.size)].filter(Boolean).join(" · ")}

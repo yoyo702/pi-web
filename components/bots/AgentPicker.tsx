@@ -18,14 +18,16 @@ const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CODEX_EFFORTS = ["low", "medium", "high", "xhigh"];
 const PI_EFFORTS = ["off", "low", "medium", "high"];
 const EFFORT_LABELS: Record<string, string> = { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra" };
-export const effortLabel = (effort: string) => EFFORT_LABELS[effort] ?? effort;
+const effortLabel = (effort: string) => EFFORT_LABELS[effort] ?? effort;
 const keyOf = (model: BotModel | null) => model ? `${model.provider}\n${model.modelId}` : "";
 
-/** What each agent offers in `cwd`; the server answers for a folder it knows only, so nothing is asked without one. */
-export function useAgentCatalog(cwd: string | undefined): AgentCatalog {
+const NO_FOLDER = "Its models can be chosen once the Bot is made.";
+/** What each agent offers in `cwd`; the server answers for a folder it knows only, so nothing is asked without one. Undefined while it is not known yet, null when there is none. */
+export function useAgentCatalog(cwd: string | null | undefined): AgentCatalog {
   const { fetchJsonWithTimeout } = fetchJsonFor(useWorkspaceScope());
   const [catalog, setCatalog] = useState<AgentCatalog>({ models: { pi: [], claude: [], codex: [] }, notes: {}, loading: true });
   useEffect(() => {
+    if (cwd === null) setCatalog({ models: { pi: [], claude: CLAUDE_MODEL_OPTIONS.map(({ id, label }) => ({ model: { provider: "", modelId: id }, label, efforts: CLAUDE_EFFORTS })), codex: [] }, notes: { pi: NO_FOLDER, codex: NO_FOLDER }, loading: false });
     if (!cwd) return;
     const controller = new AbortController(), query = `?cwd=${encodeURIComponent(cwd)}`;
     const read = async <T,>(url: string): Promise<T | null> => {
@@ -50,7 +52,7 @@ export function useAgentCatalog(cwd: string | undefined): AgentCatalog {
   return catalog;
 }
 
-export const modelLabel = ({ engine, model }: Pick<BotAgent, "engine" | "model">, catalog: AgentCatalog, inherited: string): string =>
+const modelLabel = ({ engine, model }: Pick<BotAgent, "engine" | "model">, catalog: AgentCatalog, inherited: string): string =>
   !model ? inherited : catalog.models[engine].find((item) => keyOf(item.model) === keyOf(model))?.label ?? model.modelId;
 
 /** Agent, model and effort in one control: agents on the left, their models on the right, effort below. */

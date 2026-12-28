@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowLeft, ArrowUp, Bell, BookOpen, Check, ChevronRight, Clock, Folder, Gauge, ListChecks, PauseCircle, Plus, Sparkles, Trash2, UserRound, X } from "lucide-react";
 import { botsFor, useBots } from "@/hooks/useBots";
 import { useProjectGroups } from "@/hooks/useProjectGroups";
@@ -8,13 +8,13 @@ import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { BOT_COLORS, BOT_LIMITS, DEFAULT_BOT_LIMITS, type BotAgent, type BotAvatar as Avatar, type BotGrant, type BotLimits, type BotNotify, type BotSchedule, type BotServiceConfig, type BotTiming, type BotView, type BotWorker } from "@/lib/bot-types";
 import { confirmAction } from "@/lib/confirm-action";
 import { fetchJsonFor } from "@/lib/fetch-json";
+import { isComposingKeyEvent } from "@/lib/keyboard";
 import { AgentPicker, useAgentCatalog, type AgentCatalog } from "./AgentPicker";
 import { BotAvatar } from "./BotAvatar";
 import { BotFolder } from "./BotPanel";
 import { Switch } from "../Switch";
 
-export const BOT_PAGES = ["identity", "agent", "work", "projects", "memory", "schedules", "notifications", "limits", "lifecycle"] as const;
-export type BotPageId = typeof BOT_PAGES[number];
+export type BotPageId = "identity" | "agent" | "work" | "projects" | "memory" | "schedules" | "notifications" | "limits" | "lifecycle";
 interface Project { projectRoot: string; label: string }
 /** Lists and groups of settings are saved whole, so a change is made from what the change before it left. */
 type Patch = Record<string, unknown> | ((bot: BotView) => Record<string, unknown>);
@@ -44,14 +44,45 @@ const count = (number: number, noun: string) => `${number} ${noun}${number === 1
 const reason = (cause: unknown) => cause instanceof Error ? cause.message : "Could not change this Bot";
 const handleFrom = (name: string) => name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 24);
 
-/** Every project the rail knows, and where the server can be asked for models. */
-function useProjects(): Project[] {
+/** Counts what is not saved on a page: each part adds itself, so that one that is saved does not hide another. */
+const Unsaved = createContext<(() => () => void) | null>(null);
+function useUnsaved(dirty: boolean) {
+  const note = useContext(Unsaved);
+  useEffect(() => dirty ? note?.() : undefined, [dirty, note]);
+}
+/** Tells the page around it, the browser before it closes and the Hub (`data-unsaved`). */
+function useUnsavedCount(onDirtyChange: (dirty: boolean) => void) {
+  const [unsaved, setUnsaved] = useState(0), dirty = unsaved > 0;
+  const note = useCallback(() => { setUnsaved((count) => count + 1); return () => setUnsaved((count) => count - 1); }, []);
+  useEffect(() => {
+    onDirtyChange(dirty);
+    if (!dirty) return;
+    const ask = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", ask);
+    return () => { window.removeEventListener("beforeunload", ask); onDirtyChange(false); };
+  }, [dirty, onDirtyChange]);
+  return { dirty, note };
+}
+/** Something that is written and then saved with a button. Asks before it is replaced by another one. */
+function useForm<T>() {
+  const [form, setForm] = useState<{ start: T; now: T } | null>(null), dirty = !!form && JSON.stringify(form.now) !== JSON.stringify(form.start);
+  useUnsaved(dirty);
+  return {
+    value: form?.now ?? null,
+    open: async (value: T) => { if (!dirty || await confirmAction("Discard what you have not saved?")) setForm({ start: value, now: value }); },
+    change: (now: T) => setForm((current) => current && { ...current, now }),
+    close: () => setForm(null),
+  };
+}
+
+/** Every project the rail knows, and where the server can be asked for models. Null until they are known. */
+function useProjects(): Project[] | null {
   const { fetchJsonWithTimeout } = fetchJsonFor(useWorkspaceScope());
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [projects, setProjects] = useState<Project[] | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     fetchJsonWithTimeout<{ projects?: Project[] }>("/api/projects", { signal: controller.signal, cache: "no-store" })
-      .then(({ response, body }) => { if (response.ok && !controller.signal.aborted) setProjects(body.projects ?? []); }, () => { /* The rest of the page works without the list. */ });
+      .then(({ response, body }) => { if (!controller.signal.aborted) setProjects(response.ok ? body.projects ?? [] : []); }, () => { /* The rest of the page works without the list. */ if (!controller.signal.aborted) setProjects([]); });
     return () => controller.abort();
   }, [fetchJsonWithTimeout]);
   return projects;
@@ -76,16 +107,16 @@ function TextField({ value, label, onSave, placeholder, maxLength, required, pre
     if (await onSave(next) === false) setText(value);
   };
   return <span className={`bot-input ${className}`}>{prefix && <i>{prefix}</i>}<input aria-label={label} value={text} placeholder={placeholder} maxLength={maxLength} onChange={(event) => setText(event.target.value)} onBlur={() => void commit()}
-    onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur(); if (event.key === "Escape") { event.stopPropagation(); setText(value); } }} /></span>;
+    onKeyDown={(event) => { if (event.key === "Enter" && !isComposingKeyEvent(event)) event.currentTarget.blur(); if (event.key === "Escape") { event.stopPropagation(); setText(value); } }} /></span>;
 }
 
 /** Longer text: saved with its own button, so a half-written role never takes effect. */
-function LongText({ value, label, onSave, onDirty, placeholder, rows = 12, maxLength }: { value: string; label: string; onSave(next: string): Promise<boolean>; onDirty(dirty: boolean): void; placeholder?: string; rows?: number; maxLength: number }) {
+function LongText({ value, label, onSave, placeholder, rows = 12, maxLength }: { value: string; label: string; onSave(next: string): Promise<boolean>; placeholder?: string; rows?: number; maxLength: number }) {
   const [text, setText] = useState(value);
   // Saved is saved, also while the list on screen is still the one before.
   const [saved, setSaved] = useState(value);
   const dirty = text !== value && text !== saved;
-  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
+  useUnsaved(dirty);
   return <div className="bot-long">
     <textarea aria-label={label} value={text} rows={rows} maxLength={maxLength} placeholder={placeholder} onChange={(event) => setText(event.target.value)} />
     {dirty && <footer><button type="button" onClick={() => setText(value)}>Undo changes</button><button type="button" className="is-primary" onClick={async () => { if (await onSave(text)) setSaved(text); }}>Save</button></footer>}
@@ -132,10 +163,9 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
   const bots = useBots(), bot = bots.find((item) => item.id === botId);
   const { changeBots } = botsFor(useWorkspaceScope());
   const [error, setError] = useState<string | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const { dirty, note } = useUnsavedCount(onDirtyChange);
   const scroll = useRef<HTMLDivElement>(null);
   const queue = useRef<{ last: Promise<unknown>; bot: BotView | null }>({ last: Promise.resolve(), bot: null });
-  useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
   useEffect(() => { scroll.current?.scrollTo({ top: 0 }); setError(null); }, [page]);
   const leave = async (go: () => void) => { if (!dirty || await confirmAction("You have changes that are not saved. Discard them?")) go(); };
   const leaveRef = useRef(leave);
@@ -168,7 +198,7 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
   const save: Save = (patch) => change((current) => ({ action: "update", bot: typeof patch === "function" ? patch(current) : patch }));
   const { label, sub } = NAV.flat().find((item) => item.id === page)!;
   const counts: Partial<Record<BotPageId, number>> = { projects: bot.grants.length, memory: bot.memories.length, schedules: bot.schedules.length };
-  return <main className="bot-page" aria-label={`${bot.name} settings`}>
+  return <Unsaved.Provider value={note}><main className="bot-page" aria-label={`${bot.name} settings`} data-unsaved={dirty || undefined}>
     <aside>
       <button type="button" className="bot-page-back" onClick={() => void leave(onClose)}><ArrowLeft size={14} />Back to chat</button>
       <div className="bot-page-who"><BotAvatar bot={bot} size={34} /><span><strong>{bot.name}</strong><small>@{bot.handle}{bot.paused ? " · Paused" : ""}</small></span></div>
@@ -177,11 +207,11 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
     <div className="bot-page-scroll" ref={scroll}><div className="bot-page-body" key={page}>
       <h1>{label}</h1><p className="bot-page-sub">{sub}</p>
       {error && <p role="alert" className="bot-error">{error}</p>}
-      {page === "identity" && <Identity bot={bot} bots={bots} save={save} change={change} onDirty={setDirty} />}
+      {page === "identity" && <Identity bot={bot} bots={bots} save={save} change={change} />}
       {page === "agent" && <AgentSettings bot={bot} save={save} />}
       {page === "work" && <WorkKinds bot={bot} save={save} />}
       {page === "projects" && <Projects bot={bot} save={save} />}
-      {page === "memory" && <Memory bot={bot} change={change} onDirty={setDirty} />}
+      {page === "memory" && <Memory bot={bot} change={change} />}
       {page === "schedules" && <Schedules bot={bot} save={save} />}
       {page === "notifications" && <Notifications value={bot.notify} save={save} />}
       {page === "limits" && <Limits value={bot.limits} save={save} />}
@@ -190,10 +220,10 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
         <Row title={`Delete ${bot.name}`} hint="Its role, memory, schedules and folder go. Its chats, work sessions and unmerged worktrees stay."><button type="button" className="bot-button is-danger" onClick={async () => { if (await confirmAction(`Delete “${bot.name}” with its role, memory, schedules and folder? This cannot be undone.`) && await change({ action: "delete" })) onDeleted(); }}><Trash2 size={13} />Delete…</button></Row>
       </Group>}
     </div></div>
-  </main>;
+  </main></Unsaved.Provider>;
 }
 
-function Identity({ bot, bots, save, change, onDirty }: { bot: BotView; bots: BotView[]; save: Save; change(body: Record<string, unknown>): Promise<boolean>; onDirty(dirty: boolean): void }) {
+function Identity({ bot, bots, save, change }: { bot: BotView; bots: BotView[]; save: Save; change(body: Record<string, unknown>): Promise<boolean> }) {
   const index = bots.indexOf(bot), move = (target: BotView, position: "before" | "after") => void change({ action: "move", targetId: target.id, position });
   return <>
     <Group><div className="bot-identity-row">
@@ -207,7 +237,7 @@ function Identity({ bot, bots, save, change, onDirty }: { bot: BotView; bots: Bo
     <Row title="Folder" hint="Its chats run here, and the notes and files they keep are here"><BotFolder path={bot.workspace} /></Row>
     {bots.length > 1 && <Row title="Place in the list" hint={`${index + 1} of ${bots.length}. You can also drag it there.`}><span className="bot-actions"><button type="button" className="bot-icon-button" aria-label="Move up" title="Move up" disabled={index === 0} onClick={() => move(bots[index - 1], "before")}><ArrowUp size={15} /></button><button type="button" className="bot-icon-button" aria-label="Move down" title="Move down" disabled={index === bots.length - 1} onClick={() => move(bots[index + 1], "after")}><ArrowDown size={15} /></button></span></Row>}</Group>
     <Group title="Role" note="Written for the agent: what it looks after, how it splits work, what counts as done, and what to ask you first. Every chat of it starts with this.">
-      <LongText key={bot.role} label="Role" value={bot.role} maxLength={BOT_LIMITS.role} placeholder="Write it as you would brief a colleague." onDirty={onDirty} onSave={(role) => save({ role })} />
+      <LongText key={bot.role} label="Role" value={bot.role} maxLength={BOT_LIMITS.role} placeholder="Write it as you would brief a colleague." onSave={(role) => save({ role })} />
     </Group>
   </>;
 }
@@ -250,7 +280,7 @@ function WorkKinds({ bot, save }: { bot: BotView; save: Save }) {
 }
 
 function ProjectAdd({ grants, onAdd }: { grants: BotGrant[]; onAdd(grants: BotGrant[]): void }) {
-  const projects = useProjects(), groups = useProjectGroups();
+  const projects = useProjects() ?? [], groups = useProjectGroups();
   const free = projects.filter((project) => !grants.some((grant) => grant.projectRoot === project.projectRoot));
   const add = (roots: string[]) => onAdd(roots.filter((root) => !grants.some((grant) => grant.projectRoot === root))
     .map((projectRoot) => ({ projectRoot, label: projects.find((project) => project.projectRoot === projectRoot)?.label ?? projectRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? projectRoot, access: "write" as const, worktree: true })));
@@ -287,7 +317,7 @@ function Commands({ grant, change }: { grant: BotGrant; change(patch: Partial<Bo
   const [text, setText] = useState(checks.join("\n"));
   const [seen, setSeen] = useState(checks.join("\n"));
   if (seen !== checks.join("\n")) { setSeen(checks.join("\n")); setText(checks.join("\n")); }
-  const [draft, setDraft] = useState<BotServiceConfig | null>(null);
+  const form = useForm<BotServiceConfig>(), draft = form.value;
   const setService = (index: number, patch: Partial<BotServiceConfig>) => change((current) => ({ services: (current.services ?? []).map((item, at) => at === index ? { ...item, ...patch } : item) }));
   return <details className="bot-fold">
     <summary><ChevronRight size={13} /><span>Checks and services</span><small>{checks.length || services.length ? `${count(checks.length, "check")}, ${count(services.length, "service")}` : "none yet, the Bot can propose them"}</small></summary>
@@ -301,32 +331,30 @@ function Commands({ grant, change }: { grant: BotGrant; change(patch: Partial<Bo
           <TextField className="is-code" label="Service address" value={service.url ?? ""} placeholder="http://127.0.0.1:3000" onSave={(url) => setService(index, { url })} />
           <button type="button" className="bot-icon-button" aria-label={`Remove service ${service.name}`} title="Remove" onClick={() => void change((current) => ({ services: (current.services ?? []).filter((_, at) => at !== index) }))}><X size={14} /></button>
         </div>)}
-        {draft ? <form className="bot-service" onSubmit={async (event) => { event.preventDefault(); if (draft.name.trim() && draft.command.trim() && await change((current) => ({ services: [...current.services ?? [], draft] }))) setDraft(null); }}>
-          <input aria-label="New service name" autoFocus placeholder="api" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
-          <input aria-label="New service command" className="is-code" placeholder="npm run dev" value={draft.command} onChange={(event) => setDraft({ ...draft, command: event.target.value })} />
-          <input aria-label="New service address" className="is-code" placeholder="http://127.0.0.1:3000" value={draft.url ?? ""} onChange={(event) => setDraft({ ...draft, url: event.target.value })} />
+        {draft ? <form className="bot-service" onSubmit={async (event) => { event.preventDefault(); if (draft.name.trim() && draft.command.trim() && await change((current) => ({ services: [...current.services ?? [], draft] }))) form.close(); }}>
+          <input aria-label="New service name" autoFocus placeholder="api" value={draft.name} onChange={(event) => form.change({ ...draft, name: event.target.value })} />
+          <input aria-label="New service command" className="is-code" placeholder="npm run dev" value={draft.command} onChange={(event) => form.change({ ...draft, command: event.target.value })} />
+          <input aria-label="New service address" className="is-code" placeholder="http://127.0.0.1:3000" value={draft.url ?? ""} onChange={(event) => form.change({ ...draft, url: event.target.value })} />
           <button type="submit" className="bot-icon-button" aria-label="Add this service" title="Add"><Check size={14} /></button>
-        </form> : <button type="button" className="bot-button" onClick={() => setDraft({ name: "", command: "", url: "" })}><Plus size={14} />Add service</button>}
+        </form> : <button type="button" className="bot-button" onClick={() => void form.open({ name: "", command: "", url: "" })}><Plus size={14} />Add service</button>}
       </div>
     </div>
   </details>;
 }
 
-function Memory({ bot, change, onDirty }: { bot: BotView; change(body: Record<string, unknown>): Promise<boolean>; onDirty(dirty: boolean): void }) {
-  const [editing, setEditing] = useState<{ id?: string; title: string; body: string } | null>(null);
-  const dirty = !!editing;
-  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
-  const form = editing && <form className="bot-memory-form" onSubmit={async (event) => { event.preventDefault(); if (await change({ action: "save-memory", memoryId: editing.id, title: editing.title, text: editing.body })) setEditing(null); }}>
+function Memory({ bot, change }: { bot: BotView; change(body: Record<string, unknown>): Promise<boolean> }) {
+  const { value: editing, open, change: setEditing, close } = useForm<{ id?: string; title: string; body: string }>();
+  const form = editing && <form className="bot-memory-form" onSubmit={async (event) => { event.preventDefault(); if (await change({ action: "save-memory", memoryId: editing.id, title: editing.title, text: editing.body })) close(); }}>
     <input aria-label="Title" autoFocus placeholder="Title, such as: How releases are written" maxLength={BOT_LIMITS.memoryTitle} value={editing.title} onChange={(event) => setEditing({ ...editing, title: event.target.value })} />
     <textarea aria-label="Details" rows={5} placeholder="Details (optional)" maxLength={BOT_LIMITS.memoryBody} value={editing.body} onChange={(event) => setEditing({ ...editing, body: event.target.value })} />
-    <footer><button type="button" className="bot-button" onClick={() => setEditing(null)}>Cancel</button><button type="submit" className="bot-button is-primary" disabled={!editing.title.trim()}>Save</button></footer>
+    <footer><button type="button" className="bot-button" onClick={close}>Cancel</button><button type="submit" className="bot-button is-primary" disabled={!editing.title.trim()}>Save</button></footer>
   </form>;
-  return <Group action={!editing && <button type="button" className="bot-button" onClick={() => setEditing({ title: "", body: "" })}><Plus size={14} />Note something</button>}>
+  return <Group action={!editing && <button type="button" className="bot-button" onClick={() => void open({ title: "", body: "" })}><Plus size={14} />Note something</button>}>
     {editing && !editing.id && form}
     {!bot.memories.length && !editing && <p className="bot-empty">Nothing yet. What it learns about your projects and preferences collects here, and you can note rules yourself.</p>}
     {bot.memories.map((memory) => editing?.id === memory.id ? <div key={memory.id}>{form}</div> : <details key={memory.id} className="bot-fold is-row">
       <summary><ChevronRight size={13} /><span>{memory.title}</span><small>{new Date(memory.updatedAt).toLocaleDateString()}</small></summary>
-      <div className="bot-fold-body"><p>{memory.body || "No details"}</p><span className="bot-actions"><button type="button" className="bot-button" onClick={() => setEditing({ id: memory.id, title: memory.title, body: memory.body })}>Edit</button><button type="button" className="bot-button is-danger" aria-label={`Forget ${memory.title}`} onClick={() => void change({ action: "delete-memory", memoryId: memory.id })}>Forget</button></span></div>
+      <div className="bot-fold-body"><p>{memory.body || "No details"}</p><span className="bot-actions"><button type="button" className="bot-button" onClick={() => void open({ id: memory.id, title: memory.title, body: memory.body })}>Edit</button><button type="button" className="bot-button is-danger" aria-label={`Forget ${memory.title}`} onClick={() => void change({ action: "delete-memory", memoryId: memory.id })}>Forget</button></span></div>
     </details>)}
   </Group>;
 }
@@ -339,14 +367,14 @@ const when = (timing: BotTiming) => timing.kind === "daily" ? `Every day at ${ti
 type ScheduleDraft = Pick<BotSchedule, "title" | "prompt" | "timing" | "enabled"> & { id?: string };
 
 function Schedules({ bot, save }: { bot: BotView; save: Save }) {
-  const [editing, setEditing] = useState<ScheduleDraft | null>(null);
-  const put = async (draft: ScheduleDraft) => { if (await save(({ schedules }) => ({ schedules: draft.id ? schedules.map((item) => item.id === draft.id ? { ...item, ...draft } : item) : [...schedules, draft] }))) setEditing(null); };
-  const form = editing && <ScheduleForm draft={editing} change={setEditing} onSave={() => void put(editing)} onCancel={() => setEditing(null)} onDelete={editing.id ? () => { void save(({ schedules }) => ({ schedules: schedules.filter((item) => item.id !== editing.id) })); setEditing(null); } : undefined} />;
-  return <Group note="You can also ask for one in the chat, such as “check the projects every morning at nine”." action={!editing && <button type="button" className="bot-button" onClick={() => setEditing({ title: "", prompt: "", enabled: true, timing: TIMINGS.daily(zone()) })}><Plus size={14} />New schedule</button>}>
+  const { value: editing, open, change, close } = useForm<ScheduleDraft>();
+  const put = (draft: ScheduleDraft) => save(({ schedules }) => ({ schedules: draft.id ? schedules.map((item) => item.id === draft.id ? { ...item, ...draft } : item) : [...schedules, draft] }));
+  const form = editing && <ScheduleForm draft={editing} change={change} onSave={async () => { if (await put(editing)) close(); }} onCancel={close} onDelete={editing.id ? () => { void save(({ schedules }) => ({ schedules: schedules.filter((item) => item.id !== editing.id) })); close(); } : undefined} />;
+  return <Group note="You can also ask for one in the chat, such as “check the projects every morning at nine”." action={!editing && <button type="button" className="bot-button" onClick={() => void open({ title: "", prompt: "", enabled: true, timing: TIMINGS.daily(zone()) })}><Plus size={14} />New schedule</button>}>
     {editing && !editing.id && form}
     {!bot.schedules.length && !editing && <p className="bot-empty">Nothing scheduled.</p>}
     {bot.schedules.map((schedule) => editing?.id === schedule.id ? <div key={schedule.id}>{form}</div> : <div key={schedule.id} className="bot-set-row">
-      <button type="button" className="bot-row-open" onClick={() => setEditing(schedule)}><strong>{schedule.title}</strong><small>{[when(schedule.timing), schedule.enabled && schedule.nextAt && `next ${new Date(schedule.nextAt).toLocaleString()}`, schedule.lastError].filter(Boolean).join(" · ")}</small></button>
+      <button type="button" className="bot-row-open" onClick={() => void open(schedule)}><strong>{schedule.title}</strong><small>{[when(schedule.timing), schedule.enabled && schedule.nextAt && `next ${new Date(schedule.nextAt).toLocaleString()}`, schedule.lastError].filter(Boolean).join(" · ")}</small></button>
       <Switch label={`${schedule.title} on`} checked={schedule.enabled} onChange={(enabled) => void put({ ...schedule, enabled })} />
     </div>)}
   </Group>;
@@ -390,12 +418,12 @@ function Limits({ value, save }: { value: BotLimits; save: Save }) {
 /** A page of its own for a new Bot; everything else is set once it exists. */
 export function NewBotPage({ onClose, onCreated, onDirtyChange }: { onClose(): void; onCreated(bot: BotView): void; onDirtyChange(dirty: boolean): void }) {
   const { changeBots } = botsFor(useWorkspaceScope());
-  const projects = useProjects(), catalog: AgentCatalog = useAgentCatalog(projects[0]?.projectRoot);
+  const projects = useProjects(), catalog: AgentCatalog = useAgentCatalog(projects ? projects[0]?.projectRoot ?? null : undefined);
   const [name, setName] = useState(""), [handle, setHandle] = useState<string | null>(null), [role, setRole] = useState(""), [avatar, setAvatar] = useState<Avatar>({ text: "", color: BOT_COLORS[0] });
   const [agent, setAgent] = useState<BotAgent>({ engine: "pi", model: null, effort: "" }), [grants, setGrants] = useState<BotGrant[]>([]);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
-  const dirty = !!(name || role || grants.length);
-  useEffect(() => { onDirtyChange(dirty && !busy); return () => onDirtyChange(false); }, [busy, dirty, onDirtyChange]);
+  const dirty = !!(name || role || grants.length), { note } = useUnsavedCount(onDirtyChange);
+  useEffect(() => dirty && !busy ? note() : undefined, [busy, dirty, note]);
   const create = async () => {
     setBusy(true); setError(null);
     try {
@@ -404,7 +432,7 @@ export function NewBotPage({ onClose, onCreated, onDirtyChange }: { onClose(): v
       if (made) onCreated(made);
     } catch (cause) { setError(reason(cause)); setBusy(false); }
   };
-  return <main className="bot-page is-new" aria-label="New Bot"><div className="bot-page-scroll"><form className="bot-page-body" onSubmit={(event) => { event.preventDefault(); void create(); }}>
+  return <main className="bot-page is-new" aria-label="New Bot" data-unsaved={dirty || undefined}><div className="bot-page-scroll"><form className="bot-page-body" onSubmit={(event) => { event.preventDefault(); void create(); }}>
     <button type="button" className="bot-page-back" onClick={async () => { if (!dirty || await confirmAction("Discard this Bot?")) onClose(); }}><ArrowLeft size={14} />Back</button>
     <h1>New Bot</h1><p className="bot-page-sub">A standing assistant with its own role and memory. It hands work out to your projects, checks it, and comes back with the result.</p>
     <Group><div className="bot-identity-row">

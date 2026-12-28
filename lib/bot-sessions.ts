@@ -25,6 +25,7 @@ const claude = () => require("../server/agents/claude-sessions.cjs") as {
 const codex = () => require("../server/agents/codex-sessions.cjs") as {
   listSessions(input: { cwd: string; query?: string; limit: number; archived?: boolean }): Promise<{ sessions: Listed[] }>;
   requireSession(id: string): Promise<Listed & { archived?: boolean }>;
+  lastReply(id: string): Promise<string | null>;
   getSessionPreview(id: string): Promise<{ recentMessages: { role: string; text?: string; content?: string }[] }>;
 };
 
@@ -73,9 +74,9 @@ const textOf = (content: unknown): string => typeof content === "string" ? conte
   : Array.isArray(content) ? content.map((block) => block?.type === "text" ? String(block.text ?? "") : "").filter(Boolean).join("\n") : "";
 
 /** The latest prompts and replies, oldest first; tool calls and their output are left out. */
-export async function readProjectSession(engine: BotEngine, id: string, cwd: string, limit = 10): Promise<SessionMessage[]> {
+export async function readProjectSession(engine: BotEngine, id: string, cwd: string, limit = 10, max = MESSAGE): Promise<SessionMessage[]> {
   let messages: SessionMessage[] = [];
-  const push = (role: string, content: string) => { const text = content.trim(); if (text && (role === "user" || role === "assistant")) messages.push({ role, text: text.length > MESSAGE ? `${text.slice(0, MESSAGE)}…` : text }); };
+  const push = (role: string, content: string) => { const text = content.trim(); if (text && (role === "user" || role === "assistant")) messages.push({ role, text: text.length > max ? `${text.slice(0, max)}…` : text }); };
   if (engine === "pi") {
     const file = await resolveSessionPath(id);
     if (!file) throw new Error("没有这个会话");
@@ -95,6 +96,13 @@ export async function readProjectSession(engine: BotEngine, id: string, cwd: str
     messages = pages.flat();
   } else for (const message of (await codex().getSessionPreview(id)).recentMessages) push(message.role, message.text ?? message.content ?? "");
   return messages.slice(-limit);
+}
+
+/** What a chat that has come to rest said last, in full up to `max`; null when it did not end with a reply. */
+export async function readLastReply(engine: BotEngine, id: string, cwd: string, max: number): Promise<string | null> {
+  if (engine === "codex") return (await codex().lastReply(id))?.slice(0, max) ?? null;
+  const last = (await readProjectSession(engine, id, cwd, 4, max)).at(-1);
+  return last?.role === "assistant" ? last.text : null;
 }
 
 /** Finds a session in the granted projects by id; throws when it is somewhere else. */

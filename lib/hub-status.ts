@@ -46,7 +46,7 @@ export interface HubStatusDeps {
   notifications(): NonNullable<Inputs["notifications"]>;
   catalogProjects(): { projectRoot: string; label: string }[];
   archivedRoots(): ReadonlySet<string>;
-  bots?(): Pick<BotView, "workspace" | "name" | "avatar" | "paused" | "works" | "description" | "grants">[];
+  bots?(): Pick<BotView, "workspace" | "name" | "avatar" | "paused" | "works" | "description" | "grants" | "questions">[];
   listSessions(): Promise<SessionInfo[]>;
   machine(): { name: string; version: string };
   /** A failed input, at most once per 5 s each. Log only a bounded description: the error can quote file contents. */

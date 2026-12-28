@@ -514,7 +514,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     return true;
   }, []);
 
-  const mention = useBotMention({ value, images: attachedImages.length, onSent: (text) => { if (textareaRef.current?.value === text) clearInput(); } });
+  const mention = useBotMention({ value, images: attachedImages.length, onSent: (text) => setValue((current) => current === text ? "" : current) });
   const toBot = useRef(mention.send);
   toBot.current = mention.send;
   const pickBot = useCallback((text: string) => { setValue(text); setAtMenuOpen(false); textareaRef.current?.focus(); }, []);

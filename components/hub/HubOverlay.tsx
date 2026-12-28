@@ -16,7 +16,8 @@ export function HubOverlay({ label, switcher = false, onClose, children }: { lab
     const root = rootRef.current!;
     if (!root.contains(document.activeElement)) (root.querySelector<HTMLElement>('[aria-current="page"]') ?? sectionRef.current!).focus();
     const keepFocus = (event: KeyboardEvent) => {
-      if (event.key !== "Tab") return;
+      // A question above it keeps its own focus.
+      if (event.key !== "Tab" || document.activeElement?.closest("dialog[open]")) return;
       const items = [...root.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled)")];
       const [first, last] = [items[0], items.at(-1)];
       if (items.includes(document.activeElement as HTMLElement) && document.activeElement !== (event.shiftKey ? first : last)) return;

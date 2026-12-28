@@ -36,7 +36,7 @@ export const serverListStoreFor = workspaceService(scope => {
   function createServerListStore<T>(url: string, field: string) {
     const empty: T[] = [];
     let items: T[] = empty;
-    let loading: Promise<void> | null = null;
+    let loading: Promise<boolean> | null = null;
     // Replies can arrive out of order; only the latest request started may publish.
     let latest = 0;
     const listeners = new Set<() => void>();
@@ -76,8 +76,9 @@ export const serverListStoreFor = workspaceService(scope => {
       };
     };
 
-    const load = (): Promise<void> => {
-      loading ??= request().catch(() => { loading = null; });
+    /** False when it failed; the next one asks again. */
+    const load = (): Promise<boolean> => {
+      loading ??= request().then(() => true, () => { loading = null; return false; });
       return loading;
     };
 
@@ -86,10 +87,10 @@ export const serverListStoreFor = workspaceService(scope => {
       current: () => items,
       /** Starts a change through another route (e.g. a favorite group change); pass the result to `set`. */
       begin: (): number => ++latest,
-      /** Takes the list that route sent back, unless a later request has started since. */
-      set: (next: T[], id: number) => { if (id === latest) publish(next); },
-      /** Reloads the server's list, e.g. after a change through another route failed. */
-      refresh: (): Promise<void> => request().catch(() => undefined),
+      /** Takes the list that route sent back, unless a later request has started since; false then. */
+      set: (next: T[], id: number): boolean => { if (id !== latest) return false; publish(next); return true; },
+      /** Reloads the server's list, e.g. after a change through another route failed; false when that failed too. */
+      refresh: (): Promise<boolean> => request().then(() => true, () => false),
       async change(body: Record<string, unknown>, optimistic: T[]): Promise<void> {
         publish(optimistic);
         try {

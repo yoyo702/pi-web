@@ -2,15 +2,17 @@
 // rules, role and state as instructions and its tools over MCP: server/bot-tools-mcp.cjs, which the agent runs,
 // passes the calls on to POST /api/bot-tools (server/bot-tools-api.cjs), which ends up in `call` below.
 // The runtimes are CJS that the custom server also loads, so all of this hangs on globalThis.
+/* eslint-disable @typescript-eslint/no-require-imports */
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { validateToolArguments, type Tool, type ToolCall } from "@earendil-works/pi-ai";
 import { BOT_GUIDELINES, botStateNote } from "./bot-context";
-import { botIdOfCwd, getBot, listMemories, readRole, readWorks, requireBot } from "./bot-store";
+import { botIdOfCwd, getBot, listBots, listMemories, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
 import { botTools, type BotCaller } from "./bot-tools";
 import { botRunNotice, botsChanged, botServices, noteBotUserAction } from "./bots";
 import { notFound } from "./http-error";
-import type { BotEngine, BotQuestion } from "./bot-types";
+import { ASKING_TOOLS, BOT_WORK_ENDED, type BotEngine, type BotQuestion } from "./bot-types";
 
 export const BOT_MCP_NAME = "tianforge_bot";
 type CliEngine = Exclude<BotEngine, "pi">;
@@ -23,6 +25,10 @@ export interface BotLaunch {
   /** Projects it may read, besides its own folder. */
   folders: string[];
   mcp: { name: string; tools: string[]; command: string; args: string[]; env: Record<string, string> };
+  /** Claude: `prompt` and `mcp` as private files. */
+  files: { prompt: string; mcp: string };
+  /** Its process ended: the token and files go. */
+  done(): void;
 }
 type Asked = BotQuestion & { botId: string; answer(option: string | undefined): void };
 type Shared = {
@@ -32,39 +38,36 @@ type Shared = {
   call(token: unknown, method: unknown, params: unknown, signal: AbortSignal): Promise<unknown>;
   /** Whether the end of this run is no news for the user. */
   quiet(state: CliState): boolean;
+  /** Whether nobody has to hear that it asks for permission: `what` is Claude's tool or Codex's request. */
+  quietAsk(state: CliState & { quiet?: boolean }, what: string | undefined): boolean;
   userAction(id: string, cwd: string, kind: "abort" | "prompt"): void;
 };
 declare global { var __tianforgeBotAgents: Shared | undefined }
 
 const idOf = (state: CliState) => state.sessionId ?? state.threadId ?? "";
-const known = new WeakMap<CliState, string>();
-
 function launch(engine: CliEngine, state: CliState): BotLaunch | null {
   const botId = botIdOfCwd(state.cwd), bot = botId ? getBot(botId) : null;
   if (!bot) return null;
-  const { tokens } = shared();
-  let token = known.get(state);
-  if (!token) {
-    token = randomBytes(24).toString("hex");
-    known.set(state, token);
-    tokens.set(token, { botId: bot.id, engine, state });
-    // Of chats long gone; one that comes back gets a new one with its next process.
-    while (tokens.size > 200) tokens.delete(tokens.keys().next().value!);
-  }
+  const { tokens } = shared(), token = randomBytes(24).toString("hex"), name = randomBytes(6).toString("hex");
+  tokens.set(token, { botId: bot.id, engine, state });
   const role = readRole(bot.id).trim();
-  return {
-    prompt: [
+  const prompt = [
       ...BOT_GUIDELINES.map((rule) => `- ${rule}`),
       `- 上面这些 bot_ 开头的工具来自 MCP 服务器 ${BOT_MCP_NAME}。它们需要用户决定时会自己问用户，可能要等很久。项目里的文件只读，不要直接修改。`,
-      "- 下面的状态是这个进程启动时的，之后可能变了：派活、汇报或回答进展前用 bot_state 重新读。",
+      "- 下面的职责和状态是这个进程启动时的，之后可能变了：派活、汇报或回答进展前用 bot_state 重新读，以它为准。",
       ...(role ? ["", "# 你的职责（只有用户能改）", role] : []),
       "", botStateNote(bot, readWorks(bot.id), listMemories(bot.id), botServices(bot.id)),
-    ].join("\n"),
+    ].join("\n");
+  const mcp = { name: BOT_MCP_NAME, tools: botTools(callerOf(bot.id, engine, state)).map((tool) => tool.name),
+    command: process.execPath, args: [join(process.cwd(), "server", "bot-tools-mcp.cjs")],
+    env: { TIANFORGE_BOT_TOOLS_URL: (require("../server/local-url.cjs") as { localUrl(path: string): string }).localUrl("/api/bot-tools"), TIANFORGE_BOT_TOOLS_TOKEN: token } };
+  const files = engine === "claude" ? { prompt: writeLaunchFile(bot.id, `${name}.md`, prompt),
+    mcp: writeLaunchFile(bot.id, `${name}.json`, JSON.stringify({ mcpServers: { [mcp.name]: { command: mcp.command, args: mcp.args, env: mcp.env } } })) } : { prompt: "", mcp: "" };
+  return {
+    prompt, mcp, files,
+    done() { tokens.delete(token); for (const file of Object.values(files)) if (file) rmSync(file, { force: true }); },
     effort: bot.agent.engine === engine ? bot.agent.effort : "",
     folders: bot.grants.map((grant) => grant.projectRoot).filter((folder) => existsSync(folder)),
-    mcp: { name: BOT_MCP_NAME, tools: botTools(callerOf(bot.id, engine, state)).map((tool) => tool.name),
-      command: process.execPath, args: [join(process.cwd(), "server", "bot-tools-mcp.cjs")],
-      env: { TIANFORGE_BOT_TOOLS_URL: `${process.env.PI_WEB_RUNTIME_PROTOCOL || "http"}://127.0.0.1:${process.env.PI_WEB_INTERNAL_PORT || process.env.PORT || "30141"}/api/bot-tools`, TIANFORGE_BOT_TOOLS_TOKEN: token } },
   };
 }
 
@@ -94,7 +97,9 @@ async function call(token: unknown, method: unknown, params: unknown, signal: Ab
   const tool = method === "tools/call" ? tools.find((item) => item.name === name) : undefined;
   if (!tool) throw notFound(`Unknown tool ${String(name ?? method)}`);
   const content = (value: string, isError = false) => ({ content: [{ type: "text", text: value }], ...(isError ? { isError } : {}) });
-  try { const value = await tool.run(input ?? {}, signal); return content(typeof value === "string" ? value : JSON.stringify(value)); }
+  try {
+    // Pi checks the arguments of its tools itself.
+    const value = await tool.run(validateToolArguments(tool as unknown as Tool, { type: "toolCall", id: "", name: tool.name, arguments: (input ?? {}) as ToolCall["arguments"] }), signal); return content(typeof value === "string" ? value : JSON.stringify(value)); }
   catch (error) { return content(error instanceof Error ? error.message : String(error), true); }
 }
 
@@ -107,6 +112,10 @@ export function answerBotQuestion(botId: string, id: string, option: string): vo
   if (!asked.options.includes(option)) throw notFound("Unknown answer");
   asked.answer(option);
 }
+/** The Bot was deleted: nobody can answer it any more. */
+export function withdrawBotQuestions(botId: string): void {
+  for (const asked of [...shared().questions.values()]) if (asked.botId === botId) asked.answer(undefined);
+}
 
 function shared(): Shared {
   const current = globalThis.__tianforgeBotAgents ??= { tokens: new Map(), questions: new Map() } as unknown as Shared;
@@ -115,6 +124,17 @@ function shared(): Shared {
     quiet: (state: CliState) => {
       const notice = botRunNotice(idOf(state), state.cwd, state.botWake ?? 0);
       return state.botWake === undefined ? !!botIdOfCwd(state.cwd) && notice === "skip" : notice !== "notify";
+    },
+    quietAsk: (state: CliState & { quiet?: boolean }, what = "") => {
+      const own = botIdOfCwd(state.cwd);
+      if (own) return getBot(own)?.notify.waiting === false;
+      if (!state.quiet) return false;
+      for (const bot of listBots()) {
+        const work = readWorks(bot.id).find((item) => item.sessionId === idOf(state) && !BOT_WORK_ENDED.has(item.status));
+        // What the server refuses by itself (lib/bot-engines.ts) is no question.
+        if (work) return !bot.notify.waiting || ASKING_TOOLS.has(what) || (work.access === "read" && (work.engine === "claude" || /requestApproval$/.test(what)));
+      }
+      return false;
     },
     userAction: noteBotUserAction });
   return current;
