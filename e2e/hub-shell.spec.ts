@@ -1,7 +1,10 @@
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, type Page, type Route, test as base } from "@playwright/test";
+import { answerAppDialogs } from "./support/dialogs";
 import { frameOf, project, createHub, startMachine, type FakeMachine, type FakePage } from "./support/hub";
+
+const test = base.extend({ context: async ({ context }, run) => { await answerAppDialogs(context); await run(context); } });
 
 const { createCertificate } = createRequire(__filename)("../server/hub/fixtures/fake-machine.cjs") as { createCertificate(): { fingerprint: string } };
 
@@ -547,7 +550,8 @@ test("a page cannot pile up dialogs", async ({ page }) => {
   page.on("dialog", (dialog) => { dialogs += 1; setTimeout(() => void dialog.accept(), 300); });
   await inPage(page, "dev1", (fake) => { for (let requestId = 1; requestId <= 20; requestId++) fake.post({ type: "confirm", requestId, message: "Again?" }); });
   await expect.poll(async () => (await received(page, "dev1", "confirm-result")).length).toBe(20);
-  expect((await received(page, "dev1", "confirm-result")).map(({ ok }) => ok)).toEqual([true, ...Array(19).fill(false)]);
+  // The rest is refused at once, while the first is still open.
+  expect((await received(page, "dev1", "confirm-result")).map(({ ok }) => ok)).toEqual([...Array(19).fill(false), true]);
   expect(dialogs).toBe(1);
   // Afterwards it may ask again.
   await inPage(page, "dev1", (fake) => fake.post({ type: "confirm", requestId: 21, message: "Really?" }));

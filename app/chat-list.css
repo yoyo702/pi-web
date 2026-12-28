@@ -63,6 +63,22 @@
 .model-list > form input:invalid { border-color: var(--status-failed); }
 .model-list > form button { padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
 
+/* Every question the app asks. Above all menus and panels, as nothing else can be done meanwhile. */
+.confirm-dialog { box-sizing: border-box; position: fixed; inset: 0; z-index: 2000; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 20px; border: 0; background: rgb(0 0 0 / 50%); color: inherit; }
+.confirm-dialog[open] { display: grid; place-items: center; }
+.confirm-dialog::backdrop { background: none; }
+.confirm-dialog > section { box-sizing: border-box; width: min(100%, 420px); max-height: min(720px, 90dvh); overflow-y: auto; padding: 20px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-panel); color: var(--text); box-shadow: 0 24px 70px rgb(0 0 0 / 45%); font-size: 13px; }
+.confirm-dialog h2 { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.45; overflow-wrap: anywhere; }
+.confirm-dialog p { margin: 8px 0 0; color: var(--text-muted); line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+.confirm-dialog input:not([type="checkbox"], [type="radio"]) { box-sizing: border-box; width: 100%; height: 36px; margin-top: 14px; padding: 0 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); color: var(--text); font: inherit; }
+.confirm-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.confirm-dialog footer button { min-height: 34px; padding: 0 15px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); color: var(--text); font: inherit; font-weight: 500; cursor: pointer; }
+.confirm-dialog footer button:hover:not(:disabled) { background: var(--bg-hover); }
+.confirm-dialog footer .is-primary, .confirm-dialog footer .is-primary:hover:not(:disabled) { border-color: transparent; background: var(--accent); color: white; }
+.confirm-dialog footer .is-danger, .confirm-dialog footer .is-danger:hover:not(:disabled) { border-color: transparent; background: #dc2626; color: white; }
+.confirm-dialog footer button:disabled { opacity: .5; cursor: default; }
+.confirm-dialog footer button:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 70%, white); outline-offset: 2px; }
+
 .switch { flex-shrink: 0; width: 36px; height: 21px; padding: 2px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--text-dim) 45%, transparent); cursor: pointer; transition: background .14s; }
 .switch > span { display: block; width: 17px; height: 17px; border-radius: 50%; background: white; box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: transform .14s; }
 .switch[aria-checked="true"] { background: var(--accent); }
@@ -83,6 +99,8 @@
   .chat-row-edit input, .search-field input { height: 38px; font-size: 16px; }
   .chat-list-tools > [role="group"] button { min-height: 34px; font-size: 13px; }
   .popover.is-models { width: calc(100vw - 16px); }
+  .confirm-dialog input:not([type="checkbox"], [type="radio"]) { height: 44px; font-size: 16px; }
+  .confirm-dialog footer button { flex: 1; min-height: 44px; }
   .model-list [role="option"] { min-height: 42px; }
   .model-list > form input { height: 38px; font-size: 16px; }
 }

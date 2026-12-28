@@ -1,6 +1,7 @@
 "use client";
 
-import type { CSSProperties, ReactNode } from "react";
+import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useDialogEscape } from "./use-dialog-escape";
 
 export const dialogOverlayStyle: CSSProperties = { position: "fixed", inset: 0, zIndex: 1000, display: "grid", placeItems: "center", padding: 20, background: "rgb(0 0 0 / 55%)" };
@@ -8,17 +9,48 @@ export const dialogStyle: CSSProperties = { width: "min(100%, 460px)", maxHeight
 export const dialogButtonStyle: CSSProperties = { padding: "6px 9px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg-hover)", color: "var(--text)", cursor: "pointer", font: "11.5px/1.3 inherit" };
 
 /** A modal yes/no question; destructive confirms are red. Esc and a click outside cancel. */
-export function ConfirmDialog({ title, description, confirmLabel, destructive = false, busy = false, confirmDisabled = busy, onCancel, onConfirm, children }: { title: string; description: string; confirmLabel: string; destructive?: boolean; busy?: boolean; confirmDisabled?: boolean; onCancel: () => void; onConfirm: () => void; children?: ReactNode }) {
+export function ConfirmDialog({ title, description, confirmLabel, cancelLabel = "Cancel", destructive = false, busy = false, confirmDisabled = busy, role = "dialog", question, onCancel, onConfirm, children }: {
+  title: string; description: string; confirmLabel: string;
+  /** Null for something the user only takes note of. */
+  cancelLabel?: string | null;
+  destructive?: boolean; busy?: boolean; confirmDisabled?: boolean; role?: "dialog" | "alertdialog";
+  /** What was asked, word for word. */
+  question?: { kind: string; message: string };
+  onCancel: () => void; onConfirm: () => void; children?: ReactNode;
+}) {
+  const root = useRef<HTMLDialogElement>(null), confirm = useRef<HTMLButtonElement>(null);
   useDialogEscape(onCancel, busy);
-  return <div role="dialog" aria-modal="true" aria-label={title} style={dialogOverlayStyle} onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onCancel(); }}>
-    <section style={{ ...dialogStyle, width: "min(100%, 400px)" }}>
-      <strong style={{ display: "block", fontSize: 14 }}>{title}</strong>
-      <p style={{ margin: "8px 0 0", color: "var(--text-muted)", fontSize: 12, lineHeight: 1.5 }}>{description}</p>
+  useLayoutEffect(() => {
+    const opener = document.activeElement, dialog = root.current!;
+    // Above other <dialog>s too, which no z-index reaches. Older Safari has none of them.
+    if (typeof dialog.showModal === "function") dialog.showModal(); else dialog.setAttribute("open", "");
+    // Enter answers it, as in the browser's own dialogs.
+    (dialog.querySelector<HTMLElement>("input, textarea, select") ?? confirm.current)?.focus();
+    const keepFocus = (event: KeyboardEvent) => {
+      if (event.key !== "Tab") return;
+      const items = [...dialog.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]")];
+      const index = items.indexOf(document.activeElement as HTMLElement), next = event.shiftKey ? index - 1 : index + 1;
+      if (index >= 0 && next >= 0 && next < items.length) return;
+      event.preventDefault();
+      (event.shiftKey ? items.at(-1) : items[0])?.focus();
+    };
+    dialog.addEventListener("keydown", keepFocus);
+    return () => {
+      dialog.removeEventListener("keydown", keepFocus);
+      // Closing it gives the focus back to where it was.
+      if (typeof dialog.close === "function") dialog.close();
+      else if (opener instanceof HTMLElement) opener.focus();
+    };
+  }, []);
+  return createPortal(<dialog ref={root} role={role} aria-modal="true" aria-label={title} className="confirm-dialog" data-question={question?.message} data-kind={question?.kind} onCancel={(event) => { event.preventDefault(); if (!busy) onCancel(); }} onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onCancel(); }}>
+    <section>
+      <h2>{title}</h2>
+      {description && <p>{description}</p>}
       {children}
-      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
-        <button type="button" disabled={busy} onClick={onCancel} style={dialogButtonStyle}>Cancel</button>
-        <button type="button" disabled={confirmDisabled} onClick={onConfirm} style={{ ...dialogButtonStyle, borderColor: destructive ? "rgb(239 68 68 / 45%)" : "var(--accent)", background: destructive ? "rgb(239 68 68 / 10%)" : "var(--accent)", color: destructive ? "#ef4444" : "white", opacity: confirmDisabled ? .5 : 1 }}>{busy ? "Working…" : confirmLabel}</button>
-      </div>
+      <footer>
+        {cancelLabel && <button type="button" disabled={busy} onClick={onCancel}>{cancelLabel}</button>}
+        <button ref={confirm} type="button" className={destructive ? "is-danger" : "is-primary"} disabled={confirmDisabled} onClick={onConfirm}>{busy ? "Working…" : confirmLabel}</button>
+      </footer>
     </section>
-  </div>;
+  </dialog>, document.body);
 }

@@ -22,6 +22,7 @@ import { bottomBarShortcut } from "@/lib/bottom-bar";
 import { fetchJsonWithTimeout } from "@/lib/fetch-json";
 import { hubRequest } from "@/lib/hub-client";
 import { type ToHub, type ToMachine } from "@/lib/hub-protocol";
+import { confirmAction, promptAction } from "@/lib/confirm-action";
 import {
   activeKey, applyActive, applyOpenResult, applyReady, applySent, hubBarTabs, hubBots, hubProjectEntries, projectKey,
   selectConversation, selectMachine, selectTab, syncMachines, unsentRequest, type HubBarEntry, type HubRecent, type HubMachine, type HubState, type ShellState,
@@ -51,7 +52,6 @@ export interface PageContext {
   receiver: React.RefObject<(machine: HubMachine, message: ToHub, state: HubState) => void>;
   told: React.RefObject<Map<string, { visible: boolean; bar: string }>>;
   wantsFocus: React.RefObject<boolean>;
-  isAsking: React.RefObject<boolean>;
   currentId: string | null;
   pages: Record<string, PageStatus>;
   setPage: (id: string, page: PageStatus | null) => void;
@@ -85,26 +85,14 @@ function useWorkspacePages({ currentId, runtime, hubRef, receiver, told, setPage
 export function HubShell() {
   return <HubLayout usePages={useWorkspacePages} />;
 }
-export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageContext) => PageDriver; afterDialog?: () => void }) {
+export function HubLayout({ usePages }: { usePages: (context: PageContext) => PageDriver }) {
   const unified = usePages === useWorkspacePages;
   const [statusHost, setStatusHost] = useState<HTMLDivElement | null>(null);
   const runtime = useRef<Runtime | null>(null);
   const { hub, live } = useHubState();
   useHubDelivery(unified && !!hub);
   useHubTitle(unified ? hub?.machines : undefined);
-  const isAsking = useRef(false);
-  /** Shows a browser dialog. It stops this window, so what pages ask for meanwhile arrives right after it and is `refused`: no page can pile up dialogs. */
-  const ask = useCallback(<T,>(show: () => T, refused: T): T => {
-    if (isAsking.current) return refused;
-    isAsking.current = true;
-    try { return show(); } finally {
-      if (afterDialog) afterDialog();
-      else setTimeout(() => { isAsking.current = false; });
-    }
-  }, [afterDialog]);
-  const confirm = useCallback((question: string) => ask(() => window.confirm(question), false), [ask]);
-
-  const { shell, shellRef, update, removing, currentId, currentMachine, retained } = useHubNavigation(hub, unified, runtime, confirm);
+  const { shell, shellRef, update, removing, currentId, currentMachine, retained } = useHubNavigation(hub, unified, runtime);
   const isMobile = useIsMobile();
   useKeyboardSpace();
   const [pages, setPages] = useState<Record<string, PageStatus>>({});
@@ -156,7 +144,7 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
 
   const isCovered = !currentMachine || machineProblem(currentMachine, pages[currentMachine.id]) !== null;
   const receiver = useRef<PageContext["receiver"]["current"]>(() => {});
-  const driver = usePages({ currentId, runtime, hubRef, shellRef, receiver, told, wantsFocus, isAsking, pages, setPage, update,
+  const driver = usePages({ currentId, runtime, hubRef, shellRef, receiver, told, wantsFocus, pages, setPage, update,
     blocked: isCovered || managing || isSwitcherOpen || !!dialog });
   const { post, isUnsaved, giveFocus } = driver;
   const backToPage = () => { wantsFocus.current = true; giveFocus?.(); };
@@ -313,10 +301,11 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
         break;
       // Only for the page the user sees, and with its name: the dialog does not show where it comes from.
       case "confirm":
-        post(id, { type: "confirm-result", requestId: message.requestId, ok: isShown && confirm(`${name} — ${message.message}`) });
+        // One question at a time: what is asked while one is open is refused, so no page can pile them up.
+        void (isShown ? confirmAction(`${name} — ${message.message}`) : Promise.resolve(false)).then((ok) => post(id, { type: "confirm-result", requestId: message.requestId, ok }));
         break;
       case "prompt":
-        post(id, { type: "prompt-result", requestId: message.requestId, value: isShown ? ask(() => window.prompt(`${name} — ${message.message}`, message.value), null) : null });
+        void (isShown ? promptAction(`${name} — ${message.message}`, message.value) : Promise.resolve(null)).then((value) => post(id, { type: "prompt-result", requestId: message.requestId, value }));
         break;
       case "unload-state":
         // Also the answer to onLoad's question.
@@ -368,7 +357,7 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
       hub?.sharedDrafts ? "The hub will also delete all shared drafts for this machine." : "",
       mayLose ? "Its page may have unsaved changes, which would be lost." : "",
     ];
-    if (!confirm(question.filter(Boolean).join(" "))) return;
+    if (!await confirmAction(question.filter(Boolean).join(" "))) return;
     removing.current = mayLose ? id : null;
     let revoked: boolean;
     try { ({ revoked } = await hubRequest<{ revoked: boolean }>("DELETE", `machines/${id}`)); }
@@ -382,7 +371,7 @@ export function HubLayout({ usePages, afterDialog }: { usePages: (context: PageC
     const unsaved = await Promise.all((hub?.machines ?? []).filter(({ id }) => pages[id]).map(async ({ id, name }) => await isUnsaved(id) ? name : null));
     const names = unsaved.filter((name) => name !== null);
     if (retained && await isUnsaved(retained.id)) names.push(retained.name);
-    if (names.length && !confirm(`Sign out of the hub? There may be unsaved changes, which would be lost: ${names.join(", ")}.`)) { backToPage(); return; }
+    if (names.length && !await confirmAction(`Sign out of the hub? There may be unsaved changes, which would be lost: ${names.join(", ")}.`)) { backToPage(); return; }
     try {
       const { response } = await fetchJsonWithTimeout("/api/auth/logout", { method: "POST" });
       if (!response.ok) throw new Error();

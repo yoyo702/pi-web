@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { EMPTY_SHELL, HUB_PLACE_STORAGE_KEY, forgetPage, parsePlace, restorePlace, syncMachines, type HubState, type ShellState } from "@/lib/hub-shell";
+import { confirmAction } from "@/lib/confirm-action";
 import type { Runtime } from "@/hooks/useHubWorkspace";
 
-export function useHubNavigation(hub: HubState | null, unified: boolean, runtime: RefObject<Runtime | null>, confirm: (message: string) => boolean) {
+export function useHubNavigation(hub: HubState | null, unified: boolean, runtime: RefObject<Runtime | null>) {
   const [shell, setShell] = useState<ShellState>(EMPTY_SHELL);
   // Messages and answers arrive between renders and must build on the latest state.
   const shellRef = useRef(shell);
@@ -14,7 +15,13 @@ export function useHubNavigation(hub: HubState | null, unified: boolean, runtime
     if (unified && previous && previous !== next.current?.machineId) {
       if (runtime.current?.id === previous && !(syncing && removing.current === previous) && runtime.current.client.hasUnsavedContent()) {
         // A remote removal cannot consent to destroying a local editor.
-        if (syncing || !confirm("Switch machines and discard unsaved edits?")) return;
+        if (!syncing) void confirmAction("Switch machines and discard unsaved edits?").then((ok) => {
+          // Only from where it was asked.
+          if (!ok || shellRef.current.current?.machineId !== previous) return;
+          shellRef.current = forgetPage(next, previous);
+          setShell(shellRef.current);
+        });
+        return;
       }
       // Only one workspace is mounted. A later visit must explicitly open
       // its selection even when this node was active earlier in the tab.
@@ -22,7 +29,7 @@ export function useHubNavigation(hub: HubState | null, unified: boolean, runtime
     }
     shellRef.current = next;
     setShell(next);
-  }, [runtime, unified, confirm]);
+  }, [runtime, unified]);
   // Which machine and project
 
   useLayoutEffect(() => {

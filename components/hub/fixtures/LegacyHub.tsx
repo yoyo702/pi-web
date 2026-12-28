@@ -12,12 +12,10 @@ import { MachineFrame, machineOrigin } from "./MachineFrame";
 const PAGE_LIMIT = { desktop: 3, phone: 1 };
 const UNLOAD_TIMEOUT_MS = 1_000;
 
-const DIALOG_CLOSED = "pi-web-hub-dialog-closed";
-
 export function LegacyHub() {
-  return <HubLayout usePages={useLegacyPages} afterDialog={() => window.postMessage(DIALOG_CLOSED, location.origin)} />;
+  return <HubLayout usePages={useLegacyPages} />;
 }
-function useLegacyPages({ hubRef, shellRef, told, wantsFocus, isAsking, currentId, pages, setPage, update, receiver, blocked }: PageContext): PageDriver {
+function useLegacyPages({ hubRef, shellRef, told, wantsFocus, currentId, pages, setPage, update, receiver, blocked }: PageContext): PageDriver {
   const frames = useRef(new Map<string, HTMLIFrameElement>());
   const questions = useRef(new Map<string, (dirty: boolean) => void>());
   const lastQuestion = useRef(0);
@@ -85,7 +83,6 @@ function useLegacyPages({ hubRef, shellRef, told, wantsFocus, isAsking, currentI
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const hub = hubRef.current;
-      if (event.source === window && event.data === DIALOG_CLOSED) { isAsking.current = false; return; }
       const machine = hub?.machines.find(({ id }) => event.source !== null && frames.current.get(id)?.contentWindow === event.source);
       if (!hub || !machine || event.origin !== machineOrigin(machine)) return;
       if (event.data?.source === HUB_SOURCE && event.data.protocol !== HUB_PROTOCOL) {
@@ -98,7 +95,7 @@ function useLegacyPages({ hubRef, shellRef, told, wantsFocus, isAsking, currentI
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [hubRef, isAsking, receiver, setPage, told]);
+  }, [hubRef, receiver, setPage, told]);
   return { post, isUnsaved, giveFocus, ids: [...shellRef.current.frames].sort(),
     unloaded: (id, requestId, dirty) => questions.current.get(id + " " + requestId)?.(dirty),
     render: props => <MachineFrame key={props.machine.id} {...props} onFrame={onFrame} onLoad={onLoad} onTimeout={onTimeout} /> };

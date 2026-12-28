@@ -1,4 +1,5 @@
 import { test as base } from "@playwright/test";
+import { answerAppDialogs } from "./dialogs";
 import type { ProjectCatalog, ProjectCatalogChange, SharedProject } from "../../lib/project-catalog-sync";
 
 export * from "@playwright/test";
@@ -11,6 +12,7 @@ export const test = base.extend<{ mockProjectCatalog: boolean; mockSessionGroups
   mockProjectCatalog: [true, { option: true }],
   mockSessionGroups: [true, { option: true }],
   mockProjectGroups: [true, { option: true }],
+  context: async ({ context }, run) => { await answerAppDialogs(context); await run(context); },
   page: async ({ page, mockProjectCatalog, mockSessionGroups, mockProjectGroups }, run) => {
     if (mockProjectGroups) await page.route("**/api/project-groups", (route) => route.fulfill({ json: { groups: [] } }));
     if (mockSessionGroups) await page.route("**/api/session-groups", (route) => route.fulfill({ json: { groups: [] } }));

@@ -3,9 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { devices, expect, test, type BrowserContext, type FrameLocator, type Locator, type Page } from "@playwright/test";
+import { devices, expect, type BrowserContext, type FrameLocator, type Locator, type Page, test as base } from "@playwright/test";
+import { answerAppDialogs } from "./support/dialogs";
 import { HUB_PASSWORD, createHub, frameOf } from "./support/hub";
 import { createRelay, createRepository, createServer } from "./support/server";
+
+const test = base.extend({ context: async ({ context }, run) => { await answerAppDialogs(context); await run(context); } });
 
 /**
  * The hub with two real pi-web servers, connected and used through their pages

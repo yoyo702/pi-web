@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { AppDialogs } from "@/components/AppDialogs";
 import { headers } from "next/headers";
 import { Noto_Sans_Mono } from "next/font/google";
 import { getInstanceBranding } from "@/lib/instance-branding";
@@ -74,6 +75,7 @@ export default function RootLayout({
       </head>
       <body translate="no" className="notranslate" style={{ height: "100dvh", display: "flex", flexDirection: "column" }}>
         {children}
+        <AppDialogs />
         <ControlHints />
         <AuthExpiryGuard />
         <MobileFullscreenPrompt />
