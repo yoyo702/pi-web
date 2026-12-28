@@ -24,7 +24,7 @@ export interface WorkerSession {
   watch(listener: (event: WorkerEvent) => void): () => void;
 }
 /** What decides how a session may work. */
-export type WorkerSetup = Pick<BotWork, "engine" | "access" | "model" | "title"> & { cwd: string; approvals: "ask" | "auto"; /** Edit tools stay inside it (Pi). */ root?: string };
+export type WorkerSetup = Pick<BotWork, "engine" | "access" | "model" | "effort" | "title"> & { cwd: string; approvals: "ask" | "auto"; /** Edit tools stay inside it (Pi). */ root?: string };
 
 export const BOT_READ_TOOLS = ["read", "grep", "find", "ls"];
 export const BOT_WRITE_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -111,7 +111,7 @@ type ClaudeState = { sessionId: string; running: boolean; starting?: boolean; qu
 type ClaudeRuntime = {
   open(id: string, cwd: string, options?: { title?: string }): ClaudeState;
   get(id: string): ClaudeState | null;
-  send(state: ClaudeState, input: { text: string; model: string; permissionMode: string }): Promise<unknown>;
+  send(state: ClaudeState, input: { text: string; model: string; permissionMode: string; effort?: string }): Promise<unknown>;
   interrupt(state: ClaudeState): Promise<unknown>;
   respond(state: ClaudeState, id: string, answer: { decision: "allow" | "deny"; message?: string }): void;
   subscribe(state: ClaudeState, listener: (record: ClaudeRecord) => void, after: number): () => void;
@@ -145,7 +145,7 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
   const permissionMode = setup.access === "read" ? "default" : setup.approvals === "auto" ? "bypassPermissions" : "acceptEdits";
   return {
     id: state.sessionId,
-    async send(message) { state.quiet = true; await runtime.send(state, { text: message, model: setup.model?.provider ? "" : setup.model?.modelId ?? "", permissionMode }); },
+    async send(message) { state.quiet = true; await runtime.send(state, { text: message, model: setup.model?.provider ? "" : setup.model?.modelId ?? "", permissionMode, effort: setup.effort ?? "" }); },
     async stop() { if (state.running || state.tasks.size) await runtime.interrupt(state); },
     busy: () => !!(state.running || state.starting || state.tasks.size),
     async answer(id, allow) { runtime.respond(state, id, { decision: allow ? "allow" : "deny" }); },
@@ -189,7 +189,7 @@ type CodexState = { threadId: string; activeTurnId: string | null; quiet?: boole
 type CodexRuntime = {
   start(input: { threadId: string; cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): CodexState & { ready: Promise<unknown> };
   create(input: { cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): Promise<CodexState>;
-  prompt(state: CodexState, text: string, model: string | null, approvalPolicy: string): Promise<unknown>;
+  prompt(state: CodexState, text: string, model: string | null, approvalPolicy: string, images: string[], messageId: null, effort: string | null): Promise<unknown>;
   interrupt(state: CodexState): Promise<unknown>;
   respond(state: CodexState, id: string, answer: object): void;
   subscribe(state: CodexState, listener: (message: CodexMessage) => void, after: number): () => void;
@@ -222,7 +222,7 @@ async function codexSession(setup: WorkerSetup, id: string | null): Promise<Work
     id: state.threadId,
     async send(message) {
       state.quiet = true;
-      await runtime.prompt(state, message, model, approvalPolicy);
+      await runtime.prompt(state, message, model, approvalPolicy, [], null, setup.effort || null);
       if (!id) void state.request("thread/name/set", { threadId: state.threadId, name: setup.title }).catch(() => undefined);
     },
     async stop() { if (state.activeTurnId) await runtime.interrupt(state); },

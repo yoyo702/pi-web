@@ -2,6 +2,9 @@
 
 import { InterruptedTurn } from "@/components/ServerRestartNotice";
 
+import { ChatHeading } from "@/components/ChatDestination";
+import { BotStrip, ChatSource } from "@/components/bots/BotStrip";
+import type { BotHandoffSource } from "@/lib/bot-types";
 import { DisplayMenu } from "@/components/ConversationDisplay";
 
 import { streamFailureFor } from "@/lib/agents/stream-failure";
@@ -528,9 +531,10 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
   }, [approvalPolicy, chatModel, fetch, onOpenFork, reasoningEffort, runState, serviceTier, sessionName, setDraft, terminal.cwd, threadId]);
   const forkFrom = useCallback((lastTurnId: string, text: string) => void forkChat(lastTurnId, text), [forkChat]);
 
-  return <section style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)" }}>
+  const chatSource = useMemo<BotHandoffSource>(() => ({ engine: "codex", sessionId: threadId ?? "", cwd: terminal.cwd, title: sessionName }), [sessionName, terminal.cwd, threadId]);
+  return <ChatSource.Provider value={chatSource}><section style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)" }}>
     <header style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
-      <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><strong style={{ color: "var(--text)" }}>Codex Chat{sessionName ? ` · ${sessionName}` : !threadId ? " · New chat" : ""}</strong><span title={terminal.cwd}> · {terminal.cwd}</span></span>
+      <ChatHeading label="Codex Chat" title={sessionName} cwd={terminal.cwd} isNew={!threadId} />
       <DisplayMenu conversation={threadId ? "codex:" + threadId : undefined} />
       <ChatSync conversation={threadId ? "codex:" + threadId : undefined} active={active} positionUrl={active && positionSupported && threadId ? `/api/codex/chat/${encodeURIComponent(threadId)}/sync` : undefined}
         readCursor={readCursor} connection={connection} checked={checked} delivery={delivery} revision={turnOrder.at(-1)}
@@ -546,7 +550,7 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
     <div style={{ flex: 1, minHeight: 0 }}>
       <CodexAssistantThread active={active} contextUsage={contextUsage}
         changeSource={threadId ? { provider: "codex", sessionId: threadId } : undefined}
-        aboveComposer={<SubAgentStatusBar key={threadId ?? workspaceTabId} agents={subAgents} />}
+        aboveComposer={<><SubAgentStatusBar key={threadId ?? workspaceTabId} agents={subAgents} />{active && <BotStrip engine="codex" sessionId={threadId ?? null} cwd={terminal.cwd} />}</>}
         items={items}
         running={sending || runState === "working" || runState === "approval"}
         loaded={connection !== "loading"}
@@ -590,6 +594,6 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
         onOpenFile={onOpenFile}
       />
     </div>
-  </section>;
+  </section></ChatSource.Provider>;
 }
 const buttonStyle: React.CSSProperties = { border: "1px solid var(--border)", background: "var(--bg-hover)", borderRadius: 6, color: "var(--text)", padding: "7px 11px", cursor: "pointer", marginRight: 6 };

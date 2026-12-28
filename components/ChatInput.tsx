@@ -22,6 +22,7 @@ import {
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { isComposingKeyEvent } from "@/lib/keyboard";
+import { BotMention, useBotMention } from "./bots/BotStrip";
 import { ComposerActions, insertComposerText, btwQuestion, type BtwHandle } from "@/components/ComposerActions";
 import { SkillPicker } from "./SkillPicker";
 
@@ -304,7 +305,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [atQuery, setAtQuery] = useState<AtQueryMatch | null>(null);
-  const [atMenuOpen, setAtMenuOpen] = useState(false);
+  const [atMenuRequested, setAtMenuOpen] = useState(false);
   const [atActiveIndex, setAtActiveIndex] = useState(0);
   const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
   const [historyActiveIndex, setHistoryActiveIndex] = useState(0);
@@ -514,9 +515,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     return true;
   }, []);
 
+  const mention = useBotMention({ value, images: attachedImages.length, onSent: (text) => { if (textareaRef.current?.value === text) clearInput(); } });
+  const toBot = useRef(mention.send);
+  toBot.current = mention.send;
+  const pickBot = useCallback((text: string) => { setValue(text); setAtMenuOpen(false); textareaRef.current?.focus(); }, []);
   const handleSend = useCallback(async () => {
     const msg = value.trim();
-    if (openBtw(msg)) return;
+    if (openBtw(msg) || toBot.current()) return;
     if (!msg && !attachedImages.length) return;
     if (isStreaming) return;
     onAudioUnlock?.();
@@ -591,6 +596,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     setAtQuery(extractAtQuery(text.slice(0, pos)));
   }, [cwd]);
 
+  // `@` names a Bot or a file: once letters match a Bot, the files give way.
+  const atMenuOpen = atMenuRequested && !mention.target && !(mention.query && mention.matches.length);
   const atQueryText = atQuery?.query ?? null;
   const atLocalMatches: FileIndexEntry[] = React.useMemo(() => (
     atQueryText !== null && fileIndex && fileIndex.cwd === cwd
@@ -782,7 +789,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   const sendQueued = useCallback(async (mode: "steer" | "followup") => {
     const msg = value.trim();
-    if (openBtw(msg)) return;
+    if (openBtw(msg) || toBot.current()) return;
     if (!msg || attachedImages.length || queueSending) return;
     onAudioUnlock?.();
     const streamingBehavior = mode === "steer" ? "steer" : "followUp";
@@ -1563,6 +1570,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             );
           })()}
+          <div className="bot-mention-inside"><BotMention mention={mention} input={textareaRef} onPick={pickBot} /></div>
           <div className="pi-composer-input-row">
           <textarea
             ref={textareaRef}

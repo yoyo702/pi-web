@@ -2,6 +2,9 @@
 
 import { InterruptedTurn } from "@/components/ServerRestartNotice";
 
+import { ChatHeading } from "@/components/ChatDestination";
+import { BotStrip, ChatSource } from "@/components/bots/BotStrip";
+import type { BotHandoffSource } from "@/lib/bot-types";
 import { DisplayMenu } from "@/components/ConversationDisplay";
 
 import { readingAnchor } from "@/hooks/useReadingPosition";
@@ -511,9 +514,10 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
   };
   const modelLabel = claudeModelLabel(model, reportedModel, models, defaultModel);
   const modelOptions = useMemo(() => [...models, ...(model && !models.some((option) => option.id === model) ? [{ id: model, label: model }] : [])].map((option) => ({ id: option.id, label: claudeModelMenuLabel(option) })), [model, models]);
-  return <section style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)" }}>
+  const chatSource = useMemo<BotHandoffSource>(() => ({ engine: "claude", sessionId: sessionId ?? "", cwd, title }), [cwd, sessionId, title]);
+  return <ChatSource.Provider value={chatSource}><section style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg)" }}>
     <header style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>
-      <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><strong style={{ color: "var(--text)" }}>Claude Chat{title ? ` · ${title}` : !sessionId ? " · New chat" : ""}</strong><span title={cwd}> · {cwd}</span></span>
+      <ChatHeading label="Claude Chat" title={title} cwd={cwd} isNew={!sessionId} />
       <DisplayMenu conversation={sessionId ? "claude:" + sessionId : undefined} />
       <ChatSync conversation={sessionId ? draftKey : undefined} active={active} recover={() => setReloadKey(key => key + 1)} positionUrl={active && positionSupported && sessionId ? `/api/claude/chat/${encodeURIComponent(sessionId)}/sync?${new URLSearchParams({ cwd })}` : undefined}
         readCursor={readCursor} connection={connection} checked={checked} delivery={delivery} revision={history.at(-1)?.uuid}
@@ -530,6 +534,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
     {runtimeAgents.some((agent) => !agent.status || agent.status === "running") && <BackgroundWork agents={runtimeAgents.filter((agent) => !agent.status || agent.status === "running")} onStop={stop} disabled={running || sending} />}
     <div style={{ flex: 1, minHeight: 0 }}><ClaudeAgentContext.Provider value={agents}>
       <CodexAssistantThread active={active} startedAt={turnStartedAt}
+        aboveComposer={active && <BotStrip engine="claude" sessionId={sessionId} cwd={cwd} />}
         changeSource={sessionId ? { provider: "claude", sessionId } : undefined}
         items={items}
         // Base64 grows it to the API's 5 MB image limit.
@@ -573,7 +578,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
         onOpenFile={onOpenFile}
       />
     </ClaudeAgentContext.Provider></div>
-  </section>;
+  </section></ChatSource.Provider>;
 }
 const buttonStyle: React.CSSProperties = { border: "1px solid var(--border)", background: "var(--bg-hover)", borderRadius: 6, color: "var(--text)", padding: "5px 10px", cursor: "pointer" };
 

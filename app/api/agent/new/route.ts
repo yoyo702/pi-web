@@ -5,6 +5,7 @@ import { allowFileRoot } from "@/lib/file-access";
 import { invalidateSessionListCache } from "@/lib/session-reader";
 import { startRpcSession } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
+import { botPiAgent } from "@/lib/bot-store";
 // POST /api/agent/new  body: { cwd: string; type: string; message?: string; ... }
 // Spawns a brand-new pi session. Most calls immediately send the first command;
 // type:"ensure_session" only creates the runtime so clients can query commands.
@@ -37,13 +38,12 @@ export async function POST(req: Request) {
     invalidateSessionListCache();
 
     // Apply pre-selected model before sending the prompt
-    if (provider && modelId) {
-      await session.send({ type: "set_model", provider, modelId });
-    }
+    const agent = botPiAgent(cwd), model = provider && modelId ? { provider, modelId } : agent?.model;
+    if (model) await session.send({ type: "set_model", ...model });
 
     // Apply pre-selected thinking level before sending the prompt
-    if (thinkingLevel) {
-      await session.send({ type: "set_thinking_level", level: thinkingLevel });
+    if (thinkingLevel || agent?.effort) {
+      await session.send({ type: "set_thinking_level", level: thinkingLevel || agent!.effort });
     }
 
     if (promptCommand.type === "ensure_session") {

@@ -1,6 +1,8 @@
 "use client";
 
 import { Ellipsis, Shield, ShieldAlert } from "lucide-react";
+import { ChatDestination } from "@/components/ChatDestination";
+import { BotMention, useBotMention } from "@/components/bots/BotStrip";
 import { useNewReplies } from "@/hooks/useNewReplies";
 import { ActiveTurn, DisplayContext, InlineThinking, useDisplayAnchor, useConversationDisplay } from "@/components/ConversationDisplay";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
@@ -211,6 +213,10 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
   // While Codex runs, Send adds the message to the current turn (steer); "queue" (or a
   // slash command, or a turn that can no longer take input) waits for the next turn.
   // Without `canSteer` (Claude) every message sent during a turn is queued.
+  const mention = useBotMention({ value, images: images.length, onSent: (text) => { if (textareaRef.current?.value === text) updateDraft("", []); } });
+  const toBot = useRef(mention.send);
+  toBot.current = mention.send;
+  const pickBot = useCallback((text: string) => { updateValue(text); textareaRef.current?.focus(); }, [updateValue]);
   const submit = useCallback(async (mode: "send" | "queue" = "send") => {
     const text = value.trim();
     const question = btwQuestion(text);
@@ -219,6 +225,7 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
       updateDraft("", images);
       return;
     }
+    if (toBot.current()) return;
     if (!text && !images.length) return;
     const pending = beginSend(draftKey, { value, images });
     setValue(""); setImages([]); clearDraft(draftKey); setHistoryIndex(-1);
@@ -278,6 +285,7 @@ function DraftComposer({ draftKey, maxImageBytes, running, canSteer, slashComman
     {noticeLabel && <div className="codex-aui-notice" role="status">{noticeLabel}</div>}
     {historyMenuOpen && historyEntries.length > 0 && <div className="codex-aui-commands codex-aui-history" ref={historyMenuRef} role="listbox" aria-label="Input history">{historyEntries.map((entry) => <button type="button" role="option" aria-selected={false} key={entry.index} title={entry.text} onClick={() => applyHistory(entry)}>{entry.text}</button>)}</div>}
     {slashMenuOpen && matchingCommands.length > 0 && <div className="codex-aui-commands" ref={commandsRef} role="listbox" aria-label="Commands">{matchingCommands.map((command, index) => <button type="button" role="option" aria-selected={index === slashActiveIndex} className={index === slashActiveIndex ? "is-active" : ""} key={command.key} onMouseEnter={() => setSlashActiveIndex(index)} onClick={() => applySlashCommand(command.insert)}><span className="codex-aui-command-name">{command.label}{command.hint && <span className="codex-aui-command-hint"> {command.hint}</span>}</span>{command.description && <small>{command.description}</small>}</button>)}</div>}
+    <BotMention mention={mention} input={textareaRef} onPick={pickBot} />
     <div className="codex-aui-compose-box">
       {images.length > 0 && <div className="codex-aui-images">{images.map((image, index) => <span key={`${image.mimeType}-${index}`}><img src={`data:${image.mimeType};base64,${image.data}`} alt={`Attachment ${index + 1}`} /><button type="button" title="Remove image" onClick={() => updateDraft(value, images.filter((_, imageIndex) => imageIndex !== index))}>×</button></span>)}</div>}
       <div className="codex-aui-compose-row">
@@ -505,5 +513,5 @@ export function CodexAssistantThread({ active, contextUsage, startedAt, findingA
     </aside>}
     <HubStatusHost.Provider value={active ? host : null}>
     <RunStatus running={running} queued={queue.items.length + (followUps.queue?.items.length ?? 0)} start={startedAt} context={contextLabel} usage={contextUsage} />
-    <DraftComposer draftKey={draftKey} maxImageBytes={maxImageBytes} running={running} canSteer={canSteer} slashCommands={slashCommands} permissionOptions={permissionOptions} sentHistory={sentHistory} modelLabel={modelLabel} modelValue={modelValue} modelOptions={modelOptions} modelMenuRequest={modelMenuRequest} customModel={customModel} livePermissions={livePermissions} reasoningEffort={reasoningEffort} serviceTier={serviceTier} approvalPolicy={approvalPolicy} approvalLabel={approvalLabel} statusLabel={statusLabel} activityLabel={activityLabel} activityDetail={activityDetail} noticeLabel={noticeLabel} contextLabel={active && host && contextUsage ? undefined : contextLabel} forkDisabled={forkDisabled} onModelToggle={onModelToggle} onModelChange={onModelChange} onReasoningEffortChange={onReasoningEffortChange} onServiceTierChange={onServiceTierChange} onApprovalPolicyChange={onApprovalPolicyChange} onFork={onFork} onSend={onSend} onSteer={onSteer} onQueue={enqueue} onStop={onStop} /></HubStatusHost.Provider></ThreadPrimitive.Root></AssistantRuntimeProvider></ChatActionsContext.Provider></RecordedTurnsContext.Provider></OutlineContext.Provider></DisplayContext.Provider>;
+    <DraftComposer draftKey={draftKey} maxImageBytes={maxImageBytes} running={running} canSteer={canSteer} slashCommands={slashCommands} permissionOptions={permissionOptions} sentHistory={sentHistory} modelLabel={modelLabel} modelValue={modelValue} modelOptions={modelOptions} modelMenuRequest={modelMenuRequest} customModel={customModel} livePermissions={livePermissions} reasoningEffort={reasoningEffort} serviceTier={serviceTier} approvalPolicy={approvalPolicy} approvalLabel={approvalLabel} statusLabel={statusLabel} activityLabel={activityLabel} activityDetail={activityDetail} noticeLabel={noticeLabel} contextLabel={active && host && contextUsage ? undefined : contextLabel} forkDisabled={forkDisabled} onModelToggle={onModelToggle} onModelChange={onModelChange} onReasoningEffortChange={onReasoningEffortChange} onServiceTierChange={onServiceTierChange} onApprovalPolicyChange={onApprovalPolicyChange} onFork={onFork} onSend={onSend} onSteer={onSteer} onQueue={enqueue} onStop={onStop} /><ChatDestination /></HubStatusHost.Provider></ThreadPrimitive.Root></AssistantRuntimeProvider></ChatActionsContext.Provider></RecordedTurnsContext.Provider></OutlineContext.Provider></DisplayContext.Provider>;
 }

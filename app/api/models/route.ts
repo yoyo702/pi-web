@@ -8,6 +8,7 @@ import { pickerMetadata, normalizeConfiguredModelCompat, readModelsJson } from "
 import { traceOperation } from "@/lib/memory-attribution";
 import { installAccountModelDiscovery, refreshAccountModelDiscovery } from "@/lib/account-model-discovery";
 import type { ModelListEntry } from "@/lib/model-display";
+import { botPiAgent } from "@/lib/bot-store";
 
 export const dynamic = "force-dynamic";
 
@@ -121,7 +122,10 @@ export async function GET(req: Request) {
       invalidateModelsCache();
       return !result.aborted && result.errors.size === 0;
     });
-    return Response.json(await loadModelsWithCache(cwd, () => loadModels(cwd)));
+    const data = await loadModelsWithCache(cwd, () => loadModels(cwd));
+    // New chats of a Bot start with the model chosen in its settings, which can change without the cache noticing.
+    const chosen = botPiAgent(cwd)?.model;
+    return Response.json(chosen && data.modelList.some((model) => model.provider === chosen.provider && model.id === chosen.modelId) ? { ...data, defaultModel: chosen } : data);
   } catch {
     return Response.json(EMPTY_MODELS);
   }

@@ -3,11 +3,12 @@
 import { useProjectPress } from "@/hooks/useProjectPress";
 import { Fragment, useState } from "react";
 import { HubConversations, type SwitcherResults } from "./HubConversations";
-import { Bot as BotIcon, Check, ListChecks, GitBranch, LayoutList, LogOut, Plus, Settings2, X } from "lucide-react";
+import { Check, ListChecks, GitBranch, LayoutList, LogOut, Plus, Settings2, X } from "lucide-react";
 import { activityDefinition } from "@/components/ActivityCenter";
 import { bottomBarTabDetails, type BottomBarTab } from "@/components/BottomBarTabs";
 import type { HubCatalog, HubMachine, HubRecent, hubBots } from "@/lib/hub-shell";
 import { HubOverlay } from "./HubOverlay";
+import { BotAvatar } from "@/components/bots/BotAvatar";
 import { machineStatus } from "./MachineMenu";
 
 interface Props {
@@ -60,7 +61,7 @@ export function HubSwitcher({ inbox, catalog, unified, onConversation, tabs, bot
       {(favorites.size > 0 || starsOnly) && <button type="button" aria-pressed={starsOnly} onClick={() => setStarsOnly(!starsOnly)}>★ Favorites</button>}
       {shownBots.length > 0 && <><h2>Bots</h2><ul aria-label="Bots">{shownBots.map((bot) => <li key={bot.key}>
         <button type="button" aria-current={bot.key === activeKey ? "page" : undefined} aria-label={`${bot.machine} · ${bot.label}. ${bot.text}`} onClick={() => onSelect(bot.key)}>
-          <BotIcon size={15} aria-hidden="true" style={{ flexShrink: 0, color: bot.state === "idle" ? "var(--text-dim)" : activityDefinition(bot.state).color }} />
+          <BotAvatar bot={{ ...bot, name: bot.label }} size={24} state={bot.state} />
           <span className="hub-switcher-text"><span>{bot.machine} · <strong>{bot.label}</strong></span><small>{bot.text}</small></span>
           {bot.key === activeKey && <Check size={16} aria-hidden="true" />}
         </button></li>)}</ul></>}

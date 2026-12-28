@@ -6,6 +6,7 @@ import { sessionState } from "./bot-engines";
 import { listAllSessions, resolveSessionPath } from "./session-reader";
 import { readSessionFileEntries } from "./session-file-cache";
 import type { BotEngine, BotGrant } from "./bot-types";
+import { archivedPiSessionIds } from "./pi-web-archive";
 import { listWorktrees } from "./worktree";
 
 export interface ProjectSession { engine: BotEngine; id: string; title: string; project: string; cwd: string; updatedAt: string; state: "running" | "waiting" | "idle" }
@@ -17,12 +18,12 @@ const MESSAGE = 3_000;
 type Listed = { id: string; title?: string | null; /** Codex */ name?: string | null; cwd?: string | null; updatedAt?: string | null };
 const titleOf = (session: Listed) => (session.title || session.name || "(无标题)").replace(/\s+/g, " ").slice(0, 120);
 const claude = () => require("../server/agents/claude-sessions.cjs") as {
-  listSessions(input: { cwd: string; query?: string; limit: number }): { sessions: Listed[] };
+  listSessions(input: { cwd: string; query?: string; limit: number; archived?: boolean }): { sessions: Listed[] };
   requireSession(id: string, cwd: string): Listed;
   readHistory(id: string, cwd: string, page: { before?: string }): { records: { type: string; isMeta?: boolean; parentToolUseId?: string; message?: { content?: unknown } }[]; cursor: string | null };
 };
 const codex = () => require("../server/agents/codex-sessions.cjs") as {
-  listSessions(input: { cwd: string; query?: string; limit: number }): Promise<{ sessions: Listed[] }>;
+  listSessions(input: { cwd: string; query?: string; limit: number; archived?: boolean }): Promise<{ sessions: Listed[] }>;
   requireSession(id: string): Promise<Listed & { archived?: boolean }>;
   getSessionPreview(id: string): Promise<{ recentMessages: { role: string; text?: string; content?: string }[] }>;
 };
@@ -35,7 +36,8 @@ async function foldersOf(grant: BotGrant): Promise<string[]> {
 }
 
 /** Newest first, across engines. One catalog that fails never hides the others. */
-export async function listProjectSessions(grants: BotGrant[], filter: { engine?: BotEngine; query?: string } = {}): Promise<ProjectSession[]> {
+export async function listProjectSessions(grants: BotGrant[], filter: { engine?: BotEngine; query?: string; archived?: boolean; limit?: number } = {}): Promise<ProjectSession[]> {
+  const { archived = false, limit = PER_ENGINE } = filter;
   const found: ProjectSession[] = [], query = filter.query?.trim().toLowerCase() ?? "";
   const add = (engine: BotEngine, grant: BotGrant, session: Listed) => found.push({ engine, id: session.id, title: titleOf(session), project: grant.label, cwd: session.cwd ?? grant.projectRoot, updatedAt: session.updatedAt ?? "", state: sessionState(engine, session.id) });
   const attempt = async (engine: BotEngine, run: () => Promise<void>) => {
@@ -45,8 +47,9 @@ export async function listProjectSessions(grants: BotGrant[], filter: { engine?:
   const places = await Promise.all(grants.map(async (grant) => ({ grant, folders: await foldersOf(grant) })));
   await Promise.all([
     attempt("pi", async () => {
-      const byRoot = new Map(places.flatMap(({ grant, folders }) => { const entry = { grant, left: PER_ENGINE }; return folders.map((folder) => [folder, entry] as const); }));
-      const sessions = (await listAllSessions()).filter((session) => !session.archived).sort((a, b) => b.modified.localeCompare(a.modified));
+      const byRoot = new Map(places.flatMap(({ grant, folders }) => { const entry = { grant, left: limit }; return folders.map((folder) => [folder, entry] as const); }));
+      const putAway = archivedPiSessionIds();
+      const sessions = (await listAllSessions()).filter((session) => putAway.has(session.id) === archived).sort((a, b) => b.modified.localeCompare(a.modified));
       for (const session of sessions) {
         const entry = byRoot.get(session.projectRoot ?? session.cwd) ?? byRoot.get(session.cwd);
         const title = session.name || session.firstMessage;
@@ -56,8 +59,8 @@ export async function listProjectSessions(grants: BotGrant[], filter: { engine?:
       }
     }),
     ...places.flatMap(({ grant, folders }) => folders.flatMap((cwd) => [
-      attempt("claude", async () => { for (const session of claude().listSessions({ cwd, query, limit: PER_ENGINE }).sessions) add("claude", grant, session); }),
-      attempt("codex", async () => { for (const session of (await codex().listSessions({ cwd, query, limit: PER_ENGINE })).sessions) add("codex", grant, session); }),
+      attempt("claude", async () => { for (const session of claude().listSessions({ cwd, query, limit, archived }).sessions) add("claude", grant, session); }),
+      attempt("codex", async () => { for (const session of (await codex().listSessions({ cwd, query, limit, archived })).sessions) add("codex", grant, session); }),
     ])),
   ]);
   // A linked folder lists the same session under both names.

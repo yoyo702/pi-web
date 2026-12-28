@@ -175,7 +175,7 @@ export function HubRail({ managing, close, hub, currentId, selected, open, switc
       <div className="project-rail-actions">
         <button title="Open project" onClick={() => command("add")}><Plus size={16}/></button>
         <button title="New project group" onClick={() => setEditing({base: revision})}><FolderPlus size={16}/></button>
-        <button title="Bots" onClick={() => command("bots")}><BotIcon size={16}/></button>
+        <button title="New Bot" onClick={() => command("bots", "new")}><BotIcon size={16}/></button>
         <button title="Recent projects" onClick={() => command("recent")}><History size={16}/></button>
       </div>
     </nav>

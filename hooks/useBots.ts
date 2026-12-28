@@ -35,14 +35,14 @@ export const botsFor = workspaceService((scope) => {
       if (!first) void store.refresh();
     },
     /** Changes a Bot or its work; a refusal is thrown with the server's reason. Merging can take a while. */
-    async changeBots(body: Record<string, unknown>): Promise<{ id?: string }> {
+    async changeBots(body: Record<string, unknown>): Promise<{ id?: string; bots: BotView[] }> {
       const change = store.begin();
       const { response, body: result } = await fetchJsonWithTimeout<{ bots: BotView[]; id?: string; error?: string }>("/api/bots", {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       }, 120_000);
       if (!response.ok) throw new Error(result.error || "Could not change this Bot");
       store.set(result.bots, change);
-      return { id: result.id };
+      return { id: result.id, bots: result.bots };
     },
   };
 });

@@ -99,6 +99,8 @@ function handleRequest(req, res) {
   if (hubLinkApi.isPublicPath(url.pathname)) return hubLinkApi.handle(req, res, url);
   const terminalHookApi = require("./terminal-hook-api.cjs");
   if (terminalHookApi.isPath(url.pathname)) return terminalHookApi.handle(req, res, { isLocalAddress: isLocalName });
+  const botToolsApi = require("./bot-tools-api.cjs");
+  if (botToolsApi.isPath(url.pathname)) return botToolsApi.handle(req, res, { isLocalAddress: isLocalName });
   const terminalApi = require("./agents/terminal-api.cjs");
   if (terminalApi.isTerminalPath(url.pathname)) {
     const internal = auth.safeEqual(req.headers["x-pi-web-internal"], global.__piWebInternalTerminalToken);

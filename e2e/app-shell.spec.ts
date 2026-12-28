@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./support/test";
+import { fakeCodexStreams } from "./support/chat-streams";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1773,32 +1774,6 @@ test("saves a task template, runs it and confirms dangerous runs", async ({ page
 });
 
 // Codex and Claude chat event streams are driven from the test through window.__codexStreams.
-async function fakeCodexStreams(page: Page) {
-  await page.addInitScript(() => {
-    const RealEventSource = window.EventSource;
-    class FakeEventSource extends EventTarget {
-      static CONNECTING = 0; static OPEN = 1; static CLOSED = 2;
-      readyState = 0; url: string;
-      onopen: ((event: Event) => void) | null = null;
-      onmessage: ((event: MessageEvent) => void) | null = null;
-      onerror: ((event: Event) => void) | null = null;
-      constructor(url: string) {
-        super();
-        this.url = url;
-        ((window as unknown as { __codexStreams: FakeEventSource[] }).__codexStreams ??= []).push(this);
-        setTimeout(() => { this.readyState = 1; this.onopen?.(new Event("open")); }, 0);
-      }
-      emit(data: unknown) { this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(data) })); }
-      close() { this.readyState = 2; }
-      // The server refused the stream: the browser gives up without retrying.
-      fail() { this.readyState = 2; this.onerror?.(new Event("error")); }
-    }
-    window.EventSource = function (url: string | URL, init?: EventSourceInit) {
-      return /\/api\/(codex|claude)\/chat\//.test(String(url)) ? new FakeEventSource(String(url)) : new RealEventSource(url, init);
-    } as unknown as typeof EventSource;
-    Object.assign(window.EventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
-  });
-}
 async function emitCodexEvent(page: Page, event: Record<string, unknown>) {
   await page.evaluate((data) => {
     const streams = (window as unknown as { __codexStreams: Array<{ emit(data: unknown): void }> }).__codexStreams;
@@ -2161,6 +2136,11 @@ test("steps through every earlier message with the arrow keys in Claude Chat", a
   await page.locator("button[aria-expanded]").filter({ hasText: "Claude" }).last().click();
   await page.getByText("History", { exact: true }).click();
   const input = page.locator("section").filter({ hasText: "Claude Chat · History" }).locator("textarea");
+  // As in Pi: the line under the message box names the chat and finds it in the list.
+  await expect(page.getByRole("group", { name: "Message destination" })).toContainText("History · #88888888");
+  await page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
+  await page.getByRole("button", { name: "Locate current session in list" }).click();
+  await expect(page.locator(`[data-agent-session="${id}"]`)).toBeFocused();
   await input.click();
   for (const text of ["third", "second", "first", "first"]) {
     await input.press("ArrowUp");

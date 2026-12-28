@@ -3,6 +3,10 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { TerminalSession } from "@/lib/agents/terminal";
 import type { ClaudePermissionMode, CodexApprovalPolicy } from "@/lib/workspace/tabs";
+import type { BotChat, BotEngine, BotView } from "@/lib/bot-types";
+import type { ChatAction } from "@/lib/chat-actions";
+import type { BotPageId } from "../bots/BotPage";
+import type { BotPanelTab } from "../bots/BotPanel";
 
 export interface CodexChatTarget {
   sessionId: string;
@@ -47,10 +51,21 @@ export interface WorkspaceActions {
   openDevelopmentTask(cwd: string, target?: import("@/lib/workspace/tabs").DevTasksTarget): void;
   /** Opens a session of any project, adding the project to the rail when it is closed. */
   openSession(target: { kind: "pi" | "claude" | "codex"; sessionId: string; cwd: string; projectRoot: string; title: string }): void;
-  /** Opens a Bot's folder with its last chat, or an empty one. */
+  /** Opens a Bot where this browser left it, else in its latest chat. */
   openBot(bot: { workspace: string; name: string }): void;
-  /** Settings → Bots, or the settings of one. */
-  manageBots(id?: string): void;
+  openBotChat(bot: BotView, chat: BotChat): void;
+  /** An empty chat on the Bot's agent. */
+  newBotChat(bot: BotView): void;
+  /** What a list did to a chat of a Bot: its tab takes the new name, or goes. */
+  chatChanged(chat: BotChat, action: ChatAction, name?: string): void;
+  /** The settings page of a Bot, or that for a new one ("new"). */
+  manageBots(id: string, page?: BotPageId): void;
+  /** Shows the list beside the chat and marks this chat in it. */
+  revealChat(chat: { engine: BotEngine; id: string; cwd: string }): void;
+  /** The panel beside a Bot's chats. */
+  showBotPanel(tab: BotPanelTab): void;
+  /** Puts text into the message box of the chat on screen, without sending it. */
+  quoteInChat(text: string): void;
   isFileDirty(filePath: string): boolean;
   openTurnChanges(target: import("@/lib/turn-changes").TurnChangesTarget): void;
   openFile(filePath: string, options?: { sourceSessionId?: string | null }): void;

@@ -32,7 +32,9 @@ function botsPending(root = process.env.TIANFORGE_BOTS_DIR || path.join(os.homed
   return names.some((name) => {
     try {
       if (JSON.parse(fs.readFileSync(path.join(root, name, "bot.json"), "utf8")).schedules?.some((schedule) => schedule.enabled)) return true;
-      const { works } = JSON.parse(fs.readFileSync(path.join(root, name, "work.json"), "utf8"));
+      const list = (file) => { try { return JSON.parse(fs.readFileSync(path.join(root, name, file), "utf8")); } catch { return []; } };
+      if (list("handoffs.json").some((handoff) => handoff.status === "running")) return true;
+      const { works = [] } = list("work.json");
       return works.some((work) => work.reportPending || ["queued", "running", "waiting_user", "checking"].includes(work.status));
     } catch { return false; }
   });

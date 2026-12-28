@@ -225,3 +225,14 @@
   .codex-aui-compose-toolbar button.portrait-model,
   .pi-composer-toolbar .portrait-model { font-size:11px; letter-spacing:-.02em; }
 }
+
+/* Which chat a message goes to, under every message box; on phones in the title above it. */
+.chat-destination { flex-shrink: 0; min-width: 0; padding: 0 16px 4px; text-align: center; }
+.codex-aui-thread .chat-destination { margin-top: -6px; }
+.chat-destination button { display: block; max-width: 100%; margin: 0 auto; padding: 0; overflow: hidden; border: 0; background: none; color: var(--text-dim); font: inherit; font-size: 10px; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.chat-destination button:hover:not(:disabled) { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.chat-destination button:disabled { cursor: default; }
+.chat-heading { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-heading strong { color: var(--text); }
+.chat-heading .chat-destination { padding: 0; text-align: left; }
+.chat-heading .chat-destination button { width: 100%; min-height: 28px; color: inherit; font-size: inherit; text-align: left; }

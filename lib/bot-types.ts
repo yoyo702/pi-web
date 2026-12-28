@@ -27,7 +27,24 @@ export interface BotGrant {
   services?: BotServiceConfig[];
 }
 
+/** Claude and Codex models have no provider: it is empty. */
 export interface BotModel { provider: string; modelId: string }
+
+/** An agent, its model and how hard it thinks; null and "" are the agent's own default. */
+export interface BotAgent { engine: BotEngine; model: BotModel | null; effort: string }
+
+/** A kind of work and who does it, so that a review can run on another agent or model than the code. */
+export interface BotWorker extends BotAgent {
+  id: string;
+  name: string;
+  /** When the Bot picks it. */
+  use: string;
+}
+export const DEFAULT_BOT_WORKERS: readonly BotWorker[] = [
+  { id: "code", name: "写代码", use: "改代码、修问题、补测试，以及没有更合适的类型时", engine: "pi", model: null, effort: "" },
+  { id: "docs", name: "写文档", use: "写或更新文档、说明和更新日志", engine: "pi", model: null, effort: "" },
+  { id: "review", name: "代码审查", use: "只读审查改动，找出问题和缺少的测试", engine: "pi", model: null, effort: "" },
+];
 
 /** When a Bot starts by itself (server/task-schedule-time.cjs). */
 export type BotTiming = { timeZone: string } & (
@@ -45,20 +62,30 @@ export interface BotLimits {
   quietMinutes: number;
 }
 
+/** One or two characters on a colour. */
+export interface BotAvatar { text: string; color: string }
+export const BOT_COLORS = ["#e8703a", "#3b82f6", "#10a37f", "#8b5cf6", "#e11d74", "#d99a06", "#0891b2", "#64748b"] as const;
+/** When the user's devices hear of a Bot: something waits for them, or a job is done. Failures always do. */
+export interface BotNotify { waiting: boolean; done: boolean }
+
 export interface Bot {
   version: 1;
   id: string;
   name: string;
+  /** `@handle` in any chat hands something to it. Unique, lower case. */
+  handle: string;
+  avatar: BotAvatar;
   description: string;
   paused: boolean;
   grants: BotGrant[];
   limits: BotLimits;
-  /** Engine of new work unless the Bot picks another. */
-  engine: BotEngine;
+  /** Never empty; the first is the default. */
+  workers: BotWorker[];
   /** Claude and Codex: ask the user before commands, or run them (Codex stays in its sandbox). */
   approvals: "ask" | "auto";
-  /** Model of new Pi sessions; null uses the model of the chat that hands the work out. */
-  workerModel: BotModel | null;
+  /** What the Bot's own new chats and scheduled runs start with; each chat can switch. */
+  agent: BotAgent;
+  notify: BotNotify;
   schedules: BotSchedule[];
   createdAt: number;
   updatedAt: number;
@@ -90,12 +117,16 @@ export interface BotWork {
   botId: string;
   /** The Bot's chat that handed it out; its report goes back there. */
   chatId: string;
+  /** Agent of that chat; Pi when absent. */
+  chatEngine?: BotEngine;
   title: string;
   prompt: string;
   projectRoot: string;
   projectLabel: string;
   access: BotAccess;
   engine: BotEngine;
+  /** Name of its kind of work. */
+  worker?: string;
   /** Work that goes on in a session the user already had. */
   adopted?: true;
   /** The user allowed this project for this work only. */
@@ -104,6 +135,8 @@ export interface BotWork {
   after?: string;
   /** Pi: provider and model. Claude and Codex: `modelId` alone, empty for their default. */
   model?: BotModel & { thinkingLevel?: string };
+  /** How hard Claude or Codex think; Pi has it with its model. */
+  effort?: string;
   status: BotWorkStatus;
   /** Folder the session works in; set when it starts. */
   cwd: string | null;
@@ -139,6 +172,33 @@ export interface BotWork {
 export type BotServiceState = "starting" | "ready" | "external" | "failed" | "exited";
 export interface BotServiceView { id: string; botId: string; projectRoot: string; projectLabel: string; name: string; state: BotServiceState; url?: string; /** The work whose folder it runs in. */ workId?: string; startedAt: number }
 
+/** A question of a Bot's Claude or Codex chat to the user; Pi asks in a dialog of its own. */
+export interface BotQuestion { id: string; chatId: string; engine: BotEngine; question: string; detail: string; options: string[]; createdAt: number }
+
+/** Where something was handed to a Bot. */
+export interface BotHandoffSource { engine: BotEngine; sessionId: string; cwd: string; title: string }
+/** Something the user gave a Bot from another chat with `@handle`; the result goes back there. */
+export interface BotHandoff {
+  id: string;
+  botId: string;
+  from: BotHandoffSource;
+  text: string;
+  /** The Bot's chat that does it. */
+  chatId: string | null;
+  engine: BotEngine;
+  status: "running" | "done" | "failed";
+  /** The Bot's last reply once nothing it handed out is left. */
+  result?: string;
+  error?: string;
+  /** Cleared away in the chat it came from. */
+  dismissed?: true;
+  createdAt: number;
+  endedAt: number | null;
+}
+
+/** A chat of a Bot, on any agent. */
+export interface BotChat { engine: BotEngine; id: string; title: string; updatedAt: string; state: "running" | "waiting" | "idle" }
+
 export interface BotMemory { id: string; title: string; body: string; updatedAt: number }
 
 /** A Bot as GET /api/bots lists it. */
@@ -150,12 +210,15 @@ export interface BotView extends Bot {
   /** Newest first. */
   works: BotWork[];
   services?: BotServiceView[];
+  /** What its chats ask the user. */
+  questions?: BotQuestion[];
+  handoffs?: BotHandoff[];
   /** Chats with outcomes kept back: after the user's Stop, or at the limit of reports in a row. */
   heldReports?: Record<string, "stopped" | "limit">;
 }
 
 export const BOT_LIMITS = {
-  name: 60, description: 200, role: 20_000, grants: 50, concurrentMax: 10, roundsMax: 200, minutesMax: 24 * 60, checks: 8, services: 6, command: 500, schedules: 20,
+  name: 60, handle: 30, description: 200, role: 20_000, grants: 50, concurrentMax: 10, roundsMax: 200, minutesMax: 24 * 60, checks: 8, services: 6, workers: 12, workerName: 40, workerUse: 200, command: 500, schedules: 20,
   workTitle: 120, prompt: 20_000, result: 16_000, works: 200,
   memories: 100, memoryTitle: 120, memoryBody: 8_000,
 } as const;
@@ -172,10 +235,13 @@ export const botWorkToDecide = (work: BotWork): boolean => botWorkDeliverable(wo
 /** The folder of a Bot's chats, told by its path alone (bot-store.ts names it). It is never one of the projects. */
 export const isBotWorkspace = (path: string): boolean => /[\\/]bots[\\/][a-z0-9-]+-[0-9a-f]{6}[\\/]workspace$/.test(path);
 
+/** The Bot a folder of chats belongs to, also before the list of Bots is there. */
+export const botIdOfWorkspace = (path: string): string | null => isBotWorkspace(path) ? path.split(/[\\/]/).at(-2)! : null;
+
 /** What a Bot is doing, for lists: what waits for the user comes first. `chats` is the activity of its own chats. */
-export function botStatus(bot: Pick<BotView, "paused" | "works" | "description" | "grants">, chats?: Pick<WorkspaceActivity, "working" | "approval" | "failed">): { state: WorkspaceActivityState; text: string; waiting: number; running: number } {
+export function botStatus(bot: Pick<BotView, "paused" | "works" | "description" | "grants" | "questions">, chats?: Pick<WorkspaceActivity, "working" | "approval" | "failed">): { state: WorkspaceActivityState; text: string; waiting: number; running: number } {
   const count = (test: (work: BotWork) => boolean) => bot.works.filter(test).length;
-  const waiting = count((work) => work.status === "waiting_user") + (chats?.approval ?? 0);
+  const waiting = count((work) => work.status === "waiting_user") + (bot.questions?.length ?? 0) + (chats?.approval ?? 0);
   const running = count((work) => work.status === "running" || work.status === "checking"), queued = count((work) => work.status === "queued"), decide = count(botWorkToDecide);
   const counts = [bot.paused && "Paused", waiting && `${waiting} need${waiting === 1 ? "s" : ""} you`, running && `${running} running`, queued && `${queued} queued`, decide && `${decide} to merge`].filter(Boolean).join(" · ");
   return {
@@ -186,11 +252,19 @@ export function botStatus(bot: Pick<BotView, "paused" | "works" | "description" 
   };
 }
 
-const SENT_LABELS: Record<string, string> = { "Bot 回报": "Results", "Bot 派活": "Task from a Bot", "Bot 检查": "Check failed", "定时": "Scheduled" };
+const SENT_LABELS: Record<string, string> = { "Bot 回报": "Results", "Bot 派活": "Task from a Bot", "Bot 检查": "Check failed", "定时": "Scheduled", "交办": "Handed over" };
 /** A message the server sent for a Bot: it arrives as a user message, but is not the user's. `lines` say what it is about. */
 export function botMessage(text: string): { label: string; lines: string[] } | null {
-  const [, kind, first] = /^【(Bot 回报|Bot 派活|Bot 检查|定时)】([^\n]*)/.exec(text) ?? [];
+  const [, kind, first] = /^【(Bot 回报|Bot 派活|Bot 检查|定时|交办)】([^\n]*)/.exec(text) ?? [];
   if (!kind) return null;
   const works = kind === "Bot 回报" ? [...text.matchAll(/^## \[w-[0-9a-f]+\] (.+)$/gm)].map((match) => match[1]) : [];
   return { label: SENT_LABELS[kind], lines: works.length ? works : [first.trim()] };
+}
+
+export const BOT_HANDLE = /^[a-z0-9][a-z0-9_-]{0,29}$/;
+/** `@handle the rest`, when the message starts with the handle of one of these Bots. */
+export function parseBotMention<T extends Pick<Bot, "handle">>(text: string, bots: readonly T[]): { bot: T; text: string } | null {
+  const [, handle, rest] = /^\s*@([A-Za-z0-9][\w-]*)(?:\s+([\s\S]*))?$/.exec(text) ?? [];
+  const bot = handle && bots.find((item) => item.handle === handle.toLowerCase());
+  return bot ? { bot, text: rest?.trim() ?? "" } : null;
 }

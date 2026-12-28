@@ -179,7 +179,8 @@ function recordNotification(state, message) {
     if (state.editFiles) base.editFiles = [...state.editFiles];
     if (turn?.error || turn?.status === "failed") notifications.add({ ...base, event: "failed", detail: turn?.error?.message || "Turn failed" });
     // `quiet`: a Bot's work, whose Bot tells the user.
-    else if (turn?.status === "completed" && !state.quiet) notifications.add({ ...base, event: "completed" });
+    else if (turn?.status === "completed" && !state.quiet && !global.__tianforgeBotAgents?.quiet(state)) notifications.add({ ...base, event: "completed" });
+    state.botWake = undefined;
   } else if (message.id != null && message.method) {
     notifications.add({ ...base, event: "approval" });
   }
@@ -220,6 +221,16 @@ function spawnRuntime(threadId, cwd) {
   state.request = (method, params) => new Promise((resolve, reject) => { if (state.failure) { reject(state.failure); return; } const id = state.nextId++; const timer = setTimeout(() => { if (state.pending.delete(id)) reject(Object.assign(new Error(`Codex did not answer ${method} in time`), { code: "runtime_timeout" })); }, 60_000); state.pending.set(id, { resolve, reject, timer }); state.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`, (error) => { if (error) failState(state, error); }); });
   return state;
 }
+/** Rules and tools of a Bot's own chat (lib/bot-agents.ts); nothing for every other folder. */
+function botOptions(state) {
+  const bot = global.__tianforgeBotAgents?.launch("codex", state);
+  if (!bot) return {};
+  return { developerInstructions: bot.prompt, config: { mcp_servers: { [bot.mcp.name]: {
+    command: bot.mcp.command, args: bot.mcp.args, env: bot.mcp.env,
+    // A tool waits for the user's answer; the tools ask themselves where it matters.
+    tool_timeout_sec: 86_400, tools: Object.fromEntries(bot.mcp.tools.map((tool) => [tool, { approval_mode: "approve" }])),
+  } } } };
+}
 const INITIALIZE = { clientInfo: { name: "pi-web", version: "0.8.1" }, capabilities: {} };
 function start({ threadId, cwd, model, serviceTier, approvalPolicy = "untrusted", sandbox }) {
   if (sessions.has(threadId)) { const existing = sessions.get(threadId); if (existing.loaded) { cancelIdleShutdown(existing); scheduleIdleShutdown(existing); } return existing; }
@@ -228,7 +239,7 @@ function start({ threadId, cwd, model, serviceTier, approvalPolicy = "untrusted"
   // What a chat reopened without its tab should show (listed on codex_runtimes).
   state.settings = { model: model || null, reasoningEffort: null, serviceTier: serviceTier || null, approvalPolicy };
   sessions.set(threadId, state); workspaceStatus.notify("codex_runtimes");
-  state.ready = state.request("initialize", INITIALIZE).then(() => state.request("thread/resume", { threadId, cwd, model: model || null, serviceTier: serviceTier || null, approvalPolicy, ...(sandbox ? { sandbox } : {}) })).then((result) => { state.title = state.title || result?.thread?.name || result?.thread?.preview || ""; return result; });
+  state.ready = state.request("initialize", INITIALIZE).then(() => state.request("thread/resume", { ...botOptions(state), threadId, cwd, model: model || null, serviceTier: serviceTier || null, approvalPolicy, ...(sandbox ? { sandbox } : {}) })).then((result) => { state.title = state.title || result?.thread?.name || result?.thread?.preview || ""; return result; });
   // A runtime that never resumed is useless; drop it so the next request retries.
   // The idle clock starts once the thread is loaded, not while it is loading.
   state.ready.then(() => { state.loaded = true; if (!state.idleTimer) scheduleIdleShutdown(state); }, () => { if (sessions.get(threadId) === state) stop(threadId); });
@@ -240,7 +251,7 @@ async function create({ cwd, model, serviceTier, approvalPolicy = "untrusted", s
   state.settings = { model: model || null, reasoningEffort: null, serviceTier: serviceTier || null, approvalPolicy };
   try {
     await state.request("initialize", INITIALIZE);
-    const result = await state.request("thread/start", { cwd, model: model || null, serviceTier: serviceTier || null, approvalPolicy, ...(sandbox ? { sandbox } : {}) });
+    const result = await state.request("thread/start", { ...botOptions(state), cwd, model: model || null, serviceTier: serviceTier || null, approvalPolicy, ...(sandbox ? { sandbox } : {}) });
     if (typeof result?.thread?.id !== "string") throw Object.assign(new Error("Codex did not return a thread id"), { code: "runtime_unavailable" });
     state.threadId = result.thread.id;
   } catch (error) {
@@ -326,6 +337,7 @@ function subscribe(state, listener, afterSeq = 0) {
   return () => { state.listeners.delete(listener); workspaceStatus.notify("codex_runtimes"); scheduleIdleShutdown(state); };
 }
 function isClaimed(threadId) { return sessions.has(threadId); }
+function get(threadId) { return sessions.get(threadId) ?? null; }
 function isAttached(threadId) { return Boolean(sessions.get(threadId)?.listeners.size); }
 function snapshot(state) {
   // Approvals have a separate live owner and must survive replay eviction.
@@ -439,6 +451,6 @@ function inbox(id, authorize, expected) {
   return state;
 }
 
-module.exports = { inbox, position, configure, withRemovalLock, isRemoving, start, create, stop, stopAndWait, shutdownRuntimes, prompt, steer, readThread, command, respond, fork, interrupt, subscribe, isClaimed, isAttached, snapshot, runtimeForSession, listRuntimes, listModels, handleProtocolMessage, failState };
+module.exports = { get, inbox, position, configure, withRemovalLock, isRemoving, start, create, stop, stopAndWait, shutdownRuntimes, prompt, steer, readThread, command, respond, fork, interrupt, subscribe, isClaimed, isAttached, snapshot, runtimeForSession, listRuntimes, listModels, handleProtocolMessage, failState };
 
 workspaceStatus.registerProvider("codex_runtimes", (options) => ({ runtimes: listRuntimes(options) }));

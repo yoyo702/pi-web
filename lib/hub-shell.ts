@@ -7,6 +7,7 @@
  * answer to the latest question counts: a late one never moves the user.
  */
 import { groupedProjects } from "@/lib/project-groups";
+import { BOT_COLORS, type BotAvatar } from "@/lib/bot-types";
 import type { BottomBarTab } from "@/components/BottomBarTabs";
 import { activitySummary } from "@/lib/activity-center";
 import type { HubConversation } from "@/lib/hub-protocol";
@@ -69,9 +70,9 @@ export function catalogSections(catalog: HubCatalog) {
 }
 
 /** The Bots of every machine, listed apart from the projects. Of a machine that is away only the last known state is there. */
-export function hubBots({ machines }: HubState): (HubBarEntry & Pick<HubBotStatus, "state" | "text"> & { machine: string })[] {
-  return machines.flatMap(({ id: machineId, name, connection, bots = [] }) => bots.map(({ projectRoot, label, state, text }) => ({
-    key: projectKey(machineId, projectRoot), machineId, machine: name, projectRoot, cwd: projectRoot, label, changedFiles: 0,
+export function hubBots({ machines }: HubState): (HubBarEntry & Pick<HubBotStatus, "state" | "text"> & { machine: string; avatar: BotAvatar })[] {
+  return machines.flatMap(({ id: machineId, name, connection, bots = [] }) => bots.map(({ projectRoot, label, avatar, state, text }) => ({
+    key: projectKey(machineId, projectRoot), machineId, machine: name, projectRoot, cwd: projectRoot, label, changedFiles: 0, avatar: avatar ?? { text: "", color: BOT_COLORS[0] },
     ...(connection === "online" ? { state, text } : { state: "idle" as const, text: connection === "offline" ? "Offline" : "Connecting" }),
   })));
 }

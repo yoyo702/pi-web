@@ -120,6 +120,7 @@ async function handle(req, res, url) {
       let turn;
       // Without a first turn nobody can find this thread again; a retry starts a new one.
       try { turn = await appServer.prompt(thread, text, options.model, options.approvalPolicy, images, clientMessageId, options.effort, options.serviceTier); } catch (error) { appServer.stop(thread.threadId); throw error; }
+      global.__tianforgeBotAgents?.userAction(thread.threadId, cwd, "prompt");
       return send(res, 201, { threadId: thread.threadId, turn });
     }
     const [, , , , id, action] = url.pathname.split("/");
@@ -170,6 +171,7 @@ async function handle(req, res, url) {
     }
     if (action === "interrupt") {
       await claim(session, "ignore");
+      global.__tianforgeBotAgents?.userAction(id, session.cwd, "abort");
       return send(res, 200, { result: await appServer.interrupt(runtime(session, url), body.recoverStaleApproval === true ? await catalog.latestTurnId(id) : null) });
     }
     if (action === "approve") {
@@ -203,6 +205,7 @@ async function handle(req, res, url) {
       try { result = await appServer.prompt(runtime(session, url), text, options.model, options.approvalPolicy, images, clientMessageId, options.effort, options.serviceTier); }
       catch (error) { settle?.(false); throw error; }
       settle?.(true);
+      global.__tianforgeBotAgents?.userAction(id, session.cwd, "prompt");
       return send(res, 202, { turn: result });
     }
     return send(res, 405, { error: "method not allowed" });

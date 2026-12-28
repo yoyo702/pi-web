@@ -340,7 +340,8 @@ function finishTurn(state, result) {
   if (state.editFiles) base.editFiles = [...state.editFiles];
   if (failed) notifications.add({ ...base, event: "failed", detail });
   // `quiet`: a Bot's work, whose Bot tells the user (lib/bot-engines.ts).
-  else if (!interrupted && !state.quiet) notifications.add({ ...base, event: "completed" });
+  else if (!interrupted && !state.quiet && !global.__tianforgeBotAgents?.quiet(state)) notifications.add({ ...base, event: "completed" });
+  state.botWake = undefined;
   workspaceStatus.notify("claude_runtimes");
   scheduleIdleShutdown(state);
 }
@@ -378,15 +379,25 @@ function write(state, message) {
   child.stdin.write(`${JSON.stringify(message)}\n`, (error) => { if (error) onExit(state, child, error); });
 }
 
-function spawnChild(state, { model, permissionMode }) {
+function spawnChild(state, { model, permissionMode, effort }) {
   const resume = Boolean(catalog.sessionFile(state.sessionId, state.cwd));
   // A fork keeps its source until the new session is written, so a process
   // that failed before writing it forks again.
   const fork = !resume && state.fork
     ? ["--resume", state.fork.sessionId, "--fork-session", ...(state.fork.resumeAt ? ["--resume-session-at", state.fork.resumeAt] : [])]
     : [];
+  // A Bot's own chat gets its rules and tools (lib/bot-agents.ts); null for every other folder.
+  const bot = global.__tianforgeBotAgents?.launch("claude", state) ?? null;
   const args = [
     ...runtimeOptions.args, ...PROTOCOL_ARGS,
+    ...(bot ? [
+      "--append-system-prompt", bot.prompt,
+      "--mcp-config", JSON.stringify({ mcpServers: { [bot.mcp.name]: { command: bot.mcp.command, args: bot.mcp.args, env: bot.mcp.env } } }),
+      // They ask the user themselves where it matters.
+      "--allowedTools", `mcp__${bot.mcp.name}`,
+      ...(bot.folders.length ? ["--add-dir", ...bot.folders] : []),
+    ] : []),
+    ...(effort || bot?.effort ? ["--effort", effort || bot.effort] : []),
     ...(resume ? ["--resume", state.sessionId] : [...fork, "--session-id", state.sessionId]),
     ...(model ? ["--model", model] : []),
     ...(permissionMode ? ["--permission-mode", permissionMode] : []),
@@ -398,6 +409,7 @@ function spawnChild(state, { model, permissionMode }) {
   state.stderrTail = "";
   // `model` is what Claude reports; `launchModel` is the alias we asked for.
   state.launchModel = model || "";
+  state.launchEffort = effort || "";
   state.model = model || null;
   state.permissionMode = permissionMode || "default";
   child.stdout.setEncoding("utf8");
@@ -434,7 +446,7 @@ function spawnChild(state, { model, permissionMode }) {
  * A model or permission mode other than the running process's restarts it
  * (the chat is idle, so nothing is lost).
  */
-async function send(state, { text = "", images = [], uuid, model = "", permissionMode = "default" }) {
+async function send(state, { text = "", images = [], uuid, model = "", permissionMode = "default", effort = "" }) {
   if (typeof text !== "string" || !Array.isArray(images) || (!text.trim() && !images.length)) throw fail("invalid_request", "A message is required");
   // "" is Claude's default; otherwise an alias ("opus") or a full model ID ("claude-opus-5").
   if (typeof model !== "string" || (model && !isValidModel(model))) throw fail("invalid_request", "Unsupported model");
@@ -445,13 +457,13 @@ async function send(state, { text = "", images = [], uuid, model = "", permissio
   state.starting = true;
   try {
     // Compare the mode with the live one: "Allow for session" can switch it.
-    if (state.child && (state.launchModel !== model || state.permissionMode !== permissionMode)) {
+    if (state.child && (state.launchModel !== model || state.permissionMode !== permissionMode || (effort && state.launchEffort !== effort))) {
       if (state.tasks.size) throw fail("agents_running", "A background agent is still running. Change the model or permission mode when it finishes.");
       await stopProcess(state);
     }
     // The server may have shut the runtimes down while the old process exited.
     if (sessions.get(state.sessionId) !== state) throw fail("runtime_unavailable", "Claude chat was closed");
-    if (!state.child) spawnChild(state, { model, permissionMode });
+    if (!state.child) spawnChild(state, { model, permissionMode, effort });
   } finally { state.starting = false; scheduleIdleShutdown(state); }
   if (!state.title) state.title = text.replace(/\s+/g, " ").trim().slice(0, 120) || "Image";
   cancelIdleShutdown(state);

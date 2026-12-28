@@ -30,6 +30,7 @@ import { RecentProjects } from "./RecentProjects";
 import { BotSection } from "./bots/BotSection";
 import { botStatus, type BotView } from "@/lib/bot-types";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
+import { botsFor } from "@/hooks/useBots";
 import { confirmAction } from "@/lib/confirm-action";
 
 import { useHubEmbed } from "@/hooks/useHubEmbed";
@@ -113,6 +114,7 @@ export function ProjectRail({ workspaces, bots, gitRefreshKey, statusById, botto
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const { changeBots } = botsFor(scope);
   const [contextMenu, setContextMenu] = useState<{ workspace: ProjectWorkspace; x: number; y: number } | null>(null);
   const [renameTarget, setRenameTarget] = useState<ProjectWorkspace | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -145,7 +147,7 @@ export function ProjectRail({ workspaces, bots, gitRefreshKey, statusById, botto
       if (action === "activity") onOpenActivityCenter();
       if (action === "add") setPickerOpen(true);
       if (action === "recent") setRecentProjectsOpen(true);
-      if (action === "bots") manageBots(root);
+      if (action === "bots") manageBots(root ?? "new");
       const project = workspaces.find(w => w.projectRoot === root);
       if (!project) return;
       if (action === "rename") { setRenameTarget(project); setRenameValue(project.label); }
@@ -392,14 +394,15 @@ export function ProjectRail({ workspaces, bots, gitRefreshKey, statusById, botto
     </div>
   </Fragment>;
   const botSection = (mobile = false) => <BotSection folded={collapsedGroups.has("bots")} onFold={(folded) => setGroupCollapsed("bots", folded)}
-    rows={bots.map((bot) => ({ key: bot.id, name: bot.name, active: bot.workspace === activeId, ...botStatus(bot, activityById[bot.workspace]) }))}
+    rows={bots.map((bot) => ({ key: bot.id, name: bot.name, avatar: bot.avatar, active: bot.workspace === activeId, ...botStatus(bot, activityById[bot.workspace]) }))}
     onOpen={(id) => { if (mobile) setMobileOpen(false); openBot(bots.find((bot) => bot.id === id)!); }}
     onNew={() => { if (mobile) setMobileOpen(false); manageBots("new"); }}
-    onSettings={(id) => { if (mobile) setMobileOpen(false); manageBots(id); }} />;
+    onSettings={(id) => { if (mobile) setMobileOpen(false); manageBots(id); }}
+    onMove={mobile ? undefined : (id, targetId, position) => { setGroupError(null); void changeBots({ action: "move", id, targetId, position }).catch((cause) => setGroupError(cause instanceof Error ? cause.message : "Could not move this Bot")); }} />;
   const projectActions = (mobile = false) => <div role="toolbar" aria-label="Project actions" className="project-rail-actions">
     <button type="button" aria-label="Open project" title="Open project (⌘⇧O)" onClick={() => { if (mobile) setMobileOpen(false); setPickerError(null); setPickerOpen(true); }}><Plus size={16} />{mobile && "Open"}</button>
     {!unified && <button type="button" aria-label="New project group" title="New project group" onClick={() => { if (mobile) setMobileOpen(false); setGroupEditor({}); }}><FolderPlus size={16} />{mobile && "Group"}</button>}
-    <button type="button" aria-label="Bots" title="Bots" onClick={() => { if (mobile) setMobileOpen(false); manageBots(); }}><BotIcon size={16} />{mobile && "Bots"}</button>
+    <button type="button" aria-label="New Bot" title="New Bot" onClick={() => { if (mobile) setMobileOpen(false); manageBots("new"); }}><BotIcon size={16} />{mobile && "Bot"}</button>
     <button type="button" aria-label="Recent projects" title="Recently opened projects" onClick={() => { if (mobile) setMobileOpen(false); setRecentProjectsOpen(true); }}><History size={16} />{mobile && "Recent"}</button>
   </div>;
 

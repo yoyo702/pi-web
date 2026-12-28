@@ -1,10 +1,13 @@
 "use client";
 
 import { taskTemplateRunFor } from "@/components/agents/task-template-run";
+import { locateRow } from "@/lib/locate-row";
 import { activityNotificationsFor } from "@/lib/activity-notifications";
-import { forgetConversation } from "@/lib/forget-conversation";
+import { changeChat } from "@/lib/chat-actions";
+import { relativeTime } from "@/lib/relative-time";
+import { ActionMenu, MenuButton } from "@/components/ActionMenu";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { ClaudePermissionMode, CodexPermissionMode, TerminalProvider, TerminalSession } from "@/lib/agents/terminal";
 import { terminalIsBusy } from "@/lib/rail-activity";
@@ -400,33 +403,24 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     const selector = revealing.terminalId ? `[data-agent-terminal="${CSS.escape(revealing.terminalId)}"]` : `[data-agent-session="${CSS.escape(revealing.sessionId ?? "")}"]`;
     const row = document.querySelector<HTMLElement>(selector);
     if (!row) return;
-    row.scrollIntoView({ block: "nearest" });
-    row.focus({ preventScroll: true });
+    locateRow(row);
     setRevealing(null);
   }, [revealing, open, codexOpen, claudeOpen, shellOpen, codexHistory, claudeHistory, terminals]);
   const matchingProjectScripts = projectScripts.filter((script) => `${script.name} ${script.command}`.toLowerCase().includes(projectScriptQuery.trim().toLowerCase()));
   const visibleProjectScripts = showAllProjectScripts || projectScriptQuery ? matchingProjectScripts : matchingProjectScripts.slice(0, 8);
 
   const manageSession = useCallback(async (session: CodexSession, action: "rename" | "archive" | "unarchive" | "delete", requestedName?: string) => {
-    let body: Record<string, string> = { cwd };
     let nextName: string | undefined;
     if (action === "rename") {
       const name = requestedName?.trim();
       if (!name || name === session.name) return;
-      body = { ...body, name };
       nextName = name;
     }
     setBusyId(session.id);
     setActionError(null);
     try {
-      const response = await fetch(`/api/codex/sessions/${encodeURIComponent(session.id)}/${action}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(data.error || `Unable to ${action} session`);
-      if(action==="delete"&&!await forgetConversation(scope,"codex",session.id,cwd))setActionError("Session deleted. Some browser copies could not be cleared.");
+      const warning = await changeChat(scope, { engine: "codex", id: session.id, cwd }, action, requestedName?.trim());
+      if (warning) setActionError(warning);
       onCodexSessionChanged?.({ id: session.id, action, name: nextName });
       await loadSessions(true);
     } catch (cause) {
@@ -434,7 +428,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } finally {
       setBusyId(null);
     }
-  }, [cwd, fetch, scope, loadSessions, onCodexSessionChanged]);
+  }, [cwd, scope, loadSessions, onCodexSessionChanged]);
 
   const configureLaunch = useCallback((session: CodexSession, surface: "chat" | "terminal", mode: "resume" | "fork") => {
     setActionError(null);
@@ -514,23 +508,15 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
 
   const { reload: reloadClaudeSessions } = claudeCatalog;
   const manageClaudeSession = useCallback(async (session: ClaudeSession, action: "rename" | "archive" | "unarchive" | "delete", requestedName?: string) => {
-    let body: Record<string, string> = { cwd };
     if (action === "rename") {
       const name = requestedName?.trim();
       if (!name || name === session.title) return;
-      body = { ...body, name };
     }
     setBusyId(session.id);
     setClaudeError(null);
     try {
-      const response = await fetch(`/api/claude/sessions/${encodeURIComponent(session.id)}/${action}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(data.error || `Unable to ${action} session`);
-      if(action==="delete"&&!await forgetConversation(scope,"claude",session.id,cwd))setClaudeError("Session deleted. Some browser copies could not be cleared.");
+      const warning = await changeChat(scope, { engine: "claude", id: session.id, cwd }, action, requestedName?.trim());
+      if (warning) setClaudeError(warning);
       await reloadClaudeSessions(true);
       onCodexSessionChanged?.({ id: session.id, action, name: action === "rename" ? requestedName?.trim() : undefined });
     } catch (cause) {
@@ -538,7 +524,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
     } finally {
       setBusyId(null);
     }
-  }, [cwd, fetch, scope, reloadClaudeSessions, onCodexSessionChanged]);
+  }, [cwd, scope, reloadClaudeSessions, onCodexSessionChanged]);
 
   const requestClaudeSessionAction = useCallback((session: ClaudeSession, action: "rename" | "archive" | "unarchive" | "delete") => {
     setRenameValue(session.title);
@@ -812,7 +798,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
                     <span style={sessionMetaStyle}>{session.lastUserMessage || "No prompt yet"}</span>
                     {(session.forkedFromId || session.model) && <span style={sessionMetaStyle}>{[session.forkedFromId && `Fork of ${sessionNames.get(session.forkedFromId) || session.forkedFromId.slice(0, 8)}`, session.model].filter(Boolean).join(" · ")}</span>}
                   </span>
-                  <span style={timeStyle}>{busyId === session.id ? "…" : formatRelativeTime(session.updatedAt)}</span>
+                  <span style={timeStyle}>{busyId === session.id ? "…" : relativeTime(session.updatedAt)}</span>
                 </button>
                 <ActionMenu label={`Manage ${session.name}`}>
                     {!showArchived && <><MenuButton onClick={() => configureLaunch(session, "chat", "resume")}>Open in Chat…</MenuButton>
@@ -861,7 +847,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, refreshKey, 
                     <span style={sessionNameStyle}>{session.title}</span>
                     <span style={sessionMetaStyle}>{[session.firstMessage !== session.title && session.firstMessage, formatBytes(session.size)].filter(Boolean).join(" · ")}</span>
                   </span>
-                  <span style={timeStyle}>{busyId === session.id ? "…" : formatRelativeTime(session.updatedAt)}</span>
+                  <span style={timeStyle}>{busyId === session.id ? "…" : relativeTime(session.updatedAt)}</span>
                 </button>
                 <ActionMenu label={`Manage ${session.title}`}>
                   {!claudeShowArchived && <>
@@ -1046,70 +1032,6 @@ function SessionLaunchDialog({ target, modelOptions, modelsLoading, model, reaso
   </div>;
 }
 
-function ActionMenu({ label, children }: { label: string; children: ReactNode }) {
-  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const anchorRef = useRef<DOMRect | null>(null);
-  const closeMenu = useCallback(() => {
-    setPosition(null);
-    triggerRef.current?.blur();
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!position || !menuRef.current || !anchorRef.current) return;
-    const menuRect = menuRef.current.getBoundingClientRect();
-    const anchor = anchorRef.current;
-    const gutter = 8;
-    const gap = 5;
-    const left = Math.max(gutter, Math.min(window.innerWidth - menuRect.width - gutter, anchor.right - menuRect.width));
-    const fitsBelow = anchor.bottom + gap + menuRect.height <= window.innerHeight - gutter;
-    const top = fitsBelow
-      ? anchor.bottom + gap
-      : Math.max(gutter, anchor.top - menuRect.height - gap);
-    if (Math.abs(position.top - top) > 0.5 || Math.abs(position.left - left) > 0.5) setPosition({ top, left });
-  }, [position]);
-
-  useEffect(() => {
-    if (!position) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (!triggerRef.current?.contains(target) && !menuRef.current?.contains(target)) closeMenu();
-    };
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") closeMenu(); };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    window.addEventListener("resize", closeMenu);
-    window.addEventListener("scroll", closeMenu, true);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("resize", closeMenu);
-      window.removeEventListener("scroll", closeMenu, true);
-    };
-  }, [closeMenu, position]);
-
-  const toggle = () => {
-    if (position) { closeMenu(); return; }
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    anchorRef.current = rect;
-    const width = 172;
-    setPosition({ top: rect.bottom + 5, left: Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width)) });
-  };
-
-  return <>
-    <button ref={triggerRef} className="agent-action-trigger" type="button" aria-label={label} aria-haspopup="menu" aria-expanded={Boolean(position)} title="Session actions" onClick={toggle} style={{ ...menuTriggerStyle, ...(position ? menuTriggerOpenStyle : {}) }}>
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="13" cy="8" r="1.25" /></svg>
-    </button>
-    {position && createPortal(<div ref={menuRef} className="agent-action-menu" role="menu" aria-label={label} style={{ ...menuStyle, top: position.top, left: position.left }} onClick={closeMenu}>{children}</div>, document.body)}
-  </>;
-}
-
-function MenuButton({ children, danger, onClick }: { children: ReactNode; danger?: boolean; onClick: () => void }) {
-  return <button className="agent-action-menu-item" role="menuitem" type="button" onClick={onClick} style={{ ...menuButtonStyle, color: danger ? "#f87171" : "var(--text)" }}>{children}</button>;
-}
-
 function TerminalRow({ terminal, current, preferredLabel, onOpen, onStop, onRemove }: { terminal: TerminalSession; current?: boolean; preferredLabel?: string; onOpen?: (terminal: TerminalSession, label?: string) => void; onStop: (terminal: TerminalSession) => void; onRemove: (terminal: TerminalSession) => void }) {
   const state = terminal.state !== "running" || terminal.activity === "waiting" ? "idle" : terminal.activity === "approval" ? "approval" : "running";
   const status = terminal.state !== "running" ? terminal.state : terminal.activity === "approval" ? "needs approval" : terminal.activity === "waiting" ? "waiting for input" : terminal.activity === "working" ? "working" : "running";
@@ -1159,18 +1081,6 @@ function StatusDot({ state }: { state?: "idle" | "running" | "approval" }) {
 
 function InlineMessage({ children }: { children: React.ReactNode }) {
   return <div style={{ padding: "7px 8px 8px 31px", color: "var(--text-dim)", fontSize: 11 }}>{children}</div>;
-}
-
-function formatRelativeTime(value: string): string {
-  const time = new Date(value).getTime();
-  if (!Number.isFinite(time)) return "";
-  const minutes = Math.max(0, Math.floor((Date.now() - time) / 60000));
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  return days < 30 ? `${days}d` : new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function formatBytes(value: number): string {
@@ -1227,10 +1137,6 @@ const retryStyle: CSSProperties = { margin: "3px 4px 5px 23px", padding: "5px 8p
 const clearEndedStyle: CSSProperties = { alignSelf: "flex-end", margin: "2px 5px 3px", padding: "3px 6px", border: 0, borderRadius: 4, background: "transparent", color: "var(--text-dim)", cursor: "pointer", font: "10px/1.2 inherit" };
 const addStyle: CSSProperties = { display: "grid", width: 28, height: 28, marginRight: 3, padding: 0, placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", font: "16px/1 inherit" };
 const errorStyle: CSSProperties = { margin: "3px 5px", padding: "6px 8px", borderRadius: 5, background: "rgb(239 68 68 / 10%)", color: "#f87171", fontSize: 10.5, lineHeight: 1.35 };
-const menuTriggerStyle: CSSProperties = { display: "grid", width: 28, height: 30, marginRight: 1, padding: 0, placeItems: "center", alignSelf: "center", flex: "0 0 auto", border: "1px solid transparent", borderRadius: 6, background: "transparent", color: "var(--text-dim)", cursor: "pointer" };
-const menuTriggerOpenStyle: CSSProperties = { color: "var(--text)" };
-const menuStyle: CSSProperties = { position: "fixed", zIndex: 1100, width: 184, maxHeight: "calc(100vh - 16px)", overflowY: "auto", boxSizing: "border-box", padding: 6, border: "1px solid var(--border)", borderRadius: 9, background: "var(--bg-panel)", boxShadow: "0 16px 42px rgb(0 0 0 / 38%), 0 2px 8px rgb(0 0 0 / 18%)" };
-const menuButtonStyle: CSSProperties = { display: "flex", alignItems: "center", width: "100%", minHeight: 31, padding: "7px 10px", border: 0, borderRadius: 6, background: "transparent", cursor: "pointer", textAlign: "left", font: "12px/1.35 inherit", whiteSpace: "nowrap" };
 const menuDividerStyle: CSSProperties = { display: "block", height: 1, margin: "4px 5px", background: "var(--border)" };
 const dialogGridStyle: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 9, marginTop: 14 };
 const fieldStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: 5, marginTop: 11, color: "var(--text-muted)", fontSize: 11.5 };

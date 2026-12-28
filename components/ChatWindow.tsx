@@ -1,6 +1,7 @@
 "use client";
 
 import { DevicePositions } from "@/components/hub/DeviceChecks";
+import { ChatDestination } from "./ChatDestination";
 import { InterruptedTurn } from "@/components/ServerRestartNotice";
 
 import { ReadingWindow } from "./ReadingWindow";
@@ -27,7 +28,8 @@ import { DevTaskCard } from "@/components/DevTaskCard";
 import { ChatDock } from "@/components/ChatDock";
 import type { DevTaskRoleModel } from "@/lib/dev-tasks-types";
 import { PiSubAgents } from "./PiSubAgents";
-import { BotCard } from "./bots/BotCard";
+import { BotStrip, ChatSource } from "./bots/BotStrip";
+import { isBotWorkspace, type BotHandoffSource } from "@/lib/bot-types";
 import { currentPiSubAgentModels } from "@/lib/sub-agent-model";
 import { TurnChanges } from "./TurnChanges";
 import { collectTurnChanges } from "@/lib/turn-changes";
@@ -74,7 +76,6 @@ interface Props {
   onSystemPromptChange?: (prompt: string | null) => void;
   onSessionStatsChange?: (stats: SessionStatsInfo | null) => void;
   onSessionStatsPanelOpen?: () => void;
-  onRevealSession?: () => void;
   onContextUsageChange?: (usage: ContextUsage | null) => void;
 }
 
@@ -254,7 +255,7 @@ function visibleParts(message: AssistantMessage) {
   return value;
 }
 
-export function ChatWindow({ syncHost, active = true, session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onRevealSession }: Props) {
+export function ChatWindow({ syncHost, active = true, session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange }: Props) {
   const { soundEnabled, playDoneSound, unlockAudio } = useAudio();
   const isMobile = useIsMobile();
   const footer = useContext(HubStatusHost);
@@ -599,8 +600,10 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
     ? (modelThinkingLevelMaps[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
     : null;
 
+  const botSourceId = session?.id ?? "", botSourceCwd = session?.cwd ?? newSessionCwd ?? "", botSourceTitle = session ? getSessionDisplayTitle(session) : "";
+  const chatSource = useMemo<BotHandoffSource>(() => ({ engine: "pi", sessionId: botSourceId, cwd: botSourceCwd, title: botSourceTitle }), [botSourceCwd, botSourceId, botSourceTitle]);
   const chatInputElement = (
-    <OutlineContext.Provider value={() => visibleMessages.flatMap((message, index) => {
+    <ChatSource.Provider value={chatSource}><OutlineContext.Provider value={() => visibleMessages.flatMap((message, index) => {
       const text = getUserInputText(message);
       return text ? [{ text, jump: done => done(revealPrompt(messageRefs.current[index])) }] : [];
     })}>
@@ -648,12 +651,8 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       cwd={session?.cwd ?? newSessionCwd}
     />
     </HubStatusHost.Provider>
-    {!isMobile && <div role="group" aria-label="Message destination" style={{ padding: "0 16px 4px", textAlign: "center" }}>
-      <button type="button" onClick={onRevealSession} disabled={!session || !onRevealSession} aria-label="Locate current session in list" title={session ? `Locate in session list: ${getSessionDisplayTitle(session)} · ${session.id}\n${messageCwd ?? ""}` : "New Pi session"} style={{ display: "block", maxWidth: "100%", margin: "0 auto", padding: 0, border: 0, background: "none", color: "var(--text-dim)", fontSize: 10, lineHeight: "14px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", cursor: session ? "pointer" : "default" }}>
-        {session ? `${getSessionDisplayTitle(session)} · #${session.id.slice(0, 8)}` : "New Pi session"}
-      </button>
-    </div>}
-    </OutlineContext.Provider>
+    <ChatDestination />
+    </OutlineContext.Provider></ChatSource.Provider>
   );
 
   const aboveEditorWidgets = extensionWidgets.filter((widget) => widget.placement !== "belowEditor");
@@ -1048,9 +1047,12 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
             </div>
             <CompactionFailure error={compactError} progress={recoveryProgress} />
             <NoticeShelf notices={notices} onDismiss={dismissNotice} onClear={clearNotices} />
-            <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
-            {active && <BotCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} />}
-            {active && devTaskCwd && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
+            {/* As wide as the message box, which has the same margins. */}
+            <div style={{ padding: `0 ${isMobile ? CHAT_COLUMN_PADDING : CHAT_INPUT_RIGHT_PADDING}px 0 ${CHAT_COLUMN_PADDING}px` }}>
+              <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
+              {active && <BotStrip engine="pi" cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} />}
+              {active && devTaskCwd && !isBotWorkspace(devTaskCwd) && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
+            </div>
             <DeliveryStatus value={delivery} />
             {chatInputElement}
           </div>
@@ -1145,12 +1147,12 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
           <div style={{ maxWidth: 820, margin: "0 auto" }}>
             <ExtensionWidgets widgets={belowEditorWidgets} />
             <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
-            {active && <BotCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} />}
+            {active && <BotStrip engine="pi" cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} />}
             <PiSubAgents key={sessionIdRef.current} sessionId={sessionIdRef.current} agents={subAgents} onChange={setSubAgents} />
             {subAgentModels.length > 0 && <section className="pi-subagent-models" aria-label="Pi sub-agent models"><strong>Sub-agents</strong><SubAgentModels rows={subAgentModels} /></section>}
             <PiReplyNotice sessionId={sessionIdRef.current} messages={messages} busy={agentRunning || isCompacting || bashRunning} onView={() => void showLatestMessages()} />
             <div className={isMobile ? "pi-mobile-actions" : undefined}>
-              {active && devTaskCwd && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
+              {active && devTaskCwd && !isBotWorkspace(devTaskCwd) && <ChatDock engine="pi" cwd={devTaskCwd} sessionId={sessionIdRef.current} isMobile={isMobile} />}
               {isMobile && syncMarker}
               {!syncMarker && <DeliveryStatus value={delivery} />}
             </div>

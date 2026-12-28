@@ -1,0 +1,427 @@
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowLeft, ArrowUp, Bell, BookOpen, Check, ChevronRight, Clock, Folder, Gauge, ListChecks, PauseCircle, Plus, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { botsFor, useBots } from "@/hooks/useBots";
+import { useProjectGroups } from "@/hooks/useProjectGroups";
+import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
+import { BOT_COLORS, BOT_LIMITS, DEFAULT_BOT_LIMITS, type BotAgent, type BotAvatar as Avatar, type BotGrant, type BotLimits, type BotNotify, type BotSchedule, type BotServiceConfig, type BotTiming, type BotView, type BotWorker } from "@/lib/bot-types";
+import { confirmAction } from "@/lib/confirm-action";
+import { fetchJsonFor } from "@/lib/fetch-json";
+import { AgentPicker, useAgentCatalog, type AgentCatalog } from "./AgentPicker";
+import { BotAvatar } from "./BotAvatar";
+import { BotFolder } from "./BotPanel";
+
+export const BOT_PAGES = ["identity", "agent", "work", "projects", "memory", "schedules", "notifications", "limits", "lifecycle"] as const;
+export type BotPageId = typeof BOT_PAGES[number];
+interface Project { projectRoot: string; label: string }
+/** Lists and groups of settings are saved whole, so a change is made from what the change before it left. */
+type Patch = Record<string, unknown> | ((bot: BotView) => Record<string, unknown>);
+type Save = (patch: Patch) => Promise<boolean>;
+
+const ROLES = [
+  { label: "Project lead", name: "研发管家", role: `你负责协调我的几个项目。
+
+- 改动涉及多个项目时，先读代码，定好接口约定，再分给各项目去改。
+- 每个项目改完要通过检查；跨项目的改动要联调通过，才算完成。
+- 有取舍、有风险，或同一个问题反复修不好时，带着证据来问我。
+- 汇报先说结果和验证情况，再说需要我决定的事。` },
+  { label: "Reviewer", name: "审查官", role: `你负责审查各项目的改动，只读不改。
+
+- 重点看逻辑错误、边界情况、并发、安全和缺少的测试。
+- 每个问题给出文件和行号、会怎样出错、建议怎么改，按严重程度排序。
+- 没有问题就直说，不要凑数。` },
+  { label: "Daily check", name: "值班员", role: `你负责每天检查各项目的状态。
+
+- 看未提交和未推送的改动、失败的检查、卡住或没做完的会话。
+- 只读检查，不修改任何东西。
+- 汇报控制在十行以内，只说需要我处理的事；一切正常就说一句正常。` },
+];
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const count = (number: number, noun: string) => `${number} ${noun}${number === 1 ? "" : "s"}`;
+const reason = (cause: unknown) => cause instanceof Error ? cause.message : "Could not change this Bot";
+const handleFrom = (name: string) => name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 24);
+
+/** Every project the rail knows, and where the server can be asked for models. */
+function useProjects(): Project[] {
+  const { fetchJsonWithTimeout } = fetchJsonFor(useWorkspaceScope());
+  const [projects, setProjects] = useState<Project[]>([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchJsonWithTimeout<{ projects?: Project[] }>("/api/projects", { signal: controller.signal, cache: "no-store" })
+      .then(({ response, body }) => { if (response.ok && !controller.signal.aborted) setProjects(body.projects ?? []); }, () => { /* The rest of the page works without the list. */ });
+    return () => controller.abort();
+  }, [fetchJsonWithTimeout]);
+  return projects;
+}
+
+const Group = ({ title, note, action, children }: { title?: string; note?: string; action?: ReactNode; children: ReactNode }) => <section className="bot-group">
+  {(title || action) && <header>{title && <h2>{title}</h2>}{action}</header>}
+  <div className="bot-rows">{children}</div>
+  {note && <p>{note}</p>}
+</section>;
+const Row = ({ title, hint, children }: { title: string; hint?: string; children?: ReactNode }) => <div className="bot-set-row"><div><strong>{title}</strong>{hint && <small>{hint}</small>}</div>{children}</div>;
+const Switch = ({ checked, label, onChange }: { checked: boolean; label: string; onChange(next: boolean): void }) => <button type="button" role="switch" className="bot-switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)}><span /></button>;
+
+/** A field that saves by itself: on Enter or when it is left. Empty or refused values go back. */
+function TextField({ value, label, onSave, placeholder, maxLength, required, prefix, className = "" }: { value: string; label: string; onSave(next: string): Promise<boolean> | void; placeholder?: string; maxLength?: number; required?: boolean; prefix?: string; className?: string }) {
+  const [text, setText] = useState(value);
+  const [seen, setSeen] = useState(value);
+  if (seen !== value) { setSeen(value); setText(value); }
+  const commit = async () => {
+    const next = text.trim();
+    if (next === value) return setText(value);
+    if (required && !next) return setText(value);
+    if (await onSave(next) === false) setText(value);
+  };
+  return <span className={`bot-input ${className}`}>{prefix && <i>{prefix}</i>}<input aria-label={label} value={text} placeholder={placeholder} maxLength={maxLength} onChange={(event) => setText(event.target.value)} onBlur={() => void commit()}
+    onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur(); if (event.key === "Escape") { event.stopPropagation(); setText(value); } }} /></span>;
+}
+
+/** Longer text: saved with its own button, so a half-written role never takes effect. */
+function LongText({ value, label, onSave, onDirty, placeholder, rows = 12, maxLength }: { value: string; label: string; onSave(next: string): Promise<boolean>; onDirty(dirty: boolean): void; placeholder?: string; rows?: number; maxLength: number }) {
+  const [text, setText] = useState(value);
+  // Saved is saved, also while the list on screen is still the one before.
+  const [saved, setSaved] = useState(value);
+  const dirty = text !== value && text !== saved;
+  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
+  return <div className="bot-long">
+    <textarea aria-label={label} value={text} rows={rows} maxLength={maxLength} placeholder={placeholder} onChange={(event) => setText(event.target.value)} />
+    {dirty && <footer><button type="button" onClick={() => setText(value)}>Undo changes</button><button type="button" className="is-primary" onClick={async () => { if (await onSave(text)) setSaved(text); }}>Save</button></footer>}
+  </div>;
+}
+
+function AvatarField({ value, name, onChange }: { value: Avatar; name: string; onChange(next: Avatar): void }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+  return <div ref={root} className="bot-avatar-field">
+    <button type="button" aria-label="Change picture" aria-expanded={open} title="Change picture" onClick={() => setOpen(!open)}><BotAvatar bot={{ avatar: value, name }} size={56} /></button>
+    {open && <div className="bot-avatar-panel" role="dialog" aria-label="Picture">
+      <TextField label="Letters or emoji" value={value.text} placeholder="1–2 letters or an emoji" maxLength={12} onSave={(text) => onChange({ ...value, text })} />
+      <div role="radiogroup" aria-label="Colour">{BOT_COLORS.map((color) => <button key={color} type="button" role="radio" aria-checked={value.color === color} aria-label={color} style={{ background: color }} onClick={() => onChange({ ...value, color })}>{value.color === color && <Check size={13} />}</button>)}</div>
+    </div>}
+  </div>;
+}
+
+// Settings of one Bot, a page at a time. What is changed applies at once.
+
+const NAV: { id: BotPageId; label: string; icon: typeof Bell; sub: string }[][] = [
+  [
+    { id: "identity", label: "Identity", icon: UserRound, sub: "Who it is and what it looks after. Only you can change its role." },
+    { id: "agent", label: "Agent", icon: Sparkles, sub: "Which agent and model its new chats start with. You can switch inside each chat." },
+    { id: "work", label: "Kinds of work", icon: ListChecks, sub: "Who does the work it hands out. It picks the kind that fits; the first is used when none does." },
+  ], [
+    { id: "projects", label: "Projects", icon: Folder, sub: "It touches only what is listed here. For anything else it asks you in the chat first." },
+    { id: "memory", label: "Memory", icon: BookOpen, sub: "What it noted for later, shared by all its chats." },
+    { id: "schedules", label: "Schedules", icon: Clock, sub: "Jobs it starts by itself, each in a chat of its own." },
+  ], [
+    { id: "notifications", label: "Notifications", icon: Bell, sub: "When your devices hear of it." },
+    { id: "limits", label: "Limits", icon: Gauge, sub: "Guards against runs that get out of hand." },
+    { id: "lifecycle", label: "Pause and delete", icon: PauseCircle, sub: "Stop it from taking new work, or remove it." },
+  ],
+];
+
+export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted }: { botId: string; page: BotPageId; onPage(page: BotPageId): void; onClose(): void; onDirtyChange(dirty: boolean): void; onDeleted(): void }) {
+  const bots = useBots(), bot = bots.find((item) => item.id === botId);
+  const { changeBots } = botsFor(useWorkspaceScope());
+  const [error, setError] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const scroll = useRef<HTMLDivElement>(null);
+  const queue = useRef<{ last: Promise<unknown>; bot: BotView | null }>({ last: Promise.resolve(), bot: null });
+  useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
+  useEffect(() => { scroll.current?.scrollTo({ top: 0 }); setError(null); }, [page]);
+  const leave = async (go: () => void) => { if (!dirty || await confirmAction("You have changes that are not saved. Discard them?")) go(); };
+  const leaveRef = useRef(leave);
+  leaveRef.current = leave;
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector(".agent-picker-panel, [role=dialog][aria-modal=true]")) return;
+      if (event.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
+      void leaveRef.current(onClose);
+    };
+    document.addEventListener("keydown", keys);
+    return () => document.removeEventListener("keydown", keys);
+  }, [onClose]);
+
+  if (!bot) return <main className="bot-page"><div className="bot-page-missing"><p>{bots.length ? "This Bot no longer exists." : "Loading…"}</p><button type="button" onClick={onClose}>Back</button></div></main>;
+  const change = (body: Patch): Promise<boolean> => {
+    setError(null);
+    // The list on screen can be older than the answer to the last change.
+    const saves = queue.current;
+    const run = saves.last.then(async () => {
+      try {
+        const { bots: all } = await changeBots({ id: bot.id, ...(typeof body === "function" ? body(saves.bot && saves.bot.revision > bot.revision ? saves.bot : bot) : body) });
+        saves.bot = all.find((item) => item.id === bot.id) ?? null;
+        return true;
+      } catch (cause) { setError(reason(cause)); return false; }
+    });
+    saves.last = run;
+    return run;
+  };
+  const save: Save = (patch) => change((current) => ({ action: "update", bot: typeof patch === "function" ? patch(current) : patch }));
+  const { label, sub } = NAV.flat().find((item) => item.id === page)!;
+  const counts: Partial<Record<BotPageId, number>> = { projects: bot.grants.length, memory: bot.memories.length, schedules: bot.schedules.length };
+  return <main className="bot-page" aria-label={`${bot.name} settings`}>
+    <aside>
+      <button type="button" className="bot-page-back" onClick={() => void leave(onClose)}><ArrowLeft size={14} />Back to chat</button>
+      <div className="bot-page-who"><BotAvatar bot={bot} size={34} /><span><strong>{bot.name}</strong><small>@{bot.handle}{bot.paused ? " · Paused" : ""}</small></span></div>
+      <nav aria-label="Bot settings">{NAV.map((group, index) => <div key={index}>{group.map(({ id, label: name, icon: Icon }) => <button key={id} type="button" aria-current={page === id ? "page" : undefined} onClick={() => { if (id !== page) void leave(() => onPage(id)); }}><Icon size={15} />{name}{!!counts[id] && <small>{counts[id]}</small>}</button>)}</div>)}</nav>
+    </aside>
+    <div className="bot-page-scroll" ref={scroll}><div className="bot-page-body" key={page}>
+      <h1>{label}</h1><p className="bot-page-sub">{sub}</p>
+      {error && <p role="alert" className="bot-error">{error}</p>}
+      {page === "identity" && <Identity bot={bot} bots={bots} save={save} change={change} onDirty={setDirty} />}
+      {page === "agent" && <AgentSettings bot={bot} save={save} />}
+      {page === "work" && <WorkKinds bot={bot} save={save} />}
+      {page === "projects" && <Projects bot={bot} save={save} />}
+      {page === "memory" && <Memory bot={bot} change={change} onDirty={setDirty} />}
+      {page === "schedules" && <Schedules bot={bot} save={save} />}
+      {page === "notifications" && <Notifications value={bot.notify} save={save} />}
+      {page === "limits" && <Limits value={bot.limits} save={save} />}
+      {page === "lifecycle" && <Group>
+        <Row title={bot.paused ? `${bot.name} is paused` : `Pause ${bot.name}`} hint={bot.paused ? "It takes no new work until you resume it." : "It takes no new work and its schedules rest. What is running finishes."}><button type="button" className="bot-button" onClick={() => void change({ action: bot.paused ? "resume" : "pause" })}>{bot.paused ? "Resume" : "Pause"}</button></Row>
+        <Row title={`Delete ${bot.name}`} hint="Its role, memory, schedules and folder go. Its chats, work sessions and unmerged worktrees stay."><button type="button" className="bot-button is-danger" onClick={async () => { if (await confirmAction(`Delete “${bot.name}” with its role, memory, schedules and folder? This cannot be undone.`) && await change({ action: "delete" })) onDeleted(); }}><Trash2 size={13} />Delete…</button></Row>
+      </Group>}
+    </div></div>
+  </main>;
+}
+
+function Identity({ bot, bots, save, change, onDirty }: { bot: BotView; bots: BotView[]; save: Save; change(body: Record<string, unknown>): Promise<boolean>; onDirty(dirty: boolean): void }) {
+  const index = bots.indexOf(bot), move = (target: BotView, position: "before" | "after") => void change({ action: "move", targetId: target.id, position });
+  return <>
+    <Group><div className="bot-identity-row">
+      <AvatarField value={bot.avatar} name={bot.name} onChange={(avatar) => void save({ avatar })} />
+      <div>
+        <TextField className="is-name" label="Name" value={bot.name} required maxLength={BOT_LIMITS.name} onSave={(name) => save({ name })} />
+        <TextField label="Handle" prefix="@" value={bot.handle} required maxLength={BOT_LIMITS.handle} onSave={(handle) => save({ handle })} />
+      </div>
+    </div>
+    <Row title="Summary" hint="Shown under its name while it is idle"><TextField label="Summary" value={bot.description} maxLength={BOT_LIMITS.description} placeholder="Optional" onSave={(description) => save({ description })} /></Row>
+    <Row title="Folder" hint="Its chats run here, and the notes and files they keep are here"><BotFolder path={bot.workspace} /></Row>
+    {bots.length > 1 && <Row title="Place in the list" hint={`${index + 1} of ${bots.length}. You can also drag it there.`}><span className="bot-actions"><button type="button" className="bot-icon-button" aria-label="Move up" title="Move up" disabled={index === 0} onClick={() => move(bots[index - 1], "before")}><ArrowUp size={15} /></button><button type="button" className="bot-icon-button" aria-label="Move down" title="Move down" disabled={index === bots.length - 1} onClick={() => move(bots[index + 1], "after")}><ArrowDown size={15} /></button></span></Row>}</Group>
+    <Group title="Role" note="Written for the agent: what it looks after, how it splits work, what counts as done, and what to ask you first. Every chat of it starts with this.">
+      <LongText key={bot.role} label="Role" value={bot.role} maxLength={BOT_LIMITS.role} placeholder="Write it as you would brief a colleague." onDirty={onDirty} onSave={(role) => save({ role })} />
+    </Group>
+  </>;
+}
+
+const inheritedMain = (engine: BotAgent["engine"]) => engine === "pi" ? "Pi’s default model" : engine === "claude" ? "Claude’s default model" : "Codex’s default model";
+function AgentSettings({ bot, save }: { bot: BotView; save: Save }) {
+  const catalog = useAgentCatalog(bot.workspace);
+  return <>
+    <Group>
+      <Row title="Agent and model" hint="For new chats, scheduled jobs and what is handed over from other chats"><AgentPicker label="Agent of the Bot" value={bot.agent} catalog={catalog} inherited={inheritedMain} onChange={(agent) => void save({ agent })} /></Row>
+    </Group>
+    <Group title="Permissions of its work" note="In its own chats the permission mode of the message box applies.">
+      <Row title="Commands of Claude and Codex" hint={bot.approvals === "auto" ? "Claude runs every command. Codex stays inside its sandbox." : "They edit files on their own and wait for you before other commands. Pi never asks."}>
+        <select aria-label="Commands of Claude and Codex" value={bot.approvals} onChange={(event) => void save({ approvals: event.target.value })}><option value="ask">Ask me first</option><option value="auto">Run without asking</option></select></Row>
+    </Group>
+  </>;
+}
+
+function WorkKinds({ bot, save }: { bot: BotView; save: Save }) {
+  const catalog = useAgentCatalog(bot.workspace);
+  const change = (id: string, patch: Partial<BotWorker>) => save(({ workers }) => ({ workers: workers.map((worker) => worker.id === id ? { ...worker, ...patch } : worker) }));
+  const add = () => {
+    void save(({ workers }) => {
+      let name = "New kind";
+      for (let index = 2; workers.some((worker) => worker.name === name); index++) name = `New kind ${index}`;
+      return { workers: [...workers, { name, use: "", engine: "pi", model: null, effort: "" }] };
+    });
+  };
+  return <Group note="You can always name another agent in the chat, such as “let Codex do this one”." action={bot.workers.length < BOT_LIMITS.workers && <button type="button" className="bot-button" onClick={add}><Plus size={14} />Add a kind</button>}>
+    {bot.workers.map((worker, index) => <div key={worker.id} className="bot-kind">
+      <div className="bot-kind-line">
+        <TextField className="is-plain is-strong" label={`Name of ${worker.name}`} value={worker.name} required maxLength={BOT_LIMITS.workerName} onSave={(name) => change(worker.id, { name })} />
+        {index === 0 && <em>Default</em>}
+        <AgentPicker label={`Who does ${worker.name}`} value={worker} catalog={catalog} inherited={(engine) => engine === "pi" && bot.agent.engine === "pi" ? "Same model as the chat" : inheritedMain(engine)} onChange={(agent) => void change(worker.id, agent)} />
+        {index > 0 ? <button type="button" className="bot-icon-button" aria-label={`Remove ${worker.name}`} title="Remove" onClick={() => void save(({ workers }) => ({ workers: workers.filter((item) => item.id !== worker.id) }))}><X size={14} /></button> : <span className="bot-icon-space" />}
+      </div>
+      <TextField className="is-plain is-dim" label={`When to use ${worker.name}`} value={worker.use} maxLength={BOT_LIMITS.workerUse} placeholder="When the Bot should use it" onSave={(use) => change(worker.id, { use })} />
+    </div>)}
+  </Group>;
+}
+
+function ProjectAdd({ grants, onAdd }: { grants: BotGrant[]; onAdd(grants: BotGrant[]): void }) {
+  const projects = useProjects(), groups = useProjectGroups();
+  const free = projects.filter((project) => !grants.some((grant) => grant.projectRoot === project.projectRoot));
+  const add = (roots: string[]) => onAdd(roots.filter((root) => !grants.some((grant) => grant.projectRoot === root))
+    .map((projectRoot) => ({ projectRoot, label: projects.find((project) => project.projectRoot === projectRoot)?.label ?? projectRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? projectRoot, access: "write" as const, worktree: true })));
+  return <div className="bot-add">
+    <select aria-label="Add project" value="" onChange={(event) => { if (event.target.value) add([event.target.value]); }}><option value="">Add a project…</option>{free.map((project) => <option key={project.projectRoot} value={project.projectRoot}>{project.label}</option>)}</select>
+    {groups.length > 0 && <select aria-label="Add project group" value="" onChange={(event) => { const group = groups.find((item) => item.id === event.target.value); if (group) add(group.projectRoots); }}><option value="">Add a whole group…</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name} ({group.projectRoots.length})</option>)}</select>}
+  </div>;
+}
+
+function GrantRow({ grant, change, remove }: { grant: BotGrant; change?(patch: Partial<BotGrant>): void; remove(): void }) {
+  return <div className="bot-project-line">
+    <Folder size={15} aria-hidden="true" />
+    <span><strong>{grant.label}</strong><small title={grant.projectRoot}>{grant.projectRoot}</small></span>
+    <select aria-label={`Access to ${grant.label}`} value={grant.access === "read" ? "read" : grant.worktree ? "worktree" : "folder"} onChange={(event) => change?.(event.target.value === "read" ? { access: "read" } : { access: "write", worktree: event.target.value === "worktree" })}>
+      <option value="read">Read</option><option value="worktree">Write, in a worktree</option><option value="folder">Write, in the folder itself</option></select>
+    <button type="button" className="bot-icon-button" aria-label={`Remove ${grant.label}`} title="Remove" onClick={remove}><X size={14} /></button>
+  </div>;
+}
+
+function Projects({ bot, save }: { bot: BotView; save: Save }) {
+  const change = (root: string, patch: Partial<BotGrant> | ((grant: BotGrant) => Partial<BotGrant>)) => save(({ grants }) => ({ grants: grants.map((grant) => grant.projectRoot === root ? { ...grant, ...(typeof patch === "function" ? patch(grant) : patch) } : grant) }));
+  return <Group note="Read: look at code and give conclusions. Write: change files and run commands; in a worktree nothing reaches your folder before you merge it.">
+    {!bot.grants.length && <p className="bot-empty">No projects yet. Add the ones it should look after.</p>}
+    {bot.grants.map((grant) => <div key={grant.projectRoot}>
+      <GrantRow grant={grant} change={(patch) => void change(grant.projectRoot, patch)} remove={() => void save(({ grants }) => ({ grants: grants.filter((item) => item.projectRoot !== grant.projectRoot) }))} />
+      <Commands grant={grant} change={(patch) => change(grant.projectRoot, patch)} />
+    </div>)}
+    <ProjectAdd grants={bot.grants} onAdd={(added) => void save(({ grants }) => ({ grants: [...grants, ...added.filter((item) => !grants.some((grant) => grant.projectRoot === item.projectRoot))] }))} />
+  </Group>;
+}
+
+function Commands({ grant, change }: { grant: BotGrant; change(patch: Partial<BotGrant> | ((grant: BotGrant) => Partial<BotGrant>)): Promise<boolean> }) {
+  const checks = grant.checks ?? [], services = grant.services ?? [];
+  const [text, setText] = useState(checks.join("\n"));
+  const [seen, setSeen] = useState(checks.join("\n"));
+  if (seen !== checks.join("\n")) { setSeen(checks.join("\n")); setText(checks.join("\n")); }
+  const [draft, setDraft] = useState<BotServiceConfig | null>(null);
+  const setService = (index: number, patch: Partial<BotServiceConfig>) => change((current) => ({ services: (current.services ?? []).map((item, at) => at === index ? { ...item, ...patch } : item) }));
+  return <details className="bot-fold">
+    <summary><ChevronRight size={13} /><span>Checks and services</span><small>{checks.length || services.length ? `${count(checks.length, "check")}, ${count(services.length, "service")}` : "none yet, the Bot can propose them"}</small></summary>
+    <div className="bot-fold-body">
+      <label><strong>Checks after each change</strong><small>One command per line</small><textarea aria-label={`Checks of ${grant.label}`} className="is-code" rows={3} value={text} placeholder={"npm run typecheck\nnpm test"} onChange={(event) => setText(event.target.value)}
+        onBlur={() => { const next = text.split("\n").map((line) => line.trim()).filter(Boolean); if (next.join("\n") !== checks.join("\n")) void change({ checks: next }); }} /></label>
+      <div><strong>Services</strong><small>Started to test projects together: name, command, and the address that answers once it is up</small>
+        {services.map((service, index) => <div key={index} className="bot-service">
+          <TextField label="Service name" value={service.name} required placeholder="api" onSave={(name) => setService(index, { name })} />
+          <TextField className="is-code" label="Service command" value={service.command} required placeholder="npm run dev" onSave={(command) => setService(index, { command })} />
+          <TextField className="is-code" label="Service address" value={service.url ?? ""} placeholder="http://127.0.0.1:3000" onSave={(url) => setService(index, { url })} />
+          <button type="button" className="bot-icon-button" aria-label={`Remove service ${service.name}`} title="Remove" onClick={() => void change((current) => ({ services: (current.services ?? []).filter((_, at) => at !== index) }))}><X size={14} /></button>
+        </div>)}
+        {draft ? <form className="bot-service" onSubmit={async (event) => { event.preventDefault(); if (draft.name.trim() && draft.command.trim() && await change((current) => ({ services: [...current.services ?? [], draft] }))) setDraft(null); }}>
+          <input aria-label="New service name" autoFocus placeholder="api" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+          <input aria-label="New service command" className="is-code" placeholder="npm run dev" value={draft.command} onChange={(event) => setDraft({ ...draft, command: event.target.value })} />
+          <input aria-label="New service address" className="is-code" placeholder="http://127.0.0.1:3000" value={draft.url ?? ""} onChange={(event) => setDraft({ ...draft, url: event.target.value })} />
+          <button type="submit" className="bot-icon-button" aria-label="Add this service" title="Add"><Check size={14} /></button>
+        </form> : <button type="button" className="bot-button" onClick={() => setDraft({ name: "", command: "", url: "" })}><Plus size={14} />Add service</button>}
+      </div>
+    </div>
+  </details>;
+}
+
+function Memory({ bot, change, onDirty }: { bot: BotView; change(body: Record<string, unknown>): Promise<boolean>; onDirty(dirty: boolean): void }) {
+  const [editing, setEditing] = useState<{ id?: string; title: string; body: string } | null>(null);
+  const dirty = !!editing;
+  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
+  const form = editing && <form className="bot-memory-form" onSubmit={async (event) => { event.preventDefault(); if (await change({ action: "save-memory", memoryId: editing.id, title: editing.title, text: editing.body })) setEditing(null); }}>
+    <input aria-label="Title" autoFocus placeholder="Title, such as: How releases are written" maxLength={BOT_LIMITS.memoryTitle} value={editing.title} onChange={(event) => setEditing({ ...editing, title: event.target.value })} />
+    <textarea aria-label="Details" rows={5} placeholder="Details (optional)" maxLength={BOT_LIMITS.memoryBody} value={editing.body} onChange={(event) => setEditing({ ...editing, body: event.target.value })} />
+    <footer><button type="button" className="bot-button" onClick={() => setEditing(null)}>Cancel</button><button type="submit" className="bot-button is-primary" disabled={!editing.title.trim()}>Save</button></footer>
+  </form>;
+  return <Group action={!editing && <button type="button" className="bot-button" onClick={() => setEditing({ title: "", body: "" })}><Plus size={14} />Note something</button>}>
+    {editing && !editing.id && form}
+    {!bot.memories.length && !editing && <p className="bot-empty">Nothing yet. What it learns about your projects and preferences collects here, and you can note rules yourself.</p>}
+    {bot.memories.map((memory) => editing?.id === memory.id ? <div key={memory.id}>{form}</div> : <details key={memory.id} className="bot-fold is-row">
+      <summary><ChevronRight size={13} /><span>{memory.title}</span><small>{new Date(memory.updatedAt).toLocaleDateString()}</small></summary>
+      <div className="bot-fold-body"><p>{memory.body || "No details"}</p><span className="bot-actions"><button type="button" className="bot-button" onClick={() => setEditing({ id: memory.id, title: memory.title, body: memory.body })}>Edit</button><button type="button" className="bot-button is-danger" aria-label={`Forget ${memory.title}`} onClick={() => void change({ action: "delete-memory", memoryId: memory.id })}>Forget</button></span></div>
+    </details>)}
+  </Group>;
+}
+
+const TIMINGS: Record<BotTiming["kind"], (timeZone: string) => BotTiming> = {
+  daily: (timeZone) => ({ kind: "daily", time: "09:00", timeZone }), weekly: (timeZone) => ({ kind: "weekly", time: "09:00", weekday: 1, timeZone }),
+  interval: (timeZone) => ({ kind: "interval", minutes: 60, timeZone }), once: (timeZone) => ({ kind: "once", at: new Date(Date.now() + 3_600_000).toISOString(), timeZone }),
+};
+const when = (timing: BotTiming) => timing.kind === "daily" ? `Every day at ${timing.time}` : timing.kind === "weekly" ? `Every ${DAYS[timing.weekday]} at ${timing.time}` : timing.kind === "interval" ? `Every ${count(timing.minutes, "minute")}` : `Once, ${new Date(timing.at).toLocaleString()}`;
+type ScheduleDraft = Pick<BotSchedule, "title" | "prompt" | "timing" | "enabled"> & { id?: string };
+
+function Schedules({ bot, save }: { bot: BotView; save: Save }) {
+  const [editing, setEditing] = useState<ScheduleDraft | null>(null);
+  const put = async (draft: ScheduleDraft) => { if (await save(({ schedules }) => ({ schedules: draft.id ? schedules.map((item) => item.id === draft.id ? { ...item, ...draft } : item) : [...schedules, draft] }))) setEditing(null); };
+  const form = editing && <ScheduleForm draft={editing} change={setEditing} onSave={() => void put(editing)} onCancel={() => setEditing(null)} onDelete={editing.id ? () => { void save(({ schedules }) => ({ schedules: schedules.filter((item) => item.id !== editing.id) })); setEditing(null); } : undefined} />;
+  return <Group note="You can also ask for one in the chat, such as “check the projects every morning at nine”." action={!editing && <button type="button" className="bot-button" onClick={() => setEditing({ title: "", prompt: "", enabled: true, timing: TIMINGS.daily(zone()) })}><Plus size={14} />New schedule</button>}>
+    {editing && !editing.id && form}
+    {!bot.schedules.length && !editing && <p className="bot-empty">Nothing scheduled.</p>}
+    {bot.schedules.map((schedule) => editing?.id === schedule.id ? <div key={schedule.id}>{form}</div> : <div key={schedule.id} className="bot-set-row">
+      <button type="button" className="bot-row-open" onClick={() => setEditing(schedule)}><strong>{schedule.title}</strong><small>{[when(schedule.timing), schedule.enabled && schedule.nextAt && `next ${new Date(schedule.nextAt).toLocaleString()}`, schedule.lastError].filter(Boolean).join(" · ")}</small></button>
+      <Switch label={`${schedule.title} on`} checked={schedule.enabled} onChange={(enabled) => void put({ ...schedule, enabled })} />
+    </div>)}
+  </Group>;
+}
+
+function ScheduleForm({ draft, change, onSave, onCancel, onDelete }: { draft: ScheduleDraft; change(next: ScheduleDraft): void; onSave(): void; onCancel(): void; onDelete?(): void }) {
+  const { timing } = draft, set = (next: BotTiming) => change({ ...draft, timing: next });
+  const local = (at: string) => { const date = new Date(at); return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); };
+  return <form className="bot-memory-form" onSubmit={(event) => { event.preventDefault(); onSave(); }}>
+    <input aria-label="Schedule title" autoFocus placeholder="Morning check" maxLength={BOT_LIMITS.workTitle} value={draft.title} onChange={(event) => change({ ...draft, title: event.target.value })} />
+    <textarea aria-label="Schedule message" rows={3} placeholder="What to do each time" value={draft.prompt} onChange={(event) => change({ ...draft, prompt: event.target.value })} />
+    <div className="bot-schedule-time">
+      <select aria-label="Repeat" value={timing.kind} onChange={(event) => set(TIMINGS[event.target.value as BotTiming["kind"]](timing.timeZone))}><option value="daily">Every day</option><option value="weekly">Every week</option><option value="interval">Every few minutes</option><option value="once">Once</option></select>
+      {timing.kind === "weekly" && <select aria-label="Weekday" value={timing.weekday} onChange={(event) => set({ ...timing, weekday: Number(event.target.value) })}>{DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</select>}
+      {(timing.kind === "daily" || timing.kind === "weekly") && <input aria-label="Time" type="time" value={timing.time} onChange={(event) => set({ ...timing, time: event.target.value })} />}
+      {timing.kind === "interval" && <input aria-label="Minutes" type="number" min={5} max={43200} value={timing.minutes || ""} onChange={(event) => set({ ...timing, minutes: Number(event.target.value) })} />}
+      {timing.kind === "once" && <input aria-label="Date and time" type="datetime-local" value={local(timing.at)} onChange={(event) => { const at = new Date(event.target.value); if (!Number.isNaN(at.getTime())) set({ ...timing, at: at.toISOString() }); }} />}
+    </div>
+    <footer><small>{timing.timeZone}</small>{onDelete && <button type="button" className="bot-button is-danger" onClick={onDelete}>Delete</button>}<button type="button" className="bot-button" onClick={onCancel}>Cancel</button><button type="submit" className="bot-button is-primary" disabled={!draft.title.trim() || !draft.prompt.trim()}>Save</button></footer>
+  </form>;
+}
+
+function Notifications({ value, save }: { value: BotNotify; save: Save }) {
+  const kinds: { key: keyof BotNotify; title: string; hint: string }[] = [
+    { key: "waiting", title: "When it waits for you", hint: "It asks something, or work needs your approval" },
+    { key: "done", title: "When a job is done", hint: "Everything it handed out has ended and it has reported" },
+  ];
+  return <Group note="Devices are chosen in Settings → Notifications.">{kinds.map(({ key, title, hint }) => <Row key={key} title={title} hint={hint}><Switch label={title} checked={value[key]} onChange={(next) => void save(({ notify }) => ({ notify: { ...notify, [key]: next } }))} /></Row>)}</Group>;
+}
+
+function Limits({ value, save }: { value: BotLimits; save: Save }) {
+  const rows: { key: keyof BotLimits; title: string; hint: string; max: number }[] = [
+    { key: "maxConcurrent", title: "Work at once", hint: "More waits in line", max: BOT_LIMITS.concurrentMax },
+    { key: "maxMinutes", title: "Longest run", hint: "Minutes until a run is stopped", max: BOT_LIMITS.minutesMax },
+    { key: "quietMinutes", title: "Silence", hint: "Minutes without activity until the Bot looks into it", max: BOT_LIMITS.minutesMax },
+    { key: "maxRounds", title: "Rounds without you", hint: "Reports in a row until it waits for your message", max: BOT_LIMITS.roundsMax },
+  ];
+  return <Group>{rows.map(({ key, title, hint, max }) => <Row key={key} title={title} hint={hint}><TextField className="is-number" label={title} value={String(value[key])} required onSave={(text) => { const next = Number(text); return Number.isInteger(next) && next >= 1 && next <= max ? save(({ limits }) => ({ limits: { ...limits, [key]: next } })) : Promise.resolve(false); }} /></Row>)}</Group>;
+}
+
+/** A page of its own for a new Bot; everything else is set once it exists. */
+export function NewBotPage({ onClose, onCreated, onDirtyChange }: { onClose(): void; onCreated(bot: BotView): void; onDirtyChange(dirty: boolean): void }) {
+  const { changeBots } = botsFor(useWorkspaceScope());
+  const projects = useProjects(), catalog: AgentCatalog = useAgentCatalog(projects[0]?.projectRoot);
+  const [name, setName] = useState(""), [handle, setHandle] = useState<string | null>(null), [role, setRole] = useState(""), [avatar, setAvatar] = useState<Avatar>({ text: "", color: BOT_COLORS[0] });
+  const [agent, setAgent] = useState<BotAgent>({ engine: "pi", model: null, effort: "" }), [grants, setGrants] = useState<BotGrant[]>([]);
+  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const dirty = !!(name || role || grants.length);
+  useEffect(() => { onDirtyChange(dirty && !busy); return () => onDirtyChange(false); }, [busy, dirty, onDirtyChange]);
+  const create = async () => {
+    setBusy(true); setError(null);
+    try {
+      const { id, bots } = await changeBots({ action: "create", bot: { name, handle: handle ?? "", role, avatar, agent, grants, limits: DEFAULT_BOT_LIMITS } });
+      const made = bots.find((bot) => bot.id === id);
+      if (made) onCreated(made);
+    } catch (cause) { setError(reason(cause)); setBusy(false); }
+  };
+  return <main className="bot-page is-new" aria-label="New Bot"><div className="bot-page-scroll"><form className="bot-page-body" onSubmit={(event) => { event.preventDefault(); void create(); }}>
+    <button type="button" className="bot-page-back" onClick={async () => { if (!dirty || await confirmAction("Discard this Bot?")) onClose(); }}><ArrowLeft size={14} />Back</button>
+    <h1>New Bot</h1><p className="bot-page-sub">A standing assistant with its own role and memory. It hands work out to your projects, checks it, and comes back with the result.</p>
+    <Group><div className="bot-identity-row">
+      <AvatarField value={avatar} name={name} onChange={setAvatar} />
+      <div>
+        <span className="bot-input is-name"><input aria-label="Name" autoFocus placeholder="Give it a name" maxLength={BOT_LIMITS.name} value={name} onChange={(event) => setName(event.target.value)} /></span>
+        <span className="bot-input"><i>@</i><input aria-label="Handle" placeholder="bot" maxLength={BOT_LIMITS.handle} value={handle ?? handleFrom(name)} onChange={(event) => setHandle(event.target.value.toLowerCase())} /></span>
+      </div>
+    </div></Group>
+    <Group title="Role" action={<span className="bot-examples">{ROLES.map((example) => <button key={example.label} type="button" onClick={() => { setRole(example.role); if (!name.trim()) setName(example.name); }}>{example.label}</button>)}</span>}>
+      <div className="bot-long"><textarea aria-label="Role" rows={8} maxLength={BOT_LIMITS.role} placeholder="What it looks after, how it splits work, what counts as done, and what to ask you first." value={role} onChange={(event) => setRole(event.target.value)} /></div>
+    </Group>
+    <Group title="Agent"><Row title="Agent and model" hint="The one you talk to"><AgentPicker label="Agent of the Bot" value={agent} catalog={catalog} inherited={inheritedMain} onChange={setAgent} /></Row></Group>
+    <Group title="Projects" note="It touches only these. For anything else it asks you in the chat first.">
+      {grants.map((grant) => <GrantRow key={grant.projectRoot} grant={grant} change={(patch) => setGrants(grants.map((item) => item === grant ? { ...item, ...patch } : item))} remove={() => setGrants(grants.filter((item) => item !== grant))} />)}
+      <ProjectAdd grants={grants} onAdd={(added) => setGrants([...grants, ...added])} />
+    </Group>
+    <footer className="bot-create">{error && <p role="alert">{error}</p>}<button type="submit" className="bot-button is-primary" disabled={busy || !name.trim()}>{busy ? "Creating…" : "Create Bot"}</button></footer>
+  </form></div></main>;
+}

@@ -106,6 +106,7 @@ async function handle(req, res, url) {
       const fork = body.fork == null ? null : await forkInput(body.fork, cwd);
       const sessionId = crypto.randomUUID();
       await chat.send(chat.open(sessionId, cwd, { fork }), input);
+      global.__tianforgeBotAgents?.userAction(sessionId, cwd, "prompt");
       return send(res, 201, { sessionId });
     }
     if (url.pathname === "/api/claude/chat/commands") {
@@ -176,6 +177,7 @@ async function handle(req, res, url) {
       try { result = await chat.send(state, input); }
       catch (error) { settle?.(false); throw error; }
       settle?.(true);
+      global.__tianforgeBotAgents?.userAction(id, cwd, "prompt");
       return send(res, 202, result);
     }
     const state = chat.get(id);
@@ -187,6 +189,7 @@ async function handle(req, res, url) {
     }
     if (action === "interrupt") {
       if (!state) throw requestError("No active turn was found", "no_active_turn");
+      global.__tianforgeBotAgents?.userAction(id, cwd, "abort");
       return send(res, 200, { result: await chat.interrupt(state) });
     }
     if (action === "permission-mode") {

@@ -36,8 +36,8 @@ export interface BotWorkDeps {
 }
 
 export interface StartWork {
-  botId: string; chatId: string; project: string; title: string; prompt: string;
-  access: "read" | "write"; engine?: BotEngine; after?: string; model?: BotWork["model"];
+  botId: string; chatId: string; chatEngine?: BotEngine; effort?: string; project: string; title: string; prompt: string;
+  access: "read" | "write"; engine?: BotEngine; worker?: string; after?: string; model?: BotWork["model"];
   /** A project outside the grants that the user allowed for this work only. */
   once?: BotGrant;
   /** Goes on in this session of the user's instead of a new one. */
@@ -201,7 +201,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
         message = [workBrief(work, bot.name, { uncommitted: cut?.uncommitted, checks: grant?.checks }), ...waiting].join("\n\n");
       }
       if (stopped()) return void following.delete(work.id);
-      const session = await deps.open({ engine: work.engine, access: work.access, model: work.model, title: `[${bot.name}] ${work.title}`, cwd: work.cwd!, approvals: bot.approvals, root: work.worktree?.path }, work.sessionId);
+      const session = await deps.open({ engine: work.engine, access: work.access, model: work.model, effort: work.effort, title: `[${bot.name}] ${work.title}`, cwd: work.cwd!, approvals: bot.approvals, root: work.worktree?.path }, work.sessionId);
       if (session.busy()) throw conflict("这个会话正在运行别的内容，没有打断它：等它结束再派");
       work = update(work, { sessionId: session.id }) ?? work;
       if (stopped()) return void following.delete(work.id);
@@ -295,7 +295,8 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       const taken = input.session && listBots().flatMap((other) => readWorks(other.id)).find((work) => work.sessionId === input.session!.id && !BOT_WORK_ENDED.has(work.status));
       if (taken) throw conflict(`这个会话已经在做「${taken.title}」（${taken.id}）`);
       const work: BotWork = {
-        id: `w-${randomBytes(4).toString("hex")}`, botId: bot.id, chatId: input.chatId, title, prompt, engine: input.engine ?? bot.engine,
+        id: `w-${randomBytes(4).toString("hex")}`, botId: bot.id, chatId: input.chatId, title, prompt, engine: input.engine ?? bot.workers[0].engine,
+        ...(input.chatEngine && input.chatEngine !== "pi" ? { chatEngine: input.chatEngine } : {}), ...(input.worker ? { worker: input.worker } : {}), ...(input.effort ? { effort: input.effort } : {}),
         projectRoot: grant.projectRoot, projectLabel: grant.label, access: input.access,
         ...(input.once ? { once: true as const } : {}), ...(input.after ? { after: input.after } : {}), ...(input.model ? { model: input.model } : {}),
         ...(input.session ? { adopted: true as const } : {}),

@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { badRequest, conflict, notFound } from "./http-error";
-import { BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, DEFAULT_BOT_LIMITS, type Bot, type BotEngine, type BotGrant, type BotMemory, type BotModel, type BotSchedule, type BotServiceConfig, type BotTiming, type BotView, type BotWork } from "./bot-types";
+import { BOT_COLORS, BOT_ENGINES, BOT_HANDLE, BOT_LIMITS, BOT_WORK_ENDED, DEFAULT_BOT_LIMITS, DEFAULT_BOT_WORKERS, type Bot, type BotAgent, type BotAvatar, type BotEngine, type BotHandoff, type BotGrant, type BotMemory, type BotModel, type BotSchedule, type BotServiceConfig, type BotWorker, type BotTiming, type BotView, type BotWork } from "./bot-types";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scheduleTime = () => require("../server/task-schedule-time.cjs") as { normalizeTiming(input: unknown, now: number): BotTiming; nextTime(timing: BotTiming, after: number, previous?: string | null): string | null };
@@ -121,15 +121,50 @@ function modelOf(value: unknown): BotModel | null {
   return { provider: text(provider, 200, "Model provider", true), modelId: text(modelId, 200, "Model", true) };
 }
 
-function engineOf(value: unknown): BotEngine {
-  if (!BOT_ENGINES.includes(value as BotEngine)) throw badRequest("Unknown agent");
-  return value as BotEngine;
+function agentOf(value: unknown): BotAgent {
+  const { engine, model, effort } = (value ?? {}) as Partial<BotAgent>;
+  if (!BOT_ENGINES.includes(engine as BotEngine)) throw badRequest("Unknown agent");
+  if (effort && !/^[a-z]{2,12}$/.test(effort)) throw badRequest("Unknown effort");
+  return { engine: engine!, effort: effort ?? "", model: model && engine !== "pi" ? { provider: "", modelId: text(model.modelId, 200, "Model", true) } : modelOf(model) };
+}
+
+function workersOf(value: unknown): BotWorker[] {
+  if (!Array.isArray(value) || !value.length || value.length > BOT_LIMITS.workers) throw badRequest(`A Bot needs 1–${BOT_LIMITS.workers} kinds of work`);
+  const workers = value.map((item: Partial<BotWorker>): BotWorker => {
+    return { ...agentOf(item), id: typeof item.id === "string" && MEMORY_ID.test(item.id) ? item.id : `k-${randomBytes(3).toString("hex")}`, name: text(item.name, BOT_LIMITS.workerName, "Name of the work", true), use: text(item.use, BOT_LIMITS.workerUse, "When to use it") };
+  });
+  // The Bot picks one by its name.
+  if (new Set(workers.map((worker) => worker.name)).size !== workers.length || new Set(workers.map((worker) => worker.id)).size !== workers.length) throw badRequest("Kinds of work need different names");
+  return workers;
+}
+
+function avatarOf(value: unknown): BotAvatar {
+  const { text: letters, color } = (value ?? {}) as Partial<BotAvatar>;
+  return { text: [...text(letters, 40, "Avatar")].slice(0, 2).join(""), color: BOT_COLORS.find((item) => item === color) ?? BOT_COLORS[0] };
+}
+
+/** Free among the other Bots; a taken or missing one is refused, or counted up when it was only derived from the name. */
+function handleOf(value: unknown, own: string, derived = false): string {
+  const wanted = text(value, 200, "Handle").toLowerCase().replace(/^@/, ""), taken = new Set(listBots().filter((bot) => bot.id !== own).map((bot) => bot.handle));
+  if (derived) {
+    const base = wanted.replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 24) || "bot";
+    for (let index = 1; ; index++) { const handle = index === 1 ? base : `${base}-${index}`; if (!taken.has(handle)) return handle; }
+  }
+  if (!BOT_HANDLE.test(wanted)) throw badRequest("A handle has 1–30 lower-case letters, digits, - or _");
+  if (taken.has(wanted)) throw conflict(`@${wanted} belongs to another Bot`);
+  return wanted;
 }
 
 export interface BotInput {
-  name?: unknown; description?: unknown; role?: unknown; grants?: unknown; workerModel?: unknown; paused?: unknown;
-  engine?: unknown; approvals?: unknown; schedules?: unknown;
+  handle?: unknown; avatar?: unknown; agent?: unknown; notify?: unknown;
+  name?: unknown; description?: unknown; role?: unknown; grants?: unknown; workers?: unknown; paused?: unknown;
+  approvals?: unknown; schedules?: unknown;
   limits?: { maxConcurrent?: unknown; maxRounds?: unknown; maxMinutes?: unknown; quietMinutes?: unknown };
+}
+
+function notifyOf(value: unknown): Bot["notify"] {
+  const { waiting, done } = (value ?? {}) as Partial<Bot["notify"]>;
+  return { waiting: waiting !== false, done: done !== false };
 }
 
 function applied(bot: Bot, input: BotInput): Bot {
@@ -138,7 +173,11 @@ function applied(bot: Bot, input: BotInput): Bot {
     ...(input.name !== undefined ? { name: text(input.name, BOT_LIMITS.name, "Name", true) } : {}),
     ...(input.description !== undefined ? { description: text(input.description, BOT_LIMITS.description, "Description") } : {}),
     ...(input.grants !== undefined ? { grants: grantsOf(input.grants) } : {}),
-    ...(input.workerModel !== undefined ? { workerModel: modelOf(input.workerModel) } : {}),
+    ...(input.handle !== undefined ? { handle: handleOf(input.handle, bot.id) } : {}),
+    ...(input.avatar !== undefined ? { avatar: avatarOf(input.avatar) } : {}),
+    ...(input.agent !== undefined ? { agent: agentOf(input.agent) } : {}),
+    ...(input.notify !== undefined ? { notify: notifyOf(input.notify) } : {}),
+    ...(input.workers !== undefined ? { workers: workersOf(input.workers) } : {}),
     ...(typeof input.paused === "boolean" ? { paused: input.paused } : {}),
     ...(input.limits ? { limits: {
       maxConcurrent: count(input.limits.maxConcurrent ?? bot.limits.maxConcurrent, BOT_LIMITS.concurrentMax, "Work at once"),
@@ -146,7 +185,6 @@ function applied(bot: Bot, input: BotInput): Bot {
       maxMinutes: count(input.limits.maxMinutes ?? bot.limits.maxMinutes, BOT_LIMITS.minutesMax, "Minutes per run"),
       quietMinutes: count(input.limits.quietMinutes ?? bot.limits.quietMinutes, BOT_LIMITS.minutesMax, "Silent minutes"),
     } } : {}),
-    ...(input.engine !== undefined ? { engine: engineOf(input.engine) } : {}),
     ...(input.approvals !== undefined ? { approvals: input.approvals === "auto" ? "auto" as const : "ask" as const } : {}),
     ...(input.schedules !== undefined ? { schedules: schedulesOf(input.schedules, bot.schedules) } : {}),
     updatedAt: Date.now(),
@@ -161,7 +199,14 @@ export function getBot(id: string): Bot | null {
   const bot = readJson(join(botDir(id), "bot.json")) as Bot | null;
   if (bot?.version !== 1 || bot.id !== id || !Array.isArray(bot.grants)) return null;
   // Fields that came later.
-  return { ...bot, limits: { ...DEFAULT_BOT_LIMITS, ...bot.limits }, engine: bot.engine ?? "pi", approvals: bot.approvals ?? "ask", schedules: bot.schedules ?? [] };
+  return { ...bot, limits: { ...DEFAULT_BOT_LIMITS, ...bot.limits }, approvals: bot.approvals ?? "ask", schedules: bot.schedules ?? [],
+    handle: bot.handle ?? id, avatar: avatarOf(bot.avatar), agent: bot.agent ?? { engine: "pi", model: null, effort: "" }, notify: notifyOf(bot.notify), workers: bot.workers?.length ? bot.workers : [...DEFAULT_BOT_WORKERS] };
+}
+
+/** What new Pi chats of the Bot whose folder `cwd` is start with; null for every other folder, and for another agent. */
+export function botPiAgent(cwd: string): BotAgent | null {
+  const id = botIdOfCwd(cwd), agent = id ? getBot(id)?.agent : undefined;
+  return agent?.engine === "pi" ? agent : null;
 }
 
 export function requireBot(id: string): Bot {
@@ -171,6 +216,18 @@ export function requireBot(id: string): Bot {
 }
 
 /** Every Bot, by name. One damaged file never hides the others. */
+const orderFile = () => join(botsRoot(), "order.json");
+const readOrder = (): string[] => { const value = readJson(orderFile()); return Array.isArray(value) ? value.filter((id) => typeof id === "string") : []; };
+/** Puts a Bot beside another one in every list. */
+export function moveBot(id: string, targetId: string, position: "before" | "after"): void {
+  requireBot(id); requireBot(targetId);
+  if (id === targetId) return;
+  const order = listBots().map((bot) => bot.id).filter((item) => item !== id);
+  order.splice(order.indexOf(targetId) + (position === "after" ? 1 : 0), 0, id);
+  writePrivate(orderFile(), JSON.stringify(order));
+}
+
+/** As the user ordered them; new ones follow by name. */
 export function listBots(): Bot[] {
   let names: string[] = [];
   try { names = readdirSync(botsRoot()); } catch { return []; }
@@ -179,7 +236,8 @@ export function listBots(): Bot[] {
     try { const bot = getBot(name); if (bot) bots.push(bot); }
     catch (error) { console.warn(`[bots] cannot read ${name}: ${error instanceof Error ? error.message : String(error)}`); }
   }
-  return bots.sort((left, right) => left.name.localeCompare(right.name));
+  const order = readOrder(), place = (bot: Bot) => { const index = order.indexOf(bot.id); return index < 0 ? order.length : index; };
+  return bots.sort((left, right) => place(left) - place(right) || left.name.localeCompare(right.name));
 }
 
 export function readRole(id: string): string {
@@ -190,9 +248,9 @@ export function createBot(input: BotInput): Bot {
   const now = Date.now();
   const role = text(input.role, BOT_LIMITS.role, "Role");
   const slug = String(input.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
-  const blank: Bot = { version: 1, id: `${slug || "bot"}-${randomBytes(3).toString("hex")}`, name: "", description: "", paused: false,
-    grants: [], limits: { ...DEFAULT_BOT_LIMITS }, workerModel: null, engine: "pi", approvals: "ask", schedules: [], createdAt: now, updatedAt: now, revision: 0 };
-  const bot = applied(blank, { ...input, name: input.name ?? "" });
+  const blank: Bot = { version: 1, id: `${slug || "bot"}-${randomBytes(3).toString("hex")}`, name: "", handle: "", avatar: avatarOf(null), description: "", paused: false,
+    grants: [], limits: { ...DEFAULT_BOT_LIMITS }, agent: { engine: "pi", model: null, effort: "" }, notify: notifyOf(null), workers: [...DEFAULT_BOT_WORKERS], approvals: "ask", schedules: [], createdAt: now, updatedAt: now, revision: 0 };
+  const bot = applied(blank, { ...input, name: input.name ?? "", handle: input.handle || handleOf(slug, blank.id, true) });
   mkdirSync(botsRoot(), { recursive: true, mode: 0o700 });
   mkdirSync(botDir(bot.id), { mode: 0o700 });
   for (const folder of ["workspace", "memory"]) mkdirSync(join(botDir(bot.id), folder), { mode: 0o700 });
@@ -273,6 +331,20 @@ export function patchWork(botId: string, workId: string, patch: Partial<BotWork>
   Object.assign(work, patch);
   saveLedger(botId, ledger);
   return work;
+}
+
+// Handoffs from other chats, newest last; ended ones that were cleared away go first.
+
+const HANDOFFS = 50;
+const handoffFile = (id: string) => join(botDir(id), "handoffs.json");
+export function readHandoffs(id: string): BotHandoff[] {
+  const value = readJson(handoffFile(id));
+  return Array.isArray(value) ? value as BotHandoff[] : [];
+}
+export function saveHandoff(handoff: BotHandoff): void {
+  const all = [...readHandoffs(handoff.botId).filter((item) => item.id !== handoff.id), handoff].sort((a, b) => a.createdAt - b.createdAt);
+  let surplus = all.length - HANDOFFS;
+  writePrivate(handoffFile(handoff.botId), JSON.stringify(all.filter((item) => item.status === "running" || surplus-- <= 0)));
 }
 
 export const roundsOf = (botId: string, chatId: string): number => readLedger(botId).rounds[chatId] ?? 0;

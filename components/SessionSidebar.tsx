@@ -1,7 +1,9 @@
 "use client";
 
 import { confirmAction } from "@/lib/confirm-action";
-import { forgetConversation } from "@/lib/forget-conversation";
+import { locateRow } from "@/lib/locate-row";
+import { changeChat } from "@/lib/chat-actions";
+import { relativeTime } from "@/lib/relative-time";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { sessionNetworkFor } from "@/lib/session-network";
 import { sessionBackgroundSyncFor } from "@/lib/session-background-sync";
@@ -11,8 +13,8 @@ import { workspaceService } from "@/lib/workspace-scope";
 import { memo, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
-import { useBots } from "@/hooks/useBots";
-import { botStatus, isBotWorkspace } from "@/lib/bot-types";
+import { BotChats } from "./bots/BotChats";
+import { isBotWorkspace } from "@/lib/bot-types";
 import type { TerminalProvider } from "@/lib/agents/terminal";
 import { AgentsPanel, type ActiveAgent, type AgentRevealRequest } from "./agents/AgentsPanel";
 import { type BackgroundAgentEvent } from "@/lib/session-background-sync";
@@ -23,7 +25,7 @@ import { useWorkspaceStatusMessages, useWorkspaceStatusSelector } from "@/hooks/
 
 import { isFavoriteConversation, useFavoriteConversations } from "@/hooks/useFavoriteConversations";
 import { FAVORITE_COLOR, FavoriteButton } from "./FavoriteButton";
-import { Archive, ArchiveRestore, Bot as BotIcon, ChevronDown, Folder, FolderPlus, Search, Settings, Star, X } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronDown, Folder, FolderPlus, Search, Settings, Star, X } from "lucide-react";
 import { GroupedSessionList, SessionGroupAction, SessionGroupEditor } from "./SessionGroups";
 import { useSessionGroups } from "@/hooks/useSessionGroups";
 import { sessionGroupFor, sessionProjectLabel, type SessionGroup } from "@/lib/session-groups";
@@ -73,6 +75,8 @@ interface Props {
   requestedModule?: "sessions" | "agents" | "explorer";
   onMobileModule?: (module: "sessions" | "agents" | "explorer") => void;
   explorerRevealKey?: number;
+  /** The chat on screen, on any agent. */
+  activeChatId?: string | null;
   worktreeRequest?:number;
   explorerRevealRequest?: { path: string; key: number } | null;
   cwdResetKey?: number;
@@ -150,20 +154,6 @@ function useVerticalPaneSize(storageKey: string, defaultSize: number, min: numbe
     window.addEventListener("blur", finish);
   }, [max, min, workspaceStorage, storageKey]);
   return { size, onDragStart };
-}
-
-function formatRelativeTime(dateStr: string): string {
-  const date = new Date(dateStr);
-  const now = new Date();
-  const diff = now.getTime() - date.getTime();
-  const mins = Math.floor(diff / 60000);
-  const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  if (hours < 24) return `${hours}h ago`;
-  if (days < 7) return `${days}d ago`;
-  return date.toLocaleDateString("en-GB");
 }
 
 /**
@@ -336,7 +326,7 @@ function TianForgeTitle({ onOpenSettings }: { onOpenSettings?: () => void }) {
   </div>;
 }
 
-export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, onMobileModule, explorerRevealKey, worktreeRequest, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
+export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, onMobileModule, explorerRevealKey, activeChatId = null, worktreeRequest, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
   const scope = useWorkspaceScope();
   const { workspaceStorage, fetch } = scope;
   const { loadUnreadSessionIds, saveUnreadSessionIds } = sessionSidebarFor(scope);
@@ -355,10 +345,10 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
   const sessionPane = useVerticalPaneSize("pi-sidebar-sessions-h", 280, 100, 640);
   const [sessionsExpanded, setSessionsExpanded] = useState(true);
   const [sessionSearch, setSessionSearch] = useState("");
-  const [chosenView, setSessionView] = useState<"tree" | "recent" | "groups">("groups");
+  const [sessionView, setSessionView] = useState<"tree" | "recent" | "groups">("groups");
   const [showArchivedSessions, setShowArchivedSessions] = useState(false);
   const [agentsExpanded, setAgentsExpanded] = useState(true);
-  const [chosenMode, setSidebarMode] = useState<"sessions" | "agents">("sessions");
+  const [sidebarMode, setSidebarMode] = useState<"sessions" | "agents">("sessions");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedCwd, setSelectedCwd] = useState<string | null>(null);
@@ -404,14 +394,10 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
   const wtDropdownRef = useRef<HTMLDivElement>(null);
   const wtNewInputRef = useRef<HTMLInputElement>(null);
   const [explorerOpen, setExplorerOpen] = useState(true);
-  // A Bot is its chats: it has no path, branches, agents or files of its own to look after.
+  // A Bot has chats on any agent, and no path, branches or files to show here.
   const botFolder = isBotWorkspace(selectedCwdProp || selectedCwd || "");
-  const bots = useBots();
-  const bot = botFolder ? bots.find((item) => item.workspace === (selectedCwdProp || selectedCwd)) : undefined;
-  const sidebarMode = botFolder ? "sessions" : chosenMode;
-  const sessionView = botFolder ? "recent" : chosenView;
-  const filesOnly = !botFolder && requestedModule === "explorer" && Boolean(selectedCwdProp || selectedCwd);
-  const splitExplorer = !botFolder && !requestedModule && explorerOpen;
+  const filesOnly = requestedModule === "explorer" && Boolean(selectedCwdProp || selectedCwd);
+  const splitExplorer = !requestedModule && explorerOpen;
   const [explorerKey, setExplorerKey] = useState(0);
   const [explorerUploadBusy, setExplorerUploadBusy] = useState(false);
   const [sessionRefreshDone, setSessionRefreshDone] = useState(false);
@@ -866,14 +852,14 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
       : null);
 
   useEffect(() => {
-    if (!piRevealRequest) return;
+    if (!piRevealRequest || botFolder) return;
     const target = allSessions.find((session) => session.id === piRevealRequest.id);
     if (!target) return;
     selectSidebarMode("sessions");
     setSessionsExpanded(true);
     setSessionSearch("");
     setShowArchivedSessions(Boolean(target.archived));
-  }, [piRevealRequest, allSessions, selectSidebarMode]);
+  }, [piRevealRequest, allSessions, botFolder, selectSidebarMode]);
 
   // Build parent-child tree within the filtered set
   const sessionTree = useMemo(() => buildSessionTree(filteredSessions), [filteredSessions]);
@@ -905,6 +891,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     void loadSessions();
   }, [onSessionDeleted, loadSessions]);
 
+  if (botFolder) return <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}><div style={{ padding: "12px 10px 4px" }}><TianForgeTitle onOpenSettings={onOpenSettings} /></div><BotChats workspace={(selectedCwdProp || selectedCwd)!} activeId={activeChatId} reveal={piRevealRequest} /></div>;
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       {/* Header */}
@@ -999,10 +986,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
         </div>
 
         {/* Current project path — workspace switching lives in ProjectRail. */}
-        {botFolder ? <div className="bot-identity"><BotIcon size={18} aria-hidden="true" />
-          <span><strong>{bot?.name ?? "Bot"}</strong>{bot && <small>{botStatus(bot).text}</small>}</span>
-          {bot && <button type="button" className="bot-card-settings" aria-label={`Settings of ${bot.name}`} title="Bot settings" onClick={() => actions.manageBots(bot.id)}><Settings size={14} /></button>}
-        </div> : <button
+        <button
           type="button"
           onClick={() => void copyProjectPath()}
           disabled={!displayedProjectPath}
@@ -1056,7 +1040,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
               </svg>
             )
           )}
-        </button>}
+        </button>
         {/* Worktree switcher — shown only for git projects at a checkout top
             level (repo subdirs keep their own project identity, so switching
             from them would jump projects). Rendered whenever the selected cwd
@@ -1064,7 +1048,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
             switching between worktrees of one project keeps the row mounted
             instead of flickering while data refetches: all worktrees of a
             project share the same list anyway. */}
-        {!botFolder && showWorktreeSwitcher && (() => {
+        {showWorktreeSwitcher && (() => {
           if (!worktreeState) return null;
           const currentWt = worktreeState.worktrees.find((w) => w.path === selectedCwd)
             ?? worktreeState.worktrees.find((w) => w.isMain);
@@ -1348,7 +1332,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
             </div>
           );
         })()}
-        {!botFolder && inactiveWorktreeSelector && (
+        {inactiveWorktreeSelector && (
           <button
             type="button"
             aria-disabled="true"
@@ -1386,27 +1370,27 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
         )}
       </div>
 
-      {!botFolder && <nav className="sidebar-module-nav" aria-label="Sidebar modules" style={sidebarModuleNavStyle}>
+      <nav className="sidebar-module-nav" aria-label="Sidebar modules" style={sidebarModuleNavStyle}>
         <SidebarModuleButton active={!filesOnly && sidebarMode === "sessions"} onClick={() => { onMobileModule?.("sessions"); selectSidebarMode("sessions"); }} label="Pi" title="Pi sessions" />
         <SidebarModuleButton active={!filesOnly && sidebarMode === "agents"} onClick={() => { onMobileModule?.("agents"); selectSidebarMode("agents"); }} label="Agents" title="Agent sessions and terminals" />
         {onMobileModule && (selectedCwdProp || selectedCwd) && <SidebarModuleButton active={filesOnly} onClick={() => { setExplorerOpen(true); onMobileModule("explorer"); }} label="Files" title="Project files" />}
-      </nav>}
+      </nav>
 
       {/* Session list */}
       {!filesOnly && sidebarMode === "sessions" && <>
       <div style={{ ...sidebarSectionHeaderStyle, padding: "4px 7px 4px 0", cursor: "default" }}>
         <button type="button" onClick={() => setSessionsExpanded((value) => !value)} aria-expanded={sessionsExpanded} style={{ minWidth: 0, flex: 1, height: 25, display: "flex", alignItems: "center", gap: 6, padding: "0 0 0 10px", border: 0, background: "none", color: "inherit", cursor: "pointer", font: "inherit", fontWeight: "inherit", letterSpacing: "inherit", textTransform: "inherit", textAlign: "left" }}>
           <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ transform: sessionsExpanded ? "rotate(90deg)" : "none", transition: "transform 0.15s", flexShrink: 0 }}><polyline points="3 2 7 5 3 8" /></svg>
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{botFolder ? "Chats" : "Pi Sessions"}</span>
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Pi Sessions</span>
         </button>
-        {!botFolder && <><button type="button" aria-label="New session group" title={selectedProject ? "Group conversations for a feature" : "Select a project first"} disabled={!selectedProject}
+        <button type="button" aria-label="New session group" title={selectedProject ? "Group conversations for a feature" : "Select a project first"} disabled={!selectedProject}
           onClick={() => { if (selectedProject) setGroupEditor({ projectRoot: selectedProject }); }}
           style={{ display: "grid", placeItems: "center", width: 26, height: 25, padding: 0, border: 0, background: "none", color: "var(--text-muted)", opacity: selectedProject ? 1 : .4, cursor: selectedProject ? "pointer" : "default" }}><FolderPlus size={14} /></button>
         <div role="group" aria-label="Session display" style={{ display: "flex", flexShrink: 0, padding: 2, border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)" }}>
           <SessionViewButton view="groups" active={sessionView === "groups"} onClick={() => selectSessionView("groups")} />
           <SessionViewButton view="tree" active={sessionView === "tree"} onClick={() => selectSessionView("tree")} />
           <SessionViewButton view="recent" active={sessionView === "recent"} onClick={() => selectSessionView("recent")} />
-        </div></>}
+        </div>
       </div>
       {sessionsExpanded && <div style={{ flex: (selectedCwdProp || selectedCwd) && splitExplorer ? `0 1 ${sessionPane.size}px` : "1 1 auto", height: (selectedCwdProp || selectedCwd) && splitExplorer ? sessionPane.size : undefined, overflowY: "auto", padding: "0", minHeight: 80 }}>
         <label style={{ display: "flex", alignItems: "center", gap: 6, margin: "0 8px 4px", padding: "4px 8px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)" }}>
@@ -1495,7 +1479,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
       </>}
 
       {/* Shared file explorer — remains mounted below either Pi or Agents. */}
-      {!botFolder && (selectedCwdProp || selectedCwd) && (
+      {(selectedCwdProp || selectedCwd) && (
         <>
         {splitExplorer && (sidebarMode === "sessions" ? sessionsExpanded : agentsExpanded) && <div className="resize-handle resize-handle--h" onMouseDown={sessionPane.onDragStart} role="separator" aria-orientation="horizontal" aria-label={`Resize ${sidebarMode === "sessions" ? "Pi sessions" : "Agents"} and Explorer`} title="Drag to resize panels" />}
         <div
@@ -1893,15 +1877,13 @@ const SessionItem = memo(function SessionItem({
 }) {
   const scope = useWorkspaceScope();
   const { useSessionGroupSnapshot } = sessionGroupsFor(scope);
-  const { fetch } = scope;
 
   const rowRef = useRef<HTMLDivElement>(null);
   const replyRequested = useWorkspaceStatusSelector((snapshot) => snapshot.notifications?.find((entry) => entry.kind === "pi" && entry.targetId === session.id && entry.replyPending)?.detail ?? null);
   useEffect(() => {
     if (revealKey === undefined) return;
     const frame = requestAnimationFrame(() => {
-      rowRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-      rowRef.current?.focus({ preventScroll: true });
+      if (rowRef.current) locateRow(rowRef.current);
       onRevealHandled?.();
     });
     return () => cancelAnimationFrame(frame);
@@ -1936,42 +1918,26 @@ const SessionItem = memo(function SessionItem({
     const name = renameValue.trim();
     if (name === (session.name ?? "")) { setRenaming(false); return; }
     try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(session.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({})) as { error?: string };
-        throw new Error(body.error ?? `HTTP ${res.status}`);
-      }
+      await changeChat(scope, { engine: "pi", id: session.id, cwd: session.cwd }, "rename", name);
       setActionError(null);
       setRenaming(false);
       onRenamed?.();
     } catch (error) {
       setActionError(`Rename failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }, [renameValue, session.name, session.id, fetch, onRenamed]);
+  }, [renameValue, scope, session.cwd, session.name, session.id, onRenamed]);
 
   const toggleArchived = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
     const archived = !session.archived;
     try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(session.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ archived }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({})) as { error?: string };
-        throw new Error(body.error ?? `HTTP ${res.status}`);
-      }
+      await changeChat(scope, { engine: "pi", id: session.id, cwd: session.cwd }, archived ? "archive" : "unarchive");
       setActionError(null);
       onRenamed?.();
     } catch (error) {
       setActionError(`${archived ? "Archive" : "Restore"} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }, [session.archived, session.id, fetch, onRenamed]);
+  }, [scope, session.archived, session.cwd, session.id, onRenamed]);
 
   const handleDeleteClick = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1983,19 +1949,14 @@ const SessionItem = memo(function SessionItem({
     setConfirmDelete(false);
     setDeleting(true);
     try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({})) as { error?: string };
-        throw new Error(body.error ?? `HTTP ${res.status}`);
-      }
-      const cleared = await forgetConversation(scope, "pi", session.id, session.cwd);
+      const warning = await changeChat(scope, { engine: "pi", id: session.id, cwd: session.cwd }, "delete");
       onDeleted?.(session.id);
-      if (!cleared) void confirmAction("Session deleted. Some browser copies could not be cleared.");
+      if (warning) void confirmAction(warning);
     } catch (error) {
       setDeleting(false);
       setActionError(`Delete failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }, [fetch, scope, session.id, session.cwd, onDeleted]);
+  }, [scope, session.id, session.cwd, onDeleted]);
 
   const handleDeleteCancel = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -2147,7 +2108,7 @@ const SessionItem = memo(function SessionItem({
                     <span title={listOrigin.title} style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: listOrigin.isFork ? "var(--text-muted)" : "var(--text-dim)" }}>
                       {listOrigin.label}
                     </span>
-                    <span title={`${session.modified} · ${session.messageCount} messages`} style={{ flexShrink: 0 }}>{formatRelativeTime(session.modified)}</span>
+                    <span title={`${session.modified} · ${session.messageCount} messages`} style={{ flexShrink: 0 }}>{relativeTime(session.modified, true)}</span>
                   </>
                 ) : (
                   <>
@@ -2156,7 +2117,7 @@ const SessionItem = memo(function SessionItem({
                     ) : isUnread ? (
                       <UnreadSessionIndicator />
                     ) : (
-                      <span title={session.modified}>{formatRelativeTime(session.modified)}</span>
+                      <span title={session.modified}>{relativeTime(session.modified, true)}</span>
                     )}
                     <span>{session.messageCount} msgs</span>
                   </>
@@ -2179,28 +2140,7 @@ const SessionItem = memo(function SessionItem({
             )}
           </div>
 
-          {!isBotWorkspace(session.cwd) && <SessionGroupAction session={session} sessions={groupCandidates} groups={sessionGroups} />}
-          {/* Collapse toggle — always visible when has children */}
-          {hasChildren && (
-            <button
-              onClick={(e) => { e.stopPropagation(); onToggleCollapse?.(); }}
-              title={collapsed ? "Expand forks" : "Collapse forks"}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "center",
-                width: 20, height: 20, padding: 0, flexShrink: 0,
-                background: "none", border: "none",
-                color: "var(--text-dim)", cursor: "pointer",
-                transform: collapsed ? "rotate(-90deg)" : "none",
-                transition: "transform 0.15s",
-              }}
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="2 3.5 5 6.5 8 3.5" />
-              </svg>
-            </button>
-          )}
-
-          {/* Action buttons — shown on hover */}
+          {/* Action buttons — shown on hover, before what is always there: that must not move under the pointer. */}
           {hovered && (
             <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
               <FavoriteButton conversation={{ kind: "pi", id: session.id, title, cwd: session.cwd, projectRoot: session.projectRoot }} starred={starred} size={14} style={{ width: 32, height: 32, background: "var(--bg-hover)", border: "1px solid var(--border)", borderRadius: 7 }} />
@@ -2285,6 +2225,27 @@ const SessionItem = memo(function SessionItem({
                 </svg>
               </button>
             </div>
+          )}
+
+          {!isBotWorkspace(session.cwd) && <SessionGroupAction session={session} sessions={groupCandidates} groups={sessionGroups} />}
+          {/* Collapse toggle — always visible when has children */}
+          {hasChildren && (
+            <button
+              onClick={(e) => { e.stopPropagation(); onToggleCollapse?.(); }}
+              title={collapsed ? "Expand forks" : "Collapse forks"}
+              style={{
+                display: "flex", alignItems: "center", justifyContent: "center",
+                width: 20, height: 20, padding: 0, flexShrink: 0,
+                background: "none", border: "none",
+                color: "var(--text-dim)", cursor: "pointer",
+                transform: collapsed ? "rotate(-90deg)" : "none",
+                transition: "transform 0.15s",
+              }}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="2 3.5 5 6.5 8 3.5" />
+              </svg>
+            </button>
           )}
         </>
       )}

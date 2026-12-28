@@ -28,7 +28,10 @@ import { ProjectRail } from "./ProjectRail";
 import { ProjectBottomBar } from "./ProjectBottomBar";
 import { useBottomBar } from "@/hooks/useBottomBar";
 import { useBots } from "@/hooks/useBots";
-import { isBotWorkspace } from "@/lib/bot-types";
+import { botIdOfWorkspace, isBotWorkspace, type BotChat, type BotView } from "@/lib/bot-types";
+import { BotPage, NewBotPage, type BotPageId } from "./bots/BotPage";
+import { BotPanel, type BotPanelTab } from "./bots/BotPanel";
+import { fetchJsonFor } from "@/lib/fetch-json";
 import { HubObscured, useHubPresence } from "@/hooks/useHubNotifications";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { useHubChoice, useHubProjects } from "@/hooks/useHubProjects";
@@ -161,7 +164,13 @@ export function AppShell() {
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsBot, setSettingsBot] = useState<string>();
+  // A Bot's settings take the whole area beside the rail; its panel sits beside its chats.
+  const [botPage, setBotPage] = useState<{ id: string; page: BotPageId } | null>(null);
+  const botPageDirty = useRef(false);
+  const noteBotPageDirty = useCallback((dirty: boolean) => { botPageDirty.current = dirty; }, []);
+  const [botPanel, setBotPanel] = useState<BotPanelTab | null>("tasks");
+  /** What to open in a Bot once its tabs are loaded: a chat, or an empty one. */
+  const [botOpening, setBotOpening] = useState<{ workspace: string; chat: BotChat | null; draft?: string } | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [syncHost, setSyncHost] = useState<HTMLDivElement | null>(null);
@@ -700,18 +709,31 @@ export function AppShell() {
     return { ok: true };
   }, [confirmLeavingProject, persistCurrentProjectPanels, rememberRecentProject, setActiveProjectId, setProjectWorkspaces, restoreArchivedProject, activateWorkspaceTab, replaceProjectUrl, fetch, readSessionList, recordProjectWorkspace]);
 
-  /** A Bot opens in its latest chat, also in a browser that has not been there; null when another place was chosen meanwhile. */
+  const { fetchJsonWithTimeout } = fetchJsonFor(scope);
+  /** A Bot opens where this browser left it, else in its latest chat on any agent; null when another place was chosen meanwhile. */
   const withLatestChat = useCallback(async (workspace: ProjectWorkspace): Promise<ProjectWorkspace | null> => {
-    if (!isBotWorkspace(workspace.id) || workspace.sessionId) return workspace;
+    const bot = botIdOfWorkspace(workspace.id);
+    if (!bot || workspace.sessionId || projectWorkspaces.some((item) => item.id === workspace.id)) return workspace;
     const token = projectSwitchTokenRef.current;
-    const { sessions = [] } = await readSessionList().catch(() => ({ sessions: [] }));
+    const chats = await fetchJsonWithTimeout<{ chats?: BotChat[] }>(`/api/bots/chats?id=${encodeURIComponent(bot)}`, { cache: "no-store" }, 10_000).then(({ response, body }) => response.ok ? body.chats ?? [] : [], () => []);
     if (token !== projectSwitchTokenRef.current) return null;
-    const latest = sessions.filter((session) => session.cwd === workspace.cwd && !session.archived).sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified))[0];
-    return latest ? { ...workspace, sessionId: latest.id } : workspace;
-  }, [readSessionList]);
+    const [latest] = chats;
+    if (latest?.engine === "pi") return { ...workspace, sessionId: latest.id };
+    setBotOpening({ workspace: workspace.id, chat: latest ?? null });
+    return workspace;
+  }, [fetchJsonWithTimeout, projectWorkspaces]);
+  /** Leaves a Bot's settings; false when the user stays for what is not saved. */
+  const leaveBotPage = useCallback(async () => {
+    if (botPageDirty.current && !await confirmAction("You have changes to this Bot that are not saved. Discard them?")) return false;
+    botPageDirty.current = false;
+    setBotPage(null);
+    return true;
+  }, []);
   const openWorkspace = useCallback((workspace: ProjectWorkspace) => {
-    void withLatestChat(workspace).then((target) => { if (target) void activateProjectWorkspace(target); });
-  }, [activateProjectWorkspace, withLatestChat]);
+    void leaveBotPage().then((left) => left ? withLatestChat(workspace) : null).then((target) => { if (target) void activateProjectWorkspace(target); });
+  }, [activateProjectWorkspace, leaveBotPage, withLatestChat]);
+  // Whatever else moves the page to another place leaves the settings too.
+  useEffect(() => { if (!botPageDirty.current) setBotPage(null); }, [activeCwd, activeWorkspaceTabId, selectedSession?.id]);
 
   const handleAddProjectWorkspace = useCallback(async (path: string) => {
     const workspace: ProjectWorkspace = { id: path, projectRoot: path, cwd: path, label: projectLabel(path), sessionId: null, lastActive: Date.now() };
@@ -919,16 +941,17 @@ export function AppShell() {
   }, [isMobile, prepareMobileOverlayHistory, setRightPanelOpen]);
 
   const clearPiRevealRequest = useCallback(() => setPiRevealRequest(null), []);
-  const handleRevealPiSession = useCallback(() => {
-    if (!selectedSession) return;
-    setPiRevealRequest({ id: selectedSession.id, key: Date.now() });
+  /** A Pi session in its list, or any chat of a Bot. */
+  const revealSession = useCallback((id: string) => {
+    setPiRevealRequest({ id, key: Date.now() });
     setSidebarOpen(true);
     if (isMobile) {
       prepareMobileOverlayHistory();
       setMobileSidebarModule("sessions");
       setRightPanelOpen(false);
     }
-  }, [selectedSession, isMobile, prepareMobileOverlayHistory, setRightPanelOpen]);
+  }, [isMobile, prepareMobileOverlayHistory, setRightPanelOpen]);
+  const handleRevealPiSession = useCallback(() => { if (selectedSession) revealSession(selectedSession.id); }, [revealSession, selectedSession]);
 
   const clearAgentRevealRequest = useCallback(() => setAgentRevealRequest(null), []);
   const handleRevealAgent = useCallback((tab: Tab) => {
@@ -1689,6 +1712,38 @@ export function AppShell() {
   // derive callbacks from it (e.g. ChatWindow's onOpenFile) and MessageView's
   // memo comparator relies on stable callback identity; recreating the value on
   // every tab/terminal change would re-render the whole message list.
+  const botHere = bots.find((bot) => bot.workspace === activeCwd);
+  const activeCenterTab = workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId);
+  const openInBot = (bot: BotView, chat: BotChat | null, draft?: string) => {
+    setBotOpening({ workspace: bot.workspace, chat, ...(draft && { draft }) });
+    if (bot.workspace === activeCwd) return;
+    void activateProjectWorkspace({ id: bot.workspace, projectRoot: bot.workspace, cwd: bot.workspace, label: bot.name, lastActive: Date.now(), ...projectWorkspaces.find((item) => item.id === bot.workspace), sessionId: null });
+  };
+  const openInBotRef = useRef(openInBot);
+  openInBotRef.current = openInBot;
+  // Its saved tabs are restored first, which would replace what is opened before.
+  useEffect(() => {
+    if (!botOpening || !botHere || botOpening.workspace !== botHere.workspace || centerHydratedCwd !== botHere.workspace) return;
+    const { chat, draft } = botOpening, { agent, workspace: cwd } = botHere, model = agent.model?.modelId;
+    const start = randomId(), id = agent.engine === "claude" ? claudeChatTabId(`new-${start}`) : codexChatTabId(`new-${start}`), key = agent.engine === "pi" ? `new:${cwd}` : `${agent.engine}:${id}`;
+    if (draft && !chat) { const previous = getDraft(key); setDraft(key, { value: [draft, previous?.value].filter((part) => part?.trim()).join("\n\n"), images: previous?.images ?? [] }); }
+    setBotOpening(null);
+    if (chat) handleOpenActivityItem({ id: cwd, projectRoot: cwd, cwd, label: botHere.name, sessionId: null, lastActive: Date.now() }, notificationTarget({ kind: chat.engine, targetId: chat.id, title: chat.title, projectRoot: cwd, cwd }));
+    else if (agent.engine === "claude") dispatchCenter({ type: "open", tab: { id, label: "New chat", kind: "claude-chat", cwd, newChat: true, permissionMode: "default", ...definedOnly({ model }) } });
+    else if (agent.engine === "codex") dispatchCenter({ type: "open", tab: { id, label: "New chat", kind: "codex-chat", cwd, newChat: true, approvalPolicy: "on-request", ...definedOnly({ model, reasoningEffort: agent.effort || undefined }) } });
+    else { activateWorkspaceTab("pi"); handleNewSession("", cwd); }
+  }, [activateWorkspaceTab, botHere, botOpening, centerHydratedCwd, getDraft, handleNewSession, handleOpenActivityItem, setDraft]);
+  // The panel opens with a Bot until it is closed there.
+  const botPanelKey = botHere && `tianforge:bot-panel-closed:${botHere.id}`;
+  useEffect(() => {
+    if (!botPanelKey || isMobile || sideHydratedProject !== activeProjectId) return;
+    setBotPanel((current) => current ?? "tasks");
+    try { if (workspaceStorage.getItem(botPanelKey) !== "1") setRightPanelOpen(true); } catch { setRightPanelOpen(true); }
+  }, [activeProjectId, botPanelKey, isMobile, setRightPanelOpen, sideHydratedProject, workspaceStorage]);
+  const closeBotPanel = () => { setRightPanelOpen(false); try { if (botPanelKey && !isMobile) workspaceStorage.setItem(botPanelKey, "1"); } catch { /* It opens again next time. */ } };
+  // A file opened from it takes its place.
+  useEffect(() => { if (activeFileTabId) setBotPanel(null); }, [activeFileTabId]);
+  const botPanelTab = botHere && (botPanel ?? (activeFileTabId ? null : "tasks"));
   const latestWorkspaceActions: WorkspaceActions = {
     openDevelopmentTask: (cwd, target) => {
       setActivityCenterOpen(false);
@@ -1721,7 +1776,21 @@ export function AppShell() {
     },
     openBot: ({ workspace, name }) => openWorkspace(places.find((item) => item.id === workspace)
       ?? { id: workspace, projectRoot: workspace, cwd: workspace, label: name, sessionId: null, lastActive: Date.now() }),
-    manageBots: (id) => { setSettingsBot(id); setSettingsSection("bots"); setSettingsOpen(true); },
+    openBotChat: (bot, chat) => { if (isMobile) setSidebarOpen(false); void leaveBotPage().then((left) => { if (left) openInBot(bot, chat); }); },
+    newBotChat: (bot) => { if (isMobile) setSidebarOpen(false); void leaveBotPage().then((left) => { if (left) openInBot(bot, null); }); },
+    chatChanged: ({ engine, id }, action, name) => {
+      if (engine !== "pi") handleCodexSessionChanged({ id, action, name });
+      else if (action === "delete") handleSessionDeleted(id);
+      else setRefreshKey((key) => key + 1);
+    },
+    manageBots: (id, page = "identity") => { setActivityCenterOpen(false); if (isMobile) setSidebarOpen(false); void leaveBotPage().then((left) => { if (left) setBotPage({ id, page }); }); },
+    revealChat: ({ engine, id, cwd }) => {
+      if (engine === "pi" || isBotWorkspace(cwd)) return revealSession(id);
+      handleRevealAgent(workspaceTabs.find((tab) => (tab.kind === "codex-chat" || tab.kind === "claude-chat") && tab.sourceSessionId === id)
+        ?? { id, label: "", kind: `${engine}-chat`, sourceSessionId: id });
+    },
+    showBotPanel: (tab) => { setBotPanel(tab); if (isMobile) prepareMobileOverlayHistory(); setRightPanelOpen(true); },
+    quoteInChat: (text) => ports.get(activeWorkspaceTabId)?.insert(text),
     refreshFiles: handleExplorerRefresh,
     insertPiDraft,
     isFileDirty: (path) => dirtyFileTabsRef.current.has(fileTabId(path)),
@@ -1752,7 +1821,13 @@ export function AppShell() {
     quoteRecordedLine: (draft, text) => workspaceActionsRef.current.quoteRecordedLine!(draft, text),
     openSession: (target) => workspaceActionsRef.current.openSession(target),
     openBot: (bot) => workspaceActionsRef.current.openBot(bot),
-    manageBots: (id) => workspaceActionsRef.current.manageBots(id),
+    openBotChat: (bot, chat) => workspaceActionsRef.current.openBotChat(bot, chat),
+    newBotChat: (bot) => workspaceActionsRef.current.newBotChat(bot),
+    chatChanged: (chat, action, name) => workspaceActionsRef.current.chatChanged(chat, action, name),
+    manageBots: (id, page) => workspaceActionsRef.current.manageBots(id, page),
+    revealChat: (chat) => workspaceActionsRef.current.revealChat(chat),
+    showBotPanel: (tab) => workspaceActionsRef.current.showBotPanel(tab),
+    quoteInChat: (text) => workspaceActionsRef.current.quoteInChat(text),
     refreshFiles: () => workspaceActionsRef.current.refreshFiles(),
     insertPiDraft: (prompt, sessionId) => workspaceActionsRef.current.insertPiDraft(prompt, sessionId),
     isFileDirty: (path) => workspaceActionsRef.current.isFileDirty(path),
@@ -1797,10 +1872,9 @@ export function AppShell() {
       return "The source chat changed. Reopen the handoff.";
     let id: string;
     if (target.startsWith("bot:")) {
-      const folder = target.slice(4), key = "new:" + folder, previous = getDraft(key);
-      setDraft(key, { value: [text, previous?.value].filter((part) => part?.trim()).join("\n\n"), images: previous?.images ?? [] });
-      const open = places.find((item) => item.id === folder);
-      void activateProjectWorkspace({ id: folder, projectRoot: folder, cwd: folder, label: open?.label ?? "Bot", lastActive: Date.now(), ...open, sessionId: null });
+      const bot = bots.find((item) => item.workspace === target.slice(4));
+      if (!bot) return "This Bot no longer exists.";
+      openInBotRef.current(bot, null, text);
       return null;
     }
     if (target === "pi") {
@@ -1821,7 +1895,7 @@ export function AppShell() {
     setSources(old => Object.fromEntries([...Object.entries(old).filter(([k]) => k !== targetKey).slice(-49), [targetKey, { from, draft, entry }]]));
     if (isMobile) { setSidebarOpen(false); setRightPanelOpen(false); }
     return null;
-  }, [ports, chatStorage.ready, activeWorkspaceTabId, activateWorkspaceTab, getDraft, setDraft, isMobile, setRightPanelOpen, places, activateProjectWorkspace]);
+  }, [ports, chatStorage.ready, activeWorkspaceTabId, activateWorkspaceTab, setDraft, isMobile, setRightPanelOpen, bots]);
   const source = sources[activeWorkspaceTabId === "pi" ? selectedSession?.id ?? "new:" + activeCwd : activeWorkspaceTabId];
   const [splitChats, setSplitChats] = useState<{ cwd: string | null; pair: ChatPair } | null>(null);
   const chats = workspaceTabs.filter(tab => tab.kind === "pi" ? showChat : tab.kind !== "terminal");
@@ -1837,7 +1911,10 @@ export function AppShell() {
         saved.every(id => typeof id === "string") ? { cwd:activeCwd, pair:[saved[0],saved[1]] } : null);
     } catch { setSplitChats(null); }
   }, [activeCwd,centerHydratedCwd,isMobile,splitKey,workspaceStorage]);
-  const showWorkspaceTabBar = workspaceTabs.length > 1;
+  // A Bot on Claude or Codex has no use for an empty Pi tab.
+  const shownWorkspaceTabs = botHere && botHere.agent.engine !== "pi" && !selectedSession && activeWorkspaceTabId !== "pi" ? workspaceTabs.filter((tab) => tab.kind !== "pi") : workspaceTabs;
+  // Above Pi there is a bar of its own with the buttons of this one.
+  const showWorkspaceTabBar = shownWorkspaceTabs.length > 1 || activeWorkspaceTabId !== "pi";
   const activityControl = <button type="button" aria-label="Workspace activity" title="Workspace activity" aria-haspopup="dialog" aria-expanded={activityCenterOpen} onClick={openActivityCenter} style={{ display: "flex", alignItems: "center", gap: 5, alignSelf: "stretch", flexShrink: 0, padding: "0 10px", border: 0, borderLeft: "1px solid var(--border)", background: activityCenterOpen ? "var(--bg-selected)" : "transparent", color: approvalCount > 0 ? getProductStatus("approval").color : activityCount > 0 ? "var(--accent)" : "var(--text-dim)", cursor: "pointer", font: "10.5px/1 inherit" }}>
     <Activity size={15} /><span>{activityCount}</span>{approvalCount > 0 && <ProductStatusDot status="approval" size={6} title={`${approvalCount} waiting for your input`} />}<UnreadNotificationBadge />
   </button>;
@@ -1922,6 +1999,7 @@ export function AppShell() {
         requestedModule={isMobile ? mobileSidebarModule : undefined}
         onMobileModule={isMobile ? setMobileSidebarModule : undefined}
         explorerRevealKey={isMobile ? mobileExplorerRevealKey : undefined}
+        activeChatId={activeWorkspaceTabId === "pi" ? selectedSession?.id ?? null : activeCenterTab && "sourceSessionId" in activeCenterTab ? activeCenterTab.sourceSessionId ?? null : null}
         worktreeRequest={worktreeRequest}
         explorerRevealRequest={explorerRevealRequest}
         cwdResetKey={sidebarCwdResetKey}
@@ -2016,7 +2094,7 @@ export function AppShell() {
     {projectSyncError && <div role="alert" style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 12, padding: "8px 16px", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}><span style={{ flex: 1 }}>{projectSyncError}</span><button type="button" onClick={() => void refreshProjects()} style={{ flexShrink: 0, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer" }}>Retry project sync</button></div>}
     <div
       ref={layoutRootRef}
-      className={`workspace-layout${isResizing ? " layout-resizing" : ""}`}
+      className={`workspace-layout${isResizing ? " layout-resizing" : ""}${botPage ? " bot-page-open" : ""}`}
       style={{
         display: "flex",
         flex: 1,
@@ -2049,8 +2127,8 @@ export function AppShell() {
         bottomBarIds={bottomBarIds}
         bottomBarFull={inHub ? hubBarFull : bottomBarIds.size >= BOTTOM_BAR_MAX}
         onToggleBottomBar={handleToggleBottomBar}
-        activeId={activeProjectId}
-        onSelect={(workspace) => void activateProjectWorkspace(workspace)}
+        activeId={botPage ? bots.find((bot) => bot.id === botPage.id)?.workspace ?? null : activeProjectId}
+        onSelect={openWorkspace}
         onAdd={handleAddProjectWorkspace}
         onClose={handleCloseProjectWorkspace}
         onArchive={handleArchiveProjectWorkspace}
@@ -2111,6 +2189,9 @@ export function AppShell() {
         onOpenFile={handleOpenProjectFile}
       />
 
+      {botPage && (botPage.id === "new"
+        ? <NewBotPage onClose={() => setBotPage(null)} onDirtyChange={noteBotPageDirty} onCreated={(bot) => { botPageDirty.current = false; setBotPage(null); workspaceActions.newBotChat(bot); }} />
+        : <BotPage key={botPage.id} botId={botPage.id} page={botPage.page} onPage={(page) => setBotPage({ id: botPage.id, page })} onClose={() => setBotPage(null)} onDirtyChange={noteBotPageDirty} onDeleted={() => { botPageDirty.current = false; setBotPage(null); }} />)}
       {/* Left sidebar */}
       <div
         className={`sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
@@ -2170,7 +2251,7 @@ export function AppShell() {
           <div style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
             <TabBar
               ariaLabel="Workspace tabs"
-              tabs={workspaceTabs}
+              tabs={shownWorkspaceTabs}
               activeTabId={activeWorkspaceTabId}
               onSelectTab={handleSelectWorkspaceTab}
               onCloseTab={handleCloseWorkspaceTab}
@@ -2253,7 +2334,6 @@ export function AppShell() {
               newSessionCwd={effectiveNewSessionCwd}
               onAgentEnd={handleAgentEnd}
               onSessionCreated={handleSessionCreated}
-              onRevealSession={handleRevealPiSession}
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
@@ -2316,7 +2396,7 @@ export function AppShell() {
       </div>
 
       {/* Right panel resize handle */}
-      {!isMobile && rightPanelOpen && !rightPanelFullscreen && (
+      {!isMobile && rightPanelOpen && !rightPanelFullscreen && !botPanelTab && (
         <div
           className="resize-handle resize-handle--panel"
           onMouseDown={chatHidden ? restoreChatFromResize : beginRightPanelResize}
@@ -2328,7 +2408,7 @@ export function AppShell() {
 
       {/* Right panel: file viewer — always mounted, width animated via CSS */}
       <div
-        className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${chatHidden ? " right-panel-full" : ""}${rightPanelFullscreen ? " right-panel-fullscreen" : ""}`}
+        className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${chatHidden ? " right-panel-full" : ""}${rightPanelFullscreen ? " right-panel-fullscreen" : ""}${botPanelTab ? " is-bot" : ""}`}
         style={{
           display: "flex",
           flexDirection: "column",
@@ -2340,8 +2420,15 @@ export function AppShell() {
           ...(chatHidden ? { flex: "1 1 0%", width: "auto", minWidth: 0, alignSelf: "stretch", height: "100%" } : {}),
         }}
       >
+        {botPanelTab && botHere && rightPanelOpen && <>
+          <BotPanel workspace={botHere.workspace} tab={botPanelTab} onTab={setBotPanel} />
+          <div className="bot-side-close">
+            {fileTabs.length > 0 && <button type="button" className="bot-more" onClick={() => setBotPanel(null)}>{fileTabs.length} open file{fileTabs.length === 1 ? "" : "s"}</button>}
+            <button type="button" className="bot-icon-button" aria-label="Hide Bot panel" title="Hide panel" onClick={closeBotPanel}><PanelRightClose size={15} /></button>
+          </div>
+        </>}
         {/* Right panel tab bar */}
-        <div style={{ display: "flex", alignItems: "center", flexShrink: 0, background: "var(--bg-panel)", borderBottom: "1px solid var(--border)", height: 36, ...(chatHidden ? { width: "auto", minWidth: 0 } : {}) }}>
+        <div style={{ display: botPanelTab ? "none" : "flex", alignItems: "center", flexShrink: 0, background: "var(--bg-panel)", borderBottom: "1px solid var(--border)", height: 36, ...(chatHidden ? { width: "auto", minWidth: 0 } : {}) }}>
           {isMobile && (
             <button
               type="button"
@@ -2366,6 +2453,7 @@ export function AppShell() {
               </svg>
             </button>
           )}
+          {botHere && <button type="button" className="bot-side-back" onClick={() => setBotPanel("tasks")}><ArrowLeft size={14} />{botHere.name}</button>}
           <div style={{ flex: 1, overflow: "hidden" }}>
             <TabBar
               ariaLabel="File and tool tabs"
@@ -2451,7 +2539,7 @@ export function AppShell() {
         </div>
 
         {/* File content */}
-        <div style={{ flex: 1, overflow: "hidden", ...(chatHidden ? { width: "auto", minWidth: 0 } : {}) }}>
+        <div style={{ flex: 1, overflow: "hidden", ...(botPanelTab ? { display: "none" } : {}), ...(chatHidden ? { width: "auto", minWidth: 0 } : {}) }}>
           <SidePanel tab={activeFileTab} renderTab={(tab) => tab.kind === "file"
             ? <FileTabView tab={tab} activeCwd={activeCwd} gitRefreshKey={explorerRefreshKey} onMentionLines={rightPanelOpen ? handleFileLineMention : undefined} onDirtyChange={handleFileTabDirtyChange} />
             : tab.kind === "turn-changes" ? <TurnChangesTabView tab={tab} />
@@ -2464,13 +2552,13 @@ export function AppShell() {
     </div>
     {!isMobile && inHub && activeCwd && <WorkspaceGitStatus cwd={activeCwd} refresh={explorerRefreshKey} open={openGitReview} />}
     {!isMobile && !inHub && <ProjectBottomBar entries={bottomBar.entries} workspaces={projects} activeId={activeProjectId} statusById={projectGitStatus} activityById={workspaceActivity.activityById} onSelect={handleSelectBottomBar} onRemove={removeFromBottomBar} onMove={bottomBar.move} />}
-    {isMobile && !rightPanelFullscreen && !isBotWorkspace(activeCwd ?? "") && <nav className="mobile-main-nav" aria-label="Mobile navigation">
+    {isMobile && !rightPanelFullscreen && !botPage && !isBotWorkspace(activeCwd ?? "") && <nav className="mobile-main-nav" aria-label="Mobile navigation">
       <button type="button" aria-label="Workspace" title="Workspace" data-hint="Workspace · Return to the current chat" aria-pressed={!sidebarOpen && !rightPanelOpen} onClick={() => { setSidebarOpen(false); setRightPanelOpen(false); }}><PanelsTopLeft size={20} aria-hidden="true" /></button>
       <button type="button" aria-label="Agents" title="Agents" data-hint="Agents · Open the agent list" aria-pressed={sidebarOpen && mobileSidebarModule === "agents"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("agents"); setRightPanelOpen(false); setSidebarOpen(true); }}><Bot size={20} aria-hidden="true" /></button>
       <button type="button" aria-label="Files" title="Files" data-hint="Files · Browse project files" aria-pressed={sidebarOpen && mobileSidebarModule === "explorer"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("explorer"); setMobileExplorerRevealKey((key) => key + 1); setRightPanelOpen(false); setSidebarOpen(true); }}><Files size={20} aria-hidden="true" /></button>
       <button type="button" aria-label="Git" title="Git" data-hint="Git · Review project changes" disabled={!activeCwd} aria-pressed={rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID} onClick={() => { setSidebarOpen(false); if (!(rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID)) { prepareMobileOverlayHistory(); handleOpenGitReview(); } else setRightPanelOpen(false); }}><GitBranch size={20} aria-hidden="true" /></button>
     </nav>}
-    {!isMobile && !rightPanelOpen && <button
+    {!isMobile && !rightPanelOpen && !botPage && <button
       onClick={() => setRightPanelOpen(true)}
       title="Show file panel"
       aria-label="Show file panel"
@@ -2504,11 +2592,10 @@ export function AppShell() {
     {!settingsOpen && <NetworkNotice onOpen={() => { setSettingsSection("network"); setSettingsOpen(true); }} />}
     {settingsOpen && <SettingsPanel
       initialSection={settingsSection}
-      botId={settingsBot}
       isDark={isDark}
       cwd={activeCwd ?? selectedSession?.cwd ?? newSessionCwd}
       sessionId={selectedSession?.id ?? null}
-      onClose={() => { setSettingsOpen(false); setSettingsBot(undefined); setSettingsSection("general"); setModelsRefreshKey((key) => key + 1); }}
+      onClose={() => { setSettingsOpen(false); setSettingsSection("general"); setModelsRefreshKey((key) => key + 1); }}
       onToggleTheme={() => toggleTheme()}
       onModelsChanged={() => setModelsRefreshKey((key) => key + 1)}
       onPluginsReloaded={() => setSessionKey((key) => key + 1)}
