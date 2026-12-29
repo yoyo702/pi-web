@@ -4,7 +4,7 @@
 // uncommitted changes stay as they are. Never pushes, never resets.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -38,7 +38,11 @@ async function bringLocalFiles(from: string, to: string, repoRoot: string): Prom
     const clone = process.platform === "darwin" ? ["-cR"] : process.platform === "linux" ? ["-a", "--reflink=always"] : null;
     try {
       if (clone) { await promisify(execFile)("cp", [...clone, join(from, "node_modules"), join(to, "node_modules")], { timeout: 10 * 60_000 }); brought.push("node_modules"); }
-    } catch (error) { console.warn(`[bots] dependencies were not copied to ${to}: ${reason(error)}`); }
+    } catch (error) {
+      // Where files cannot be cloned (ext4), cp leaves them all behind empty.
+      rmSync(join(to, "node_modules"), { recursive: true, force: true });
+      console.warn(`[bots] dependencies were not copied to ${to}: ${reason(error).slice(0, 300)}`);
+    }
   }
   // Copied files must never be committed. Those the project does not ignore are excluded by their exact
   // path, so that nothing else of the user's is ignored from now on.
