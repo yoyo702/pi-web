@@ -160,6 +160,12 @@ function withExtensionTools(session: AgentSessionLike, toolNames: string[]): str
 
 
 export class AgentSessionWrapper {
+  // Available on the web process mirror. The full SDK instance never crosses IPC.
+  declare readonly isolated?: boolean;
+  declare readonly sync?: () => Promise<void>;
+  declare readonly usage?: (leaf: string | null) => Promise<ReturnType<typeof readLiveContextUsage>>;
+  declare readonly title?: () => ReturnType<typeof import("./session-title").generateSessionTitle>;
+  declare readonly jobResult?: (id: string) => Promise<unknown>;
   modelConfigRevision = modelsConfigRevision();
   private listeners: EventListener[] = [];
   private pendingUiResponses = new Map<string, PendingUiResponse>();
@@ -1575,6 +1581,14 @@ export class AgentSessionWrapper {
 // ============================================================================
 
 declare global {
+  var __piRuntimeHost: {
+    health(): "ready" | "idle" | "busy" | "exited";
+    start(args: unknown[], hooks: {
+      event: typeof notifyRpcSessionEvent; running: typeof notifyRunningChange;
+      error(status: number, message: string, details?: HttpError["details"]): HttpError;
+      fingerprint(cwd: string): string;
+    }): Promise<AgentSessionWrapper>;
+  } | undefined;
   var __piSessions: Map<string, AgentSessionWrapper> | undefined;
   var __piStartLocks: Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> | undefined;
   var __piStopLocks: Map<string, Promise<void>> | undefined;
@@ -1625,6 +1639,7 @@ declare global {
 
 /** Also upgrades idle wrappers retained by dev hot reload; active turns keep their model. */
 export async function synchronizeModelCompat(session: AgentSessionWrapper, config?: Record<string, unknown>): Promise<void> {
+  if (session.isolated) return session.sync?.();
   const locks = globalThis.__piModelCompatSyncLocks ??= new WeakMap();
   const pending = locks.get(session);
   if (pending) return pending;
@@ -1774,6 +1789,25 @@ export async function startRpcSession(
   const starting = traceOperation("session.start", async () => {
     // Check before synchronously parsing the complete SDK session history.
     await assertMemoryCapacity();
+    if (globalThis.__piRuntimeHost) {
+      // JSON IPC encodes undefined array members as null. Omit the optional
+      // argument on reopen, keeping [] distinct (all tools disabled).
+      const args = toolNames == null ? [sessionId, sessionFile, cwd] : [sessionId, sessionFile, cwd, toolNames];
+      const session = await globalThis.__piRuntimeHost.start(args, {
+        running: notifyRunningChange,
+        event(id, event) {
+          if (event.type === "agent_end" || event.type === "message_end") invalidateSessionListCache();
+          notifyRpcSessionEvent(id, event);
+        },
+        error: (status, message, details) => new HttpError(status, message, details),
+        fingerprint: cwd => getResourceConfigFingerprint(cwd, getAgentDir()),
+      });
+      const realSessionId = session.sessionId;
+      if (session.sessionFile) cacheSessionPath(realSessionId, session.sessionFile);
+      registry.set(realSessionId, session);
+      session.onDestroy(() => { if (registry.get(realSessionId) === session) registry.delete(realSessionId); });
+      return {session, realSessionId};
+    }
     // Some extensions access the SDK's global theme even outside the terminal UI.
     initTheme();
     const agentDir = getAgentDir();

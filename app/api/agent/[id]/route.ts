@@ -22,13 +22,13 @@ export async function POST(
       if (!live?.isAlive() || !body.stopToken || live.taskProgress?.()?.stopToken !== body.stopToken) {
         return NextResponse.json({ error: "This turn is no longer active." }, { status: 409 });
       }
-      await live.send({ type: "abort" });
+      await live.send({ type: "abort", ...(live.isolated && {stopToken:body.stopToken}) });
       return NextResponse.json({ success: true });
     }
     const session = await getOrStartRpcSession(id);
     let result = await session.send(body);
     // Old HMR wrappers retain their methods; apply the corrected meter at the API boundary too.
-    if ((body.type === "set_model" || (body.type === "get_state" && session.contextMeterVersion !== 2)) && result && typeof result === "object") result = { ...result, contextUsage: readLiveContextUsage(session.inner) };
+    if (!session.isolated && (body.type === "set_model" || (body.type === "get_state" && session.contextMeterVersion !== 2)) && result && typeof result === "object") result = { ...result, contextUsage: readLiveContextUsage(session.inner) };
     return NextResponse.json({ success: true, data: result });
   } catch (error) {
     return errorResponse(error);

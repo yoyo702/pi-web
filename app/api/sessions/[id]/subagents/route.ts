@@ -22,7 +22,7 @@ export async function GET(req: Request, { params }: Params) {
     const { id } = await params, runtime = await owner(id);
     const jobId = new URL(req.url).searchParams.get("jobId");
     if (jobId) {
-      const job = runtime?.get(jobId) ?? interruptedPiSubagents(id).find((item) => item.id === jobId);
+      const job = (runtime && await getRpcSession(id)?.jobResult?.(jobId)) ?? runtime?.get(jobId) ?? interruptedPiSubagents(id).find((item) => item.id === jobId);
       if (!job) throw new HttpError(404, "Sub-agent result is no longer available");
       return json({ job });
     }
