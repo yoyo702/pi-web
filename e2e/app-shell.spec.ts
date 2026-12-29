@@ -1828,7 +1828,7 @@ test("shows Codex chat retries, turn failures, the terminal conflict prompt, que
   await expect(page.getByText("Codex Chat · Phone work")).toBeVisible();
   const chat = page.locator("section").filter({ hasText: "Codex Chat · Phone work" });
   const alert = chat.getByRole("alert");
-  const composer = chat.getByPlaceholder("Message… Type / for commands", { exact: true });
+  const composer = chat.getByPlaceholder("Message… Type / for commands, @ for files", { exact: true });
   await expect(composer).toBeVisible();
 
   const emit = (event: Record<string, unknown>) => emitCodexEvent(page, event);
@@ -1933,7 +1933,7 @@ test("starts a new Codex chat whose first message creates the session", async ({
   await expect(chat).toBeVisible();
   // Nothing exists yet: no history request, no event stream.
   expect(loads).toBe(0);
-  const composer = chat.getByPlaceholder("Message… Type / for commands", { exact: true });
+  const composer = chat.getByPlaceholder("Message… Type / for commands, @ for files", { exact: true });
   await composer.fill("fix the flaky test");
   await composer.press("Enter");
   await expect.poll(() => created.length).toBe(1);
@@ -2091,7 +2091,7 @@ test("shows Codex file diffs and task lists, and forks a chat from a message int
   await chat.getByRole("button", { name: "New session" }).click();
   await expect.poll(() => forks).toEqual([{ lastTurnId: "turn-1" }]);
   const forkChat = page.locator("section").filter({ hasText: "Codex Chat · Diff work (fork)" });
-  await expect(forkChat.getByPlaceholder("Message… Type / for commands", { exact: true })).toHaveValue("rename b");
+  await expect(forkChat.getByPlaceholder("Message… Type / for commands, @ for files", { exact: true })).toHaveValue("rename b");
 });
 
 async function mockClaudeWorkspace(page: Page, sessions: Array<Record<string, unknown>>, commands: Array<Record<string, unknown>> = []) {
@@ -2254,9 +2254,9 @@ test("opens a Claude session in Claude Chat, answers permissions and stops a ter
   await expect.poll(() => actions.map((entry) => entry.action)).toEqual(["claim"]);
   await expect(chat.getByText("open in a Claude terminal")).toHaveCount(0);
 
-  await chat.locator("button[title=\"Chat configuration\"]").click();
-  await chat.getByLabel("Permissions").selectOption("plan");
-  const composer = chat.getByPlaceholder("Message…", { exact: true });
+  await chat.getByRole("button", { name: "Permissions" }).click();
+  await page.getByRole("option", { name: "Plan mode" }).click();
+  const composer = chat.getByPlaceholder("Message… Type / for commands, @ for files", { exact: true });
   await composer.fill("run the tests");
   await composer.press("Enter");
   await expect.poll(() => actions.find((entry) => entry.action === "send")?.body).toMatchObject({ cwd: "/tmp/pi-web-e2e", text: "run the tests", permissionMode: "plan", model: "" });
@@ -2311,7 +2311,7 @@ test("opens a Claude session in Claude Chat, answers permissions and stops a ter
   await emit({ type: "result", subtype: "success", is_error: false, piSeq: 6, piRuntime: "r1" });
   await expect(chat.getByText("All tests pass.")).toBeVisible();
   await expect(chat.getByText("replayed")).toHaveCount(0);
-  await expect(chat.getByPlaceholder("Message…", { exact: true })).toBeVisible();
+  await expect(chat.getByPlaceholder("Message… Type / for commands, @ for files", { exact: true })).toBeVisible();
 });
 
 test("a message queued in a Claude chat that reopens while its turn runs is sent after the turn", async ({ page }, testInfo) => {
@@ -2396,7 +2396,7 @@ test("Claude Chat lists Claude's slash commands and shows a sub-agent's steps un
   await expect(chat.getByText("Conversation compacted")).toBeVisible();
 
   // Commands match by name, alias or the part after a plugin prefix.
-  const composer = chat.getByPlaceholder("Message… Type / for commands", { exact: true });
+  const composer = chat.getByPlaceholder("Message… Type / for commands, @ for files", { exact: true });
   await composer.fill("/c");
   const menu = chat.getByRole("listbox", { name: "Commands" });
   await expect(menu.getByRole("option")).toHaveCount(2);
@@ -2498,7 +2498,7 @@ test("starts a new Claude chat whose first message creates the session", async (
   const chat = page.locator("section").filter({ hasText: "Claude Chat · New chat" });
   await expect(chat).toBeVisible();
   expect(loads).toBe(0);
-  const composer = chat.getByPlaceholder("Message…", { exact: true });
+  const composer = chat.getByPlaceholder("Message… Type / for commands, @ for files", { exact: true });
   await composer.fill("explain the build");
   await composer.press("Enter");
   await expect.poll(() => created.length).toBe(1);
@@ -2549,8 +2549,7 @@ test("forks a Claude chat from a message into a new tab whose first message, wit
   await page.getByText("Plan work", { exact: true }).click();
   const chat = page.locator("section").filter({ hasText: "Claude Chat · Plan work" });
   await expect(chat.getByText("Second done.")).toBeVisible();
-  await chat.getByText("More", { exact: true }).click();
-  await expect(chat.getByRole("button", { name: "Fork chat" })).toBeEnabled();
+  await expect(chat.getByRole("button", { name: "Fork from current conversation" })).toBeEnabled();
 
   // The first prompt has nothing before it, so only the second can fork.
   await expect(chat.getByRole("button", { name: "New session" })).toHaveCount(1);
@@ -2558,7 +2557,7 @@ test("forks a Claude chat from a message into a new tab whose first message, wit
   await chat.getByRole("button", { name: "New session" }).click();
   const fork = page.locator("section").filter({ hasText: "Claude Chat · Plan work (fork)" });
   await expect(fork.getByText("Your first message starts a fork with the conversation before the chosen message.")).toBeVisible();
-  const composer = fork.getByPlaceholder("Message…", { exact: true });
+  const composer = fork.getByPlaceholder("Message… Type / for commands, @ for files", { exact: true });
   await expect(composer).toHaveValue("second step");
   expect(created).toEqual([]);
 
@@ -2870,7 +2869,7 @@ test("Claude drafts and image queues survive reload, and recovered queues wait f
   await input.fill("queued with image");
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=";
   await chat.locator('input[type="file"]').setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
-  await expect(chat.locator(".codex-aui-images img")).toHaveCount(1);
+  await expect(chat.locator(".composer-images img")).toHaveCount(1);
   await chat.getByRole("button", { name: "Queue", exact: true }).click();
   await input.fill("draft after queue");
   await chat.locator('input[type="file"]').setInputFiles({ name: "draft.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
@@ -2886,7 +2885,7 @@ test("Claude drafts and image queues survive reload, and recovered queues wait f
   await page.reload();
   await expect(input).toHaveValue("draft after queue");
   await expect(chat.locator(".codex-aui-queue")).toContainText("paused");
-  await expect(chat.locator(".codex-aui-images img")).toHaveCount(1);
+  await expect(chat.locator(".composer-images img")).toHaveCount(1);
   expect(sent).toEqual([]);
   running = false;
   await expect.poll(() => page.evaluate(() => (window as unknown as { __codexStreams?: unknown[] }).__codexStreams?.length ?? 0)).toBeGreaterThan(0);
@@ -3001,10 +3000,10 @@ for (const engine of ["Codex", "Claude"]) {
     test.skip(!isMobile, "portrait");
     const model = engine === "Codex" ? "gpt-5.6-sol" : "claude-sonnet-4-5-20250929";
     const {chat} = await openAgentForSyncTest(page, engine, true, isMobile, model);
-    const toolbar = chat.locator(".codex-aui-compose-toolbar");
+    const toolbar = chat.locator(".composer-toolbar");
     for (const width of [412, 390, 360, 320]) {
       await page.setViewportSize({width, height:740});
-      const label = toolbar.locator(".portrait-model > span").first();
+      const label = toolbar.locator(".composer-model > span > span").first();
       await expect(label).toHaveText(model);
       await expect(label).toBeInViewport();
       expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)).toBe(true);
@@ -3026,11 +3025,11 @@ for (const engine of ["Codex", "Claude"]) {
         Object.defineProperty(window, key, {value: undefined, configurable: true});
     });
     const {chat} = await openAgentForSyncTest(page, engine, false, isMobile);
-    const input = chat.locator(".codex-aui-composer textarea");
+    const input = chat.locator(".composer textarea");
     await input.fill("Still writing");
     const mic = chat.getByRole("button", {name: "Dictate message"});
     await expect(mic).toBeInViewport();
-    await expect(chat.locator(".codex-aui-send").first()).toBeInViewport();
+    await expect(chat.locator(".composer-send").first()).toBeInViewport();
     await mic.click();
     const dialog = page.getByRole("dialog", {name:"Dictation"});
     await expect(dialog.getByLabel("Reply draft")).toBeVisible();
@@ -3040,7 +3039,7 @@ for (const engine of ["Codex", "Claude"]) {
 
   test(engine + " idle chat catches up on pageshow and keeps the draft", async ({ page, isMobile }) => {
     const { chat, posts, id, session } = await openAgentForSyncTest(page, engine, false, isMobile);
-    const input = chat.locator(".codex-aui-composer textarea");
+    const input = chat.locator(".composer textarea");
     await expect(input).toBeEnabled();
     await input.fill("Still writing");
     await page.setViewportSize({ width: 390, height: 780 });
@@ -3074,7 +3073,7 @@ for (const engine of ["Codex", "Claude"]) for (const busy of [false, true]) {
     await page.getByRole("button", { name: "Ask", exact: true }).click();
     await expect(page.getByRole("region", { name: "Side answer" })).toContainText("Independent answer");
     await page.getByRole("button", { name: "Quote in main draft" }).click();
-    const main = chat.locator(".codex-aui-composer textarea");
+    const main = chat.locator(".composer textarea");
     await expect(main).toHaveValue("> Independent answer\n\n");
     await main.fill("");
     await chat.getByLabel("Restore side chat").click();
@@ -3084,14 +3083,14 @@ for (const engine of ["Codex", "Claude"]) for (const busy of [false, true]) {
     await page.getByRole("button", { name: "Ask in side chat" }).click();
     await expect(page.getByLabel("Side question")).toHaveValue("> Hello\n\n");
     await page.getByRole("dialog").getByLabel("Close").click();
-    await expect(chat.locator(".codex-aui-composer textarea")).toHaveValue("");
+    await expect(chat.locator(".composer textarea")).toHaveValue("");
     expect(posts).toEqual([]);
   });
 }
 
 for (const engine of ["Claude", "Codex"]) test(engine + " repairs a missing chat position without losing a draft", async ({ page, isMobile }) => {
   const { chat, id, posts, session } = await openAgentForSyncTest(page, engine, false, isMobile);
-  const input = chat.locator(".codex-aui-composer textarea");
+  const input = chat.locator(".composer textarea");
   await input.fill("Unsent draft");
   const base = `**/api/${engine.toLowerCase()}/chat/${id}`;
   const text = "Recovered message";
@@ -3117,7 +3116,7 @@ for (const engine of ["Claude", "Codex"]) test(engine + " repairs a missing chat
 
 test("Codex resumes an active mobile stream from its cursor and reloads a replacement runtime", async ({ page, isMobile }) => {
   const { chat, id, posts } = await openAgentForSyncTest(page, "Codex", true, isMobile);
-  await expect(chat.locator(".codex-aui-composer textarea")).toBeVisible();
+  await expect(chat.locator(".composer textarea")).toBeVisible();
   const base = `**/api/codex/chat/${id}`;
   let reads = 0;
   await page.route(base + "*", route => {

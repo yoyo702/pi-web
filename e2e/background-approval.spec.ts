@@ -252,13 +252,13 @@ test("switching a chat to Full access asks with the dangerous-permission confirm
   ] } });
   await mockCodexChat(page, id);
   await page.goto("/");
-  await expect(page.getByPlaceholder("Message… Type / for commands", { exact: true })).toBeVisible();
-  const config = page.locator('button[title="Chat configuration"]');
+  await expect(page.locator(".codex-aui-thread .composer textarea")).toBeVisible();
+  const config = page.getByRole("button", { name: "Permissions" });
   const dialog = page.getByRole("dialog", { name: "Switch to Full access?" });
 
   // Cancel keeps Restricted.
   await config.click();
-  await page.getByLabel("Permissions").selectOption("never");
+  await page.getByRole("option", { name: "Full access" }).click();
   await expect(dialog).toContainText("Codex stops asking for approval in this chat");
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
@@ -266,13 +266,13 @@ test("switching a chat to Full access asks with the dangerous-permission confirm
 
   // Switch anyway applies it.
   await config.click();
-  await page.getByLabel("Permissions").selectOption("never");
+  await page.getByRole("option", { name: "Full access" }).click();
   await dialog.getByRole("button", { name: "Switch anyway" }).click();
   await expect(config).toHaveText("Full access");
 
   // Safer choices need no confirmation.
   await config.click();
-  await page.getByLabel("Permissions").selectOption("on-request");
+  await page.getByRole("option", { name: "Ask when needed" }).click();
   await expect(page.getByRole("dialog", { name: /^Switch to/ })).toHaveCount(0);
   await expect(config).toHaveText("Ask when needed");
 });
@@ -289,7 +289,7 @@ test("a Codex chat opened from a notification keeps the runtime's model and Full
   await expect.poll(() => reads.length).toBeGreaterThan(0);
   expect(reads[0].searchParams.get("approvalPolicy")).toBe("never");
   expect(reads[0].searchParams.get("model")).toBe("gpt-5.5");
-  await expect(page.locator('button[title="Chat configuration"]')).toHaveText("Full access");
+  await expect(page.getByRole("button", { name: "Permissions" })).toHaveText("Full access");
 });
 
 test("notifications about the tab being looked at are marked read", async ({ page }, testInfo) => {

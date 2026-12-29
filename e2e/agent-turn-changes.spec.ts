@@ -89,5 +89,5 @@ for (const provider of ["codex", "claude"] as const) test(`${provider} shows a c
   expect(stored).toContain(`"provider":"${provider}"`);
   expect(stored).not.toContain("saved recorded value");
   await review.getByRole("button", { name: "Quote added line 8" }).click();
-  await expect(page.locator(".codex-aui-composer textarea:visible").first()).toHaveValue(/after line 8[\s\S]*saved recorded value/);
+  await expect(page.locator(".codex-aui-thread .composer textarea:visible").first()).toHaveValue(/after line 8[\s\S]*saved recorded value/);
 });

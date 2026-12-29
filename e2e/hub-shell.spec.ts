@@ -852,7 +852,7 @@ test("a hub without machines or tabs says what to do", async ({ page }) => {
   await expect(menuButton(page)).toHaveCount(0);
   state = { ...await hub.api(page.request, "GET", "state"), bar: [] };
   await expect(menuButton(page)).toHaveText("dev1");
-  await expect(page.getByText(/Right-click a project in the rail/)).toBeVisible();
+  await expect(page.locator(".hub-bar")).toHaveText("dev1");
   await expect(page.getByRole("heading", { name: "Add a machine" })).toHaveCount(0);
 });
 

@@ -243,7 +243,8 @@ export function ChatMinimap({ messages, streamingMessage, scrollContainer, messa
     return positions;
   }, [minimapHovered, nodes, minimapHeightPx]);
 
-  if (!visible) return null;
+  // Its place stays free, or the messages would move beside the message box when it comes.
+  if (!visible) return <div aria-hidden="true" style={{ width: MINIMAP_WIDTH, flexShrink: 0 }} />;
 
   const viewportBoxTop = scrollRatio * (1 - viewportRatio) * 100;
   const viewportBoxHeight = viewportRatio * 100;

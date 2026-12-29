@@ -568,7 +568,7 @@ test("a failed steer keeps the message and shows why", async ({ page }) => {
   const { agentPosts } = await mockRunningSession(page, (body) => (
     body.type === "steer" && failSteer ? { status: 409, json: { error: "agent is compacting" } } : null
   ));
-  const input = page.getByPlaceholder(/Steer now \/ queue follow-up/);
+  const input = page.getByPlaceholder("Add to this turn, or queue for the next…");
   await input.fill("use the staging database instead");
   await page.getByRole("button", { name: "Steer" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Not sent: agent is compacting" })).toBeVisible();
@@ -578,7 +578,7 @@ test("a failed steer keeps the message and shows why", async ({ page }) => {
   await page.getByRole("button", { name: "Steer" }).click();
   await expect(input).toHaveValue("");
   await expect(page.getByText("Not sent: agent is compacting")).toBeHidden();
-  expect(agentPosts.filter((body) => body.type === "steer")).toHaveLength(2);
+  await expect.poll(() => agentPosts.filter((body) => body.type === "steer").length).toBe(2);
 });
 
 /** On mobile, the reasoning-level control lives behind a collapsed
@@ -629,7 +629,7 @@ test("reasoning can change during a run without stopping or restarting the task"
   await expect(control).toBeEnabled();
   await control.click();
   await expect(page.getByRole("note")).toContainText("Changes apply to the next model request");
-  await page.getByRole("button", { name: /^low/i }).click();
+  await page.getByRole("option", { name: "low", exact: true }).click();
   await expect(control).toHaveAttribute("title", "Change reasoning level: low (next model request)");
   await expect(page.getByText("Reasoning level set to low. It applies to the next model request; the current request continues with its existing setting.", { exact: true })).toBeVisible();
   assertPostedTypes(agentPosts.filter((post) => ["set_thinking_level", "abort", "prompt"].includes(String(post.type))), ["set_thinking_level"]);
@@ -646,7 +646,7 @@ test("a failed reasoning-level change rolls back to the previous level", async (
   }, { busy: false });
   await openMobileControlsIfNeeded(page, testInfo);
   await page.getByRole("button", { name: "Change reasoning level" }).click();
-  await page.getByRole("button", { name: /^high/i }).click();
+  await page.getByRole("option", { name: "high", exact: true }).click();
   await expect(page.getByText("Could not change the reasoning level: session busy")).toBeVisible();
   await expect(page.getByRole("button", { name: "Change reasoning level" })).toHaveAttribute("title", "Change reasoning level: medium");
 });
@@ -677,10 +677,10 @@ test("a stale reasoning-level failure does not roll back a newer, already-applie
   });
   await openMobileControlsIfNeeded(page, testInfo);
   await page.getByRole("button", { name: "Change reasoning level" }).click();
-  await page.getByRole("button", { name: /^high/i }).click();
+  await page.getByRole("option", { name: "high", exact: true }).click();
   // The "high" request is now pending (gated); switch again before it resolves.
   await page.getByRole("button", { name: "Change reasoning level" }).click();
-  await page.getByRole("button", { name: /^low/i }).click();
+  await page.getByRole("option", { name: "low", exact: true }).click();
   await expect(page.getByRole("button", { name: "Change reasoning level" })).toHaveAttribute("title", "Change reasoning level: low");
 
   // Now let the stale "high" request fail; it must not roll back the newer "low" value.
@@ -885,7 +885,7 @@ async function mockResumableCodexChat(page: Page, id: string) {
     await page.getByRole("menuitem", { name: "Open in Chat…" }).click();
     await page.getByRole("button", { name: "Resume in Chat" }).click();
     await expect(page.getByText("Codex Chat · Queue test")).toBeVisible();
-    await expect(chat.getByPlaceholder("Message… Type / for commands", { exact: true })).toBeVisible();
+    await expect(chat.getByPlaceholder("Message… Type / for commands, @ for files", { exact: true })).toBeVisible();
   };
   return { sent, control, chat, open };
 }
@@ -1028,7 +1028,7 @@ test("a message queued while a new Codex chat is being created is sent after its
   await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
   await page.getByRole("button", { name: "New Codex chat" }).click();
   const chat = page.locator("section").filter({ hasText: "Codex Chat" });
-  const composer = chat.getByPlaceholder("Message… Type / for commands", { exact: true });
+  const composer = chat.getByPlaceholder("Message… Type / for commands, @ for files", { exact: true });
   await composer.fill("first task");
   await composer.press("Enter");
 
@@ -1353,7 +1353,7 @@ test("mobile running actions stay compact and normal sync has no retry warning",
   await page.setViewportSize({ width: 320, height: 740 });
   await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
   const { agentPosts } = await mockRunningSession(page);
-  const input = page.getByPlaceholder(/Steer now \/ queue follow-up/);
+  const input = page.getByPlaceholder("Add to this turn, or queue for the next…");
   await input.fill("Next request");
   const marker = page.getByRole("group", { name: "Session sync" });
   await expect(marker).not.toContainText("Resync");

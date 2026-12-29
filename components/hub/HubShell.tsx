@@ -442,13 +442,12 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
           open: recent => go(selectConversation(shellRef.current, recent)),
         } : undefined} onAdd={() => setDialog({ view: "add" })} onManage={() => setDialog({ view: "manage" })} onSignOut={() => void signOut()} />
       <button className="hub-machine-button" style={{ marginTop: 4, marginInlineStart: 4 }} aria-label="Projects and sessions" data-hint="Browse projects, sessions and tasks across machines" title="Projects and sessions" onClick={openSwitcher}><Search size={14} /></button>
-      {bar.length ? <BottomBarTabs tabs={hubBarTabs(hub, live)} activeKey={activeKey(shell)}
+      {bar.length > 0 && <BottomBarTabs tabs={hubBarTabs(hub, live)} activeKey={activeKey(shell)}
         onConversation={unified ? recent => go(selectConversation(shellRef.current, recent)) : undefined}
         onTasks={unified ? tab => { setInbox({ project: tab.key }); setIsSwitcherOpen(true); } : undefined}
         onSelect={(key) => openEntry(bar.find((entry) => entry.key === key))}
         onRemove={(key) => { orNotice(changeBar({ action: "remove", key })); backToPage(); }}
-        onMove={(key, targetKey, position) => { orNotice(changeBar({ action: "move", key, targetKey, position })); backToPage(); }} />
-        : <p className="hub-bar-empty">Right-click a project in the rail and choose “Add to bottom bar” to keep it here.</p>}
+        onMove={(key, targetKey, position) => { orNotice(changeBar({ action: "move", key, targetKey, position })); backToPage(); }} />}
       {unified && <div className="hub-status-host pi-sync-host" ref={setStatusHost}>
         <HubStatus open={recent=>go(selectConversation(shellRef.current,recent))} machines={machines} currentId={currentId} live={live} manage={() => setDialog({ view: "manage" })}
           tasks={filter => { setInbox(filter); setIsSwitcherOpen(true); }} />

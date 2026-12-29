@@ -199,7 +199,7 @@ test("beside a Bot's chats are its work, what it noted and its files", async ({ 
   await row.click();
   const strip = page.getByRole("region", { name: `${name} state` }), panel = page.getByRole("region", { name: `${name} panel` });
   await expect(strip).toContainText("1 needs you · 1 running · 1 to merge");
-  await level(strip, page.locator(".pi-composer-shell:visible"));
+  await level(strip, page.locator(".composer-box:visible"));
   // What waits can be answered in the chat; phones open the panel from there.
   await expect(strip).toContainText("npm install left-pad");
   if (isMobile) { await expect(panel).toBeHidden(); await strip.getByRole("button", { name: /1 needs you/ }).click(); }
@@ -270,7 +270,7 @@ test("a Bot on Claude opens its chats there and starts new ones with its model",
   await openRail(page, isMobile);
   await rail(page, isMobile).getByRole("region", { name: "Bots" }).getByRole("button", { name: new RegExp(`^${name}\\.`) }).click();
   await expect(page.getByText("Not yet.")).toBeVisible({ timeout: 20_000 });
-  await level(page.getByRole("region", { name: `${name} state` }), page.locator(".codex-aui-compose-box:visible"));
+  await level(page.getByRole("region", { name: `${name} state` }), page.locator(".composer-box:visible"));
   await page.screenshot({ path: testInfo.outputPath("bot-claude.png") });
   const column = page.locator(".sidebar-container"), openColumn = async () => { if (isMobile) await page.getByRole("button", { name: "Show sidebar" }).click(); };
   await openColumn();
@@ -283,7 +283,7 @@ test("a Bot on Claude opens its chats there and starts new ones with its model",
   await expect(chatRow).toBeFocused();
   await column.getByRole("button", { name: "New chat" }).click();
   await expect(page.getByText("Claude Chat · New chat")).toBeVisible();
-  await expect(page.locator(".codex-aui-composer:visible").getByRole("button", { name: /Opus/ })).toBeVisible();
+  await expect(page.locator(".codex-aui-thread .composer:visible").getByRole("button", { name: /Opus/ })).toBeVisible();
   await openColumn();
   // Put away, found again, and brought back.
   const manage = (action: string) => chatAction(page, "Is the callback idempotent?", action, column);
@@ -354,7 +354,7 @@ test("@handle in any chat hands a job to a Bot, and its result comes back there"
   await page.goto("/");
   const input = page.getByRole("textbox", { name: /^Message…/ });
   await input.fill("@mall");
-  await expect(page.getByRole("listbox", { name: "Bots" }).getByRole("option", { name: new RegExp(`Mall ${tag}`) })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("listbox", { name: "Bots and files" }).getByRole("option", { name: new RegExp(`Mall ${tag}`) })).toHaveAttribute("aria-selected", "true");
   await input.press("Enter");
   await expect(input).toHaveValue(`@${handle} `);
   await expect(page.getByText(`Goes to Mall ${tag}, not to this chat.`)).toBeVisible();

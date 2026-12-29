@@ -18,7 +18,7 @@ test("the Input history button puts an earlier message into the input box", asyn
   const button = page.getByRole("button", { name: "Input history" });
   await button.click();
   const menu = page.getByRole("listbox", { name: "Input history" });
-  await expect(menu.getByRole("option")).toHaveText(["1Start the task", "2Now run the tests"]);
+  await expect(menu.getByRole("option")).toHaveText(["Now run the tests", "Start the task"]);
   // The button closes it again.
   await button.click();
   await expect(menu).toBeHidden();

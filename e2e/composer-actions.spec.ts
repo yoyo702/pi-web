@@ -225,7 +225,7 @@ test("BTW minimizes mid-request, keeps follow-ups isolated and clears context on
     await gate;
     await route.fulfill({ json: { text: "Answer " + requests.length } });
   });
-  const input = page.getByPlaceholder(/Steer now/);
+  const input = page.getByPlaceholder("Add to this turn, or queue for the next…");
   const side = page.getByLabel("Side question");
   const open = async () => {
     await page.getByRole("button", { name: "Add to chat" }).click();
@@ -490,7 +490,7 @@ test("conversation outline, stashed text and tool-use prose stay independent of 
   ], entryIds: ["user", "call", "result", "tip"] });
   await expect(page.getByText("Only 2 of 23 items have passed.")).toBeVisible();
   await expect(page.getByRole("button", { name: /Read 1 file/ })).toHaveAttribute("aria-expanded", "false");
-  const input = page.locator(".pi-composer-input-row textarea");
+  const input = page.locator(".composer-row textarea");
   const add = page.getByRole("button", { name: "Add to chat", exact: true });
   const modal = page.getByRole("dialog");
   await input.fill("Draft one");
@@ -704,10 +704,10 @@ test("direct dictation removes one segment per tap and restores a held clear", a
 test("Pi portrait model stays readable during a turn", async ({page, isMobile}, info) => {
   test.skip(!isMobile, "portrait");
   await mockRunningSession(page, undefined, {busy:true});
-  const toolbar = page.locator(".pi-composer-toolbar:visible").first();
+  const toolbar = page.locator(".composer-toolbar:visible").first();
   for (const width of [412, 390, 360, 320]) {
     await page.setViewportSize({width, height:740});
-    const label = toolbar.locator(".portrait-model > span > span");
+    const label = toolbar.locator(".composer-model > span > span");
     await expect(label).toHaveText("gpt-5.6-sol");
     await expect(label).toBeInViewport();
     expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)).toBe(true);

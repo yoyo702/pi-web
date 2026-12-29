@@ -38,8 +38,8 @@ export function Popover({ anchor, label, className = "", align = "start", onClos
   return createPortal(<div ref={panel} className={`popover ${className}`} role="dialog" data-owns-escape aria-label={label} style={place ?? { visibility: "hidden" }}>{children}</div>, document.body);
 }
 
-/** The models one can choose, the same list wherever a model is chosen. `none` is what happens without a choice. */
-export function ModelList({ label, models, value, none, note, custom, autoFocus, onPick }: {
+/** The models one can choose, the same list wherever a model is chosen, and for the other choices of a message box. `none` is what happens without a choice. */
+export function ModelList({ label, models, value, none, note, custom, search = true, autoFocus, onPick }: {
   label: string;
   models: ModelEntry[];
   /** The key of the chosen one; "" for none, null while it is of another list. */
@@ -48,6 +48,8 @@ export function ModelList({ label, models, value, none, note, custom, autoFocus,
   note?: string;
   /** Takes a model that is not listed: what was typed before, and which text is one. */
   custom?: { value: string; pattern: string; placeholder: string };
+  /** Once there are many. */
+  search?: boolean;
   /** Not on phones, where the keyboard would cover the list. */
   autoFocus?: boolean;
   onPick(key: string): void;
@@ -59,12 +61,12 @@ export function ModelList({ label, models, value, none, note, custom, autoFocus,
   useEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }); }, []);
   const option = (key: string, text: string, detail?: string) => <button key={key} type="button" role="option" aria-selected={value === key} aria-label={text} onClick={() => onPick(key)}><span><strong>{text}</strong>{detail && <small>{detail}</small>}</span>{value === key && <Check size={14} aria-hidden="true" />}</button>;
   return <div className="model-list">
-    {models.length >= SEARCH_FROM && <SearchField autoFocus={autoFocus} label={`Search ${label}`} placeholder={`Search ${label}`} value={query} onChange={setQuery} />}
+    {search && models.length >= SEARCH_FROM && <SearchField autoFocus={autoFocus} label={`Search ${label}`} placeholder={`Search ${label}`} value={query} onChange={setQuery} />}
     <div ref={list} role="listbox" aria-label={label}>
       {none && !needle && option("", none)}
       {shown.map((item, index) => [grouped && item.group && item.group !== shown[index - 1]?.group && <h4 key={`group:${item.group}:${index}`}>{item.group}</h4>, option(item.key, item.label, item.detail)])}
       {needle && !shown.length && <p>No matching model</p>}
-      {note && <p>{note}</p>}
+      {note && <p role="note">{note}</p>}
     </div>
     {custom && <form onSubmit={(event) => { event.preventDefault(); const typed = String(new FormData(event.currentTarget).get("model") ?? "").trim(); if (typed) onPick(typed); }}>
       <input name="model" aria-label="Model ID" placeholder={custom.placeholder} defaultValue={custom.value} pattern={custom.pattern} maxLength={120} autoComplete="off" spellCheck={false} /><button type="submit">Use</button>

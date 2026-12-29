@@ -20,17 +20,6 @@
   .message-quote { width: 34px; height: 32px; }
   .btw-restore { width: 38px; height: 38px; padding: 0; margin-inline: 0; font-size: 10px; gap: 0; }
   .btw-restore svg { display: none; }
-  .pi-chat .pi-composer-input-row, .codex-aui-thread .codex-aui-composer .codex-aui-compose-row {
-    min-height: 44px; padding: 4px 7px 0 13px; align-items: center; gap: 4px;
-  }
-  .codex-aui-composer .codex-aui-send {
-    display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 44px;
-    height: 40px; padding: 0 5px; font-size: 12px; border-radius: 12px;
-  }
-  .codex-aui-send svg { display: none; }
-  .codex-aui-composer .codex-aui-send[data-mode=send] { min-width: 38px; width: 38px; height: 38px; border-radius: 50%; font-size: 0; gap: 0; }
-  .codex-aui-send[data-mode=send] svg { display: block; transform: rotate(-90deg); width: 18px; height: 18px; }
-  .codex-aui-composer .codex-aui-attach[aria-label="Input history"] { display: none; }
 }
 .composer-actions-sheet .btw-actions {
   display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 8px;

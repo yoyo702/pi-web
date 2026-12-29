@@ -565,12 +565,10 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
         serviceTier={serviceTier}
         approvalPolicy={approvalPolicy}
         approvalLabel={approvalPolicy === "never" ? "Full access" : approvalPolicy === "on-request" ? "Ask when needed" : "Restricted"}
-        statusLabel={connection !== "connected" ? connection === "reconnecting" ? "Reconnecting" : "Offline" : runState === "approval" ? "Approval" : runState === "working" ? "Working" : "Ready"}
         activityLabel={runState === "working" ? currentActivity || "Codex is working…" : undefined}
         noticeLabel={modelNotice || undefined}
         contextLabel={contextUsage ? contextUsage.limit && contextUsage.limit > 0 ? `${Math.min(100, Math.max(0, Math.round(contextUsage.used / contextUsage.limit * 100)))}% context` : `${contextUsage.used.toLocaleString()} tokens` : undefined}
         forkDisabled={!threadId || runState !== "idle" || sending}
-        onModelToggle={() => undefined}
         onModelChange={(model) => {
           setChatModel(model);
           const selected = modelOptions.find((option) => option.id === model);

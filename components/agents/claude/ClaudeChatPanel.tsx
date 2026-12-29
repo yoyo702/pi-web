@@ -551,20 +551,17 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
         modelLabel={modelLabel}
         modelValue={model}
         modelOptions={modelOptions}
-        modelMenuRequest={0}
         customModel
         livePermissions
         reasoningEffort=""
         serviceTier=""
         approvalPolicy={permissionMode}
         approvalLabel={PERMISSION_OPTIONS.find((option) => option.value === permissionMode)?.label ?? permissionMode}
-        statusLabel={connection !== "connected" ? connection === "reconnecting" ? "Reconnecting" : connection === "loading" ? "Loading" : "Offline" : runState === "approval" ? "Approval" : runState === "running" ? "Working" : "Ready"}
         activityLabel={compacting ? "Compacting the conversation…" : runState === "running" && turnStartedAt ? claudeActivity(items) : undefined}
         activityDetail={!compacting && runState === "running" && turnStartedAt ? <TurnClock startedAt={turnStartedAt} lastEventAt={lastEventAt} /> : undefined}
         noticeLabel={notice || undefined}
         forkDisabled={!sessionId || runState !== "idle" || connection !== "connected"}
         forkPoints={forkPoints}
-        onModelToggle={() => undefined}
         onModelChange={(value) => { setModel(value); setReportedModel(null); onConfigurationChange?.(workspaceTabId, { model: value || undefined }); setNotice(value ? `Model changed to ${claudeModelLabel(value, null, models)} · applies to the next message` : "Using the default model on the next message"); }}
         onReasoningEffortChange={() => undefined}
         onServiceTierChange={() => undefined}

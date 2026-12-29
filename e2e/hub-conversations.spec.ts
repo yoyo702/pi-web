@@ -449,7 +449,7 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await expect.poll(played).toEqual([523, 659, 420, 260, 720, 960, 720, 523, 659, 523, 659, 720, 960, 720]);
     mockTone = "";
     await page.setViewportSize({ width: 1280, height: 800 });
-    const input = page.getByPlaceholder(/Message… Type|Steer now/);
+    const input = page.getByPlaceholder(/Message… Type|Add to this turn/);
     const draft = async (edit: Record<string,string> = {}) => {
       const response = await page.request.post(hub.url + "/api/hub/drafts", {
         headers: { origin: hub.url }, data: { machineId: "node1", key: "same-id", ...edit },
@@ -495,7 +495,7 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
       } }));
       await phone.goto(hub.url + "/hub#alert=" + token);
       await expect(phone.locator(".hub-workspace")).toHaveAttribute("data-machine", "node1", { timeout: 15000 });
-      const otherInput = phone.getByPlaceholder(/Message… Type|Steer now/);
+      const otherInput = phone.getByPlaceholder(/Message… Type|Add to this turn/);
       await expect(otherInput).toHaveValue("Draft for node 1 only", { timeout: 15000 });
       expect((await (await read).json()).value).toBe("tip");
       const peer=phone.getByRole("group",{name:"Session sync"});
