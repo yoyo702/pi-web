@@ -5,6 +5,7 @@ import { InlineThinking, useDisplay } from "@/components/ConversationDisplay";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { workspaceService } from "@/lib/workspace-scope";
 import { useCallback, memo, useState, useRef, useEffect, useMemo, type FocusEvent } from "react";
+import { ChevronRight } from "lucide-react";
 import { QuoteButton } from "@/components/composer/MessageQuote";
 import { MarkdownBody } from "./MarkdownBody";
 import { copyText } from "@/lib/clipboard";
@@ -1166,6 +1167,9 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
     });
   };
 
+  // A note for the model, such as the state a Bot gets with each turn: one line, to look at when needed.
+  if (isHiddenDisplay && !contentExpanded) return <button type="button" className="hidden-note" aria-expanded={false} onClick={() => setContentExpanded(true)}><ChevronRight size={13} aria-hidden="true" />{title}</button>;
+
   return (
     <div style={{ marginBottom: 16 }}>
       <div
@@ -1174,7 +1178,6 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
           borderRadius: 8,
           overflow: "hidden",
           background: isHiddenDisplay ? "var(--bg-subtle)" : "var(--bg)",
-          opacity: isHiddenDisplay && !contentExpanded ? 0.82 : 1,
         }}
       >
         <div
@@ -1196,7 +1199,6 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
           {time && <span style={{ marginLeft: "auto", color: "var(--text-dim)", fontSize: 10 }}>{time}</span>}
         </div>
 
-        {contentExpanded ? (
           <div style={{ padding: "6px 9px" }}>
             {images.length > 0 && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: text ? 8 : 0 }}>
@@ -1217,24 +1219,6 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
             )}
             {text ? <MarkdownBody className="markdown-custom-message" cwd={cwd} onOpenFile={onOpenFile}>{text}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>(no message)</span>}
           </div>
-        ) : (
-          <button
-            onClick={() => setContentExpanded(true)}
-            style={{
-              display: "block",
-              width: "100%",
-              padding: "8px 10px",
-              border: "none",
-              background: "transparent",
-              color: "var(--text-dim)",
-              cursor: "pointer",
-              fontSize: 12,
-              textAlign: "left",
-            }}
-          >
-            {text ? previewText(text) : "Show extension message"}
-          </button>
-        )}
 
         <div
           style={{
@@ -1264,7 +1248,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
           {(hasDetails || isHiddenDisplay) && (
             <button
               onClick={() => {
-                if (isHiddenDisplay) setContentExpanded((v) => !v);
+                if (isHiddenDisplay) setContentExpanded(false);
                 else setDetailsExpanded((v) => !v);
               }}
               style={{
@@ -1278,13 +1262,13 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
               }}
             >
               {isHiddenDisplay
-                ? (contentExpanded ? "Collapse" : "Expand")
+                ? "Collapse"
                 : (detailsExpanded ? "Hide details" : "Show details")}
             </button>
           )}
         </div>
 
-        {hasDetails && ((isHiddenDisplay && contentExpanded) || (!isHiddenDisplay && detailsExpanded)) && (
+        {hasDetails && (isHiddenDisplay || detailsExpanded) && (
           <pre
             style={{
               margin: 0,
@@ -1342,12 +1326,6 @@ function safeJson(value: unknown): string {
 
 function formatCustomType(type: string): string {
   return type || "extension";
-}
-
-function previewText(text: string): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  if (!normalized) return "Show extension message";
-  return normalized.length > 140 ? `${normalized.slice(0, 140)}...` : normalized;
 }
 
 function getToolPreview(block: ToolCallContent): string {
