@@ -13,6 +13,8 @@ import { machineActivity, type HubRecent, type HubMachine } from "@/lib/hub-shel
 
 /** The machine's dot and what it says. */
 export function machineStatus(machine: HubMachine, live: boolean): { color: string; filled: boolean; text: string } {
+  if (live && machine.connection === "online" && (machine.piRuntime === "busy" || machine.piRuntime === "exited"))
+    return {color:"var(--status-approval)", filled:true, text:machine.piRuntime === "busy" ? "Pi busy · web online" : "Pi process exited · web online"};
   if (machine.connection === "offline") return { color: getProductStatus("offline").color, filled: true, text: `Offline: ${machine.reason}` };
   if (!live || machine.connection === "connecting") return { color: "var(--text-dim)", filled: false, text: "Connecting…" };
   const { state, text } = machineActivity(machine);
@@ -110,7 +112,7 @@ function MachineTasks({ machine, live, current, workspace, show, open }: {
   }, [id, online]);
   const rows = online && result ? result.rows.filter(row => row.state).sort((a, b) =>
     taskStates[a.state!][3] - taskStates[b.state!][3] || b.updatedAt - a.updatedAt) : [];
-  const summary = !online ? machineStatus(machine, live).text : result === undefined ? "Loading tasks…"
+  const summary = !online || machine.piRuntime === "busy" || machine.piRuntime === "exited" ? machineStatus(machine, live).text : result === undefined ? "Loading tasks…"
     : !result ? "Tasks unavailable" : result.truncated ? "Partial list" : !rows.length ? "No tasks in 24h" : "All tasks";
   return <div className="hub-task-group" role="group" aria-label={name}>
     <div className="hub-task-header">

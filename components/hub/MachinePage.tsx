@@ -10,7 +10,7 @@ export type PageStatus = "loading" | "ready" | "failed" | "incompatible";
 
 /** Why the machine's page cannot be used, or null. What the machine's status says explains more than a page that does not answer. */
 export function machineProblem(machine: HubMachine, page: PageStatus | undefined): { code: string | null; reason: string } | null {
-  if (machine.connection === "offline") return { code: machine.code, reason: machine.reason ?? "The machine is offline." };
+  if (machine.connection === "offline") return { code: machine.code, reason: [machine.reason ?? "The machine is offline.", machine.lastHeartbeat && "Last heartbeat " + new Date(machine.lastHeartbeat).toLocaleTimeString(), machine.incident && machine.incident.retries + " retries"].filter(Boolean).join(" · ") };
   if (page === "incompatible") return { code: "unsupported_version", reason: "The versions of pi-web on the machine and on this hub do not work together. Update both, then try again." };
   if (page === "failed") return { code: null, reason: "The workspace could not load. Reload this tab to try again." };
   return null;

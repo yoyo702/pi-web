@@ -4,7 +4,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 import { randomUUID } from "node:crypto";
 import { DEV_TASK_WAKE } from "./dev-tasks-wake";
-import { installWriteScope } from "./tracked-write";
 import { ASKING_TOOLS, type BotAsk, type BotEngine, type BotWork } from "./bot-types";
 
 export type WorkerEvent =
@@ -40,7 +39,7 @@ const text = (content: unknown): string => typeof content === "string" ? content
 // Pi
 
 type PiWrapper = {
-  sessionId: string; inner: object; isAlive(): boolean; wakeState(): "idle" | "streaming" | "busy";
+  sessionId: string; confine(root: string): Promise<void>; isAlive(): boolean; wakeState(): "idle" | "streaming" | "busy";
   send(command: Record<PropertyKey, unknown>): Promise<unknown>;
   getPendingUiRequests(): { id?: string; method?: string; title?: string; message?: string }[];
   onEvent(listener: (event: { type: string; messages?: unknown; errorMessage?: string }) => void): () => void;
@@ -69,7 +68,7 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
     }
     await wrapper.send({ type: "set_session_name", name: setup.title });
   }
-  if (setup.root) installWriteScope(wrapper.inner as Parameters<typeof installWriteScope>[0], setup.root);
+  if (setup.root) await wrapper.confine(setup.root);
   const open = (): BotAsk | null => {
     const [request] = wrapper.getPendingUiRequests();
     return request ? { id: request.id ?? "", text: clip([request.title, request.message].filter(Boolean).join("\n")) || "Question", answerable: request.method === "confirm" } : null;

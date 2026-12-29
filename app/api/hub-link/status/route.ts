@@ -71,6 +71,14 @@ export async function GET(req: Request) {
     start(controller) {
       let closed = false;
       let disconnect: (() => void) | undefined;
+      let previous: string | undefined;
+      function runtime() {
+        const state = globalThis.__piRuntimeHost?.health();
+        if (!state || state === previous || closed) return;
+        previous = state;
+        writer?.send({type:"pi_runtime", state}, "pi_runtime");
+      }
+      const monitor = setInterval(runtime, 4000);
       const hubStream = createHubStatusStream({
         tracker,
         bus: workspaceStatus,
@@ -84,6 +92,7 @@ export async function GET(req: Request) {
       const cleanup = () => {
         if (closed) return;
         closed = true;
+        clearInterval(monitor);
         hubStream.close();
         disconnect?.();
         try { if (!grants.listGrants().some(({ grantId }) => grantId === hub.grantId)) forgetHub(hub.grantId); } catch { /* It cannot be read now. */ }
@@ -95,6 +104,7 @@ export async function GET(req: Request) {
       writer = createBoundedSseWriter(controller, cleanup, { type: "summary_refresh" });
       // Next sends the headers with the first chunk, and the first summary can take long.
       writer.heartbeat();
+      runtime();
       req.signal?.addEventListener("abort", cleanup);
       if (req.signal?.aborted) cleanup();
       // Calls of Bots to other machines leave with the same stream.

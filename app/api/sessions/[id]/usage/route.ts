@@ -23,7 +23,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const runtime = getRpcSession(id);
     // An explicitly selected historical branch must never borrow the live branch's reading/window.
     if (runtime?.isAlive() && runtime.inner.sessionManager.getLeafId() === leafId) {
-      const usage = readLiveContextUsage(runtime.inner);
+      const usage = runtime.usage ? await runtime.usage(leafId) : readLiveContextUsage(runtime.inner);
       if (usage && usage.tokens !== null && usage.model && details.context.model && usage.model.provider === details.context.model.provider && usage.model.modelId === details.context.model.modelId) {
         Object.assign(details.context, { tokens: usage.tokens, source: usage.source, contextWindow: usage.contextWindow, windowSource: "runtime", live: true,
           estimateReason: usage.estimateReason, compactAtTokens: usage.compactAtTokens, autoCompactionEnabled: usage.autoCompactionEnabled });

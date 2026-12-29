@@ -1,20 +1,31 @@
 // A Bot's chat on Pi: its tools (bot-tools.ts) and the state note. Loaded only for sessions in a Bot's
-// workspace (rpc-manager.ts); work sessions and ordinary chats never see them.
+// workspace (rpc-manager.ts); work sessions and ordinary chats never see them. Bots live in the web process,
+// so in Pi's own the tools run there, and only their questions to the user come back here.
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { listMemories, readWorks, requireBot } from "./bot-store";
-import { BOT_GUIDELINES, botStateNote } from "./bot-context";
-import { botMachines } from "./bot-peers";
-import { botTools, type BotCaller } from "./bot-tools";
-import { botServices } from "./bots";
+import { BOT_GUIDELINES } from "./bot-context";
+import { botNote, botTools, type BotCaller } from "./bot-tools";
+import { webProcess } from "./pi-web-process";
 
 const RESEND_EVERY = 10;
+/** The chat a tool is called from, as it goes from one process to the other. */
+export type PiChat = { botId: string; cwd: string; chatId: string; model?: ReturnType<NonNullable<BotCaller["model"]>> };
+/** With options one of them is chosen, without it is a yes or no. */
+type Question = { question: string; detail?: string; options?: string[] };
+
+export function runPiBotTool({ botId, cwd, chatId, model }: PiChat, name: string, input: unknown, ask: (question: Question) => Promise<unknown>, signal?: AbortSignal): Promise<unknown> {
+  const caller: BotCaller = { botId, engine: "pi", cwd, chatId: () => chatId, model: () => model,
+    confirm: async (question, detail) => await ask({ question, detail }) === true,
+    choose: async (question, options) => await ask({ question, options }) as string | undefined };
+  return botTools(caller).find((tool) => tool.name === name)!.run(input, signal);
+}
 
 export function createBotExtension(botId: string, sessionId: () => string): InlineExtension {
   return { name: "tianforge-bot", hidden: true, factory(pi) {
     let sent: { text: string; prompts: number } | null = null;
-    pi.on("before_agent_start", () => {
+    pi.on("before_agent_start", async () => {
+      const web = webProcess();
       let text: string;
-      try { text = botStateNote(requireBot(botId), readWorks(botId), listMemories(botId), botServices(botId), botMachines()); } catch { return; }
+      try { text = web ? await web.call("botNote", [botId]) as string : botNote(botId); } catch { return; }
       if (sent?.text === text && sent.prompts < RESEND_EVERY) { sent.prompts++; return; }
       sent = { text, prompts: 1 };
       return { message: { customType: "bot-state", display: false, content: text } };
@@ -22,18 +33,17 @@ export function createBotExtension(botId: string, sessionId: () => string): Inli
     // A compacted chat may have lost the note.
     pi.on("session_compact", () => { sent = null; });
 
-    const callerOf = (ctx?: ExtensionContext): BotCaller => {
-      const ui = () => { if (!ctx?.hasUI) throw new Error("现在没法请用户确认"); return ctx.ui; };
-      return { botId, engine: "pi", cwd: ctx?.cwd ?? "", chatId: sessionId,
-        model: () => ctx?.model ? { provider: ctx.model.provider, modelId: ctx.model.id, thinkingLevel: pi.getThinkingLevel() } : undefined,
-        confirm: (question, detail, signal) => ui().confirm(question, detail, { signal }),
-        choose: (question, options, signal) => ui().select(question, options, { signal }) };
-    };
-    for (const { name, label, description, parameters } of botTools(callerOf())) {
+    for (const { name, label, description, parameters } of botTools({ botId } as BotCaller)) {
       if (name === "bot_state") continue; // Pi gets the note before each turn.
       pi.registerTool({ name, label, description, parameters, ...(name === "bot_start_work" ? { promptGuidelines: BOT_GUIDELINES } : {}),
         async execute(_id: string, input: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {
-          const value = await botTools(callerOf(ctx)).find((tool) => tool.name === name)!.run(input, signal);
+          const chat: PiChat = { botId, cwd: ctx?.cwd ?? "", chatId: sessionId(), ...(ctx?.model ? { model: { provider: ctx.model.provider, modelId: ctx.model.id, thinkingLevel: pi.getThinkingLevel() } } : {}) };
+          const ask = async ({ question, detail = "", options }: Question) => {
+            if (!ctx?.hasUI) throw new Error("现在没法请用户确认");
+            return options ? ctx.ui.select(question, options, { signal }) : ctx.ui.confirm(question, detail, { signal });
+          };
+          const web = webProcess();
+          const value = web ? await web.call("runPiBotTool", [chat, name, input], { signal, answer: (question) => ask(question as Question) }) : await runPiBotTool(chat, name, input, ask, signal);
           return { content: [{ type: "text" as const, text: JSON.stringify(value) }], details: value };
         } });
     }

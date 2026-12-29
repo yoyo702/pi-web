@@ -7,11 +7,10 @@ import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { validateToolArguments, type Tool, type ToolCall } from "@earendil-works/pi-ai";
-import { BOT_GUIDELINES, botStateNote } from "./bot-context";
-import { allBots, botIdOfCwd, getBot, listMemories, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
-import { botTools, type BotCaller } from "./bot-tools";
-import { botRunNotice, botsChanged, botServices, noteBotUserAction } from "./bots";
-import { botMachines } from "./bot-peers";
+import { BOT_GUIDELINES } from "./bot-context";
+import { allBots, botIdOfCwd, getBot, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
+import { botNote, botTools, type BotCaller } from "./bot-tools";
+import { botRunNotice, botsChanged, noteBotUserAction } from "./bots";
 import { notFound } from "./http-error";
 import { ASKING_TOOLS, BOT_WORK_ENDED, type BotEngine, type BotQuestion } from "./bot-types";
 
@@ -57,7 +56,7 @@ function launch(engine: CliEngine, state: CliState): BotLaunch | null {
       `- 上面这些 bot_ 开头的工具来自 MCP 服务器 ${BOT_MCP_NAME}。它们需要用户决定时会自己问用户，可能要等很久。项目里的文件只读，不要直接修改。`,
       "- 下面的职责和状态是这个进程启动时的，之后可能变了：派活、汇报或回答进展前用 bot_state 重新读，以它为准。",
       ...(role ? ["", "# 你的职责（只有用户能改）", role] : []),
-      "", botStateNote(bot, readWorks(bot.id), listMemories(bot.id), botServices(bot.id), botMachines()),
+      "", botNote(bot.id),
     ].join("\n");
   const mcp = { name: BOT_MCP_NAME, tools: botTools(callerOf(bot.id, engine, state)).map((tool) => tool.name),
     command: process.execPath, args: [join(process.cwd(), "server", "bot-tools-mcp.cjs")],

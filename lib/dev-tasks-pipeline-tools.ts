@@ -10,7 +10,8 @@ import { requireWriterTools, type PiSubagentRuntime } from "./pi-subagent-runtim
 import type { DevTaskUsageRole } from "./dev-tasks-types";
 import { flushDevTaskUsage, recordTaskUsage } from "./dev-tasks-usage";
 import { notifyTaskChange } from "./dev-tasks-notify";
-import { enqueueWake, MAX_FAILED_JOB_WAKES, noteJobEnd } from "./dev-tasks-wake";
+import { MAX_FAILED_JOB_WAKES, wakeAfterJob } from "./dev-tasks-wake";
+import { webProcess } from "./pi-web-process";
 
 // Spec pipeline tools (phase 2): each tool runs one server-gated step for a confirmed spec —
 // worktree preparation, test-first, test review, implementation, green check, code review with fix
@@ -118,8 +119,15 @@ const operations = () => globalThis.__devTasksPipelineOps ??= new Set();
 /**
  * Process-wide queue per key (on globalThis, so HMR copies and duplicate module instances share it):
  * merges into one target, and worktree creation in one repository, run one at a time.
+ * Pages revert and complete tasks too, so Pi's own process takes the web process's lock of a target.
  */
 export async function withLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const web = webProcess();
+  if (web && key.startsWith("merge:")) {
+    let result: Promise<T> | undefined;
+    await web.call("withLock", [key], { answer: () => (result = work()).then(() => null, () => null) });
+    return result!;
+  }
   const locks = globalThis.__devTasksPipelineLocks ??= new Map();
   const previous = locks.get(key) ?? Promise.resolve();
   let release: () => void = () => {};
@@ -572,17 +580,12 @@ export function createPipeline(deps: PipelineDeps) {
     }
     if (!task.mainSession?.id) return;
     if (task.status === "cancelled" || task.status === "reverted" || (status === "cancelled" && !turnLimit)) return;
-    const failures = noteJobEnd(taskId, status);
-    if (failures > MAX_FAILED_JOB_WAKES) {
-      console.warn(`[dev-tasks wakes] task ${taskId}: ${failures} failed sub-agents in a row, not waking its chat until the user acts or a job completes`);
-      return;
-    }
     const spec = task.specs.find((item) => item.id === specId);
     const label = role === "implementer" ? "实施" : "审查";
     const what = `子 Spec ${specId}${spec ? `「${clip(spec.title, 80)}」` : ""}的${label}子 Agent（${phase}，${jobId}）`;
-    enqueueWake({ cwd, taskId, sessionId: task.mainSession.id,
-      reason: interrupted ? `${what}因运行时结束（服务器重启或会话关闭）而中断` : `${what}已结束：${status}${failures === MAX_FAILED_JOB_WAKES
-        ? `（已连续失败 ${failures} 次：连续失败过多，之后的失败不再自动推进，请向用户说明情况）` : ""}` });
+    wakeAfterJob({ cwd, taskId, sessionId: task.mainSession.id,
+      reason: interrupted ? `${what}因运行时结束（服务器重启或会话关闭）而中断` : `${what}已结束：${status}` }, status,
+    interrupted ? "" : `（已连续失败 ${MAX_FAILED_JOB_WAKES} 次：连续失败过多，之后的失败不再自动推进，请向用户说明情况）`);
   }
 
   async function prepare(cwd: string, taskId: string, specId: string) {
@@ -1054,10 +1057,8 @@ export function createPipeline(deps: PipelineDeps) {
       } catch (error) { if ((error as { status?: unknown } | null)?.status !== 409) break; }
     }
     if (!task.mainSession?.id || task.status === "cancelled" || task.status === "reverted" || (status === "cancelled" && !turnLimit)) return;
-    const failures = noteJobEnd(taskId, status);
-    if (failures > MAX_FAILED_JOB_WAKES) return;
-    enqueueWake({ cwd, taskId, sessionId: task.mainSession.id,
-      reason: interrupted ? `整体审查子 Agent（${jobId}）因运行时结束（服务器重启或会话关闭）而中断` : `整体审查子 Agent（${jobId}）已结束：${status}，记录结论用 dev_task_final_review_record` });
+    wakeAfterJob({ cwd, taskId, sessionId: task.mainSession.id,
+      reason: interrupted ? `整体审查子 Agent（${jobId}）因运行时结束（服务器重启或会话关闭）而中断` : `整体审查子 Agent（${jobId}）已结束：${status}，记录结论用 dev_task_final_review_record` }, status);
   }
   /** The merge base every merged spec started from: the task's starting point on the target branch. */
   function taskBase(task: Task, head: string): string {

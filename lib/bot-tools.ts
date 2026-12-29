@@ -73,6 +73,9 @@ async function readSession(grants: BotGrant[], engine: BotEngine, id: string, me
   throw away.length ? new Error(`${own.message}；${away.join("、")} 现在连不上，没有查到那里`) : own;
 }
 
+/** The state of a Bot as its chats get it. */
+export const botNote = (botId: string): string => botStateNote(requireBot(botId), readWorks(botId), listMemories(botId), botServices(botId), botMachines());
+
 export function botTools(caller: BotCaller): BotTool[] {
   const { botId } = caller;
   /** A device notification: a Bot often asks while nobody looks at its chat. */
@@ -319,7 +322,7 @@ export function botTools(caller: BotCaller): BotTool[] {
       parameters: { type: "object", properties: {}, additionalProperties: false },
       async run() {
         const role = readRole(botId).trim();
-        return [...(role ? ["# 你的职责（只有用户能改）", role, ""] : []), botStateNote(requireBot(botId), readWorks(botId), listMemories(botId), botServices(botId), botMachines())].join("\n");
+        return [...(role ? ["# 你的职责（只有用户能改）", role, ""] : []), botNote(botId)].join("\n");
       },
     },
   ];

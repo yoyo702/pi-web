@@ -21,7 +21,7 @@ export async function POST(
     // globalThis keeps wrappers alive across dev hot reloads; older instances
     // may predate waitUntilReady(), but those have already completed startup.
     await session.waitUntilReady?.();
-    const result = await generateSessionTitle(session.inner as unknown as AgentSession);
+    const result = session.title ? await session.title() : await generateSessionTitle(session.inner as unknown as AgentSession);
 
     if (!session.isAlive()) {
       return NextResponse.json(
@@ -30,7 +30,7 @@ export async function POST(
       );
     }
 
-    session.inner.setSessionName(result.title);
+    if (!session.isolated) session.inner.setSessionName(result.title);
     invalidateSessionListCache();
     return NextResponse.json({ title: result.title, usage: result.usage ?? null });
   } catch (error) {

@@ -52,6 +52,14 @@ export function MachineHealth({ machine, sharedDrafts, live, refresh }: { shared
   return <section aria-label={machine.name + " status"} className={styles.health}>
     <div><span>{version ? "v" + version : "Version unknown"}{reading?.api ? " · API v" + reading.api : ""}</span>
       <span>{!online ? "Not connected" : state === "failed" ? "Check failed" : state === "checking" ? "Checking…" : reading?.ms + " ms round trip"}</span></div>
+    {machine.lastHeartbeat && <div><span>Last heartbeat</span><span title={new Date(machine.lastHeartbeat).toLocaleString()}>{time(machine.lastHeartbeat)}</span></div>}
+    {online && machine.piRuntime && <div><span>Pi runtime</span><strong data-warning={machine.piRuntime === "busy" || machine.piRuntime === "exited"}>
+      {{ready:"Ready",idle:"Idle",busy:"Busy · delayed heartbeat",exited:"Process exited"}[machine.piRuntime]}
+    </strong></div>}
+    {machine.incident && <details><summary>{machine.incident.until ? "Last interruption" : "Disconnected"} · {time(machine.incident.since)} · {machine.incident.retries} retries</summary>
+      {machine.incident.reason}
+      {machine.incident.until && <p>Restored {time(machine.incident.until)} · {Math.round((machine.incident.until-machine.incident.since)/1000)} s</p>}
+    </details>}
     {machine.version && machine.version!==version && <div><span>Agent v{machine.version}</span><strong data-warning>Server v{version}</strong></div>}
     {hubVersion && <div><span>Hub v{hubVersion} · API v2</span>
       <strong data-warning={!!version && (version !== hubVersion || !!reading?.api && reading.api !== 2)}>{!online || !reading?.api || !version ? "Comparison unavailable" : reading.api !== 2 ? "Different API" : version !== hubVersion ? "Different version" : "Same release version"}</strong></div>}

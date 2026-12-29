@@ -153,7 +153,10 @@ function createUpstream(machine) {
       socket.destroy();
       callback(error);
     };
-    const failed = () => settle(new HubUpstreamError("unreachable"));
+    const failed = cause => settle(new HubUpstreamError("unreachable",
+      cause?.code === "ECONNREFUSED" ? "Connection refused. Check that the service is listening on this port."
+      : ["EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN"].includes(cause?.code)
+        ? "Network or DNS unavailable. Check the route to this machine." : undefined));
     const timer = setTimeout(failed, CONNECT_TIMEOUT_MS);
     socket.once("close", () => sockets.delete(socket));
     socket.once("error", failed);

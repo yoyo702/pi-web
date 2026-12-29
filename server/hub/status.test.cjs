@@ -205,7 +205,7 @@ test("a lost machine is tried again after 1, 2, 4 … 30 seconds, and keeps its 
     assert.equal(hub.of(machine).connection, "offline");
   }
   await until(() => hub.clock.pending()[0] === 30_000);
-  assert.match(hub.of(machine).reason, /cannot be reached/);
+  assert.match(hub.of(machine).reason, /Connection refused/);
   assert.deepEqual(hub.of(machine).projects, projects);
 
   const back = await comeBack(t, machine);
@@ -887,4 +887,27 @@ test("unified catalog retries only missing imports, then ignores activity-only c
   await hub.beat(machine);
   assert.equal(status.state().catalog, snapshot);
   assert.equal(hub.of(machine).catalogSync.lastSuccess, 1_000_000);
+});
+
+test("Pi stalls and exits leave the web node online, heartbeat loss records a recoverable incident", async t => {
+  const hub = await setup(t);
+  const [machine] = hub.machines;
+  hub.start(true);
+  await hub.online(machine);
+  for (const state of ["busy", "exited", "ready"]) {
+    hub.clock.advance(5000);
+    machine.sendStatus('data: ' + JSON.stringify({type:"pi_runtime",state}) + '\n\n');
+    await until(() => hub.of(machine).piRuntime === state);
+    assert.equal(hub.of(machine).lastHeartbeat, hub.clock.now());
+    assert.equal(hub.of(machine).connection, "online");
+  }
+  const last = hub.clock.now();
+  hub.clock.advance(75000);
+  await hub.offline(machine);
+  assert.equal(hub.of(machine).lastHeartbeat, last);
+  assert.match(hub.of(machine).reason, /75 seconds/);
+  hub.clock.advance(1000);
+  await hub.online(machine);
+  assert.equal(hub.of(machine).incident.retries, 1);
+  assert.equal(hub.of(machine).incident.until,hub.clock.now());
 });

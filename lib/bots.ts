@@ -16,6 +16,7 @@ import { answerCall, callMachine, machineState, onPeersChanged, setDirectory } f
 import { createBotWorkManager, type BotWorkManager } from "./bot-work";
 import { BOT_WORK_ENDED, type BotHandoff, type BotHandoffSource, type BotSchedule, type BotWork } from "./bot-types";
 import { createWakeDispatcher, type WakeDispatcher, type WakeSession, type WakeStore, type WakeTask } from "./dev-tasks-wake";
+import { webProcess } from "./pi-web-process";
 
 const TICK = 30_000;
 const bus = () => require("../server/workspace-status.cjs") as { registerProvider(kind: string, provider: () => object): void; notify(kind: string): void; subscribe(listener: (message: { type: string }) => void): () => void };
@@ -170,6 +171,8 @@ function create(): Shared {
 
 function shared(): Shared {
   if (!globalThis.__tianforgeBots) {
+    // A second manager would run the same work once more.
+    if (webProcess()) throw new Error("Bots live in the web process");
     const created = globalThis.__tianforgeBots = create();
     clearLaunchFiles();
     const boot = Date.now().toString(36);
@@ -214,6 +217,8 @@ export function handToBot(botId: string, text: string, from: BotHandoffSource): 
 
 /** The user's Stop, or a message of theirs, in any chat (rpc-manager). Never throws. */
 export function noteBotUserAction(chatId: string, cwd: string, kind: "abort" | "prompt"): void {
+  const web = webProcess();
+  if (web) return web.tell("noteBotUserAction", chatId, cwd, kind);
   try {
     const botId = botIdOfCwd(cwd);
     if (!botId || !getBot(botId)) return;

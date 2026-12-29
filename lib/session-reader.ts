@@ -1,3 +1,4 @@
+import { webProcess } from "./pi-web-process";
 import {
   buildContextEntries as piBuildContextEntries,
   buildSessionContext as piBuildSessionContext,
@@ -122,6 +123,7 @@ declare global {
 const SESSION_LIST_CACHE_TTL_MS = 30_000;
 
 export function invalidateSessionListCache(): void {
+  webProcess()?.tell("invalidateSessionListCache");
   globalThis.__piSessionListGeneration = (globalThis.__piSessionListGeneration ?? 0) + 1;
   globalThis.__piSessionListCache = undefined;
 }

@@ -67,6 +67,7 @@ const restart = require("./agent-restart.cjs").createRestart({
 });
 
 global.__piReserveInterrupted = restart.reserve;
+global.__piRuntimeHost = require("./pi-runtime-host.cjs").createHost();
 
 const server = (tls ? https : http).createServer(tls || undefined, (req, res) => {
   // Route handlers return their promises so both synchronous throws and
@@ -282,7 +283,7 @@ async function shutdown(code = 0) {
   try { botsStopped = global.__tianforgeBots?.close() ?? botsStopped; } catch { /* Their work and reports stay persisted too. */ }
   let terminalsStopped = Promise.resolve();
   let piStopped = Promise.resolve();
-  try { piStopped = global.__piShutdownSessions?.() ?? piStopped; } catch { /* runtime may not have loaded */ }
+  try { piStopped = global.__piRuntimeHost?.shutdown() ?? global.__piShutdownSessions?.() ?? piStopped; } catch { /* runtime may not have loaded */ }
   try {
     const { shutdownTerminals } = require("./agents/terminal-manager.cjs");
     terminalsStopped = shutdownTerminals();

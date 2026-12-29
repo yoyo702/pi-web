@@ -32,6 +32,8 @@
 // Single process: the store has no cross-process lock; only this server process delivers wakes.
 /* eslint-disable @typescript-eslint/no-require-imports */
 
+import { webProcess } from "./pi-web-process";
+
 /** Process-local marker of a wake prompt (lib/rpc-manager.ts uses the same Symbol.for key). */
 export const DEV_TASK_WAKE = Symbol.for("pi-web.dev-task-wake");
 
@@ -564,8 +566,21 @@ export function enqueueWake(input: WakeInput): void {
   try { dispatcher().enqueue(input); }
   catch (error) { console.warn(`[dev-tasks wakes] could not record a wake for ${input.taskId}: ${describe(error)}`); }
 }
+/**
+ * A sub-agent of a task ended: wakes its chat, unless too many failed in a row. `last` is added to the
+ * reason of the last failure that still wakes it. Never throws.
+ */
+export function wakeAfterJob(input: WakeInput, status: string, last = ""): void {
+  const web = webProcess();
+  if (web) return web.tell("wakeAfterJob", input, status, last);
+  const failures = noteJobEnd(input.taskId, status);
+  if (failures > MAX_FAILED_JOB_WAKES) return console.warn(`[dev-tasks wakes] task ${input.taskId}: ${failures} failed sub-agents in a row, not waking its chat until the user acts or a job completes`);
+  enqueueWake(failures === MAX_FAILED_JOB_WAKES ? { ...input, reason: input.reason + last } : input);
+}
 /** The chat's wrapper reports the user's Stop ("abort") and ordinary prompts. Never throws. */
 export function noteWakeUserAction(sessionId: string, kind: "abort" | "prompt"): void {
+  const web = webProcess();
+  if (web) return web.tell("noteWakeUserAction", sessionId, kind);
   try { globalThis.__piDevTaskWakes?.userAction?.(sessionId, kind); } catch { /* Never disturbs the chat. */ }
 }
 /**

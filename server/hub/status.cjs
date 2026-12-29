@@ -102,10 +102,14 @@ function createHubStatus({ store, unified = false, onMessage = () => {}, upstrea
     return {
       ...(unified && order.length > 0 && { catalog: catalogSnapshot, sharedDrafts: true }),
       machines: order.map((id) => {
-        const { record, connection, code, reason, summary } = machines.get(id);
+        const m = machines.get(id);
+        const { record, connection, code, reason, summary } = m;
         const shown = portsInUse.has(id) ? { connection: "offline", reason: portReason(record.port), code: "port_in_use" } : { connection, reason, code };
         return {
           id, name: record.name, address: record.address, port: record.port, ...shown,
+          ...(unified && m.lastHeartbeat && { lastHeartbeat: m.lastHeartbeat }),
+          ...(unified && m.runtime && connection === "online" && { piRuntime: m.runtime }),
+          ...(unified && m.incident && { incident: { ...m.incident } }),
           ...(unified && machines.get(id).unread !== undefined && { unread: machines.get(id).unread }),
           ...(unified && summary.version && { version: summary.version }),
           ...(unified && { catalogSync: machines.get(id).catalogSync ?? { state: "pending" } }),
@@ -155,6 +159,10 @@ function createHubStatus({ store, unified = false, onMessage = () => {}, upstrea
     if (lasted(m.link)) m.failures = 0;
     closeLink(m);
     const { code, message } = upstreamError(error);
+    if (!m.incident || m.incident.until) {
+      m.incident = { since: now(), retries: 0, reason: message };
+      console.warn("[hub] status interrupted", m.record.id, code, message);
+    }
     Object.assign(m, { connection: "offline", code, reason: message });
     // Each attempt with a refused grant counts as a failed sign-in on the machine.
     if (code !== "grant_revoked") {
@@ -175,6 +183,7 @@ function createHubStatus({ store, unified = false, onMessage = () => {}, upstrea
   async function connect(m) {
     const link = m.link = { req: null, timer: null, openedAt: 0, heardAt: 0, buffer: "", live: false };
     m.retryTimer = null;
+    if (m.incident && !m.incident.until) m.incident.retries++;
     try {
       const upstream = upstreamFor({ ...m.record });
       for (let attempt = 0; ; attempt += 1) {
@@ -197,7 +206,7 @@ function createHubStatus({ store, unified = false, onMessage = () => {}, upstrea
   function request(m, link, upstream, token) {
     return new Promise((resolve, reject) => {
       const req = link.req = upstream.request({ path: STATUS_PATH, headers: { accept: "text/event-stream" }, token });
-      link.timer = timers.set(() => fail(m, new HubUpstreamError("unreachable")), ANSWER_TIMEOUT_MS);
+      link.timer = timers.set(() => fail(m, new HubUpstreamError("unreachable", "The status request timed out. The service may be busy or the network interrupted.")), ANSWER_TIMEOUT_MS);
       // Both stay for the whole connection: an error nobody listens to would end the hub.
       req.on("error", reject);
       req.on("response", (res) => {
@@ -210,6 +219,7 @@ function createHubStatus({ store, unified = false, onMessage = () => {}, upstrea
   }
 
   function follow(m, link, res) {
+    m.runtime = undefined;
     link.openedAt = link.heardAt = now();
     Object.assign(m, { connection: "connecting", code: null, reason: null });
     changed();
@@ -217,7 +227,7 @@ function createHubStatus({ store, unified = false, onMessage = () => {}, upstrea
     // Without this, a machine that vanished would stay online.
     const watch = () => {
       const left = link.heardAt + SILENT_MS - now();
-      if (left <= 0) fail(m, lost()); else link.timer = timers.set(watch, left);
+      if (left <= 0) fail(m, new HubUpstreamError("unreachable", "No heartbeat for 75 seconds. The service may be busy or the network interrupted.")); else link.timer = timers.set(watch, left);
     };
     watch();
     res.setEncoding("utf8");
@@ -246,18 +256,34 @@ function createHubStatus({ store, unified = false, onMessage = () => {}, upstrea
 
   function receive(m, link, frame) {
     const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5)).join("\n");
+    if (!data && !frame.startsWith(":")) return;
+    if (frame.startsWith(":")) {
+      m.lastHeartbeat = now();
+      if (unified) changed();
+    }
     if (!data) return;
     let value;
     try { value = JSON.parse(data); } catch { value = { type: "summary" }; /* one that cannot be used */ }
     // The machine had a summary it could not send; a new stream starts with one.
     if (value?.type === "summary_refresh") return reopen(m, new HubUpstreamError("unreachable", REASONS.noStatus));
     if (value?.type === "bot_call") return void onMessage(m.record.id, value);
+    if (value?.type === "pi_runtime" && ["ready","idle","busy","exited"].includes(value.state)) {
+      m.runtime = value.state;
+      m.lastHeartbeat = now();
+      if (unified) changed();
+      return;
+    }
     if (value?.type !== "summary") return;
     const summary = value.protocol === PROTOCOL ? readSummary(value) : null;
     // Going on would show the previous one as current.
     if (!summary) return fail(m, new HubUpstreamError("unsupported_version", REASONS.version));
     if (typeof value.version === "string" && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(value.version) && value.version.length <= 64) {
       summary.version = value.version;
+    }
+    m.lastHeartbeat = now();
+    if (m.incident && !m.incident.until) {
+      m.incident.until = now();
+      console.info("[hub] status restored", m.record.id, now() - m.incident.since, "ms", m.incident.retries, "retries");
     }
     Object.assign(m, { summary, connection: "online", code: null, reason: null });
     const first = !link.live;
@@ -401,6 +427,11 @@ function createHubStatus({ store, unified = false, onMessage = () => {}, upstrea
       if (!m || CONNECTION_FIELDS.some((field) => m.record[field] !== record[field])) reconnect.push(record.id);
       // Another address can be another computer, with other files.
       if (m && m.record.address !== record.address) for (const entry of bar) if (entry.machineId === record.id) changedFiles.delete(entry.key);
+      if (m && m.record.address !== record.address) {
+        delete m.incident;
+        delete m.lastHeartbeat;
+        delete m.runtime;
+      }
       if (m) m.record = record;
       else machines.set(record.id, { record, summary: { projects: [], working: 0, approval: 0 }, link: null, retryTimer: null, git: null, gitAt: -Infinity, unsaved: false });
     }
