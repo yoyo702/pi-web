@@ -8,16 +8,16 @@ const STATE_CLASS: Record<string, string> = { pendingInit: "running", running: "
 /** A call to Codex's sub-agent tools: what it did, the task, and each agent's state and latest message. */
 export function CodexAgentsCard({ item }: { item: Extract<CodexConversationItem, { kind: "agents" }> }) {
   const title = agentsCallTitle(item);
-  return <section className="codex-aui-agents" aria-label={title} data-testid="codex-agents-card">
+  return <section className="agent-subagents" aria-label={title} data-testid="codex-agents-card">
     <header><strong>{title}</strong>{item.agents.length > 1 && <span>{item.agents.length} agents</span>}</header>
-    {item.task && <p className="codex-aui-agents-task">{item.task}</p>}
+    {item.task && <p className="agent-subagents-task">{item.task}</p>}
     {item.agents.length > 0 && <ul>{item.agents.map((agent) => {
       const state = subAgentStateLabel(agent.status);
       return <li key={agent.id} className={`is-${STATE_CLASS[agent.status ?? ""] ?? "idle"}`}>
-        <span aria-hidden="true" className="codex-aui-agents-dot" />
+        <span aria-hidden="true" className="agent-subagents-dot" />
         <strong title={agent.id}>{agent.name ?? `Agent ${agent.id.slice(0, 8)}`}</strong>
-        {state && <span className="codex-aui-agents-state">{state}</span>}
-        {agent.message && <span className="codex-aui-agents-message" title={agent.message}>{agent.message}</span>}
+        {state && <span className="agent-subagents-state">{state}</span>}
+        {agent.message && <span className="agent-subagents-message" title={agent.message}>{agent.message}</span>}
         <SubAgentModel info={agent} />
       </li>;
     })}</ul>}

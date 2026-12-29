@@ -950,10 +950,10 @@ test("a queued Codex chat message survives a failed send and retries", async ({ 
     await expect(chat.getByRole("button", { name: "Clear pending" })).toBeVisible();
     await expect(chat.getByRole("button", { name: "Remove queued message 1" })).toHaveCount(0);
     await chat.getByRole("button", { name: "Remove queued message 2" }).click();
-    await expect(chat.locator(".codex-aui-queue")).not.toContainText("third task");
+    await expect(chat.locator(".agent-queue")).not.toContainText("third task");
     await chat.getByRole("button", { name: "Clear pending" }).click();
-    await expect(chat.locator(".codex-aui-queue-list li")).toHaveCount(1);
-    await expect(chat.locator(".codex-aui-queue-list")).toContainText("second task");
+    await expect(chat.locator(".agent-queue-list li")).toHaveCount(1);
+    await expect(chat.locator(".agent-queue-list")).toContainText("second task");
   } finally {
     release();
   }
@@ -963,7 +963,7 @@ test("a queued Codex chat message survives a failed send and retries", async ({ 
 
   // 3. Retry with a succeeding endpoint clears the queue.
   await chat.getByRole("button", { name: "Retry" }).click();
-  await expect(chat.locator(".codex-aui-queue")).toHaveCount(0);
+  await expect(chat.locator(".agent-queue")).toHaveCount(0);
   await expect.poll(() => sent.length).toBe(2);
   expect(sent.map((body) => body.text)).toEqual(["second task", "second task"]);
 });
@@ -982,14 +982,14 @@ test("a queue left in a closed Codex chat is paused when the chat is reopened", 
   await page.getByRole("button", { name: "Close Queue test" }).click();
   await expect(chat).toHaveCount(0);
   await open();
-  await expect(chat.locator(".codex-aui-queue")).toContainText("1 queued · paused");
+  await expect(chat.locator(".agent-queue")).toContainText("1 queued · paused");
   await page.waitForTimeout(500);
   expect(sent).toHaveLength(0);
 
   // Nothing is sent until Retry.
   await chat.getByRole("button", { name: "Retry" }).click();
   await expect.poll(() => sent.map((body) => body.text)).toEqual(["stale task"]);
-  await expect(chat.locator(".codex-aui-queue")).toHaveCount(0);
+  await expect(chat.locator(".agent-queue")).toHaveCount(0);
 });
 
 test("a message queued while a new Codex chat is being created is sent after its first turn", async ({ page }, testInfo) => {
@@ -1047,7 +1047,7 @@ test("a message queued while a new Codex chat is being created is sent after its
   // 3. The first turn ends; the queued message is sent to the new thread.
   await emitCodexEvent(page, { method: "turn/completed", params: { turn: { id: "turn-1", status: "completed", error: null } }, piSeq: 1, piRuntime: "run1" });
   await expect.poll(() => sent.map((body) => body.text)).toEqual(["second task"]);
-  await expect(chat.locator(".codex-aui-queue")).toHaveCount(0);
+  await expect(chat.locator(".agent-queue")).toHaveCount(0);
 });
 
 test("a failed session delete keeps the session and says why", async ({ page }, testInfo) => {
@@ -1461,7 +1461,7 @@ test("mixed assistant text stays visible before a collapsed successful tool", as
   await expect(details).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByText("Inspection complete", { exact: true })).toBeVisible();
   await details.click();
-  await expect(page.locator(".pi-process")).not.toContainText("Working on it");
+  await expect(page.locator(".message-steps")).not.toContainText("Working on it");
   await expect(page.getByText("Working on it", { exact: true })).toHaveCount(1);
 });
 

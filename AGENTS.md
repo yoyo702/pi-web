@@ -249,7 +249,9 @@ components/
   ReplyReminder.tsx  persistent Pi reply hints above the composer and across workspaces; ReplyQuestion.tsx renders bounded Markdown previews
   composer/Composer.tsx the message box of every chat: text and images with their draft, `/` commands (lib/composer-commands.ts), `@` files and Bots (useFileMention.ts), earlier messages, sending, the toolbar; ComposerControls.tsx its choices and actions, in a row or behind "More controls"; DropOverlay.tsx with hooks/useDragDrop.ts; styles in app/composer.css
   ChatInput.tsx       Pi's use of it (models, reasoning, tools, skills, queue, compaction); agents/AgentComposer.tsx that of Claude and Codex (models, permissions, reasoning, tier)
-  MessageView.tsx     renders one message (user/assistant/toolCall/toolResult)
+  messages/           what every conversation is made of: Message.tsx (what the user said, a reply, their buttons and time), ToolCard.tsx (a tool call), PatchView.tsx (a diff), AgentItem.tsx (an item of Claude or Codex in these parts); styles in app/messages.css
+  MessageView.tsx     Pi's messages in these parts, plus compaction, extension messages and deferred thinking
+  agents/AgentThread.tsx the list of messages of a Claude or Codex chat, with its queue and requests
   ProductBrand.tsx    TianForge wordmark with smaller pi foundation mark
   BranchNavigator.tsx in-session branch switcher
   ChatMinimap.tsx     scroll minimap alongside the message list
@@ -404,6 +406,14 @@ A Bot (`docs/product/bots.md`) is any Pi, Claude or Codex session whose cwd lies
 - **Other machines** (`machine` on a grant or on work): work runs on the target under a hidden stand-in Bot (`guest`, `saveGuest`) through the same `bot-work.ts`, so never fork its rules for remote work. `listBots()` is what the user sees, `allBots()` includes stand-ins: anything about running work needs `allBots()`. The entry on the Bot's side is a mirror that only `apply()` changes, with all of `BOT_WORK_NEWS` each time and the target's own rising `at`; tick, tidy and recover must skip it. A call that may not have arrived throws `PeerUnreachable`: `start` is repeated (the work id makes it idempotent), nothing else is by itself. Compare grants with `sameGrant()`, never by `projectRoot` alone, and show them with `grantName()`.
 - The way between machines: `bot_call` frames on the status stream to the Hub, `server/hub/bot-relay.cjs`, `POST /api/hub-link/bots` (hub session). A new operation goes into the relay's `OPERATIONS`, `bot-guests.ts` and its callers; Hub and machines are updated apart, so unknown ones must fail with a readable reason. The relay keeps nothing and repeats nothing.
 - Changing the extension's behavior bumps `botsVersion` in `rpc-manager.ts` (both places). Tests set `TIANFORGE_BOTS_DIR` (server/test-env.cjs, playwright.config.ts); `TIANFORGE_BOT_REPORTS_DISABLED=1` keeps reports stored.
+
+### Messages
+The parts in `components/messages` know no agent: they take text, times and results. `MessageView` (Pi) and `AgentItem` (Claude, Codex, sub-agent steps) only translate. How something looks or what can be done with it goes into the part, never into one of the translators.
+- `e2e/messages.spec.ts` tells one conversation through all three agents and compares places, sizes, colours and gaps. A new kind of content belongs into that conversation.
+- Gaps between messages are set once, at the top of `app/messages.css`; parts have no margins of their own.
+- Finished steps are one line (`WorkSummary`) in the compact mode only; in the other modes each stands by itself, for every agent.
+- Times: Pi and Claude date each message, Codex only the start and end of a turn. Only the last reply of a turn shows its time.
+- `data-touch` on the chat (`useCoarsePointer`, once per chat) keeps the buttons of a message visible where nothing hovers.
 
 ### The message box
 `components/composer/Composer.tsx` is the only message box. What every agent can do goes there; what one agent has is passed in as `model`, `controls` (data, so that wide and narrow layouts show the same), `tools`, `above` and the send functions. Do not add a key, list or button to `ChatInput` or `AgentComposer` themselves.

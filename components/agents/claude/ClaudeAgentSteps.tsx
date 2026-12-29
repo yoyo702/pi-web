@@ -2,10 +2,9 @@
 
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import type { CodexConversationItem } from "@/lib/agents/codex-conversation";
 import { claudeConversationItems, type ClaudeRecord } from "@/lib/agents/claude-conversation";
-import type { AssistantMessage, BashExecutionMessage, ToolResultMessage } from "@/lib/types";
-import { MessageView } from "../../MessageView";
-import { useCoarsePointer } from "@/hooks/useIsMobile";
+import { AgentItem } from "../../messages/AgentItem";
 import { formatRunDuration } from "@/lib/run-duration";
 import { SubAgentModel } from "../../SubAgentModel";
 import { readSubAgentModel } from "@/lib/sub-agent-model";
@@ -31,7 +30,6 @@ export function ClaudeAgentSteps({ toolUseId, done, requestedModel }: { toolUseI
 
   const { sessionId, cwd, live, progress, onOpenFile } = useContext(ClaudeAgentContext);
   const [open, setOpen] = useState(false);
-  const isCoarsePointer = useCoarsePointer();
   const [saved, setSaved] = useState<ClaudeRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const liveRecords = live.get(toolUseId);
@@ -81,26 +79,9 @@ export function ClaudeAgentSteps({ toolUseId, done, requestedModel }: { toolUseI
     {open && <div className="claude-agent-steps-body">
       {error && <p role="alert">{error}</p>}
       {!error && !items.length && <p>{saved === null && sessionId ? "Loading…" : "Steps are not available for this agent."}</p>}
-      {items.map((item) => {
-        if (item.kind === "message" && item.role === "assistant") {
-          const message: AssistantMessage = { role: "assistant", content: [{ type: "text", text: item.text }], model: "", provider: "" };
-          return <MessageView key={item.id} message={message} cwd={cwd} onOpenFile={onOpenFile} isCoarsePointer={isCoarsePointer} />;
-        }
-        if (item.kind === "command") {
-          const message: BashExecutionMessage = { role: "bashExecution", command: item.command, output: item.output ?? "", exitCode: item.exitCode ?? undefined };
-          return <MessageView key={item.id} message={message} cwd={cwd} onOpenFile={onOpenFile} isCoarsePointer={isCoarsePointer} />;
-        }
-        if (item.kind === "toolCall") {
-          const message: AssistantMessage = { role: "assistant", content: [{ type: "toolCall", toolCallId: item.id, toolName: item.toolName, input: item.input }], model: "", provider: "" };
-          const result = { role: "toolResult", toolCallId: item.id, toolName: item.toolName, isError: item.isError, content: [{ type: "text", text: item.output || "(no output)" }], ...(item.diff ? { details: { diff: item.diff } } : {}) } as ToolResultMessage;
-          return <div key={item.id}>
-            <MessageView message={message} isStreaming={!item.done} toolResults={item.done ? new Map([[item.id, result]]) : undefined} cwd={cwd} onOpenFile={onOpenFile} isCoarsePointer={isCoarsePointer} />
-            {isAgentTool(item.toolName) && <ClaudeAgentSteps toolUseId={item.id} done={item.done} requestedModel={item.input.model} />}
-          </div>;
-        }
-        if (item.kind === "notice") return <p key={item.id}>{item.text}</p>;
-        return null;
-      })}
+      {items.filter((item) => item.kind === "command" || item.kind === "toolCall" || item.kind === "notice" || (item.kind === "message" && item.role === "assistant"))
+        .map((item) => <AgentItem key={item.id} item={item} cwd={cwd} onOpenFile={onOpenFile} detail={nested} />)}
     </div>}
   </div>;
 }
+const nested = (item: CodexConversationItem) => item.kind === "toolCall" && isAgentTool(item.toolName) ? <ClaudeAgentSteps toolUseId={item.id} done={item.done} requestedModel={item.input.model} /> : null;

@@ -102,8 +102,8 @@
 .bot-file > svg { flex-shrink: 0; color: var(--text-dim); }
 
 /* Above the message box, and as wide as it: the chats of Claude and Codex have no margin around it. */
-.codex-aui-thread .bot-strip { box-sizing: border-box; flex-shrink: 0; width: calc(100% - 32px); max-width: 820px; margin-inline: auto; }
-@media (max-width: 760px) { .codex-aui-thread .bot-strip { width: calc(100% - 20px); } .pi-chat .bot-strip { margin-inline: -6px; } }
+.agent-chat .bot-strip { box-sizing: border-box; flex-shrink: 0; width: calc(100% - 32px); max-width: 820px; margin-inline: auto; }
+@media (max-width: 760px) { .agent-chat .bot-strip { width: calc(100% - 20px); } .pi-chat .bot-strip { margin-inline: -6px; } }
 .bot-strip { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 4px 0 6px; font-size: 12px; }
 .bot-strip > p { margin: 0; padding: 0 4px; color: var(--text-muted); line-height: 1.5; }
 .bot-strip > .bot-error { color: var(--status-failed); }

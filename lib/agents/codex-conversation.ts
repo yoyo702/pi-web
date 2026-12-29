@@ -3,7 +3,7 @@ import type { SubAgentModelInfo } from "../sub-agent-model";
 /** Adapts Codex app-server events into renderable agent conversation items (Claude Chat uses the same items). */
 export type CodexConversationItem =
   // `turnId`: the Codex turn a user message started (forking from the message keeps the turns before it).
-  | { id: string; kind: "message"; role: "user" | "assistant"; text: string; streaming?: boolean; pending?: boolean; turnId?: string }
+  | { id: string; kind: "message"; role: "user" | "assistant"; text: string; /** When it was said, in ms. */ at?: number; streaming?: boolean; pending?: boolean; turnId?: string }
   | { id: string; kind: "reasoning"; summary: string; content: string }
   | { id: string; kind: "command"; command: string; cwd?: string; output?: string; exitCode?: number | null; durationMs?: number | null; status?: string; done: boolean }
   | { id: string; kind: "fileChange"; files: string[]; diff?: string; done: boolean; isError?: boolean; changes?: RecordedFileChange[] }
@@ -24,7 +24,7 @@ export type SubAgentState = SubAgentModelInfo & { id: string; name?: string; sta
 type FileChange = { path?: string; kind?: { type?: string; move_path?: string | null }; diff?: string };
 
 type AppItem = { id?: string; clientId?: string; type?: string; model?: string | null; reasoningEffort?: string | null; text?: string; tool?: string; prompt?: string | null; receiverThreadIds?: string[]; agentsStates?: Record<string, { status?: string; message?: string | null } | undefined>; kind?: string; agentThreadId?: string; agentPath?: string; command?: string; cwd?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; status?: string; changes?: FileChange[]; summary?: string[]; content?: (string | { type?: string; text?: string })[] };
-type AppEvent = { method?: string; params?: { item?: AppItem; itemId?: string; delta?: string; turnId?: string; text?: string; explanation?: string | null; plan?: { step?: string; status?: string }[] } };
+type AppEvent = { method?: string; params?: { startedAtMs?: number; completedAtMs?: number; item?: AppItem; itemId?: string; delta?: string; turnId?: string; text?: string; explanation?: string | null; plan?: { step?: string; status?: string }[] } };
 
 function upsert(items: CodexConversationItem[], item: CodexConversationItem) {
   const index = items.findIndex((candidate) => candidate.id === item.id);
@@ -122,11 +122,12 @@ export function reduceCodexEvent(items: CodexConversationItem[], event: AppEvent
   }
   if (!item?.id || (event.method !== "item/started" && event.method !== "item/completed")) return items;
   const done = event.method === "item/completed";
-  if (item.type === "agentMessage") return upsert(items, { id: item.id, kind: "message", role: "assistant", text: item.text ?? "", streaming: !done });
+  const time = event.params?.completedAtMs ?? event.params?.startedAtMs, said = time ? { at: time } : {};
+  if (item.type === "agentMessage") return upsert(items, { id: item.id, kind: "message", role: "assistant", text: item.text ?? "", ...said, streaming: !done });
   if (item.type === "userMessage") {
     const text = item.text ?? (item.content ?? []).flatMap((part) => typeof part === "string" ? [part] : part.type === "text" && part.text ? [part.text] : part.type === "image" || part.type === "localImage" ? ["[Image]"] : []).join("\n");
     const itemId = item.clientId || item.id;
-    const turn = event.params?.turnId ? { turnId: event.params.turnId } : {};
+    const turn = { ...said, ...(event.params?.turnId ? { turnId: event.params.turnId } : {}) };
     const clientIndex = item.clientId ? items.findIndex((candidate) => candidate.id === item.clientId) : -1;
     if (clientIndex >= 0) return items.map((candidate, index) => index === clientIndex ? { id: itemId, kind: "message", role: "user", text, ...turn } : candidate);
     const pendingIndex = items.findLastIndex((candidate) => candidate.kind === "message" && candidate.role === "user" && candidate.pending && candidate.text.trim() === text.trim());

@@ -59,7 +59,7 @@ for (const engine of ["Pi", "Claude", "Codex"] as const) test(`${engine}: files,
 
   const drop = async (name: string, type: string, body: string) => {
     const transfer = await page.evaluateHandle(([name, type, body]) => { const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(atob(body), (char) => char.charCodeAt(0))], name, { type })); return data; }, [name, type, body]);
-    const target = page.locator(engine === "Pi" ? ".pi-chat:visible" : ".codex-aui-thread:visible");
+    const target = page.locator(engine === "Pi" ? ".pi-chat:visible" : ".agent-chat:visible");
     await target.dispatchEvent("dragenter", { dataTransfer: transfer });
     await expect(page.getByText("Drop images or text files to add them")).toBeVisible();
     await target.dispatchEvent("drop", { dataTransfer: transfer });

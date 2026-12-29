@@ -88,7 +88,7 @@ function UserInputBody({ request, onAnswer }: { request: CodexServerRequest; onA
   const answerFor = (question: Question) => typed[question.id]?.trim() || selected[question.id] || "";
   const complete = questions.every((question) => answerFor(question));
   return <>
-    {questions.map((question) => <fieldset key={question.id} className="codex-aui-request-field">
+    {questions.map((question) => <fieldset key={question.id} className="agent-request-field">
       <legend>{question.header || question.id}</legend>
       {question.question && <p>{question.question}</p>}
       {question.options?.map((option) => <label key={option.label} title={option.description || undefined}><input type="radio" name={`${request.id}-${question.id}`} checked={selected[question.id] === option.label} onChange={() => setSelected((current) => ({ ...current, [question.id]: option.label }))} /> {option.label}{option.description ? <small> — {option.description}</small> : null}</label>)}
@@ -119,7 +119,7 @@ function ElicitationBody({ request, onAnswer }: { request: CodexServerRequest; o
     {url ? <p>{link ? <a href={url} target="_blank" rel="noreferrer noopener">{url}</a> : url}</p> : fields.map(([name, field]) => {
       const label = `${field.title || name}${required.has(name) ? " *" : ""}`;
       const choices = choicesOf(field);
-      return <fieldset key={name} className="codex-aui-request-field">
+      return <fieldset key={name} className="agent-request-field">
         <legend>{label}</legend>
         {field.description && <p>{field.description}</p>}
         {field.type === "boolean" ? <label><input type="checkbox" checked={values[name] === true} onChange={(event) => set(name, event.target.checked)} /> {field.title || name}</label>
@@ -151,5 +151,5 @@ export function CodexRequestCard({ request, position, total, onAnswer }: { reque
     : request.method === "item/tool/requestUserInput" ? <UserInputBody request={request} onAnswer={answer} />
       : request.method === "mcpServer/elicitation/request" ? <ElicitationBody request={request} onAnswer={answer} />
         : <ApprovalBody request={request} onAnswer={answer} />;
-  return <section className="codex-aui-approval" role="alert" aria-label={title}><div className="codex-aui-approval-title"><span>!</span><strong>{title}{total > 1 ? ` · ${position}/${total}` : ""}</strong><em>{kind}</em></div>{body}</section>;
+  return <section className="agent-approval" role="alert" aria-label={title}><div className="agent-approval-title"><span>!</span><strong>{title}{total > 1 ? ` · ${position}/${total}` : ""}</strong><em>{kind}</em></div>{body}</section>;
 }

@@ -9,6 +9,7 @@ import "./composer.css";
 import "./chat-list.css";
 import "./bots.css";
 import "./conversation.css";
+import "./messages.css";
 import "./conversation-display.css";
 import { AgentationDevTools } from "@/components/AgentationDevTools";
 import { ControlHints } from "@/components/ControlHints";

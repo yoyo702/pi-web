@@ -23,7 +23,7 @@ import type { ChatDraftImage } from "@/lib/draft-store";
 import type { ClaudePermissionMode } from "@/lib/workspace/tabs";
 import type { ClaudeForkTarget } from "../../workspace/WorkspaceActions";
 import type { CodexConversationItem } from "@/lib/agents/codex-conversation";
-import { CodexAssistantThread, type SlashCommand } from "../codex/CodexAssistantThread";
+import { AgentThread, type SlashCommand } from "../AgentThread";
 import { ClaudeAgentContext, ClaudeAgentSteps, isAgentTool, type ClaudeAgentProgress } from "./ClaudeAgentSteps";
 import { ClaudePermissionCard, type ClaudePermissionAnswer, type ClaudePermissionRequest } from "./ClaudePermissionCard";
 import { CLAUDE_CHAT_PERMISSION_OPTIONS } from "@/lib/chat-permissions";
@@ -409,7 +409,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
     setDelivery("Sending…"); setSending(true); setError(null);
     // The transcript keeps an `image` block per image, before the text.
     const content = images.length ? [...images.map(() => ({ type: "image" })), ...(text ? [{ type: "text", text }] : [])] : text;
-    setPending((current) => [...current, { type: "user", uuid, pending: true, message: { role: "user", content } }]);
+    setPending((current) => [...current, { type: "user", uuid, timestamp: new Date().toISOString(), pending: true, message: { role: "user", content } }]);
     const body = { resumeToken, cwd, text, images: images.map((image) => `data:${image.mimeType};base64,${image.data}`), uuid, model, permissionMode };
     try {
       if (!sessionId) {
@@ -532,7 +532,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
     {active && <InterruptedTurn kind="claude" id={sessionId} disabled={runState !== "idle" || connection !== "connected" || !!conflict} send={send} />}
     {runtimeAgents.some((agent) => !agent.status || agent.status === "running") && <BackgroundWork agents={runtimeAgents.filter((agent) => !agent.status || agent.status === "running")} onStop={stop} disabled={running || sending} />}
     <div style={{ flex: 1, minHeight: 0 }}><ClaudeAgentContext.Provider value={agents}>
-      <CodexAssistantThread active={active} startedAt={turnStartedAt}
+      <AgentThread active={active} startedAt={turnStartedAt}
         aboveComposer={active && <BotStrip engine="claude" sessionId={sessionId} cwd={cwd} draft={draftKey} />}
         changeSource={sessionId ? { provider: "claude", sessionId } : undefined}
         items={items}

@@ -23,6 +23,7 @@ export type ClaudeRecord = {
   type?: string;
   subtype?: string;
   uuid?: string;
+  timestamp?: string;
   /** The Agent tool call that ran this sub-agent record. */
   parentToolUseId?: string;
   piBlockIndex?: number;
@@ -128,6 +129,7 @@ export function claudeConversationItems(records: ClaudeRecord[]): CodexConversat
   };
   for (const record of records) {
     if (record.parentToolUseId) continue;
+    const time = record.timestamp ? Date.parse(record.timestamp) : NaN, said = time ? { at: time } : {};
     if (record.type === "system" && record.subtype === "compact_boundary") { put({ id: record.uuid ?? `compact:${record.piSeq ?? items.size}`, kind: "notice", text: "Conversation compacted" }); continue; }
     if (record.type === "stream_event") {
       const event = record.event ?? {};
@@ -149,7 +151,7 @@ export function claudeConversationItems(records: ClaudeRecord[]): CodexConversat
       const content = Array.isArray(record.message?.content) ? record.message.content : [];
       content.forEach((block, offset) => {
         const key = `${record.message?.id ?? record.uuid}:${(record.piBlockIndex ?? 0) + offset}`;
-        if (block.type === "text" && block.text?.trim()) put({ id: key, kind: "message", role: "assistant", text: block.text });
+        if (block.type === "text" && block.text?.trim()) put({ id: key, kind: "message", role: "assistant", text: block.text, ...said });
         else if (block.type === "thinking") put({ id: key, kind: "reasoning", summary: "", content: block.thinking ?? "" });
         else if (block.type === "tool_use" && block.id && !taskTool(block)) put(toolItem(block, items.get(block.id)));
       });
@@ -174,7 +176,7 @@ export function claudeConversationItems(records: ClaudeRecord[]): CodexConversat
       const shown = userText(textOf(content));
       if (!shown) continue;
       if (shown.kind === "notice") put({ id: uuid, kind: "notice", text: shown.text });
-      else put({ id: uuid, kind: "message", role: "user", text: shown.text, ...(record.pending ? { pending: true } : {}) });
+      else put({ id: uuid, kind: "message", role: "user", text: shown.text, ...said, ...(record.pending ? { pending: true } : {}) });
       continue;
     }
     if (record.type === "result") {

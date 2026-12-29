@@ -11,7 +11,7 @@ function control(target: EventTarget | null) {
   if (button.hasAttribute("data-hint") || button.hasAttribute("data-dock-item")) return button;
   if (!button.title && !button.hasAttribute("aria-label")) return null;
   // Leave labels, transcript text, file rows and their long-press menus alone.
-  if (button.matches(".pi-message-actions button, .pi-session-tools button")) return button;
+  if (button.matches(".message-actions button, .pi-session-tools button")) return button;
   const text = button.textContent?.trim() ?? "";
   return !/[\p{L}]/u.test(text) || (text.length <= 4 && button.querySelector("svg")) ? button : null;
 }

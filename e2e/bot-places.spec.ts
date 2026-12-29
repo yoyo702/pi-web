@@ -167,7 +167,7 @@ test("a job handed over before the first message stays with that chat", async ({
   await (await opened).finished();
   await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
   await page.getByRole("button", { name: "New Claude chat" }).click();
-  const box = page.locator(".codex-aui-thread .composer:visible textarea"), card = page.getByRole("region", { name: `Handed to Mall ${tag}` });
+  const box = page.locator(".agent-chat .composer:visible textarea"), card = page.getByRole("region", { name: `Handed to Mall ${tag}` });
   // Escape puts the list away and keeps the text.
   await box.fill("@mall");
   await expect(page.getByRole("listbox", { name: "Bots and files" })).toBeVisible();

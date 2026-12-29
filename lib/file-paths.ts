@@ -41,3 +41,6 @@ export function getRelativeFilePath(filePath: string, cwd?: string): string {
 export function joinFilePath(parent: string, child: string): string {
   return `${normalizeFilePathSlashes(parent).replace(/\/$/, "")}/${child}`;
 }
+
+/** On either kind of system. */
+export const isAbsoluteFilePath = (filePath: string): boolean => /^(?:[\\/]|[A-Za-z]:[\\/])/.test(filePath);

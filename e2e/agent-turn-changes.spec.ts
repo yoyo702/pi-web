@@ -66,7 +66,7 @@ for (const provider of ["codex", "claude"] as const) test(`${provider} shows a c
   const summary = page.getByRole("region", { name: "Changes in this turn" });
   await expect(summary).toContainText("2 files · 2 edits");
   await expect(summary).not.toContainText("failed.ts");
-  expect(await summary.evaluate((element) => element.getBoundingClientRect().width >= element.closest(".codex-aui-message")!.getBoundingClientRect().width * 0.95)).toBe(true);
+  expect(await summary.evaluate((element) => element.getBoundingClientRect().width >= element.closest(".agent-row")!.getBoundingClientRect().width * 0.95)).toBe(true);
   if (provider === "codex") await expect(summary).toContainText("old.ts → new.ts");
   else await expect(summary).toContainText("written.ts");
   await page.screenshot({ path: testInfo.outputPath(`${provider}-summary.png`) });
@@ -89,5 +89,5 @@ for (const provider of ["codex", "claude"] as const) test(`${provider} shows a c
   expect(stored).toContain(`"provider":"${provider}"`);
   expect(stored).not.toContain("saved recorded value");
   await review.getByRole("button", { name: "Quote added line 8" }).click();
-  await expect(page.locator(".codex-aui-thread .composer textarea:visible").first()).toHaveValue(/after line 8[\s\S]*saved recorded value/);
+  await expect(page.locator(".agent-chat .composer textarea:visible").first()).toHaveValue(/after line 8[\s\S]*saved recorded value/);
 });

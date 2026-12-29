@@ -23,7 +23,7 @@ dialog.display-menu {
 .conversation-options p, .conversation-options small { color:var(--text-muted); font-size:12px; margin:0; line-height:1.5; }
 .conversation-options .display-reset { border-top:1px solid var(--border); border-radius:0; padding:10px 0 0; color:var(--accent); }
 .display-reset:disabled { color:var(--text-muted); cursor:default; }
-.inline-thinking { min-width:0; margin:3px 0 8px; color:var(--text-muted); }
+.inline-thinking { min-width:0; color:var(--text-muted); }
 .thinking-heading > button:first-child { display:flex; gap:6px; align-items:center; font-size:12px; color:inherit; border:0; padding:4px 0; background:none; cursor:pointer; }
 .thinking-heading button[aria-expanded=true] svg { transform:rotate(90deg); }
 .thinking-text { padding-left:13px; margin:4px 0 0 6px; border-left:2px solid var(--border); overflow-wrap:anywhere; user-select:text; -webkit-user-select:text; }

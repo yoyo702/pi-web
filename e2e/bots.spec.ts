@@ -317,7 +317,7 @@ test("a Bot on Claude opens its chats there and starts new ones with its model",
   await expect(chatRow).toBeFocused();
   await column.getByRole("button", { name: "New chat" }).click();
   await expect(page.getByText("Claude Chat · New chat")).toBeVisible();
-  await expect(page.locator(".codex-aui-thread .composer:visible").getByRole("button", { name: /Opus/ })).toBeVisible();
+  await expect(page.locator(".agent-chat .composer:visible").getByRole("button", { name: /Opus/ })).toBeVisible();
   await openColumn();
   // Put away, found again, and brought back.
   const manage = (action: string) => chatAction(page, "Is the callback idempotent?", action, column);

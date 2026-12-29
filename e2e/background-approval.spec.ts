@@ -252,7 +252,7 @@ test("switching a chat to Full access asks with the dangerous-permission confirm
   ] } });
   await mockCodexChat(page, id);
   await page.goto("/");
-  await expect(page.locator(".codex-aui-thread .composer textarea")).toBeVisible();
+  await expect(page.locator(".agent-chat .composer textarea")).toBeVisible();
   const config = page.getByRole("button", { name: "Permissions" });
   const dialog = page.getByRole("dialog", { name: "Switch to Full access?" });
 

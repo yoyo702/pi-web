@@ -12,7 +12,7 @@ export function QuoteButton({ text }: { text: string }) {
 export function useMessageQuote(trigger: RefObject<HTMLButtonElement | null>, show: (text: string, entryId?: string) => void) {
   const offer = useEffectEvent(show);
   useEffect(() => {
-    const root = trigger.current?.closest<HTMLElement>(".pi-chat, .codex-aui-thread");
+    const root = trigger.current?.closest<HTMLElement>(".pi-chat, .agent-chat");
     if (!root) return;
     let timer: number | undefined;
     let x = 0, y = 0;

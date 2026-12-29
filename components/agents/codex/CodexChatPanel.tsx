@@ -14,7 +14,7 @@ import { subscribePageResume } from "@/lib/page-resume";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TerminalSession } from "@/lib/agents/terminal";
-import { CodexAssistantThread } from "./CodexAssistantThread";
+import { AgentThread } from "../AgentThread";
 import { isCodexCardRequest, type CodexRequestAnswer, type CodexServerRequest } from "./CodexRequestCard";
 import { reduceCodexEvent, type CodexConversationItem } from "@/lib/agents/codex-conversation";
 import { type ChatDraftImage } from "@/lib/draft-store";
@@ -62,7 +62,7 @@ type TerminalConflict = { kind: "owns" | "unknown"; message: string };
 function errorText(event: AppEvent) {
   return typeof event.params?.error === "string" ? event.params.error : event.params?.error?.message ?? event.params?.message;
 }
-type ThreadTurn = { id?: string; status?: string; items?: AppItem[] };
+type ThreadTurn = { id?: string; status?: string; /** In seconds. */ startedAt?: number | null; completedAt?: number | null; items?: AppItem[] };
 type ThreadRead = {
   name?: string;
   title?: string;
@@ -71,9 +71,12 @@ type ThreadRead = {
   turns?: ThreadTurn[];
   thread?: { name?: string; title?: string; model?: string; turns?: ThreadTurn[]; status?: { type?: string; activeFlags?: string[] } };
 };
-/** Saved turns as the events that built them; items keep their turn id. */
+/** Saved turns as the events that built them; items keep their turn id. Only a turn's own times are saved. */
 function persistedEventsOf(turns: ThreadTurn[]): AppEvent[] {
-  return turns.flatMap((turn) => (turn.items ?? []).map((item) => ({ method: "item/completed", params: { item, ...(turn.id ? { turnId: turn.id } : {}) } })));
+  return turns.flatMap((turn) => (turn.items ?? []).map((item, index, all) => {
+    const seconds = item.type === "userMessage" ? turn.startedAt : index === all.length - 1 ? turn.completedAt : null;
+    return { method: "item/completed", params: { item, ...(turn.id ? { turnId: turn.id } : {}), ...(seconds ? { completedAtMs: seconds * 1000 } : {}) } };
+  }));
 }
 /** Plan updates are not saved in the thread; keep their cards, each after the item it followed. */
 function keepTodos(current: CodexConversationItem[], rebuilt: CodexConversationItem[]): CodexConversationItem[] {
@@ -548,7 +551,7 @@ export function CodexChatPanel({ active = true, terminal, workspaceTabId, newCha
     </div> : error && <div role="alert" style={{ padding: "7px 10px", color: "#fca5a5", fontSize: 12 }}>{error}{error.includes("waiting for an approval") ? <button type="button" onClick={() => void interruptBlockedTurn()} disabled={sending} style={{ ...buttonStyle, marginLeft: 8 }}>Cancel blocked turn</button> : null}{connection === "failed" ? <button type="button" onClick={() => { setError(null); setReloadKey((key) => key + 1); }} style={{ ...buttonStyle, marginLeft: 8 }}>Reconnect</button> : null}</div>}
     {active && <InterruptedTurn kind="codex" id={threadId} disabled={sending || runState === "working" || runState === "approval" || connection !== "connected" || !!conflict} send={send} />}
     <div style={{ flex: 1, minHeight: 0 }}>
-      <CodexAssistantThread active={active} contextUsage={contextUsage}
+      <AgentThread active={active} contextUsage={contextUsage}
         changeSource={threadId ? { provider: "codex", sessionId: threadId } : undefined}
         aboveComposer={<><SubAgentStatusBar key={threadId ?? workspaceTabId} agents={subAgents} />{active && <BotStrip engine="codex" sessionId={threadId ?? null} cwd={terminal.cwd} draft={draftKey} />}</>}
         items={items}

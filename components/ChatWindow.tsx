@@ -283,8 +283,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       document.removeEventListener("keydown", escape);
     };
   }, [syncOpen]);
-  // Read once here and passed to every MessageView row, instead of each row subscribing.
-  const isCoarsePointer = useCoarsePointer();
+  const touch = useCoarsePointer();
   const actions = useWorkspaceActions();
   const handleOpenFile = useCallback((filePath: string) => {
     actions.openFile(filePath, { sourceSessionId: session?.id ?? null });
@@ -727,7 +726,6 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       const view = (
         <ActiveTurn.Provider key={keyPrefix + "-turn-" + stableKey} value={sessionBusy && idx > lastAnchorIdx}>
         <MessageView
-          isCoarsePointer={isCoarsePointer}
           key={`${keyPrefix}-view-${stableKey}`}
           message={msg}
           toolResults={toolResultsMap}
@@ -884,7 +882,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
     compact, display.keepLoaded, messages, entryIds, streamState.isStreaming, sessionBusy, isNew, forkingEntryId, handleFork, handleNavigate,
     handleEditContent, messageCwd, modelNames, session?.id, hasOlderMessages, loadingOlderMessages, handleOpenFile,
     canRegenerate, lastUserTurn, regenerating, handleRegenerate, loadOlderFailed, handleRetryLoadOlder, sentinelRef, messageRefs,
-    lastUserMsgRef, sessionIdRef, isCoarsePointer,
+    lastUserMsgRef, sessionIdRef,
   ]);
 
   if (loading) {
@@ -956,6 +954,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
   return (
     <div
       className="pi-chat relative flex h-full flex-col overflow-hidden"
+      data-touch={touch || undefined}
       {...dropHandlers}
     >
       {!isMobile && active && statusHost && syncMarker && createPortal(syncMarker, statusHost)}
@@ -1044,7 +1043,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
             <DisplayContext.Provider value={display}>
             {renderedMessages}
             {!isCompacting && streamState.isStreaming && streamState.streamingMessage && (
-              <MessageView message={streamState.streamingMessage as AgentMessage} isStreaming modelNames={modelNames} cwd={messageCwd} onOpenFile={handleOpenFile} isCoarsePointer={isCoarsePointer} />
+              <MessageView message={streamState.streamingMessage as AgentMessage} isStreaming modelNames={modelNames} cwd={messageCwd} onOpenFile={handleOpenFile} />
             )}
 
             </DisplayContext.Provider>
@@ -1066,7 +1065,6 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
 
             {pendingBash && (
               <MessageView
-                isCoarsePointer={isCoarsePointer}
                 message={{
                   role: "bashExecution",
                   command: pendingBash.command,

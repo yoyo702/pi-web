@@ -521,7 +521,7 @@ test("conversation outline, stashed text and tool-use prose stay independent of 
   await expect(page.locator("[data-outline-target]")).toContainText("Review the checklist");
   await expect(page.getByRole("status").filter({ hasText: "Jumped to prompt 1 of 1" })).toBeVisible();
   await expect(input).toHaveValue("Current\nDraft one");
-  await expect(page.locator(".pi-question")).toBeInViewport();
+  await expect(page.locator(".message.is-user")).toBeInViewport();
   await page.screenshot({ path: info.outputPath("readable.png") });
   await page.getByRole("button", { name: /Read 1 file/ }).click();
   await page.getByRole("button", { name: "Thinking", exact: true }).click();

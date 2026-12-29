@@ -63,4 +63,4 @@
 .composer-actions-sheet .prompt-neighbors button { min-width: 0; flex: 1; justify-content: center; }
 .composer-actions-sheet .saved-message .saved-locate { width: 44px; color: var(--accent); }
 .quote-code { display: none; }
-:is(.pi-chat, .codex-aui-thread) [data-chat-message] .quote-code { display: inline-flex; }
+:is(.pi-chat, .agent-chat) [data-chat-message] .quote-code { display: inline-flex; }

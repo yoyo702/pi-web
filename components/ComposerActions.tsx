@@ -65,7 +65,7 @@ export function ComposerActions({ draftText, replaceText, draftKey, cwd, onImage
   const trigger = useRef<HTMLButtonElement>(null);
   const [savedOrigin, setSavedOrigin] = useState<Saved>();
   const [sourceId, setSourceId] = useState<string>();
-  const root = () => trigger.current?.closest<HTMLElement>(".pi-chat, .codex-aui-thread");
+  const root = () => trigger.current?.closest<HTMLElement>(".pi-chat, .agent-chat");
   const ports = chatPorts(useWorkspaceScope());
   const tab = useContext(ChatTab);
   const [previewPath,previewFile]=useState("");

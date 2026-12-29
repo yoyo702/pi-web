@@ -124,7 +124,7 @@ test("outputs, agent handoff and independent split drafts", async ({ page, isMob
   await menu.getByLabel("Handoff summary").fill("Verify this report");
   await page.screenshot({ path: info.outputPath("transfer.png") });
   await menu.getByText("Create handoff draft").click();
-  const codex = page.locator(".codex-aui-thread .composer textarea:visible").first();
+  const codex = page.locator(".agent-chat .composer textarea:visible").first();
   await expect(codex).toHaveValue(/Verify this report[\s\S]*report.md/);
   await expect(codex).not.toHaveValue(/demo.html/);
   await page.getByRole("button", { name: "Return to handoff source" }).click();
@@ -287,7 +287,7 @@ test("handoff resolves a bare filename on a legacy node and remembers the select
   await page.getByText("Hand off to agent").click();
   await expect(page.getByLabel("Remove console/notes.md")).toBeVisible();
   await page.getByText("Create handoff draft").click();
-  await expect(page.locator(".codex-aui-thread .composer textarea:visible").first()).toHaveValue(/Files in scope\n- console\/notes\.md/);
+  await expect(page.locator(".agent-chat .composer textarea:visible").first()).toHaveValue(/Files in scope\n- console\/notes\.md/);
   expect(lookups).toBe(1);
 });
 

@@ -1998,16 +1998,16 @@ test("a message queued in a Codex chat that reopens while its turn runs is sent 
   };
   await open();
   const chat = page.locator("section").filter({ hasText: "Codex Chat" });
-  await expect(chat.locator(".codex-aui-activity")).toBeVisible();
+  await expect(chat.locator(".agent-activity")).toBeVisible();
   const composer = chat.getByRole("textbox").last();
   await composer.fill("then update the changelog");
   await chat.getByRole("button", { name: "Queue", exact: true }).click();
-  await expect(chat.locator(".codex-aui-queue")).toContainText("1 queued · sends after this reply");
+  await expect(chat.locator(".agent-queue")).toContainText("1 queued · sends after this reply");
 
   await page.locator("[data-tab-id^=\"codex-chat:\"]").click({ button: "middle" });
   await expect(chat).toHaveCount(0);
   await open();
-  await expect(chat.locator(".codex-aui-queue")).toContainText("1 queued · sends after this reply");
+  await expect(chat.locator(".agent-queue")).toContainText("1 queued · sends after this reply");
   expect(sent).toEqual([]);
   await expect.poll(() => page.evaluate(() => (window as unknown as { __codexStreams?: unknown[] }).__codexStreams?.length ?? 0)).toBeGreaterThan(1);
   await emitCodexEvent(page, { method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
@@ -2072,8 +2072,7 @@ test("shows Codex file diffs and task lists, and forks a chat from a message int
   await page.keyboard.press("Escape");
   await expect(chat.locator(".thinking-text strong")).toHaveText("rename");
   await expect(chat.getByText("Renamed.", { exact: true })).toHaveCount(2);
-  // Expand the work summary, then inspect the original recorded patch.
-  await chat.getByRole("button", { name: /Process details · Edited 1 file/ }).click();
+  // Steps stand by themselves in this mode; the edit has its original recorded patch.
   await chat.getByRole("button", { name: "edit /tmp/pi-web-e2e/notes.txt" }).click();
   await expect(chat.getByText("new line").first()).toBeVisible();
   await expect(chat.getByText("old line").first()).toBeVisible();
@@ -2280,9 +2279,9 @@ test("opens a Claude session in Claude Chat, answers permissions and stops a ter
   await emit({ type: "assistant", uuid: "a1", piBlockIndex: 0, message: { id: "m1", role: "assistant", content: [{ type: "tool_use", id: "tool-1", name: "Bash", input: { command } }] }, piSeq: 3, piRuntime: "r1" });
   // The activity line names the running step, with how long the turn has
   // run; a long command is shortened until the line is opened.
-  const activity = chat.locator(".codex-aui-activity");
-  await expect(activity.locator(".codex-aui-activity-detail")).toContainText(/· \d+s/);
-  const activityText = activity.locator(".codex-aui-activity-text");
+  const activity = chat.locator(".agent-activity");
+  await expect(activity.locator(".agent-activity-detail")).toContainText(/· \d+s/);
+  const activityText = activity.locator(".agent-activity-text");
   await expect(activityText).toHaveCSS("white-space", "nowrap");
   await activity.click();
   await expect(activity).toHaveAttribute("aria-expanded", "true");
@@ -2295,7 +2294,7 @@ test("opens a Claude session in Claude Chat, answers permissions and stops a ter
   await queueComposer.fill("then update the changelog");
   await queueComposer.press("Enter");
   const queued = chat.getByRole("list", { name: "Queued messages" });
-  await expect(chat.locator(".codex-aui-queue")).toContainText("1 queued · sends after this reply");
+  await expect(chat.locator(".agent-queue")).toContainText("1 queued · sends after this reply");
   await expect(queued.getByText("then update the changelog")).toBeVisible();
   await queued.getByRole("button", { name: "Remove queued message 1" }).click();
   await expect(queued).toHaveCount(0);
@@ -2341,14 +2340,14 @@ test("a message queued in a Claude chat that reopens while its turn runs is sent
   const composer = chat.getByPlaceholder("Queue a message for the next turn…");
   await composer.fill("then update the changelog");
   await composer.press("Enter");
-  await expect(chat.locator(".codex-aui-queue")).toContainText("1 queued · sends after this reply");
+  await expect(chat.locator(".agent-queue")).toContainText("1 queued · sends after this reply");
 
   // The chat mounts again (closed and reopened; in development, a Fast
   // Refresh) before it learns the turn is still running.
   await page.locator("[data-tab-id^=\"claude-chat:\"]").click({ button: "middle" });
   await expect(chat).toHaveCount(0);
   await open();
-  await expect(chat.locator(".codex-aui-queue")).toContainText("1 queued · sends after this reply");
+  await expect(chat.locator(".agent-queue")).toContainText("1 queued · sends after this reply");
   await expect.poll(() => page.evaluate(() => (window as unknown as { __codexStreams?: unknown[] }).__codexStreams?.length ?? 0)).toBeGreaterThan(1);
   await emitCodexEvent(page, { type: "pi/connected", sessionId: id, runtimeId: "r1" });
   await emitCodexEvent(page, { type: "result", subtype: "success", is_error: false, piSeq: 1, piRuntime: "r1" });
@@ -2884,19 +2883,19 @@ test("Claude drafts and image queues survive reload, and recovered queues wait f
   }, id)).toEqual(["draft after queue", 1, 1]);
   await page.reload();
   await expect(input).toHaveValue("draft after queue");
-  await expect(chat.locator(".codex-aui-queue")).toContainText("paused");
+  await expect(chat.locator(".agent-queue")).toContainText("paused");
   await expect(chat.locator(".composer-images img")).toHaveCount(1);
   expect(sent).toEqual([]);
   running = false;
   await expect.poll(() => page.evaluate(() => (window as unknown as { __codexStreams?: unknown[] }).__codexStreams?.length ?? 0)).toBeGreaterThan(0);
   await emitCodexEvent(page, { type: "result", piSeq: 1 });
-  await expect(chat.locator(".codex-aui-activity")).toHaveCount(0);
-  await expect(chat.locator(".codex-aui-queue")).toContainText("paused");
+  await expect(chat.locator(".agent-activity")).toHaveCount(0);
+  await expect(chat.locator(".agent-queue")).toContainText("paused");
   expect(sent).toEqual([]);
-  await chat.locator(".codex-aui-queue").getByRole("button", { name: "Retry" }).click();
+  await chat.locator(".agent-queue").getByRole("button", { name: "Retry" }).click();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]).toMatchObject({ text: "queued with image", images: [`data:image/png;base64,${png}`] });
-  await expect(chat.locator(".codex-aui-queue")).toHaveCount(0);
+  await expect(chat.locator(".agent-queue")).toHaveCount(0);
   await expect(input).toHaveValue("draft after queue");
 });
 
@@ -2924,7 +2923,7 @@ test("Claude reconciles missed completion and approvals on reconnect and ignores
   await expect(chat.getByRole("button", { name: "Reconnect" })).toBeVisible();
   firstRead = false;
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await expect(chat.locator(".codex-aui-activity")).toBeVisible();
+  await expect(chat.locator(".agent-activity")).toBeVisible();
   await expect(chat.getByText("Temporarily offline", { exact: true })).toHaveCount(0);
   requests = [{ request_id: "missed-approval", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "npm test" } } }];
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
@@ -2935,19 +2934,19 @@ test("Claude reconciles missed completion and approvals on reconnect and ignores
   requests = [];
   running = false;
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await expect(chat.locator(".codex-aui-activity")).toHaveCount(0);
+  await expect(chat.locator(".agent-activity")).toHaveCount(0);
   // A slow idle response must not override a newer streamed turn.
   block = true;
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect.poll(() => Boolean(hold)).toBe(true);
   await emitCodexEvent(page, { type: "user", uuid: "new-turn", message: { role: "user", content: "new turn" }, piSeq: 1 });
-  await expect(chat.locator(".codex-aui-activity")).toBeVisible();
+  await expect(chat.locator(".agent-activity")).toBeVisible();
   const response = page.waitForResponse((response) => response.url().includes(`/api/claude/chat/${id}?`));
   hold!();
   await response;
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   block = false;
-  await expect(chat.locator(".codex-aui-activity")).toBeVisible();
+  await expect(chat.locator(".agent-activity")).toBeVisible();
 });
 
 test("unavailable draft storage reports the limitation and still opens the workspace", async ({ page }) => {
@@ -3128,7 +3127,7 @@ test("Codex resumes an active mobile stream from its cursor and reloads a replac
   await page.route(base + "/sync?*", route => route.fulfill({ json: { runtimeId: "original", lastEventSeq: 1, missingMessages: 0 } }));
   await emitCodexEvent(page, { method: "codex/connected", params: { runtimeId: "original", syncPosition: true } });
   await emitCodexEvent(page, { method: "turn/started", params: { turn: { id: "turn" } }, piSeq: 1, piRuntime: "original" });
-  await expect(chat.locator(".codex-aui-activity")).toBeVisible();
+  await expect(chat.locator(".agent-activity")).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
   await expect.poll(() => page.evaluate(() => {
     const streams = (window as unknown as { __codexStreams: Array<{ url: string }> }).__codexStreams;

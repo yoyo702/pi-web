@@ -162,6 +162,8 @@ function scheduleIdleShutdown(state) {
   state.idleTimer.unref?.();
 }
 
+/** Claude dates what it saves, not what it streams. */
+const dated = (record) => record.timestamp ? record : { ...record, timestamp: new Date().toISOString() };
 function emit(state, record) {
   if (state.running) {
     state.lastEventAt = Date.now();
@@ -267,7 +269,7 @@ function handleRecord(state, record) {
       emit(state, { type: "system", subtype: "status", compacting, ...(mode ? { permissionMode: mode } : {}) });
     } else if (record.subtype === "compact_boundary") {
       const compact = catalog.compactRecord(record);
-      if (compact) emit(state, compact);
+      if (compact) emit(state, dated(compact));
     } else if (TASK_EVENTS.has(record.subtype) && typeof record.tool_use_id === "string") {
       const usage = record.usage ?? {};
       const progress = {
@@ -315,7 +317,7 @@ function handleRecord(state, record) {
       }
       for (const block of record.message.content) if (block?.type === "tool_use" && block.input?.run_in_background === true && typeof block.id === "string") state.backgroundCalls.add(block.id);
     }
-    emit(state, compact);
+    emit(state, dated(compact));
     return;
   }
   if (type === "result") {

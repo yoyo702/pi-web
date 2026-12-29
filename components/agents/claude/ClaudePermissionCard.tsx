@@ -26,7 +26,7 @@ function QuestionsBody({ input, onAnswer }: { input: Record<string, unknown>; on
     return { ...current, [key]: question.multiSelect ? values.includes(label) ? values.filter((value) => value !== label) : [...values, label] : [label] };
   });
   return <>
-    {questions.map((question, index) => <fieldset key={`${index}-${question.question}`} className="codex-aui-request-field">
+    {questions.map((question, index) => <fieldset key={`${index}-${question.question}`} className="agent-request-field">
       <legend>{question.header || `Question ${index + 1}`}</legend>
       {question.question && <p>{question.question}</p>}
       {question.options?.map((option) => <label key={option.label} title={option.description || undefined}><input type={question.multiSelect ? "checkbox" : "radio"} name={`${index}-${question.question}`} checked={(selected[text(question.question)] ?? []).includes(option.label)} onChange={() => toggle(question, option.label)} /> {option.label}{option.description ? <small> — {option.description}</small> : null}</label>)}
@@ -54,8 +54,8 @@ export function ClaudePermissionCard({ request, position, total, onAnswer }: { r
   const title = tool === "AskUserQuestion" ? "Claude has a question" : tool === "ExitPlanMode" ? "Ready to leave plan mode" : "Permission required";
   const path = text(input.file_path) || text(input.path) || text(input.notebook_path);
   const canAllowSession = (request.request.permission_suggestions?.length ?? 0) > 0;
-  return <section className="codex-aui-approval" role="alert" aria-label={title}>
-    <div className="codex-aui-approval-title"><span>!</span><strong>{title}{total > 1 ? ` · ${position}/${total}` : ""}</strong><em>{request.request.display_name || tool}</em></div>
+  return <section className="agent-approval" role="alert" aria-label={title}>
+    <div className="agent-approval-title"><span>!</span><strong>{title}{total > 1 ? ` · ${position}/${total}` : ""}</strong><em>{request.request.display_name || tool}</em></div>
     {tool === "AskUserQuestion" ? <QuestionsBody input={input} onAnswer={answer} /> : <>
       {path && <dl><dt>File</dt><dd>{path}</dd></dl>}
       <ToolInput tool={tool} input={input} />
