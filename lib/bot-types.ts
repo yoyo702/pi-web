@@ -15,8 +15,15 @@ export interface BotServiceConfig {
   url?: string;
 }
 
+/** Another machine of the Hub that this one is connected to; `id` is the Hub's. */
+export interface BotMachine { id: string; name: string; /** Only for the pages: work for it waits, or cannot be reached. */ offline?: true }
+export type BotMachineState = "online" | "offline" | "too_old";
+export interface BotMachineView extends BotMachine { state: BotMachineState; projects: { projectRoot: string; label: string }[] }
+
 /** A project the Bot may start work in. */
 export interface BotGrant {
+  /** Where it is when not on the Bot's own machine; `projectRoot` is a path there. */
+  machine?: BotMachine;
   projectRoot: string;
   label: string;
   access: BotAccess;
@@ -90,6 +97,8 @@ export interface Bot {
   createdAt: number;
   updatedAt: number;
   revision: number;
+  /** Stands in for a Bot of another machine whose work runs here (lib/bot-guests.ts). No list shows it. */
+  guest?: { botId: string; machine: BotMachine };
 }
 
 export type BotWorkStatus = "queued" | "running" | "waiting_user" | "checking" | "done" | "failed" | "stopped" | "interrupted";
@@ -119,6 +128,14 @@ export interface BotCheck { command: string; ok: boolean; seconds: number; /** E
 export interface BotWork {
   id: string;
   botId: string;
+  /** It runs there, and this entry follows what that machine tells (bot-work.ts). */
+  machine?: BotMachine;
+  /** That machine has it. Until then it waits here. */
+  dispatched?: true;
+  /** When that machine told the latest, by its own clock: older news is ignored. */
+  syncedAt?: number;
+  /** Stopped here while that machine could not be reached: it hears of it once it is back. */
+  stopWanted?: true;
   /** The Bot's chat that handed it out; its report goes back there. */
   chatId: string;
   /** Agent of that chat; Pi when absent. */
@@ -175,6 +192,10 @@ export interface BotWork {
   endedAt: number | null;
 }
 
+/** What the machine that runs a piece of work tells the one of its Bot, all of it each time. */
+export const BOT_WORK_NEWS = ["status", "cwd", "worktree", "sessionId", "ask", "result", "error", "change", "checks", "delivery", "quietSince", "resumeAt", "startedAt", "endedAt"] as const satisfies readonly (keyof BotWork)[];
+export type BotWorkNews = Pick<BotWork, "id" | typeof BOT_WORK_NEWS[number]> & { at: number };
+
 export type BotServiceState = "starting" | "ready" | "external" | "failed" | "exited";
 export interface BotServiceView { id: string; botId: string; projectRoot: string; projectLabel: string; name: string; state: BotServiceState; url?: string; /** The work whose folder it runs in. */ workId?: string; startedAt: number }
 
@@ -229,6 +250,12 @@ export const BOT_LIMITS = {
   memories: 100, memoryTitle: 120, memoryBody: 8_000,
 } as const;
 export const DEFAULT_BOT_LIMITS: BotLimits = { maxConcurrent: 3, maxRounds: 20, maxMinutes: 120, quietMinutes: 15 };
+
+/** Its id is another one when it was removed from the Hub and added again. */
+export const sameMachine = (left?: BotMachine, right?: BotMachine): boolean => left?.id === right?.id || (!!left && left.name === right?.name);
+export const sameGrant = (left: Pick<BotGrant, "machine" | "projectRoot">, right: Pick<BotGrant, "machine" | "projectRoot">): boolean => left.projectRoot === right.projectRoot && sameMachine(left.machine, right.machine);
+/** What a project is called wherever projects of several machines meet. */
+export const grantName = ({ machine, label }: Pick<BotGrant, "machine" | "label">): string => machine ? `${machine.name}/${label}` : label;
 
 /** Whether the work left a change of its own that waits for a merge or a discard. */
 export function botWorkDeliverable(work: BotWork): boolean {

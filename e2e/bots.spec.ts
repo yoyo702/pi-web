@@ -251,6 +251,40 @@ test("beside a Bot's chats are its work, what it noted and its files", async ({ 
   await removeBot(page, bot.id);
 });
 
+test("projects of other machines are chosen by machine, and their work says when it cannot be reached", async ({ page, isMobile }, testInfo) => {
+  test.setTimeout(90_000);
+  test.skip(isMobile, "the same page and panel");
+  const name = `Far lead ${Date.now()}-${testInfo.workerIndex}`, bot = await makeBot(page, { name });
+  const lab = { id: "lab-1", name: "lab" }, far = { projectRoot: "/srv/shop", projectLabel: "lab/shop", machine: { ...lab, offline: true } };
+  const works = [work("wait", "Add prices", { ...far, status: "queued", sessionId: null, startedAt: null }), work("away", "Check the shop", { ...far, status: "done", endedAt: Date.now(), dispatched: true })];
+  let grants: object[] = [];
+  await page.route("**/api/bots/machines", (route) => route.fulfill({ json: { machines: [{ ...lab, state: "online", projects: [{ projectRoot: "/srv/shop", label: "shop" }] }, { id: "old-1", name: "old", state: "too_old", projects: [{ projectRoot: "/srv/x", label: "x" }] }] } }));
+  await page.route("**/api/bots", async (route) => {
+    if (route.request().method() === "PATCH") grants = route.request().postDataJSON().bot.grants;
+    return route.fulfill({ json: { bots: [{ ...bot, grants, works }] } });
+  });
+  await page.route("**/api/bots/chats?*", (route) => route.fulfill({ json: { chats: [] } }));
+  await page.goto("/");
+  await openRail(page, isMobile);
+  await rail(page, isMobile).getByRole("region", { name: "Bots" }).getByRole("button", { name: new RegExp(`^${name}\\.`) }).click();
+  const panel = page.getByRole("region", { name: `${name} panel` });
+  await expect(panel.getByRole("group", { name: "Queued" })).toContainText("lab/shop · waits for lab");
+  await expect(panel.getByRole("group", { name: "Today" })).toContainText("lab is offline");
+  await expect(panel.getByRole("button", { name: "Open Check the shop" })).toBeDisabled();
+  await page.screenshot({ path: testInfo.outputPath("bot-far.png") });
+  await panel.getByRole("button", { name: `Settings of ${name}` }).click();
+  const settings = page.getByRole("main", { name });
+  await settings.getByRole("button", { name: /^Projects/ }).click();
+  const add = settings.getByLabel("Add project", { exact: true });
+  await expect(add.locator("optgroup")).toHaveCount(3);
+  await expect(add.locator('optgroup[label="old (needs an update)"]')).toHaveCount(1);
+  await add.selectOption({ label: "shop" });
+  await expect(settings.getByLabel("Access to lab/shop")).toBeVisible();
+  expect(grants).toEqual([{ machine: lab, projectRoot: "/srv/shop", label: "shop", access: "write", worktree: true }]);
+  await expect(add.locator('optgroup[label="lab"]')).toHaveCount(0);
+  await removeBot(page, bot.id);
+});
+
 test("a Bot on Claude opens its chats there and starts new ones with its model", async ({ page, isMobile }, testInfo) => {
   test.setTimeout(90_000);
   const name = `Claude lead ${Date.now()}-${testInfo.workerIndex}`, id = "0a0b0c0d-1111-4222-8333-444455556666";

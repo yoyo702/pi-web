@@ -3,6 +3,7 @@
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { listMemories, readWorks, requireBot } from "./bot-store";
 import { BOT_GUIDELINES, botStateNote } from "./bot-context";
+import { botMachines } from "./bot-peers";
 import { botTools, type BotCaller } from "./bot-tools";
 import { botServices } from "./bots";
 
@@ -13,7 +14,7 @@ export function createBotExtension(botId: string, sessionId: () => string): Inli
     let sent: { text: string; prompts: number } | null = null;
     pi.on("before_agent_start", () => {
       let text: string;
-      try { text = botStateNote(requireBot(botId), readWorks(botId), listMemories(botId), botServices(botId)); } catch { return; }
+      try { text = botStateNote(requireBot(botId), readWorks(botId), listMemories(botId), botServices(botId), botMachines()); } catch { return; }
       if (sent?.text === text && sent.prompts < RESEND_EVERY) { sent.prompts++; return; }
       sent = { text, prompts: 1 };
       return { message: { customType: "bot-state", display: false, content: text } };

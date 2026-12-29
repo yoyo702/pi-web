@@ -1,11 +1,11 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, Bell, BookOpen, Check, ChevronRight, Clock, Folder, Gauge, ListChecks, PauseCircle, Plus, Sparkles, Trash2, UserRound, X } from "lucide-react";
-import { botsFor, useBots } from "@/hooks/useBots";
+import { ArrowDown, ArrowLeft, ArrowUp, Bell, BookOpen, Check, ChevronRight, Clock, Folder, Gauge, ListChecks, Monitor, PauseCircle, Plus, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { botsFor, useBotMachines, useBots } from "@/hooks/useBots";
 import { useProjectGroups } from "@/hooks/useProjectGroups";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { BOT_COLORS, BOT_LIMITS, DEFAULT_BOT_LIMITS, type BotAgent, type BotAvatar as Avatar, type BotGrant, type BotLimits, type BotNotify, type BotSchedule, type BotServiceConfig, type BotTiming, type BotView, type BotWorker } from "@/lib/bot-types";
+import { BOT_COLORS, BOT_LIMITS, DEFAULT_BOT_LIMITS, grantName, sameGrant, type BotAgent, type BotAvatar as Avatar, type BotGrant, type BotLimits, type BotNotify, type BotSchedule, type BotServiceConfig, type BotTiming, type BotView, type BotWorker } from "@/lib/bot-types";
 import { confirmAction } from "@/lib/confirm-action";
 import { fetchJsonFor } from "@/lib/fetch-json";
 import { isComposingKeyEvent } from "@/lib/keyboard";
@@ -279,36 +279,44 @@ function WorkKinds({ bot, save }: { bot: BotView; save: Save }) {
   </Group>;
 }
 
+const grantKey = ({ machine, projectRoot }: Pick<BotGrant, "machine" | "projectRoot">) => JSON.stringify([machine?.id ?? null, projectRoot]);
+
 function ProjectAdd({ grants, onAdd }: { grants: BotGrant[]; onAdd(grants: BotGrant[]): void }) {
-  const projects = useProjects() ?? [], groups = useProjectGroups();
-  const free = projects.filter((project) => !grants.some((grant) => grant.projectRoot === project.projectRoot));
-  const add = (roots: string[]) => onAdd(roots.filter((root) => !grants.some((grant) => grant.projectRoot === root))
-    .map((projectRoot) => ({ projectRoot, label: projects.find((project) => project.projectRoot === projectRoot)?.label ?? projectRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? projectRoot, access: "write" as const, worktree: true })));
+  const projects = useProjects() ?? [], groups = useProjectGroups(), machines = useBotMachines();
+  type Choice = Pick<BotGrant, "machine" | "projectRoot" | "label">;
+  const isFree = (project: Choice) => !grants.some((grant) => sameGrant(grant, project));
+  const places = [{ name: "This machine", projects: projects.filter(isFree) as Choice[] },
+    ...machines.map(({ id, name, state, projects: all }) => ({ name: `${name}${state === "online" ? "" : state === "offline" ? " (offline)" : " (needs an update)"}`, projects: all.map((project): Choice => ({ machine: { id, name }, ...project })).filter(isFree) }))].filter((place) => place.projects.length);
+  const add = (chosen: Choice[]) => onAdd(chosen.filter(isFree).map(({ machine, projectRoot, label }) => ({ ...(machine ? { machine } : {}), projectRoot, label, access: "write" as const, worktree: true })));
+  const here = (projectRoot: string): Choice => ({ projectRoot, label: projects.find((project) => project.projectRoot === projectRoot)?.label ?? projectRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? projectRoot });
+  const optionsOf = (place: typeof places[number]) => place.projects.map((project) => <option key={grantKey(project)} value={grantKey(project)}>{project.label}</option>);
   return <div className="bot-add">
-    <select aria-label="Add project" value="" onChange={(event) => { if (event.target.value) add([event.target.value]); }}><option value="">Add a project…</option>{free.map((project) => <option key={project.projectRoot} value={project.projectRoot}>{project.label}</option>)}</select>
-    {groups.length > 0 && <select aria-label="Add project group" value="" onChange={(event) => { const group = groups.find((item) => item.id === event.target.value); if (group) add(group.projectRoots); }}><option value="">Add a whole group…</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name} ({group.projectRoots.length})</option>)}</select>}
+    <select aria-label="Add project" value="" onChange={(event) => { const project = places.flatMap((place) => place.projects).find((item) => grantKey(item) === event.target.value); if (project) add([project]); }}><option value="">Add a project…</option>
+      {machines.length ? places.map((place) => <optgroup key={place.name} label={place.name}>{optionsOf(place)}</optgroup>) : places.flatMap(optionsOf)}</select>
+    {groups.length > 0 && <select aria-label="Add project group" value="" onChange={(event) => { const group = groups.find((item) => item.id === event.target.value); if (group) add(group.projectRoots.map(here)); }}><option value="">Add a whole group…</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name} ({group.projectRoots.length})</option>)}</select>}
   </div>;
 }
 
 function GrantRow({ grant, change, remove }: { grant: BotGrant; change?(patch: Partial<BotGrant>): void; remove(): void }) {
+  const name = grantName(grant), Icon = grant.machine ? Monitor : Folder;
   return <div className="bot-project-line">
-    <Folder size={15} aria-hidden="true" />
-    <span><strong>{grant.label}</strong><small title={grant.projectRoot}>{grant.projectRoot}</small></span>
-    <select aria-label={`Access to ${grant.label}`} value={grant.access === "read" ? "read" : grant.worktree ? "worktree" : "folder"} onChange={(event) => change?.(event.target.value === "read" ? { access: "read" } : { access: "write", worktree: event.target.value === "worktree" })}>
+    <Icon size={15} aria-hidden="true" />
+    <span><strong>{name}</strong><small title={grant.projectRoot}>{grant.machine?.offline && "Offline, work for it waits · "}{grant.projectRoot}</small></span>
+    <select aria-label={`Access to ${name}`} value={grant.access === "read" ? "read" : grant.worktree ? "worktree" : "folder"} onChange={(event) => change?.(event.target.value === "read" ? { access: "read" } : { access: "write", worktree: event.target.value === "worktree" })}>
       <option value="read">Read</option><option value="worktree">Write, in a worktree</option><option value="folder">Write, in the folder itself</option></select>
-    <button type="button" className="bot-icon-button" aria-label={`Remove ${grant.label}`} title="Remove" onClick={remove}><X size={14} /></button>
+    <button type="button" className="bot-icon-button" aria-label={`Remove ${name}`} title="Remove" onClick={remove}><X size={14} /></button>
   </div>;
 }
 
 function Projects({ bot, save }: { bot: BotView; save: Save }) {
-  const change = (root: string, patch: Partial<BotGrant> | ((grant: BotGrant) => Partial<BotGrant>)) => save(({ grants }) => ({ grants: grants.map((grant) => grant.projectRoot === root ? { ...grant, ...(typeof patch === "function" ? patch(grant) : patch) } : grant) }));
+  const change = (changed: BotGrant, patch: Partial<BotGrant> | ((grant: BotGrant) => Partial<BotGrant>)) => save(({ grants }) => ({ grants: grants.map((grant) => sameGrant(grant, changed) ? { ...grant, ...(typeof patch === "function" ? patch(grant) : patch) } : grant) }));
   return <Group note="Read: look at code and give conclusions. Write: change files and run commands; in a worktree nothing reaches your folder before you merge it.">
     {!bot.grants.length && <p className="bot-empty">No projects yet. Add the ones it should look after.</p>}
-    {bot.grants.map((grant) => <div key={grant.projectRoot}>
-      <GrantRow grant={grant} change={(patch) => void change(grant.projectRoot, patch)} remove={() => void save(({ grants }) => ({ grants: grants.filter((item) => item.projectRoot !== grant.projectRoot) }))} />
-      <Commands grant={grant} change={(patch) => change(grant.projectRoot, patch)} />
+    {bot.grants.map((grant) => <div key={grantKey(grant)}>
+      <GrantRow grant={grant} change={(patch) => void change(grant, patch)} remove={() => void save(({ grants }) => ({ grants: grants.filter((item) => !sameGrant(item, grant)) }))} />
+      <Commands grant={grant} change={(patch) => change(grant, patch)} />
     </div>)}
-    <ProjectAdd grants={bot.grants} onAdd={(added) => void save(({ grants }) => ({ grants: [...grants, ...added.filter((item) => !grants.some((grant) => grant.projectRoot === item.projectRoot))] }))} />
+    <ProjectAdd grants={bot.grants} onAdd={(added) => void save(({ grants }) => ({ grants: [...grants, ...added.filter((item) => !grants.some((grant) => sameGrant(grant, item)))] }))} />
   </Group>;
 }
 
@@ -320,11 +328,12 @@ function Commands({ grant, change }: { grant: BotGrant; change(patch: Partial<Bo
   const form = useForm<BotServiceConfig>(), draft = form.value;
   const setService = (index: number, patch: Partial<BotServiceConfig>) => change((current) => ({ services: (current.services ?? []).map((item, at) => at === index ? { ...item, ...patch } : item) }));
   return <details className="bot-fold">
-    <summary><ChevronRight size={13} /><span>Checks and services</span><small>{checks.length || services.length ? `${count(checks.length, "check")}, ${count(services.length, "service")}` : "none yet, the Bot can propose them"}</small></summary>
+    <summary><ChevronRight size={13} /><span>{grant.machine ? "Checks" : "Checks and services"}</span><small>{grant.machine && checks.length ? count(checks.length, "check") : checks.length || services.length ? `${count(checks.length, "check")}, ${count(services.length, "service")}` : "none yet, the Bot can propose them"}</small></summary>
     <div className="bot-fold-body">
-      <label><strong>Checks after each change</strong><small>One command per line</small><textarea aria-label={`Checks of ${grant.label}`} className="is-code" rows={3} value={text} placeholder={"npm run typecheck\nnpm test"} onChange={(event) => setText(event.target.value)}
+      <label><strong>Checks after each change</strong><small>One command per line</small><textarea aria-label={`Checks of ${grantName(grant)}`} className="is-code" rows={3} value={text} placeholder={"npm run typecheck\nnpm test"} onChange={(event) => setText(event.target.value)}
         onBlur={() => { const next = text.split("\n").map((line) => line.trim()).filter(Boolean); if (next.join("\n") !== checks.join("\n")) void change({ checks: next }); }} /></label>
-      <div><strong>Services</strong><small>Started to test projects together: name, command, and the address that answers once it is up</small>
+      {/* Services on other machines cannot be started from here yet. */}
+      {!grant.machine && <div><strong>Services</strong><small>Started to test projects together: name, command, and the address that answers once it is up</small>
         {services.map((service, index) => <div key={index} className="bot-service">
           <TextField label="Service name" value={service.name} required placeholder="api" onSave={(name) => setService(index, { name })} />
           <TextField className="is-code" label="Service command" value={service.command} required placeholder="npm run dev" onSave={(command) => setService(index, { command })} />
@@ -337,7 +346,7 @@ function Commands({ grant, change }: { grant: BotGrant; change(patch: Partial<Bo
           <input aria-label="New service address" className="is-code" placeholder="http://127.0.0.1:3000" value={draft.url ?? ""} onChange={(event) => form.change({ ...draft, url: event.target.value })} />
           <button type="submit" className="bot-icon-button" aria-label="Add this service" title="Add"><Check size={14} /></button>
         </form> : <button type="button" className="bot-button" onClick={() => void form.open({ name: "", command: "", url: "" })}><Plus size={14} />Add service</button>}
-      </div>
+      </div>}
     </div>
   </details>;
 }
@@ -447,7 +456,7 @@ export function NewBotPage({ onClose, onCreated, onDirtyChange }: { onClose(): v
     </Group>
     <Group title="Agent"><Row title="Agent and model" hint="The one you talk to"><AgentPicker label="Agent of the Bot" value={agent} catalog={catalog} inherited={inheritedMain} onChange={setAgent} /></Row></Group>
     <Group title="Projects" note="It touches only these. For anything else it asks you in the chat first.">
-      {grants.map((grant) => <GrantRow key={grant.projectRoot} grant={grant} change={(patch) => setGrants(grants.map((item) => item === grant ? { ...item, ...patch } : item))} remove={() => setGrants(grants.filter((item) => item !== grant))} />)}
+      {grants.map((grant) => <GrantRow key={grantKey(grant)} grant={grant} change={(patch) => setGrants(grants.map((item) => item === grant ? { ...item, ...patch } : item))} remove={() => setGrants(grants.filter((item) => item !== grant))} />)}
       <ProjectAdd grants={grants} onAdd={(added) => setGrants([...grants, ...added])} />
     </Group>
     <footer className="bot-create">{error && <p role="alert">{error}</p>}<button type="submit" className="bot-button is-primary" disabled={busy || !name.trim()}>{busy ? "Creating…" : "Create Bot"}</button></footer>

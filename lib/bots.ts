@@ -5,12 +5,14 @@
 // persisted, retried, sent once the chat is free, and held after the user's Stop until they write again.
 // Unlike there, a chat that asked the user something still hears of its other work.
 /* eslint-disable @typescript-eslint/no-require-imports */
-import { botIdOfCwd, botWakesFile, clearLaunchFiles, getBot, listBots, markSchedule, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
+import { allBots, botIdOfCwd, botWakesFile, clearLaunchFiles, getBot, listBots, markSchedule, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
 import { BOT_REPORT_PREFIX, botReport } from "./bot-context";
 import { listServices, startService, stopServices } from "./bot-commands";
 import { installBotAgents } from "./bot-agents";
 import { chatOwner, cliWakeSession, failHandoffs, handOver, recoverHandoffs, settleHandoffs, startBotChat } from "./bot-chats";
 import { openWorker, piSessions } from "./bot-engines";
+import { createBotGuests, type BotGuests } from "./bot-guests";
+import { answerCall, callMachine, machineState, onPeersChanged, setDirectory } from "./bot-peers";
 import { createBotWorkManager, type BotWorkManager } from "./bot-work";
 import { BOT_WORK_ENDED, type BotHandoff, type BotHandoffSource, type BotSchedule, type BotWork } from "./bot-types";
 import { createWakeDispatcher, type WakeDispatcher, type WakeSession, type WakeStore, type WakeTask } from "./dev-tasks-wake";
@@ -18,7 +20,7 @@ import { createWakeDispatcher, type WakeDispatcher, type WakeSession, type WakeS
 const TICK = 30_000;
 const bus = () => require("../server/workspace-status.cjs") as { registerProvider(kind: string, provider: () => object): void; notify(kind: string): void; subscribe(listener: (message: { type: string }) => void): () => void };
 
-type Shared = { manager: BotWorkManager; wakes: WakeDispatcher; store: WakeStore; revision: number;
+type Shared = { manager: BotWorkManager; guests: BotGuests; wakes: WakeDispatcher; store: WakeStore; revision: number;
   /** Before the server stops its sessions: nothing new starts, and what they were doing is kept for the next start. Resolves once its services are down. */
   close(): Promise<unknown> };
 declare global { var __tianforgeBots: Shared | undefined }
@@ -33,7 +35,7 @@ export function notifyAsking({ botId, ...entry }: { botId: string; kind?: "pi" |
 /** Pages reload GET /api/bots when the revision moves. */
 export function botsChanged(): void {
   const shared = globalThis.__tianforgeBots;
-  if (shared) shared.revision++;
+  if (shared) { shared.revision++; shared.guests.tell(); }
   bus().notify("bots");
 }
 
@@ -139,13 +141,18 @@ function create(): Shared {
       // Claude and Codex notify of their own approvals.
       if (work.engine === "pi") notifyAsking({ botId: work.botId, targetId: work.sessionId!, cwd: work.cwd ?? work.projectRoot, projectRoot: work.projectRoot, title: work.title, detail: work.ask?.text ?? "Waiting for your answer in its session" });
     },
-    report(work) { wakes.enqueue(wakeOf(work)); },
+    // Work for a Bot of another machine is told there (bot-guests.ts).
+    report(work) { if (!getBot(work.botId)?.guest) wakes.enqueue(wakeOf(work)); },
     changed: botsChanged,
+    remote: { state: machineState, call: callMachine },
   });
+  const guests = createBotGuests({ manager });
+  const offPeers = onPeersChanged(() => { botsChanged(); void manager.pump(); });
   const starting = new Set<string>();
   const timer = setInterval(() => {
     try {
       manager.tick();
+      guests.tell();
       if (disabled()) return;
       for (const bot of listBots()) for (const schedule of bot.schedules) {
         if (!schedule.enabled || !schedule.nextAt || Date.parse(schedule.nextAt) > Date.now() || starting.has(schedule.id)) continue;
@@ -158,7 +165,7 @@ function create(): Shared {
   }, TICK);
   timer.unref?.();
   const unfollow = followHandoffs();
-  return { manager, wakes, store, revision: 0, close() { clearInterval(timer); unfollow(); manager.close(); wakes.stop(); return stopServices(); } };
+  return { manager, guests, wakes, store, revision: 0, close() { clearInterval(timer); unfollow(); offPeers(); guests.close(); manager.close(); wakes.stop(); return stopServices(); } };
 }
 
 function shared(): Shared {
@@ -170,6 +177,7 @@ function shared(): Shared {
     installBotAgents();
     created.wakes.start();
     created.manager.recover();
+    created.guests.tell();
     recoverHandoffs();
   }
   return globalThis.__tianforgeBots;
@@ -179,10 +187,18 @@ export const botWork = (): BotWorkManager => shared().manager;
 /** Called after listen when Bots have work, reports or schedules. */
 export function startBots(): void { shared(); }
 
+/** What the Hub brings (server/hub/bot-relay.cjs): which other machines there are, an answer, or a call from one of them. */
+export async function hubBotCall(grantId: string, op: unknown, body: Record<string, unknown>): Promise<unknown> {
+  if (op === "directory") setDirectory(grantId, body.machines);
+  else if (op === "answer") answerCall(body);
+  else return shared().guests.handle(body.from, String(op), (body.input ?? {}) as Record<string, unknown>);
+  return {};
+}
+
 /** Starts a configured service of a project, in its folder or in that of a piece of work. */
 export async function startBotService(botId: string, projectRoot: string, name: string, workId?: string): Promise<Awaited<ReturnType<typeof startService>>> {
   shared();
-  const grant = getBot(botId)?.grants.find((item) => item.projectRoot === projectRoot), config = grant?.services?.find((item) => item.name === name);
+  const grant = getBot(botId)?.grants.find((item) => !item.machine && item.projectRoot === projectRoot), config = grant?.services?.find((item) => item.name === name);
   if (!grant || !config) throw new Error(`这个项目没有配置叫「${name}」的服务`);
   const work = workId ? readWorks(botId).find((item) => item.id === workId) : undefined;
   if (workId && (!work?.cwd || work.projectRoot !== projectRoot || work.delivery)) throw new Error(`${workId} 不是这个项目里还保留着目录的活`);
@@ -244,6 +260,6 @@ export function botRunNotice(chatId: string, cwd: string, runStartedAt: number):
     const botId = botIdOfCwd(cwd);
     if (botId && getBot(botId)?.notify.done === false) return "skip";
     if (botId) return readWorks(botId).some((work) => work.chatId === chatId && (!BOT_WORK_ENDED.has(work.status) || (work.reportPending && (work.endedAt ?? 0) > runStartedAt))) ? "skip" : "notify";
-    return listBots().some((bot) => readWorks(bot.id).some((work) => work.sessionId === chatId)) ? "skip" : null;
+    return allBots().some((bot) => readWorks(bot.id).some((work) => work.sessionId === chatId)) ? "skip" : null;
   } catch { return null; }
 }

@@ -261,7 +261,9 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
   const testPorts = globalThis.__hubTestListeners?.({ plainPath, writeJson, nextHandler, handleUpgrade, HOT_RELOAD_PATH,
     hostname, tls, hubPort, isAllowedHost, onPortInUse: (id, inUse) => status.setPortInUse(id, inUse) });
   const ports = createMachinePorts({ testPorts, store, tls, hubPort, isAllowedHost });
-  status = createHubStatus({ store, unified: globalThis.__piHubGateway, upstreamFor: ({ id }) => ports.upstream(id) });
+  let bots = null;
+  status = createHubStatus({ store, unified: globalThis.__piHubGateway, upstreamFor: ({ id }) => ports.upstream(id), onMessage: (id, message) => { void bots?.receive(id, message); } });
+  bots = require("./bot-relay.cjs").createBotRelay({ status, upstreamFor: (id) => ports.upstream(id) });
   const push = require("../web-push.cjs");
   const delivery = require("./delivery.cjs").createDelivery({ file: path.join(dir, "delivery.json"), push,
     paired: id => status.state().machines.some(machine => machine.id === id) });
@@ -282,6 +284,7 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
       workflows.close();
       alerts.stop();
       delivery.close();
+      bots.stop();
       status.stop();
       ports.close();
       main.end();

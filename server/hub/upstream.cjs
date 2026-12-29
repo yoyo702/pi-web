@@ -250,11 +250,11 @@ function createUpstream(machine) {
   /** One JSON request, signed in except for redeeming a link; `body` is null when
    * the answer is not JSON. After a 401 a GET is repeated once with a new session.
    * Anything else is not: the caller gets the 401 and its next call a new session. */
-  async function json(method, path, body) {
+  async function json(method, path, body, timeoutMs = JSON_TIMEOUT_MS) {
     if (HUB_LINK_PATHS.has(path)) return callHubLink(method, path, body);
     for (let attempt = 0; ; attempt += 1) {
       const token = await sessionToken();
-      const answer = await exchangeJson(method, path, body, { token, timeoutMs: JSON_TIMEOUT_MS });
+      const answer = await exchangeJson(method, path, body, { token, timeoutMs });
       if (answer.status !== 401) return answer;
       invalidateSession(token);
       if (attempt > 0 || method !== "GET" || body !== undefined) return answer;

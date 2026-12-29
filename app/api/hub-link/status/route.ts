@@ -1,6 +1,7 @@
 import { createHubStatusStream, createHubStatusTracker } from "@/lib/hub-status";
 import { createBoundedSseWriter, SSE_QUEUE_BYTES } from "@/lib/bounded-sse";
 import { botQuestions } from "@/lib/bot-agents";
+import { connectHub } from "@/lib/bot-peers";
 import { botView, listBots } from "@/lib/bot-store";
 import { getProjectCatalog } from "@/lib/project-catalog";
 import { archivedProjects } from "@/lib/pi-web-archive";
@@ -49,7 +50,8 @@ function sharedTracker(workspaceStatus: WorkspaceStatusBus, machine: () => { mac
 export async function GET(req: Request) {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const auth = require("@/server/auth.cjs") as { getHubFromRequest(req: Request): { grantId: string } | null };
-  if (!auth.getHubFromRequest(req)) {
+  const hub = auth.getHubFromRequest(req);
+  if (!hub) {
     return Response.json({ error: "A hub session is required", code: "hub_session_required" }, { status: 401, headers: { "Cache-Control": "no-store" } });
   }
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -66,6 +68,7 @@ export async function GET(req: Request) {
   const stream = new ReadableStream({
     start(controller) {
       let closed = false;
+      let disconnect: (() => void) | undefined;
       const hubStream = createHubStatusStream({
         tracker,
         bus: workspaceStatus,
@@ -80,6 +83,7 @@ export async function GET(req: Request) {
         if (closed) return;
         closed = true;
         hubStream.close();
+        disconnect?.();
         writer?.close();
         req.signal?.removeEventListener("abort", cleanup);
         try { controller.close(); } catch { /* already closed */ }
@@ -90,6 +94,8 @@ export async function GET(req: Request) {
       writer.heartbeat();
       req.signal?.addEventListener("abort", cleanup);
       if (req.signal?.aborted) cleanup();
+      // Calls of Bots to other machines leave with the same stream.
+      else disconnect = connectHub(hub.grantId, (frame) => writer?.send(frame));
     },
     pull() { writer?.flush(); },
     cancel() { cleanupStream?.(); },

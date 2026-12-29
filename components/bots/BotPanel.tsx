@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { ArrowUp, ChevronRight, File, Folder, Settings } from "lucide-react";
 import { botsFor, useBots } from "@/hooks/useBots";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
@@ -9,6 +9,7 @@ import { confirmAction } from "@/lib/confirm-action";
 import { encodeFilePathForApi } from "@/lib/file-paths";
 import { CopyTextButton } from "../CopyTextButton";
 import { ProductStatusDot } from "../ProductStatus";
+import { OpenHubChat } from "../hub/HubLaunch";
 import { useWorkspaceActions } from "../workspace/WorkspaceActions";
 import { EngineIcon } from "../EngineIcon";
 
@@ -86,14 +87,20 @@ function Tasks({ bot }: { bot: BotView }) {
 }
 
 function Task({ work, busy, change }: { work: BotWork; busy: string | null; change: ReturnType<typeof useBotChange>["change"] }) {
-  const { openSession } = useWorkspaceActions();
+  const { openSession } = useWorkspaceActions(), openInHub = useContext(OpenHubChat);
   const [open, setOpen] = useState(false);
+  const { machine } = work, elsewhere = machine && !openInHub;
+  const show = () => {
+    const chat = { title: work.title, cwd: work.cwd ?? work.projectRoot, projectRoot: work.projectRoot };
+    if (machine) openInHub?.({ ...chat, machineId: machine.id, kind: work.engine, id: work.sessionId!, updatedAt: work.endedAt ?? work.startedAt ?? work.createdAt });
+    else openSession({ ...chat, kind: work.engine, sessionId: work.sessionId! });
+  };
   const failed = failedCheck(work), ended = BOT_WORK_ENDED.has(work.status), locked = busy !== null;
   const merge = () => void change(work.id, { action: "merge-work", workId: work.id, endedAt: work.endedAt }, `Merge “${work.title}” into ${work.worktree!.base} of ${work.projectLabel} as one commit? ${failed ? `The check “${failed.command}” FAILED.` : work.checks?.length ? "Its checks passed." : "No checks ran on it."} Nothing is pushed.`);
   return <li data-state={work.status}>
     <button type="button" className="bot-task-open" aria-expanded={open} onClick={() => setOpen(!open)}>
       <span className="bot-task-line"><ProductStatusDot status={work.quietSince ? "approval" : DOTS[work.status]} size={7} /><strong title={work.title}>{work.title}</strong><ChevronRight size={13} /></span>
-      <small><EngineIcon engine={work.engine} size={11} />{[work.projectLabel, work.worker, work.quietSince ? `silent since ${clock(work.quietSince)}` : work.status === "queued" && work.resumeAt ? `usage limit, goes on at ${clock(work.resumeAt)}` : ended && work.endedAt ? clock(work.endedAt) : BOT_WORK_LABELS[work.status],
+      <small><EngineIcon engine={work.engine} size={11} />{[work.projectLabel, machine?.offline && (ended || work.dispatched ? `${machine.name} is offline` : `waits for ${machine.name}`), work.worker, work.quietSince ? `silent since ${clock(work.quietSince)}` : work.status === "queued" && work.resumeAt ? `usage limit, goes on at ${clock(work.resumeAt)}` : ended && work.endedAt ? clock(work.endedAt) : BOT_WORK_LABELS[work.status],
         work.delivery ? work.delivery.state : work.worktree && work.change?.files ? `${work.change.files} file${work.change.files === 1 ? "" : "s"} +${work.change.added} −${work.change.removed}` : null].filter(Boolean).join(" · ")}</small>
     </button>
     {work.ask && <Ask text={work.ask.text} answerable={work.ask.answerable} title={work.title} disabled={locked} onAnswer={(allow) => void change(work.id, { action: "answer-work", workId: work.id, askId: work.ask!.id, allow })} />}
@@ -104,7 +111,7 @@ function Task({ work, busy, change }: { work: BotWork; busy: string | null; chan
       <dl><dt>Agent</dt><dd>{BOT_ENGINE_LABELS[work.engine]}{work.model?.modelId ? ` · ${work.model.modelId}` : ""}{work.effort || work.model?.thinkingLevel ? ` · ${work.effort || work.model?.thinkingLevel}` : ""}</dd><dt>Access</dt><dd>{work.access === "read" ? "Read" : work.worktree ? `Write, on ${work.worktree.branch}` : "Write, in the folder itself"}</dd>{work.startedAt && <><dt>Took</dt><dd>{took(work.startedAt, work.endedAt ?? now())}</dd></>}</dl>
     </div>}
     <span className="bot-actions">
-      {work.sessionId && <button type="button" className="bot-button" aria-label={`Open ${work.title}`} onClick={() => openSession({ kind: work.engine, sessionId: work.sessionId!, cwd: work.cwd ?? work.projectRoot, projectRoot: work.projectRoot, title: work.title })}>Open session</button>}
+      {work.sessionId && <button type="button" className="bot-button" aria-label={`Open ${work.title}`} disabled={elsewhere || machine?.offline} title={elsewhere ? `It is on ${machine.name}. Open TianForge from the Hub to go there.` : undefined} onClick={show}>Open session</button>}
       {!ended && <button type="button" className="bot-button" disabled={locked} aria-label={`Stop ${work.title}`} onClick={() => void change(work.id, { action: "stop-work", workId: work.id })}>Stop</button>}
       {toDecide(work) && <button type="button" className={`bot-button${failed ? "" : " is-primary"}`} disabled={locked} aria-label={`Merge ${work.title}`} onClick={merge}>{busy === work.id ? "Working…" : "Merge"}</button>}
       {/* Also without a change to merge: its worktree is still there. */}

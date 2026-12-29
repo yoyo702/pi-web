@@ -80,8 +80,10 @@ async function ask(upstream, path, body) {
  * `upstreamFor(machine)` returns the upstream (upstream.cjs) for this store
  * record, creating it when needed. It is called for every attempt, also from
  * within a store change. Its owner destroys it, never this module.
+ * `onMessage(id, message)` gets what a machine's stream carries besides summaries,
+ * and `{ type: "opened" }` when a new stream has brought its first one.
  */
-function createHubStatus({ store, unified = false, upstreamFor, now = Date.now, timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) } }) {
+function createHubStatus({ store, unified = false, onMessage = () => {}, upstreamFor, now = Date.now, timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) } }) {
   /** By id: `record` from the store, `connection`, `code`, `reason`, the last summary, `failures` in a row, `link`, `retryTimer`, `git` check and `gitAt`. */
   const machines = new Map();
   const portsInUse = new Set();
@@ -249,6 +251,7 @@ function createHubStatus({ store, unified = false, upstreamFor, now = Date.now, 
     try { value = JSON.parse(data); } catch { value = { type: "summary" }; /* one that cannot be used */ }
     // The machine had a summary it could not send; a new stream starts with one.
     if (value?.type === "summary_refresh") return reopen(m, new HubUpstreamError("unreachable", REASONS.noStatus));
+    if (value?.type === "bot_call") return void onMessage(m.record.id, value);
     if (value?.type !== "summary") return;
     const summary = value.protocol === PROTOCOL ? readSummary(value) : null;
     // Going on would show the previous one as current.
@@ -261,6 +264,7 @@ function createHubStatus({ store, unified = false, upstreamFor, now = Date.now, 
     link.live = true;
     if (first && now() - m.gitAt >= GIT_INTERVAL_MS) void checkGit(m);
     changed();
+    if (first) onMessage(m.record.id, { type: "opened" });
     // Last, since it runs the store's listeners.
     const previous = m.inventory;
     // Activity, approval counts and heartbeat changes do not edit the directory.

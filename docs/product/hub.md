@@ -140,6 +140,10 @@ Pi 的待回复提醒可点 **Reply** 输入普通文本。斜杠命令、终端
 
 桌面端打开至少两个聊天标签，点标签栏右侧的 **Split chats** 图标，选择另一聊天并排显示。顶部蓝线表示焦点所在的聊天，点击另一侧切换。选择 **Close split** 回到单栏。分屏仅用于当前工作区的两个独立标签，Pi 在工作区内占一个标签。切换到第三个标签、切换项目或进入手机布局会退出分屏。
 
+### 跨机器的 Bot
+
+一台机器上的 Bot 可以用其他机器的项目，见 [Bot](bots.md#别的机器上的项目)。Hub 告诉每台机器还有哪些机器和项目，并替它们传话；机器之间不需要互相访问。
+
 ### 聊天模板
 
 从 **+ → Chat templates** 输入模板名称和文本，点 **Save template** 保存在当前浏览器。不同机器和目录分别保存，每个目录最多 40 个模板，每个最多 16,000 个字符。只保存文本。用 `{{project}}`、`{{cwd}}`、`{{machine}}`、`{{agent}}`、`{{date}}` 读取当前环境，用 `{{file}}` 等自定义参数在使用时填写。检查预览后点 **Add to draft** 追加到当前输入框，由你手动发送。
@@ -309,6 +313,7 @@ Hub 私有目录中的 `delivery.json` 包含定位和预览信息。订阅地�
 | --- | --- |
 | `server/hub/hub-server.cjs`、`api.cjs`、`machine-ports.cjs` | hub 进程：只放行外壳页面、静态资源和 `/api/hub/*`，其余 404；按机器 ID 路由，保留兼容端口 |
 | `server/hub/proxy.cjs`、`upstream.cjs` | 转发与检查来源；证书、授权与会话 |
+| `server/hub/bot-relay.cjs` | Bot 跨机器派活时传话：请求从机器的状态流来，回答用普通请求送回 |
 | `server/hub/status.cjs`、`lib/hub-status.ts` | 汇总状态；机器端按项目栏相同的规则计算 |
 | `server/hub/store.cjs`、`catalog.cjs` | 持久化目录和版本检查 |
 | `hooks/useHubWorkspace.ts`、`lib/workspace-scope.ts` | 通过 React Context 绑定当前节点的请求、存储和会话，切换机器时释放旧实例 |

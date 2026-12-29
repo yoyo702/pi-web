@@ -254,7 +254,7 @@ export class AgentSessionWrapper {
   get usageRecordingVersion(): number { return 2; }
   get contextMeterVersion(): number { return 2; }
   get devTasksVersion(): number { return 14; }
-  get botsVersion(): number { return 4; }
+  get botsVersion(): number { return 5; }
 
   get sessionId(): string {
     return this.inner.sessionId;
@@ -1674,7 +1674,7 @@ export async function getOrStartRpcSession(sessionId: string): Promise<AgentSess
   // Next HMR keeps the old registry and wrapper class alive. Reopen an idle
   // pre-fix wrapper so Recover context and the next prompt actually use the
   // guard; never replace a wrapper that is still running a foreground turn.
-  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 16 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 14 || existing.botsVersion !== 4)
+  if (existing?.isAlive() && !existing.isRunning() && typeof existing.start === "function" && (existing.contextRecoveryVersion !== 16 || existing.requestDiagnosticsVersion !== 1 || existing.sessionGroupsVersion !== 1 || existing.turnChangesVersion !== 3 || existing.usageRecordingVersion !== 2 || existing.devTasksVersion !== 14 || existing.botsVersion !== 5)
     && !existing.getPendingUiRequests?.().length && !(existing.inner.pendingMessageCount > 0)) {
     await stopRpcSession(sessionId);
     return getOrStartRpcSession(sessionId);

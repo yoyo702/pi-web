@@ -3,9 +3,10 @@ import { existsSync } from "node:fs";
 import { allowFileRoot } from "@/lib/allowed-roots";
 import { stopService, stopServices } from "@/lib/bot-commands";
 import { answerBotQuestion, botQuestions, withdrawBotQuestions } from "@/lib/bot-agents";
+import { findMachine } from "@/lib/bot-peers";
 import { botServices, botWork, botsChanged, handToBot, heldReports, retryBotReports, startBotService } from "@/lib/bots";
 import { botView, createBot, deleteBot, deleteMemory, ensureWorkspace, listBots, readHandoffs, moveBot, requireBot, saveHandoff, saveMemory, updateBot, type BotInput } from "@/lib/bot-store";
-import { BOT_ENGINES, BOT_WORK_ENDED, botWorkDeliverable, type BotGrant, type BotHandoffSource, type BotWork } from "@/lib/bot-types";
+import { BOT_ENGINES, BOT_WORK_ENDED, botWorkDeliverable, sameGrant, type BotGrant, type BotHandoffSource, type BotMachine, type BotWork } from "@/lib/bot-types";
 import { badRequest, errorResponse, HttpError } from "@/lib/http-error";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +16,13 @@ const RECENT = 40;
 /** Open work and changes to decide on always, else the newest; long texts are cut, the session has them in full. */
 const shown = (works: BotWork[]) => works.filter((work, index) => index < RECENT || !BOT_WORK_ENDED.has(work.status) || botWorkDeliverable(work))
   .map((work) => ({ ...work, prompt: work.prompt.slice(0, 500), inbox: undefined, ...(work.result ? { result: work.result.slice(0, 1500) } : {}) }));
-const listed = () => ({ bots: listBots().map((bot) => { const view = botView(bot); return { ...view, works: shown(view.works), services: botServices(bot.id), questions: botQuestions(bot.id), handoffs: readHandoffs(bot.id).reverse(), heldReports: heldReports(bot.id) }; }) });
+/** Under the id the Hub knows the machine by now, and whether it can be reached. */
+function placed<T extends { machine?: BotMachine }>(item: T): T {
+  if (!item.machine) return item;
+  const { id, name, state } = findMachine(item.machine) ?? { ...item.machine, state: "offline" };
+  return { ...item, machine: { id, name, ...(state === "online" ? {} : { offline: true }) } };
+}
+const listed = () => ({ bots: listBots().map((bot) => { const view = botView(bot); return { ...view, grants: view.grants.map(placed), works: shown(view.works).map(placed), services: botServices(bot.id), questions: botQuestions(bot.id), handoffs: readHandoffs(bot.id).reverse(), heldReports: heldReports(bot.id) }; }) });
 
 /** Every Bot with its role, memory, work and why reports are kept back. Starts no session. */
 export async function GET() {
@@ -27,8 +34,9 @@ type Body = { action?: string; id?: string; workId?: string; endedAt?: number; m
 
 function assertFolders(input: BotInput | undefined, known: BotGrant[] = []): void {
   if (!Array.isArray(input?.grants)) return;
-  for (const { projectRoot } of input.grants as BotGrant[]) {
-    if (known.some((grant) => grant.projectRoot === projectRoot)) continue;
+  for (const grant of input.grants as BotGrant[]) {
+    const { projectRoot } = grant;
+    if (grant.machine || known.some((item) => sameGrant(item, grant))) continue;
     if (typeof projectRoot !== "string" || !existsSync(projectRoot)) throw badRequest(`Folder does not exist: ${projectRoot}`);
   }
 }

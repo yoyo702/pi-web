@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { badRequest, conflict, notFound } from "./http-error";
-import { BOT_COLORS, BOT_ENGINES, BOT_HANDLE, BOT_LIMITS, BOT_WORK_ENDED, DEFAULT_BOT_LIMITS, DEFAULT_BOT_WORKERS, type Bot, type BotAgent, type BotAvatar, type BotEngine, type BotHandoff, type BotGrant, type BotMemory, type BotModel, type BotSchedule, type BotServiceConfig, type BotWorker, type BotTiming, type BotView, type BotWork } from "./bot-types";
+import { BOT_COLORS, BOT_ENGINES, BOT_HANDLE, BOT_LIMITS, BOT_WORK_ENDED, DEFAULT_BOT_LIMITS, DEFAULT_BOT_WORKERS, sameGrant, type Bot, type BotAgent, type BotAvatar, type BotEngine, type BotHandoff, type BotGrant, type BotMachine, type BotMemory, type BotModel, type BotSchedule, type BotServiceConfig, type BotWorker, type BotTiming, type BotView, type BotWork } from "./bot-types";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scheduleTime = () => require("../server/task-schedule-time.cjs") as { normalizeTiming(input: unknown, now: number): BotTiming; nextTime(timing: BotTiming, after: number, previous?: string | null): string | null };
@@ -120,6 +120,12 @@ function schedulesOf(value: unknown, known: BotSchedule[]): BotSchedule[] {
   });
 }
 
+export function machineOf(value: unknown): BotMachine {
+  const { id, name } = (value ?? {}) as Partial<BotMachine>;
+  if (typeof id !== "string" || !/^[\w-]{1,100}$/.test(id)) throw badRequest("Unknown machine");
+  return { id, name: text(name, 200, "Name of the machine", true) };
+}
+
 function grantsOf(value: unknown): BotGrant[] {
   if (!Array.isArray(value) || value.length > BOT_LIMITS.grants) throw badRequest(`Choose at most ${BOT_LIMITS.grants} projects`);
   const grants = new Map<string, BotGrant>();
@@ -127,10 +133,11 @@ function grantsOf(value: unknown): BotGrant[] {
     const root = typeof item?.projectRoot === "string" ? item.projectRoot : "";
     if (!isAbsolute(root) || root.length > 4096 || root.includes("\0")) throw badRequest("A project needs an absolute path");
     if (item.access !== "read" && item.access !== "write") throw badRequest("Project access must be read or write");
-    if (botIdOfCwd(root)) throw badRequest("A Bot's own folder cannot be one of its projects");
+    const machine = item.machine ? machineOf(item.machine) : undefined;
+    if (!machine && botIdOfCwd(root)) throw badRequest("A Bot's own folder cannot be one of its projects");
     const projectRoot = normalize(root);
     const checks = commandsOf(item.checks), services = servicesOf(item.services);
-    grants.set(projectRoot, { projectRoot, label: text(item.label, 200, "Project name") || projectRoot, access: item.access, worktree: item.worktree !== false,
+    grants.set(`${machine?.id ?? ""} ${projectRoot}`, { ...(machine ? { machine } : {}), projectRoot, label: text(item.label, 200, "Project name") || projectRoot, access: item.access, worktree: item.worktree !== false,
       ...(checks.length ? { checks } : {}), ...(services.length ? { services } : {}) });
   }
   return [...grants.values()];
@@ -248,8 +255,11 @@ export function moveBot(id: string, targetId: string, position: "before" | "afte
   writePrivate(orderFile(), JSON.stringify(order));
 }
 
-/** As the user ordered them; new ones follow by name. */
-export function listBots(): Bot[] {
+/** The user's own Bots, as they ordered them; new ones follow by name. */
+export const listBots = (): Bot[] => allBots().filter((bot) => !bot.guest);
+
+/** Also those that stand in for Bots of other machines. */
+export function allBots(): Bot[] {
   let names: string[] = [];
   try { names = readdirSync(botsRoot()); } catch { return []; }
   const bots: Bot[] = [];
@@ -280,6 +290,25 @@ export function createBot(input: BotInput): Bot {
   return bot;
 }
 
+const guestId = (botId: string) => `guest-${botId}`.slice(0, 64);
+/** The stand-in for a Bot of another machine, with the settings that count for its work here. */
+export function saveGuest(botId: string, machine: BotMachine, input: Pick<BotInput, "name" | "approvals" | "limits" | "notify">, grant?: BotGrant): Bot {
+  if (!BOT_ID.test(botId)) throw badRequest("Invalid Bot id");
+  const id = guestId(botId), now = Date.now(), known = getBot(id);
+  const blank: Bot = known ?? { version: 1, id, name: "", handle: id, avatar: avatarOf(null), description: "", paused: false, grants: [], limits: { ...DEFAULT_BOT_LIMITS },
+    agent: { engine: "pi", model: null, effort: "" }, notify: notifyOf(null), workers: [...DEFAULT_BOT_WORKERS], approvals: "ask", schedules: [], createdAt: now, updatedAt: now, revision: 0 };
+  const grants = grant ? [...blank.grants.filter((item) => item.projectRoot !== grant.projectRoot), grant].slice(-BOT_LIMITS.grants) : blank.grants;
+  const bot: Bot = { ...applied(blank, { name: input.name, approvals: input.approvals, limits: input.limits, notify: input.notify, grants }), guest: { botId, machine } };
+  mkdirSync(botDir(id), { recursive: true, mode: 0o700 });
+  saveBot(bot);
+  return bot;
+}
+export const requireGuest = (botId: string): Bot => {
+  const bot = getBot(guestId(botId));
+  if (!bot) throw notFound("没有这个 Bot 派来的活");
+  return bot;
+};
+
 /** `revision` is the one the editor loaded; null for changes that cannot overwrite an edit. */
 export function updateBot(id: string, revision: number | null, input: BotInput): Bot {
   const bot = requireBot(id);
@@ -295,8 +324,8 @@ export function updateBot(id: string, revision: number | null, input: BotInput):
 
 /** Adds a project the user allowed from a dialog, or raises its access; its commands and other settings stay. */
 export function addGrant(id: string, grant: BotGrant): Bot {
-  const { grants } = requireBot(id), known = grants.some((item) => item.projectRoot === grant.projectRoot);
-  return updateBot(id, null, { grants: known ? grants.map((item) => item.projectRoot === grant.projectRoot && grant.access === "write" ? { ...item, access: "write" as const } : item) : [...grants, grant] });
+  const { grants } = requireBot(id), known = grants.some((item) => sameGrant(item, grant));
+  return updateBot(id, null, { grants: known ? grants.map((item) => sameGrant(item, grant) && grant.access === "write" ? { ...item, access: "write" as const } : item) : [...grants, grant] });
 }
 
 /** Notes that a schedule ran (or could not) and when it runs next; leaves the revision alone, so an open editor still saves. */

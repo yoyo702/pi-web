@@ -53,7 +53,7 @@ export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDa
     const target = conversation ? { ...workspace, cwd, sessionId: null } : await resume(workspace);
     let result: ActivationResult = target ? await activate(target, opened) : { ok: false, reason: "superseded" };
     // A worktree that was removed: its conversations are listed under the project.
-    if (!conversation && !result.ok && result.folderMissing && workspace.cwd !== projectRoot) {
+    if (!result.ok && result.folderMissing && (target ?? workspace).cwd !== projectRoot) {
       result = await activate({ ...workspace, cwd: projectRoot, sessionId: null }, opened);
     }
     if (!result.ok) {

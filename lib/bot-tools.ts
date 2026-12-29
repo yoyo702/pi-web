@@ -7,10 +7,11 @@ import { basename, isAbsolute, normalize } from "node:path";
 import { addGrant, deleteMemory, listMemories, readRole, readWorks, requireBot, saveMemory, updateBot } from "./bot-store";
 import { serviceLog, stopService } from "./bot-commands";
 import { botStateNote, changeText, checksText } from "./bot-context";
-import { findProjectSession, listProjectSessions, readProjectSession } from "./bot-sessions";
-import { findGrant } from "./bot-work";
+import { findProjectSession, listProjectSessions, readProjectSession, type ProjectSession, type SessionMessage } from "./bot-sessions";
+import { botMachines, callMachine, machineState } from "./bot-peers";
+import { findGrant, findProject } from "./bot-work";
 import { botsChanged, botServices, botWork, notifyAsking, startBotService } from "./bots";
-import { BOT_ENGINE_LABELS, BOT_ENGINES, BOT_LIMITS, botWorkDeliverable, type BotEngine, type BotGrant, type BotServiceConfig, type BotTiming, type BotWork } from "./bot-types";
+import { BOT_ENGINE_LABELS, BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, botWorkDeliverable, grantName, sameGrant, sameMachine, type BotEngine, type BotGrant, type BotMachine, type BotServiceConfig, type BotTiming, type BotWork } from "./bot-types";
 import { resolveProject } from "./worktree";
 
 /** The chat a tool is called from. */
@@ -28,9 +29,11 @@ export interface BotCaller {
 export interface BotTool { name: string; label: string; description: string; parameters: Record<string, unknown>; run(input: unknown, signal?: AbortSignal): Promise<unknown> }
 
 const PAGE = 8_000;
+/** For what another machine only looks up. */
+const LOOK_MS = 15_000;
 const ONCE = "只这一次", ALWAYS = "加入授权", DENY = "不允许";
 const ID = { type: "string", minLength: 1, maxLength: 80 } as const;
-const PROJECT = { type: "string", minLength: 1, maxLength: 4096, description: "Name or path of a granted project" } as const;
+const PROJECT = { type: "string", minLength: 1, maxLength: 4096, description: "Name or path of a granted project; one on another machine is `machine/name`" } as const;
 const ENGINE = { type: "string", enum: [...BOT_ENGINES] } as const;
 /** A time without an offset is meant in the schedule's zone, not in that of the server. */
 const instantOf = (at: string, timeZone: string): string => {
@@ -45,7 +48,29 @@ const summary = (work: BotWork) => ({
   ...(work.after ? { after: work.after } : {}), ...(work.worktree && !work.delivery ? { folder: work.cwd, branch: work.worktree.branch, base: work.worktree.base } : {}),
   ...(changeText(work) ? { change: changeText(work) } : {}), ...(checksText(work) ? { checks: checksText(work) } : {}), ...(work.delivery ? { delivery: work.delivery.state } : {}),
   ...(work.ask ? { waitsForUser: work.ask.text } : {}), ...(work.resumeAt ? { resumesAt: new Date(work.resumeAt).toISOString() } : {}), ...(work.inbox?.length ? { messagesWaiting: work.inbox.length } : {}), ...(work.error ? { error: work.error } : {}),
+  ...(work.machine && !BOT_WORK_ENDED.has(work.status) && machineState(work.machine) !== "online" ? { machineUnreachable: work.machine.name } : {}),
 });
+
+/** The granted projects of each other machine. */
+function elsewhere(grants: BotGrant[]): { machine: BotMachine; roots: string[] }[] {
+  const machines = new Map(grants.flatMap(({ machine }) => machine ? [[machine.id, machine] as const] : []));
+  return [...machines.values()].map((machine) => ({ machine, roots: grants.filter((grant) => grant.machine && sameMachine(grant.machine, machine)).map((grant) => grant.projectRoot) }));
+}
+/** A session in the granted projects, here or on another machine, with its latest `messages`. */
+async function readSession(grants: BotGrant[], engine: BotEngine, id: string, messages: number | undefined): Promise<{ session: Omit<ProjectSession, "project">; grant: BotGrant; messages: SessionMessage[] }> {
+  const own = await findProjectSession(grants.filter((grant) => !grant.machine), engine, id).catch((error: unknown) => error as Error);
+  if (!(own instanceof Error)) return { session: own, grant: own.grant, messages: messages === 0 ? [] : await readProjectSession(engine, id, own.cwd, messages) };
+  const machines = elsewhere(grants);
+  const found = await Promise.any(machines.map(async ({ machine, roots }) => {
+    const { session, ...rest } = await callMachine<{ session: ProjectSession & { projectRoot: string }; messages: SessionMessage[] }>(machine, "session", { roots, engine, id, ...(messages === undefined ? {} : { messages }) }, LOOK_MS);
+    const grant = grants.find((item) => sameGrant(item, { machine, projectRoot: session.projectRoot }));
+    if (!grant) throw own;
+    return { session, grant, ...rest };
+  })).catch(() => null);
+  if (found) return found;
+  const away = machines.filter(({ machine }) => machineState(machine) !== "online").map(({ machine }) => machine.name);
+  throw away.length ? new Error(`${own.message}；${away.join("、")} 现在连不上，没有查到那里`) : own;
+}
 
 export function botTools(caller: BotCaller): BotTool[] {
   const { botId } = caller;
@@ -57,31 +82,32 @@ export function botTools(caller: BotCaller): BotTool[] {
   }
 
   /** Asks the user for a project the Bot may not use yet, or not at that access. */
-  async function askAccess(project: string, access: "read" | "write", signal?: AbortSignal): Promise<{ once?: BotGrant; project: string }> {
+  async function askAccess(project: string, access: "read" | "write", signal?: AbortSignal): Promise<{ once?: BotGrant; project: Pick<BotGrant, "machine" | "projectRoot"> }> {
     const bot = requireBot(botId), known = findGrant(bot, project);
-    if (known && (access === "read" || known.access === "write")) return { project: known.projectRoot };
-    const path = known?.projectRoot ?? normalize(project.trim());
-    if (!known && (!isAbsolute(path) || !existsSync(path) || !statSync(path).isDirectory())) {
-      throw new Error(`「${project}」不在授权的项目里。要用别的项目，请给出它的绝对路径，会先请用户授权。已授权：${bot.grants.map((grant) => grant.label).join("、") || "无"}`);
+    if (known && (access === "read" || known.access === "write")) return { project: known };
+    const path = normalize(project.trim()), here = !known && isAbsolute(path) && existsSync(path) && statSync(path).isDirectory();
+    const away = known || here ? undefined : findProject(botMachines().flatMap(({ id, name, projects }) => projects.map((item) => ({ ...item, machine: { id, name } }))), project);
+    if (!known && !here && !away) {
+      throw new Error(`「${project}」不在授权的项目里。要用本机别的项目，请给出它的绝对路径；别的机器上的写成「机器/项目」。会先请用户授权。已授权：${bot.grants.map(grantName).join("、") || "无"}`);
     }
-    const root = known?.projectRoot ?? (await resolveProject(path)).projectRoot;
+    const machine = (known ?? away)?.machine, root = (known ?? away)?.projectRoot ?? (await resolveProject(path)).projectRoot;
     // Named by a folder inside it, or by one of its worktrees.
-    const own = known ?? requireBot(botId).grants.find((grant) => grant.projectRoot === root);
-    if (own && (access === "read" || own.access === "write")) return { project: root };
-    const real = realpathSync(root);
-    const question = `Bot「${bot.name}」想${access === "write" ? "修改" : "读取"}项目 ${root}${real === root ? "" : `（实际位置 ${real}）`}`;
+    const own = known ?? requireBot(botId).grants.find((grant) => sameGrant(grant, { machine, projectRoot: root }));
+    if (own && (access === "read" || own.access === "write")) return { project: own };
+    const real = machine ? root : realpathSync(root);
+    const question = `Bot「${bot.name}」想${access === "write" ? "修改" : "读取"}${machine ? `机器「${machine.name}」上的` : ""}项目 ${root}${real === root ? "" : `（实际位置 ${real}）`}`;
     asking(question);
     const answer = await caller.choose(question, [ONCE, ALWAYS, DENY], signal);
     if (answer !== ONCE && answer !== ALWAYS) throw new Error("用户没有同意使用这个项目：不要再次请求，先问用户想怎么做");
-    const grant: BotGrant = { worktree: true, ...own, projectRoot: root, label: own?.label ?? basename(root), access };
-    if (answer === ONCE) return { once: grant, project: root };
+    const grant: BotGrant = { worktree: true, ...own, ...(machine ? { machine } : {}), projectRoot: root, label: (own ?? away)?.label ?? basename(root), access };
+    if (answer === ONCE) return { once: grant, project: grant };
     addGrant(botId, grant);
     botsChanged();
-    return { project: root };
+    return { project: grant };
   }
   const granted = (project: string): BotGrant => {
     const bot = requireBot(botId), grant = findGrant(bot, project);
-    if (!grant) throw new Error(`「${project}」不在授权的项目里。已授权：${bot.grants.map((item) => item.label).join("、") || "无"}`);
+    if (!grant) throw new Error(`「${project}」不在授权的项目里。已授权：${bot.grants.map(grantName).join("、") || "无"}`);
     return grant;
   };
 
@@ -89,7 +115,7 @@ export function botTools(caller: BotCaller): BotTool[] {
     { name: "bot_start_work", label: "Start work",
       description: "Start a work session in one of the user's projects. It runs in the background as a session of its own; its outcome wakes this chat. It sees only `task`, so make that self-contained. A project that is not granted asks the user first. Returns the work id; its status is queued while it waits for a slot, for `after`, or for other work in the same folder.",
       parameters: { type: "object", properties: {
-        project: { ...PROJECT, description: "Name or path of a granted project, or the absolute path of another folder" },
+        project: { ...PROJECT, description: "Name or path of a granted project, `machine/name` for one on another machine, or the absolute path of another folder here" },
         title: { type: "string", minLength: 1, maxLength: BOT_LIMITS.workTitle, description: "Short title of the work" },
         task: { type: "string", minLength: 1, maxLength: BOT_LIMITS.prompt, description: "The complete task: goal, files, constraints, agreements with other projects, what counts as done" },
         access: { type: "string", enum: ["read", "write"], description: "read: look and report only. write: change files and run commands" },
@@ -106,16 +132,18 @@ export function botTools(caller: BotCaller): BotTool[] {
         const bot = requireBot(botId), engine = agent ?? kind.engine;
         let own: { id: string; cwd: string } | undefined;
         if (session) {
-          const found = await findProjectSession(bot.grants, engine, session);
-          if (found.grant.projectRoot !== allowed.project) throw new Error(`这个会话属于「${found.project}」`);
+          const { session: found, grant } = await readSession(bot.grants, engine, session, 0);
+          if (!sameGrant(grant, allowed.project)) throw new Error(`这个会话属于「${grantName(grant)}」`);
           if (found.state !== "idle") throw new Error("这个会话正在运行，等它结束再接着用");
-          if (!await confirm(`在你的会话「${found.title}」里继续工作？`, `${found.project} · ${BOT_ENGINE_LABELS[engine]}\n要做的事：${title}\n它会直接在 ${found.cwd} 里工作，不另建工作树。`, signal)) throw new Error("用户没有同意使用这个会话：另开新会话，或问用户想怎么做");
+          if (!await confirm(`在你的会话「${found.title}」里继续工作？`, `${grantName(grant)} · ${BOT_ENGINE_LABELS[engine]}\n要做的事：${title}\n它会直接在 ${found.cwd} 里工作，不另建工作树。`, signal)) throw new Error("用户没有同意使用这个会话：另开新会话，或问用户想怎么做");
           own = { id: session, cwd: found.cwd };
         }
         // With another agent than its own, the model is the one the user chose for that agent elsewhere.
         const chosen = engine === kind.engine ? kind : workers.find((item) => item.engine === engine);
         // A session of the user's keeps its own model.
-        const model = session ? undefined : chosen?.model ? { ...chosen.model, ...(engine === "pi" && chosen.effort ? { thinkingLevel: chosen.effort } : {}) } : engine === "pi" ? caller.model?.() : undefined;
+        const model = session ? undefined : chosen?.model ? { ...chosen.model, ...(engine === "pi" && chosen.effort ? { thinkingLevel: chosen.effort } : {}) } 
+          // The provider of this chat may not be set up on another machine.
+          : engine === "pi" && !allowed.project.machine ? caller.model?.() : undefined;
         const effort = session || engine === "pi" ? undefined : chosen?.effort;
         return { work: summary(botWork().start({ botId, chatId: caller.chatId(), chatEngine: caller.engine, title, prompt: task, access, engine, ...(session ? {} : { worker: kind.name }), ...allowed, ...(own ? { session: own } : {}), ...(after ? { after } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) })) };
       },
@@ -175,11 +203,16 @@ export function botTools(caller: BotCaller): BotTool[] {
         if (!grants.length) throw new Error("还没有授权的项目");
         const works = new Map(readWorks(botId).filter((work) => work.sessionId).map((work) => [work.sessionId!, work.id]));
         if (id) {
-          const session = await findProjectSession(grants, agent ?? "pi", id);
-          return { session: { ...session, grant: undefined, ...(works.has(id) ? { work: works.get(id) } : {}) }, messages: await readProjectSession(session.engine, id, session.cwd, messages) };
+          const found = await readSession(grants, agent ?? "pi", id, messages);
+          return { session: { ...found.session, grant: undefined, project: grantName(found.grant), ...(works.has(id) ? { work: works.get(id) } : {}) }, messages: found.messages };
         }
-        const sessions = await listProjectSessions(project ? [granted(project)] : grants, { engine: agent, query });
-        return { sessions: sessions.slice(0, 40).map((session) => ({ ...session, startedBy: works.has(session.id) ? `bot (${works.get(session.id)})` : "user" })), ...(sessions.length > 40 ? { more: sessions.length - 40 } : {}) };
+        const wanted = project ? [granted(project)] : grants, unreachable: string[] = [];
+        const lists = await Promise.all([listProjectSessions(wanted.filter((grant) => !grant.machine), { engine: agent, query }), ...elsewhere(wanted).map(({ machine, roots }) =>
+          callMachine<{ sessions: ProjectSession[] }>(machine, "sessions", { roots, engine: agent, query }, LOOK_MS).then((answer) => answer.sessions.map((session) => ({ ...session, project: `${machine.name}/${session.project}` })),
+            (error: Error) => { unreachable.push(error.message); return []; }))]);
+        const live = (session: ProjectSession) => session.state === "idle" ? 0 : 1;
+        const sessions = lists.flat().sort((a, b) => live(b) - live(a) || b.updatedAt.localeCompare(a.updatedAt));
+        return { ...(unreachable.length ? { unreachable } : {}), sessions: sessions.slice(0, 40).map((session) => ({ ...session, startedBy: works.has(session.id) ? `bot (${works.get(session.id)})` : "user" })), ...(sessions.length > 40 ? { more: sessions.length - 40 } : {}) };
       },
     },
 
@@ -193,16 +226,17 @@ export function botTools(caller: BotCaller): BotTool[] {
         const { project, checks, services } = fields<{ project: string; checks?: string[]; services?: BotServiceConfig[] }>(input);
         const grant = granted(project);
         if (!checks && !services) throw new Error("给出 checks 或 services");
-        const ok = await confirm(`保存「${grant.label}」的命令？`, [
+        if (services?.length && grant.machine) throw new Error("别的机器上的服务还不能启动，只能给它配置 checks");
+        const ok = await confirm(`保存「${grantName(grant)}」的命令？`, [
           ...(checks ? [checks.length ? "每次改完代码自动运行的检查：" : "不再运行检查", ...checks.map((check) => `  ${check}`)] : []),
           ...(services ? [services.length ? "联调时可以启动的服务：" : "没有服务", ...services.map((service) => `  ${service.name}：${service.command}${service.url ? `  →  ${service.url}` : ""}`)] : []),
           "以后可以在 Settings → Bots 里修改。"].join("\n"), signal);
         if (!ok) throw new Error("用户没有同意这些命令：问用户应该用什么");
         // Read again: the user may have changed the Bot while the dialog was open.
         const { grants } = requireBot(botId);
-        updateBot(botId, null, { grants: grants.map((item) => item.projectRoot === grant.projectRoot ? { ...item, ...(checks ? { checks } : {}), ...(services ? { services } : {}) } : item) });
+        updateBot(botId, null, { grants: grants.map((item) => sameGrant(item, grant) ? { ...item, ...(checks ? { checks } : {}), ...(services ? { services } : {}) } : item) });
         botsChanged();
-        return { saved: grant.label };
+        return { saved: grantName(grant) };
       },
     },
 
@@ -214,7 +248,9 @@ export function botTools(caller: BotCaller): BotTool[] {
         if (action === "list") return { services: botServices(botId) };
         if (action === "start") {
           if (!project || !name) throw new Error("start 需要 project 和 name");
-          const { service, log } = await startBotService(botId, granted(project).projectRoot, name, work);
+          const grant = granted(project);
+          if (grant.machine) throw new Error(`「${grantName(grant)}」在另一台机器上，那里的服务还不能启动：跨机器的联调先问用户怎么做`);
+          const { service, log } = await startBotService(botId, grant.projectRoot, name, work);
           return { service, log, ...(service.state === "external" && work ? { warning: `${service.url} 已经有服务在运行，它跑的不是 ${work} 的改动` } : {}) };
         }
         const service = botServices(botId).find((item) => item.id === id);
@@ -280,7 +316,7 @@ export function botTools(caller: BotCaller): BotTool[] {
       parameters: { type: "object", properties: {}, additionalProperties: false },
       async run() {
         const role = readRole(botId).trim();
-        return [...(role ? ["# 你的职责（只有用户能改）", role, ""] : []), botStateNote(requireBot(botId), readWorks(botId), listMemories(botId), botServices(botId))].join("\n");
+        return [...(role ? ["# 你的职责（只有用户能改）", role, ""] : []), botStateNote(requireBot(botId), readWorks(botId), listMemories(botId), botServices(botId), botMachines())].join("\n");
       },
     },
   ];

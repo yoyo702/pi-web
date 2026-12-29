@@ -8,9 +8,10 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { validateToolArguments, type Tool, type ToolCall } from "@earendil-works/pi-ai";
 import { BOT_GUIDELINES, botStateNote } from "./bot-context";
-import { botIdOfCwd, getBot, listBots, listMemories, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
+import { allBots, botIdOfCwd, getBot, listMemories, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
 import { botTools, type BotCaller } from "./bot-tools";
 import { botRunNotice, botsChanged, botServices, noteBotUserAction } from "./bots";
+import { botMachines } from "./bot-peers";
 import { notFound } from "./http-error";
 import { ASKING_TOOLS, BOT_WORK_ENDED, type BotEngine, type BotQuestion } from "./bot-types";
 
@@ -56,7 +57,7 @@ function launch(engine: CliEngine, state: CliState): BotLaunch | null {
       `- 上面这些 bot_ 开头的工具来自 MCP 服务器 ${BOT_MCP_NAME}。它们需要用户决定时会自己问用户，可能要等很久。项目里的文件只读，不要直接修改。`,
       "- 下面的职责和状态是这个进程启动时的，之后可能变了：派活、汇报或回答进展前用 bot_state 重新读，以它为准。",
       ...(role ? ["", "# 你的职责（只有用户能改）", role] : []),
-      "", botStateNote(bot, readWorks(bot.id), listMemories(bot.id), botServices(bot.id)),
+      "", botStateNote(bot, readWorks(bot.id), listMemories(bot.id), botServices(bot.id), botMachines()),
     ].join("\n");
   const mcp = { name: BOT_MCP_NAME, tools: botTools(callerOf(bot.id, engine, state)).map((tool) => tool.name),
     command: process.execPath, args: [join(process.cwd(), "server", "bot-tools-mcp.cjs")],
@@ -67,7 +68,7 @@ function launch(engine: CliEngine, state: CliState): BotLaunch | null {
     prompt, mcp, files,
     done() { tokens.delete(token); for (const file of Object.values(files)) if (file) rmSync(file, { force: true }); },
     effort: bot.agent.engine === engine ? bot.agent.effort : "",
-    folders: bot.grants.map((grant) => grant.projectRoot).filter((folder) => existsSync(folder)),
+    folders: bot.grants.filter((grant) => !grant.machine).map((grant) => grant.projectRoot).filter((folder) => existsSync(folder)),
   };
 }
 
@@ -129,7 +130,7 @@ function shared(): Shared {
       const own = botIdOfCwd(state.cwd);
       if (own) return getBot(own)?.notify.waiting === false;
       if (!state.quiet) return false;
-      for (const bot of listBots()) {
+      for (const bot of allBots()) {
         const work = readWorks(bot.id).find((item) => item.sessionId === idOf(state) && !BOT_WORK_ENDED.has(item.status));
         // What the server refuses by itself (lib/bot-engines.ts) is no question.
         if (work) return !bot.notify.waiting || ASKING_TOOLS.has(what) || (work.access === "read" && (work.engine === "claude" || /requestApproval$/.test(what)));
