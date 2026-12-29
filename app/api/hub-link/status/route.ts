@@ -1,7 +1,7 @@
 import { createHubStatusStream, createHubStatusTracker } from "@/lib/hub-status";
 import { createBoundedSseWriter, SSE_QUEUE_BYTES } from "@/lib/bounded-sse";
 import { botQuestions } from "@/lib/bot-agents";
-import { connectHub } from "@/lib/bot-peers";
+import { connectHub, forgetHub } from "@/lib/bot-peers";
 import { botView, listBots } from "@/lib/bot-store";
 import { getProjectCatalog } from "@/lib/project-catalog";
 import { archivedProjects } from "@/lib/pi-web-archive";
@@ -61,6 +61,8 @@ export async function GET(req: Request) {
   require("@/server/notifications.cjs");
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { machine } = require("@/server/hub-link-api.cjs") as { machine(): { machineName: string; version: string } };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const grants = require("@/server/hub-grants.cjs") as { listGrants(): { grantId: string }[] };
   const tracker = sharedTracker(workspaceStatus, machine);
 
   let cleanupStream: (() => void) | null = null;
@@ -84,6 +86,7 @@ export async function GET(req: Request) {
         closed = true;
         hubStream.close();
         disconnect?.();
+        try { if (!grants.listGrants().some(({ grantId }) => grantId === hub.grantId)) forgetHub(hub.grantId); } catch { /* It cannot be read now. */ }
         writer?.close();
         req.signal?.removeEventListener("abort", cleanup);
         try { controller.close(); } catch { /* already closed */ }

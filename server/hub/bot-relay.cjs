@@ -17,7 +17,7 @@ const PATH = "/api/hub-link/bots";
 /** What a machine may ask of another one, and how long that may take. A merge waits for Git and its hooks. */
 const CALL_MS = 60_000;
 const MERGE_MS = 360_000;
-const OPERATIONS = new Map([["start", CALL_MS], ["message", CALL_MS], ["stop", CALL_MS], ["permit", CALL_MS], ["merge", MERGE_MS], ["discard", MERGE_MS],
+const OPERATIONS = new Map([["start", CALL_MS], ["message", CALL_MS], ["stop", CALL_MS], ["permit", CALL_MS], ["settings", CALL_MS], ["merge", MERGE_MS], ["discard", MERGE_MS],
   ["news", CALL_MS], ["sessions", CALL_MS], ["session", CALL_MS]]);
 /** Calls of one machine at once. */
 const MAX_CALLS = 32;

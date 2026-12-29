@@ -90,7 +90,7 @@ export const chatQueueStoreFor = workspaceService(scope => {
   }
 
   // The in-flight lock lives here, not on the ChatQueue snapshot: workspace tabs
-  // can stay mounted while hidden, so more than one CodexAssistantThread instance
+  // can stay mounted while hidden, so more than one AgentThread
   // can share a draftKey. Keying the lock by queue key (instead of a per-component
   // ref) stops both instances from sending the same head item at once. Only controls subscribe
   // to lock changes. The queue snapshot stays stable.

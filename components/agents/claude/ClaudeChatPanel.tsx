@@ -14,6 +14,7 @@ import { ChatSync, useDelivery } from "@/components/ChatSync";
 import { subscribePageResume } from "@/lib/page-resume";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { keepSame } from "@/lib/same-fields";
 import { claudeActivity, claudeConversationItems, type ClaudeRecord } from "@/lib/agents/claude-conversation";
 import { formatRunDuration } from "@/lib/run-duration";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
@@ -332,10 +333,12 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
     };
   }, [adoptPermissionMode, apply, cwd, fetch, reloadKey, sessionId, streamFailure, workspaceApi]);
 
+  const shownItems = useRef<ReturnType<typeof claudeConversationItems>>([]);
   const items = useMemo(() => {
     const seen = new Set([...history, ...events].flatMap((record) => record.type === "user" && record.uuid ? [record.uuid] : []));
-    return claudeConversationItems([...history, ...events, ...pending.filter((record) => !seen.has(record.uuid ?? ""))]);
+    return keepSame(shownItems.current, claudeConversationItems([...history, ...events, ...pending.filter((record) => !seen.has(record.uuid ?? ""))]));
   }, [events, history, pending]);
+  useEffect(() => { shownItems.current = items; }, [items]);
 
   // Sub-agent records and progress streamed in this runtime, by Agent tool
   // call (starting from the background agents' progress, whose events may be

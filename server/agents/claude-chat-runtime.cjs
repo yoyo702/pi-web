@@ -269,7 +269,7 @@ function handleRecord(state, record) {
       emit(state, { type: "system", subtype: "status", compacting, ...(mode ? { permissionMode: mode } : {}) });
     } else if (record.subtype === "compact_boundary") {
       const compact = catalog.compactRecord(record);
-      if (compact) emit(state, dated(compact));
+      if (compact) emit(state, compact);
     } else if (TASK_EVENTS.has(record.subtype) && typeof record.tool_use_id === "string") {
       const usage = record.usage ?? {};
       const progress = {

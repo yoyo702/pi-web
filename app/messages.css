@@ -37,13 +37,13 @@
 .message-steps > button:hover { color: var(--text); }
 .message-steps > button svg { flex: none; }
 .message-steps > button[aria-expanded="true"] svg { transform: rotate(90deg); }
-.message-steps-body { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 0 6px; padding-left: 12px; border-left: 1px solid var(--border); }
+.message-steps-body, .claude-agent-steps-body { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 0 6px; padding-left: 12px; border-left: 1px solid var(--border); }
 
 .message-notice { color: var(--text-dim); font-size: 11px; font-style: italic; overflow-wrap: anywhere; }
 .message-notice[data-tone="error"] { color: #f87171; font-style: normal; }
 .message-error { padding: 8px 12px; border: 1px solid #e01a4f; border-radius: 6px; background: rgba(224, 26, 79, 0.08); color: #e01a4f; font: 12.5px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .message-error header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-.message-more { display: flex; gap: 10px; padding: 0 10px; color: var(--text-dim); font-size: 11px; }
+.message-more { display: flex; gap: 10px; padding: 4px 10px 0; color: var(--text-dim); font-size: 11px; }
 .message-more :is(a, button) { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
 /* A note for the model that a chat keeps, opened only when wanted. */
 .hidden-note { display: flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: none; color: var(--text-dim); font: inherit; font-size: 12px; cursor: pointer; }
@@ -54,7 +54,7 @@
 .message-card > header strong { color: var(--text-muted); font-family: var(--font-mono); font-weight: 650; }
 .message-card > header time { margin-left: auto; font-size: 10px; }
 .message-card-body { padding: 8px 12px; }
-.message-card-body h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.message-card-body > h3 { margin: 0; font-size: 15px; font-weight: 700; }
 .message-card-body > p { margin: 3px 0 10px; font-size: 14px; }
 .message-card small { color: var(--text-dim); font-size: 12px; }
 .message-card > footer { display: flex; align-items: center; gap: 8px; padding: 4px 9px; border-top: 1px solid var(--border); background: var(--bg-subtle); }
@@ -72,6 +72,7 @@
 .tool-card[data-state="failed"] .tool-card-line strong { color: #f87171; }
 .tool-card[data-state="running"] .tool-card-line strong { color: var(--text-muted); }
 .tool-card-line span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-card-line span[data-whole] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-card-line small { flex: none; font: inherit; font-variant-numeric: tabular-nums; }
 .tool-card-line svg { flex: none; transition: transform 0.15s; }
 .tool-card-line[aria-expanded="true"] svg { transform: rotate(180deg); }

@@ -2,11 +2,12 @@
 // a stand-in, a hidden Bot of its own (`saveGuest`), so that its work runs through the same manager as any
 // other: order, worktrees, checks, limits, restarts. What happens to it is told to the machine of the Bot after
 // every change, all of it each time, until that machine has confirmed it.
-import { badRequest, conflict, notFound } from "./http-error";
-import { callMachine, machineState } from "./bot-peers";
+import { createHash } from "node:crypto";
+import { badRequest, conflict, HttpError, notFound } from "./http-error";
+import { callMachine, findMachine, machineState } from "./bot-peers";
 import { findProjectSession, listProjectSessions, readProjectSession } from "./bot-sessions";
-import { allBots, machineOf, patchWork, readWorks, requireGuest, saveGuest, type BotInput } from "./bot-store";
-import { BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_NEWS, type BotEngine, type BotGrant, type BotMachine, type BotWork, type BotWorkNews } from "./bot-types";
+import { allBots, getBot, getGuest, machineOf, patchWork, readWorks, saveGuest, type BotInput } from "./bot-store";
+import { BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_NEWS, sameMachine, type Bot, type BotEngine, type BotGrant, type BotMachine, type BotWork, type BotWorkNews } from "./bot-types";
 import type { BotWorkManager } from "./bot-work";
 import { getProjectCatalog } from "./project-catalog";
 
@@ -17,12 +18,15 @@ const RECENT = 7 * 24 * 3_600_000;
 type Input = Record<string, unknown>;
 export type BotGuests = ReturnType<typeof createBotGuests>;
 
-export function createBotGuests({ manager, call = callMachine, state = machineState }: { manager: BotWorkManager; call?: typeof callMachine; state?: typeof machineState }) {
-  /** What the other machine has confirmed, by work. */
-  const confirmed = new Map<string, string>();
-  let timer: ReturnType<typeof setTimeout> | undefined, telling = false, again = false, closed = false, last = 0;
+export function createBotGuests({ manager, call = callMachine, state = machineState, find = findMachine }: { manager: BotWorkManager; call?: typeof callMachine; state?: typeof machineState; find?: typeof findMachine }) {
+  /** What the other machine has confirmed: a hash by work, for each stand-in. */
+  const confirmed = new Map<string, Map<string, string>>();
+  /** Stand-ins that are telling right now, and whether something changed meanwhile. */
+  const telling = new Map<string, boolean>();
+  let timer: ReturnType<typeof setTimeout> | undefined, closed = false, last = 0;
 
   const newsOf = (work: BotWork) => Object.fromEntries(BOT_WORK_NEWS.map((field) => [field, work[field]])) as Omit<BotWorkNews, "id" | "at">;
+  const hashOf = (work: BotWork) => createHash("sha256").update(JSON.stringify(newsOf(work))).digest("base64");
   /** Rises also when the clock does not, so that the order is never in doubt. */
   const stamped = (work: BotWork): BotWorkNews => ({ id: work.id, at: last = Math.max(last + 1, Date.now()), ...newsOf(work) });
   const workOf = (botId: string, id: string): BotWork => {
@@ -31,38 +35,41 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
     return work;
   };
 
-  async function tellAll(): Promise<void> {
-    for (const { id, guest } of allBots()) {
-      if (!guest || state(guest.machine) !== "online") continue;
-      for (const work of readWorks(id)) {
-        if (BOT_WORK_ENDED.has(work.status) && !work.reportPending && Date.now() - (work.endedAt ?? 0) > RECENT) continue;
-        const news = JSON.stringify(newsOf(work));
-        if (confirmed.get(work.id) === news) continue;
-        try {
-          const { stop } = await call<{ stop?: boolean }>(guest.machine, "news", { botId: guest.botId, news: stamped(work) });
-          confirmed.set(work.id, news);
-          const now = readWorks(id).find((item) => item.id === work.id);
-          if (now?.reportPending && JSON.stringify(newsOf(now)) === news) patchWork(id, work.id, { reportPending: undefined });
-          if (stop && !BOT_WORK_ENDED.has(work.status)) await manager.stop(id, work.id);
-        } catch (error) {
-          console.warn(`[bots] could not tell ${guest.machine.name} about ${work.id} yet: ${error instanceof Error ? error.message : String(error)}`);
-          break;
-        }
-      }
+  async function tellOne({ id, guest }: Bot): Promise<void> {
+    const works = readWorks(id), before = confirmed.get(id), known = new Map<string, string>();
+    // Without the works that are gone.
+    for (const work of works) { const hash = before?.get(work.id); if (hash) known.set(work.id, hash); }
+    confirmed.set(id, known);
+    for (const work of works) {
+      if (BOT_WORK_ENDED.has(work.status) && !work.reportPending && Date.now() - (work.endedAt ?? 0) > RECENT) continue;
+      const hash = hashOf(work);
+      if (known.get(work.id) === hash) continue;
+      const tell = () => call<{ stop?: boolean; behind?: number }>(guest!.machine, "news", { botId: guest!.botId, news: stamped(work) });
+      let answer = await tell();
+      if (answer.behind) { last = Math.max(last, answer.behind); answer = await tell(); }
+      known.set(work.id, hash);
+      const now = readWorks(id).find((item) => item.id === work.id);
+      if (now?.reportPending && hashOf(now) === hash) patchWork(id, work.id, { reportPending: undefined });
+      if (answer.stop && !BOT_WORK_ENDED.has(work.status)) await manager.stop(id, work.id);
     }
   }
-  async function run(): Promise<void> {
-    timer = undefined;
-    if (telling) { again = true; return; }
-    telling = true;
-    try { await tellAll(); } catch (error) { console.error("[bots] work of other machines:", error); }
-    telling = false;
-    if (again) { again = false; tell(); }
+  /** Each Bot by itself: a machine that does not answer never holds up what others wait for. */
+  async function run(bot: Bot): Promise<void> {
+    if (telling.has(bot.id)) { telling.set(bot.id, true); return; }
+    telling.set(bot.id, false);
+    try { await tellOne(bot); }
+    catch (error) { console.warn(`[bots] could not tell ${bot.guest!.machine.name} about its work yet: ${error instanceof Error ? error.message : String(error)}`); }
+    const again = telling.get(bot.id);
+    telling.delete(bot.id);
+    if (again) tell();
   }
   /** Something may have changed. */
   function tell(): void {
     if (closed || timer) return;
-    timer = setTimeout(() => { void run(); }, COLLECT);
+    timer = setTimeout(() => {
+      timer = undefined;
+      for (const bot of allBots()) if (bot.guest && state(bot.guest.machine) === "online") void run(bot);
+    }, COLLECT);
     timer.unref?.();
   }
 
@@ -70,16 +77,21 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
   const projects = (roots: unknown): BotGrant[] => getProjectCatalog().projects.filter((item) => Array.isArray(roots) && roots.includes(item.projectRoot))
     .map(({ projectRoot, label }) => ({ projectRoot, label, access: "read", worktree: true }));
 
-  function start(botId: string, input: Input): BotWork {
-    const { id, title, prompt, engine, access, projectRoot, worker, model, effort, adopted, cwd, sessionId, inbox, createdAt } = (input.work ?? {}) as Partial<BotWork>;
+  async function start(botId: string, input: Input): Promise<BotWork> {
+    const { id, title, prompt, engine, access, projectRoot, worker, model, effort, adopted, sessionId, inbox, createdAt } = (input.work ?? {}) as Partial<BotWork>;
     if (typeof id !== "string" || !/^w-[0-9a-f]{8}$/.test(id) || !title || !prompt || prompt.length > BOT_LIMITS.prompt || !BOT_ENGINES.includes(engine!) || (access !== "read" && access !== "write")) throw badRequest("看不懂派来的活：两边的 TianForge 版本可能不一样");
     const [project] = projects([projectRoot]);
     if (!project) throw notFound(`这台机器的项目里没有 ${String(projectRoot)}`);
-    if (adopted && (!sessionId || !cwd)) throw badRequest("要接着用的会话不完整");
+    // The user agreed to a session of this project, and only this machine knows where it runs.
+    const own = adopted ? await findProjectSession([project], engine!, String(sessionId)) : null;
     return manager.accept({ id, botId, chatId: "", title: title.slice(0, BOT_LIMITS.workTitle), prompt, engine: engine!, access, projectRoot: project.projectRoot, projectLabel: project.label,
       ...(worker ? { worker } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(adopted ? { adopted } : {}), ...(inbox?.length ? { inbox } : {}),
-      status: "queued", cwd: adopted ? cwd! : null, sessionId: adopted ? sessionId! : null, createdAt: createdAt ?? Date.now(), startedAt: null, endedAt: null });
+      status: "queued", cwd: own?.cwd ?? null, sessionId: own?.id ?? null, createdAt: createdAt ?? Date.now(), startedAt: null, endedAt: null });
   }
+
+  /** Whether what belongs to `owner` is none of this machine's business. One that left the Hub and came back under another name is let in. */
+  const isOthers = (owner: BotMachine | undefined, machine: BotMachine) => !!owner && !sameMachine(owner, machine) && !!find(owner);
+  const refused = () => new HttpError(403, "这不是这台机器派的活");
 
   /** A call from `from`, whose id and name the Hub vouches for. */
   async function handle(from: unknown, op: string, input: Input): Promise<unknown> {
@@ -87,6 +99,7 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
     if (op === "news") {
       const news = input.news as BotWorkNews | undefined;
       if (typeof input.botId !== "string" || typeof news?.id !== "string") throw badRequest("news is required");
+      if (getBot(input.botId) && isOthers(readWorks(input.botId).find((work) => work.id === news.id)?.machine, machine)) throw refused();
       return manager.follow(input.botId, news.id, news);
     }
     if (op === "sessions") return { sessions: await listProjectSessions(projects(input.roots), { engine: input.engine as BotEngine | undefined, query: typeof input.query === "string" ? input.query : undefined }) };
@@ -94,13 +107,16 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
       const { grant, ...session } = await findProjectSession(projects(input.roots), input.engine as BotEngine, String(input.id));
       return { session: { ...session, projectRoot: grant.projectRoot }, messages: input.messages === 0 ? [] : await readProjectSession(session.engine, session.id, session.cwd, typeof input.messages === "number" ? input.messages : undefined) };
     }
-    const { id: botId, ...settings } = (input.bot ?? {}) as { id?: string } & Pick<BotInput, "name" | "approvals" | "limits" | "notify">;
+    const { id: botId, ...settings } = (input.bot ?? {}) as { id?: string } & Pick<BotInput, "name" | "approvals" | "limits" | "notify" | "paused">;
     const workId = String(input.workId ?? "");
     if (typeof botId !== "string") throw badRequest("bot is required");
-    if (op !== "start") requireGuest(botId);
+    const guest = getGuest(botId);
+    if (!guest && op !== "start") throw notFound("没有这个 Bot 派来的活");
+    if (isOthers(guest?.guest?.machine, machine)) throw refused();
     const { id } = saveGuest(botId, machine, settings, input.grant as BotGrant);
     switch (op) {
-      case "start": return stamped(workOf(id, start(id, input).id));
+      case "start": return stamped(workOf(id, (await start(id, input)).id));
+      case "settings": void manager.pump(); return {};
       case "message": await manager.message(id, workId, String(input.text ?? ""), { id: "", engine: "pi" }, input.interrupt === true); break;
       case "stop": await manager.stop(id, workId); break;
       case "permit": await manager.answer(id, workId, String(input.askId ?? ""), input.allow === true); break;

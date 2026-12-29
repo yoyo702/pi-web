@@ -9,14 +9,23 @@ export interface ModelEntry { key: string; label: string; detail?: string; group
 
 const GAP = 6, EDGE = 8, SEARCH_FROM = 8;
 
-/** Opens beside its button, above it where there is no room below, and closes on Escape or a press elsewhere. */
+const CHOICES = '[role="option"], button:not(:disabled)';
+/** Opens beside its button, above it where there is no room below, and closes on Escape or a press elsewhere. ↑ and ↓ go through what is in it. */
 export function Popover({ anchor, label, className = "", align = "start", onClose, children }: { anchor: RefObject<HTMLElement | null>; label: string; className?: string; align?: "start" | "end"; onClose(): void; children: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null), close = useRef(onClose);
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   useEffect(() => { close.current = onClose; });
   useEffect(() => {
     const outside = (event: PointerEvent) => { if (!panel.current?.contains(event.target as Node) && !anchor.current?.contains(event.target as Node)) close.current(); };
-    const keys = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); close.current(); anchor.current?.focus(); } };
+    const keys = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.stopPropagation(); close.current(); anchor.current?.focus(); return; }
+      const inside = panel.current, down = event.key === "ArrowDown", field = event.target instanceof HTMLInputElement;
+      if (!inside?.contains(event.target as Node) || !(down || event.key === "ArrowUp" || (!field && (event.key === "Home" || event.key === "End")))) return;
+      const choices = [...inside.querySelectorAll<HTMLElement>(CHOICES)], at = choices.indexOf(document.activeElement as HTMLElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 : down ? (at + 1) % choices.length : (at <= 0 ? choices.length : at) - 1;
+      event.preventDefault();
+      choices[next]?.focus();
+    };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", keys, true);
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", keys, true); };
@@ -35,6 +44,14 @@ export function Popover({ anchor, label, className = "", align = "start", onClos
     window.addEventListener("resize", put); window.addEventListener("scroll", put, true);
     return () => { sizes?.disconnect(); window.removeEventListener("resize", put); window.removeEventListener("scroll", put, true); };
   }, [align, anchor]);
+  // It lies at the end of the page, where Tab would not find it from its button.
+  const placed = place !== null;
+  useLayoutEffect(() => {
+    const inside = panel.current, from = anchor.current;
+    if (!placed || !inside) return;
+    if (!inside.contains(document.activeElement)) (inside.querySelector<HTMLElement>('[aria-selected="true"]') ?? inside.querySelector<HTMLElement>(CHOICES))?.focus({ preventScroll: true });
+    return () => { if (inside.contains(document.activeElement)) from?.focus({ preventScroll: true }); };
+  }, [anchor, placed]);
   return createPortal(<div ref={panel} className={`popover ${className}`} role="dialog" data-owns-escape aria-label={label} style={place ?? { visibility: "hidden" }}>{children}</div>, document.body);
 }
 
@@ -68,7 +85,8 @@ export function ModelList({ label, models, value, none, note, custom, search = t
       {needle && !shown.length && <p>No matching model</p>}
       {note && <p role="note">{note}</p>}
     </div>
-    {custom && <form onSubmit={(event) => { event.preventDefault(); const typed = String(new FormData(event.currentTarget).get("model") ?? "").trim(); if (typed) onPick(typed); }}>
+    {/* In the page it lies in the form of a message box, which would send. */}
+    {custom && <form onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); const typed = String(new FormData(event.currentTarget).get("model") ?? "").trim(); if (typed) onPick(typed); }}>
       <input name="model" aria-label="Model ID" placeholder={custom.placeholder} defaultValue={custom.value} pattern={custom.pattern} maxLength={120} autoComplete="off" spellCheck={false} /><button type="submit">Use</button>
     </form>}
   </div>;

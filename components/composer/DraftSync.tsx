@@ -16,8 +16,10 @@ export function DraftSync({ draftKey, onValue, onRestore }: {
   const [issue, setIssue] = useState<DraftIssue>();
   const [pending, setPending] = useState<ChatDraft>();
   const [canRecover, setCanRecover] = useState(true);
-  const restore = useRef(onRestore);
+  // Watching anew asks the Hub at once, so what is called must never be a reason to.
+  const restore = useRef(onRestore), text = useRef(onValue);
   restore.current = onRestore;
+  text.current = onValue;
   const drafts = draftStoreFor(scope);
   useEffect(() => {
     if (!draftKey) return;
@@ -30,9 +32,9 @@ export function DraftSync({ draftKey, onValue, onRestore }: {
     };
     update(false);
     const unsubscribe = drafts.subscribe(draftKey, update);
-    const stop = sharedDraftsFor(scope).watch(draftKey, { issue: setIssue, text: onValue });
+    const stop = sharedDraftsFor(scope).watch(draftKey, { issue: setIssue, text: (value) => text.current(value) });
     return () => { unsubscribe(); stop?.(); };
-  }, [scope, drafts, draftKey, onValue]);
+  }, [scope, drafts, draftKey]);
   const host = useContext(HubStatusHost);
   const warning = useRef<HTMLDivElement>(null);
   const label = pending ? "Unconfirmed send" : issue?.message;

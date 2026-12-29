@@ -12,7 +12,7 @@ const PROMPT = "Round the **total** and run:\n\n- the type check\n- the tests";
 const PATCH = `--- a/src/price.ts\n+++ b/src/price.ts\n@@ -1 +1 @@\n-export const total = sum;\n+export const total = Math.round(sum);\n`;
 const ANSWER = "Working on it\n\nThe total is **rounded** now.\n\n```ts\nexport const total = Math.round(sum);\n```\n\n| Check | Result |\n| --- | --- |\n| Types | passed |\n| Tests | 1 failed |";
 
-async function open(page: Page, engine: Engine) {
+async function open(page: Page, engine: Engine, more: object[] = []) {
   await page.addInitScript(() => {
     // Each chat on a page of its own, without what the one before left.
     if (!sessionStorage.getItem("fresh")) { localStorage.clear(); sessionStorage.setItem("fresh", "1"); }
@@ -28,6 +28,7 @@ async function open(page: Page, engine: Engine) {
       call("types", "bash", { command: "npm run typecheck" }), result("types", "bash", "No errors"),
       call("tests", "bash", { command: "npm test" }), result("tests", "bash", "1 failed", { isError: true }),
       { role: "assistant", stopReason: "stop", timestamp: at + 60_000, content: [{ type: "text", text: ANSWER }] },
+      ...more,
     ];
     await mockRunningSession(page, undefined, { busy: false, messages, entryIds: messages.map((_, index) => index === messages.length - 1 ? "tip" : `m${index}`) });
   } else {
@@ -113,4 +114,42 @@ test("a turn with tools looks the same in every chat", async ({ context }, info)
   expect(seen.Claude).toEqual(seen.Pi);
   // Codex reads files with commands, so only the text of that line is another one.
   expect(seen.Codex).toEqual(seen.Pi);
+});
+
+test("a reply that grows in jumps stays in view until the reader goes up", async ({ page, isMobile }) => {
+  test.skip(isMobile, "the wheel");
+  const chat = await open(page, "Codex"), viewport = chat.locator(".agent-viewport"), latest = chat.getByRole("button", { name: "Latest" });
+  const emit = (event: object) => page.evaluate((data) => (window as unknown as { __codexStreams: { emit(data: unknown): void }[] }).__codexStreams.at(-1)!.emit(data), event);
+  await emit({ method: "turn/started", params: { turn: { id: "turn-2" } } });
+  for (let step = 0; step < 12; step++) await emit({ method: "item/agentMessage/delta", params: { itemId: "long", delta: `${"A line of the reply.\n\n".repeat(8)}` } });
+  const left = () => viewport.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight);
+  await expect.poll(left).toBeLessThan(5);
+  await expect(latest).toHaveCount(0);
+  await viewport.hover();
+  await page.mouse.wheel(0, -500);
+  await expect(latest).toBeVisible();
+  const before = await viewport.evaluate((element) => element.scrollTop);
+  await emit({ method: "item/agentMessage/delta", params: { itemId: "long", delta: "More.\n\n".repeat(20) } });
+  await page.waitForTimeout(400);
+  expect(Math.abs(await viewport.evaluate((element) => element.scrollTop) - before)).toBeLessThan(5);
+  await latest.click();
+  await expect.poll(left).toBeLessThan(5);
+});
+
+test("Pi: folders cannot be opened as files, a long path is read in full, and commands of the user keep their distance", async ({ page }) => {
+  const long = `${cwd}/src/features/checkout/components/summary/OrderSummaryWithDiscountsAndTaxes.tsx`;
+  const chat = await open(page, "Pi", [
+    { role: "bashExecution", command: "git status", output: "clean", exitCode: 0, timestamp: at + 61_000 },
+    { role: "bashExecution", command: "git log", output: "one", exitCode: 0, timestamp: at + 62_000 },
+    { role: "assistant", stopReason: "error", errorMessage: "stopped", timestamp: at + 63_000, content: [{ type: "toolCall", toolCallId: "ls", toolName: "ls", input: { path: `${cwd}/src` } }, { type: "toolCall", toolCallId: "far", toolName: "read", input: { path: long } }] },
+  ]);
+  const [first, second] = await Promise.all(["git status", "git log"].map((name) => chat.locator(".tool-card", { hasText: name }).boundingBox()));
+  expect(second!.y - first!.y - first!.height).toBeGreaterThanOrEqual(10);
+  await chat.getByRole("button", { name: /^ls/ }).click();
+  await expect(chat.getByText("Running…")).toBeVisible();
+  await expect(chat.getByRole("button", { name: "Open file" })).toHaveCount(0);
+  const line = chat.getByRole("button", { name: /OrderSummary/ });
+  await line.click();
+  await expect(chat.getByRole("button", { name: "Open file" })).toHaveCount(1);
+  expect(await line.locator("span").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });

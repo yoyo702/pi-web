@@ -4,7 +4,8 @@
 // uncommitted changes stay as they are. Never pushes, never resets.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { allowFileRoot } from "./allowed-roots";
@@ -77,25 +78,29 @@ export async function createBotWorktree(projectRoot: string, workId: string): Pr
   return { worktree: { path, branch, base, baseSha, repoRoot, ...(local.length ? { local } : {}) }, cwd, uncommitted: lines(await git(repoRoot, ["status", "--porcelain"])).length };
 }
 
-/** Lines of a new file, which a diff leaves out. Large and binary ones count none. */
-function linesOf(file: string): number {
-  try {
-    if (statSync(file).size > 1024 * 1024) return 0;
-    const text = readFileSync(file, "utf8");
-    return text.includes("\0") || !text ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
-  } catch { return 0; }
+/** Lines of new files, which a diff leaves out. Binary ones count none, and it stops where counting would take long. */
+async function linesOf(files: string[]): Promise<number> {
+  let left = 4 * 1024 * 1024, lines = 0;
+  for (const file of files) try {
+    const { size } = await stat(file);
+    if (size > left) break;
+    left -= size;
+    const text = await readFile(file, "utf8");
+    if (text && !text.includes("\0")) lines += text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+  } catch { /* It is gone, or a link to nothing. */ }
+  return lines;
 }
 /** What the work changed since it was cut, committed or not. */
 export async function readBotChange({ path, baseSha }: BotWorktree): Promise<BotWorkChange> {
   // The base moves when the work merges newer commits of its base branch into itself.
   const from = await git(path, ["merge-base", baseSha, "HEAD"]).then((value) => value.trim(), () => baseSha);
-  const [stat, untracked] = await Promise.all([
+  const [summary, untracked] = await Promise.all([
     git(path, ["--no-optional-locks", "diff", "--shortstat", from]),
     git(path, ["ls-files", "--others", "--exclude-standard", "-z"]),
   ]);
-  const number = (pattern: RegExp) => Number(stat.match(pattern)?.[1] ?? 0);
+  const number = (pattern: RegExp) => Number(summary.match(pattern)?.[1] ?? 0);
   const fresh = untracked.split("\0").filter(Boolean);
-  return { files: number(/(\d+) files? changed/) + fresh.length, added: number(/(\d+) insertion/) + fresh.slice(0, 200).reduce((sum, file) => sum + linesOf(join(path, file)), 0), removed: number(/(\d+) deletion/) };
+  return { files: number(/(\d+) files? changed/) + fresh.length, added: number(/(\d+) insertion/) + await linesOf(fresh.slice(0, 200).map((file) => join(path, file))), removed: number(/(\d+) deletion/) };
 }
 
 /** Tells one state of a folder's files from another; undefined outside Git. */

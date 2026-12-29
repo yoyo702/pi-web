@@ -13,7 +13,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, normalize } from "node:path";
-import { badRequest, conflict, notFound } from "./http-error";
+import { badRequest, conflict, HttpError, notFound } from "./http-error";
 import { runChecks } from "./bot-commands";
 import { limitResetAt, type WorkerEvent, type WorkerSession, type WorkerSetup } from "./bot-engines";
 import { createBotWorktree, discardBotWork, mergeBotWork, readBotChange, readBotState } from "./bot-git";
@@ -106,6 +106,8 @@ export function createBotWorkManager(deps: BotWorkDeps) {
   const sending = new Set<string>();
   /** Work that a machine may have got without saying so: when to ask it again. It takes the same work only once. */
   const unanswered = new Map<string, number>();
+  /** The Bot's settings that each machine with work of it has. */
+  const settled = new Map<string, string>();
 
   function update(work: BotWork, patch: Partial<BotWork>): BotWork | null {
     const next = patchWork(work.botId, work.id, patch);
@@ -262,15 +264,32 @@ export function createBotWorkManager(deps: BotWorkDeps) {
   // Other machines
 
   const there = (work: BotWork) => {
-    if (!deps.remote) throw new PeerUnreachable(`「${work.machine!.name}」现在连不上`);
+    if (!deps.remote) throw new PeerUnreachable(`「${work.machine!.name}」现在连不上`, false);
     return deps.remote;
   };
   /** Asks the machine that has the work. It gets the Bot's current settings each time. */
   function ask(work: BotWork, op: string, input: object = {}): Promise<unknown> {
-    const bot = requireBot(work.botId), { id, name, approvals, limits, notify } = bot;
+    const bot = requireBot(work.botId), settings = settingsOf(bot);
     // A project allowed only once is not among the grants.
     const { checks, worktree, label } = grantOf(bot, work) ?? { checks: undefined, worktree: true, label: basename(work.projectRoot) };
-    return there(work).call(work.machine!, op, { bot: { id, name, approvals, limits, notify }, grant: { projectRoot: work.projectRoot, label, access: work.access, worktree, ...(checks ? { checks } : {}) }, workId: work.id, ...input });
+    return there(work).call(work.machine!, op, { bot: settings, grant: { projectRoot: work.projectRoot, label, access: work.access, worktree, ...(checks ? { checks } : {}) }, workId: work.id, ...input })
+      .then((answer) => { settled.set(`${work.botId} ${work.machine!.id}`, JSON.stringify(settings)); return answer; });
+  }
+  const settingsOf = ({ id, name, approvals, limits, notify, paused }: Bot) => ({ id, name, approvals, limits, notify, paused });
+  const stopping = new Set<string>();
+  /** What the user changed counts for work that waits or runs elsewhere too: a stop it has not heard of, a pause, other limits. */
+  function settle(bot: Bot): void {
+    for (const work of worksOf(bot)) if (work.stopWanted && !stopping.has(work.id) && deps.remote?.state(work.machine!) === "online") {
+      stopping.add(work.id);
+      void stopThere(work).finally(() => stopping.delete(work.id));
+    }
+    const text = JSON.stringify(settingsOf(bot)), machines = new Map(worksOf(bot).filter((work) => work.dispatched && !BOT_WORK_ENDED.has(work.status)).map((work) => [work.machine!.id, work]));
+    for (const [id, work] of machines) {
+      const key = `${bot.id} ${id}`, before = settled.get(key);
+      if (before === text || deps.remote?.state(work.machine!) !== "online") continue;
+      settled.set(key, text);
+      ask(work, "settings").catch((error) => { if (settled.get(key) === text) settled.delete(key); console.warn(`[bots] ${work.machine!.name} does not have the settings of ${bot.id} yet: ${String(error)}`); });
+    }
   }
 
   /** Takes over what the machine told. The chat hears of an outcome once, also when several answers carry it. */
@@ -294,17 +313,21 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       if (current(work)?.status === "stopped") await stopThere(update(work, { dispatched: true }) ?? work);
       else { update(work, { inbox: undefined }); apply(work, news); }
     } catch (error) {
-      if (error instanceof PeerUnreachable) unanswered.set(work.id, now() + HAND_OVER_AGAIN);
+      if (error instanceof PeerUnreachable) { if (error.sent) unanswered.set(work.id, now() + HAND_OVER_AGAIN); }
       else { unanswered.delete(work.id); if (current(work)?.status !== "stopped") await fail(work, error); }
     } finally { sending.delete(work.id); void pump(); }
   }
 
   /** Stops it there, or as soon as that machine can be reached again. */
   async function stopThere(work: BotWork): Promise<BotWork> {
-    const stopped = { status: "stopped", endedAt: now(), ask: undefined, inbox: undefined, quietSince: undefined, reportPending: undefined } as const;
-    if (work.dispatched) try { return apply(work, await ask(work, "stop"), true); }
-    catch (error) { console.warn(`[bots] could not stop ${work.id} on its machine yet: ${String(error)}`); }
-    return update(work, { ...stopped, stopWanted: true }) ?? work;
+    const stopped = { status: "stopped", endedAt: work.endedAt ?? now(), ask: undefined, inbox: undefined, quietSince: undefined, reportPending: undefined } as const;
+    let known = true;
+    if (work.dispatched || work.stopWanted) try { const saved = apply(work, await ask(work, "stop"), true); return update(saved, { stopWanted: undefined }) ?? saved; }
+    catch (error) {
+      known = !(error instanceof HttpError && error.status === 404);
+      if (known) console.warn(`[bots] could not stop ${work.id} on its machine yet: ${String(error)}`);
+    }
+    return update(work, { ...stopped, stopWanted: known ? true : undefined }) ?? work;
   }
 
   const active = (work: BotWork) => work.status === "running" || work.status === "waiting_user" || work.status === "checking";
@@ -337,7 +360,9 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       for (const { id } of allBots()) try {
         for (;;) {
           const bot = getBot(id);
-          if (!bot || bot.paused || closed) break;
+          if (!bot || closed) break;
+          settle(bot);
+          if (bot.paused) break;
           const works = readWorks(id);
           const everywhere = allBots().flatMap((other) => readWorks(other.id));
           const ready = works.filter((work) => work.status === "queued" && !work.dispatched).map((work) => ({ work, gate: gate(bot, work, works, everywhere) })).find((item) => item.gate !== "wait");
@@ -357,7 +382,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
   function tick(): void {
     let due = false;
     for (const bot of allBots()) for (const work of worksOf(bot)) {
-      if (work.machine) { due ||= work.status === "queued" && !work.dispatched; continue; }
+      if (work.machine) { due ||= !BOT_WORK_ENDED.has(work.status) || !!work.stopWanted; continue; }
       if (botWorkDeliverable(work) && work.change?.files === 0 && now() - (work.endedAt ?? now()) > UNCHANGED_KEPT) void tidy(work);
       if (work.status === "queued" && work.resumeAt && work.resumeAt <= now()) due = true;
       const session = following.get(work.id)?.session;
@@ -386,7 +411,12 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     if (!botWorkDeliverable(work)) throw conflict(refusal);
     if (seen !== undefined && work.endedAt !== seen) throw conflict("这个活在你确认之前又跑过一次：看过新的改动再决定");
     delivering.add(lock);
-    try { return work.machine ? apply(work, await ask(work, op!, { seen: work.endedAt })) : update(work, { delivery: await act(work) }) ?? work; } finally { delivering.delete(lock); }
+    try { return work.machine ? apply(work, await ask(work, op!, { seen: work.endedAt })) : update(work, { delivery: await act(work) }) ?? work; }
+    catch (error) {
+      // That machine was set up anew and knows nothing of it: there is nothing left to throw away.
+      if (work.machine && op === "discard" && error instanceof HttpError && error.status === 404) return update(work, { delivery: { state: "discarded", at: now() } }) ?? work;
+      throw error;
+    } finally { delivering.delete(lock); }
   }
   /** Removes the worktree of work that changed nothing and was not taken up again. */
   async function tidy(work: BotWork): Promise<void> {
@@ -446,12 +476,16 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       return work;
     },
 
-    /** News of work on another machine. `stop` tells it that nobody waits for this work any more. */
-    follow(botId: string, workId: string, news: BotWorkNews): { stop?: true } {
+    /**
+     * News of work on another machine. `stop` tells it that nobody waits for this work any more, `behind` that
+     * its clock went back: what it told is older than what was here already.
+     */
+    follow(botId: string, workId: string, news: BotWorkNews): { stop?: true; behind?: number } {
       const work = getBot(botId) ? readWorks(botId).find((item) => item.id === workId && item.machine) : undefined;
       if (!work) return { stop: true };
       const unwanted = work.stopWanted || (work.status === "stopped" && !work.dispatched);
       if (unwanted && !BOT_WORK_ENDED.has(news.status)) return { stop: true };
+      if ((work.syncedAt ?? 0) >= news.at) return { behind: work.syncedAt };
       apply(work, news, unwanted);
       if (unwanted) update(work, { stopWanted: undefined });
       return {};
@@ -472,11 +506,12 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       if (work.dispatched) {
         const again = BOT_WORK_ENDED.has(work.status);
         if (again) update(work, { chatId: chat.id, chatEngine: chat.engine === "pi" ? undefined : chat.engine, reportPending: undefined, stopWanted: undefined });
-        try { return apply(work, await ask(work, "message", { text: message, interrupt })); }
+        // Where it was stopped without being told, its turn may still run.
+        try { return apply(work, await ask(work, "message", { text: message, interrupt: interrupt || !!work.stopWanted })); }
         catch (error) {
-          // Its outcome is still to be told.
-          const saved = again && work.reportPending && current(work)?.endedAt === work.endedAt ? update(work, { reportPending: true }) : null;
-          if (saved) deps.report(saved);
+          // The user's stop still holds, and its outcome is still to be told.
+          const same = again && current(work)?.endedAt === work.endedAt, saved = same && (work.stopWanted || work.reportPending) ? update(work, { stopWanted: work.stopWanted, reportPending: work.reportPending }) : null;
+          if (saved?.reportPending) deps.report(saved);
           throw error;
         }
       }

@@ -460,14 +460,14 @@ function BashExecutionView({ message, sessionId }: { message: BashExecutionMessa
   }
 
   // A command of the user's looks like one the agent ran.
-  return <>
+  return <div className="message">
     <ToolCard name={message.excludeFromContext ? "bash (local)" : "bash"} input={{ command: message.command }} result={isPending ? undefined : { text: displayOutput ?? "", isError }} />
     {message.truncated && fullOutputUrl && <div className="message-more">
       {showFullButton && <button type="button" onClick={loadFullOutput} disabled={loadingFull}>{loadingFull ? "loading…" : "view full output"}</button>}
       <a href={`${fullOutputUrl}&download=1`}>download full output</a>
       {fullError && <span>({fullError})</span>}
     </div>}
-  </>;
+  </div>;
 }
 
 const messageViewFor = workspaceService(scope => {

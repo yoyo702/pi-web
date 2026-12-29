@@ -7,6 +7,7 @@ import { agentClientFor } from "@/lib/agent-client";
 import { streamHealthFor } from "@/lib/stream-health";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { workspaceService } from "@/lib/workspace-scope";
+import { draftStoreFor } from "@/lib/draft-store";
 import { useState, useCallback, useRef, useEffect, useMemo, useReducer } from "react";
 import { noticeReducer, type NoticeItem, type NoticeType } from "@/lib/chat-notices";
 export type { NoticeItem, NoticeType } from "@/lib/chat-notices";
@@ -304,6 +305,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const { getMemorySessionSnapshot, saveSessionSnapshot, getPersistedSessionSnapshot } = sessionSnapshotCacheFor(scope);
   const { getStoredActiveLeafId, isStoredLeafPinned, rememberActiveLeafId } = agentSessionFor(scope);
   const { readSessionJson } = sessionReadFor(scope);
+  const { moveDraft } = draftStoreFor(scope);
   const { fetch, workspaceApi } = scope;
   const { sendAgentCommand } = agentClientFor(scope);
   const { watchStream } = streamHealthFor(scope);
@@ -790,6 +792,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const sid = sessionIdRef.current;
     if (!isNew || !newSessionCwd || !sid || newSessionPromotedRef.current) return;
     newSessionPromotedRef.current = true;
+    moveDraft(`new:${newSessionCwd}`, sid);
     onSessionCreated?.({
       id: sid,
       path: "",
@@ -800,7 +803,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       messageCount,
       firstMessage,
     });
-  }, [isNew, newSessionCwd, onSessionCreated]);
+  }, [isNew, moveDraft, newSessionCwd, onSessionCreated]);
 
   const ensureNewSession = useCallback(async () => {
     if (sessionIdRef.current) return sessionIdRef.current;

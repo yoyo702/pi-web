@@ -22,8 +22,9 @@ import { agentTurnSummaries } from "@/lib/agents/turn-changes";
 import type { TurnFileChange } from "@/lib/turn-changes";
 import type { CodexConversationItem } from "@/lib/agents/codex-conversation";
 import { EMPTY_CHAT_QUEUE } from "@/lib/chat-queue-store";
-import { type ChatDraftImage } from "@/lib/draft-store";
+import { draftStoreFor, type ChatDraftImage } from "@/lib/draft-store";
 import { CODEX_CHAT_PERMISSION_OPTIONS, type PermissionOption } from "@/lib/chat-permissions";
+import { sameFields } from "@/lib/same-fields";
 import { AgentItem } from "../messages/AgentItem";
 import { useCoarsePointer } from "@/hooks/useIsMobile";
 import type { ComposerHandle } from "@/components/composer/Composer";
@@ -71,12 +72,16 @@ function rowsOf(items: CodexConversationItem[], compact: boolean, running: boole
   return rows;
 }
 
-const RowView = memo(function RowView({ item, steps, timed, live, activeTurn, cwd, source, files, onOpenFile, onFork, detail }: Row & { live: boolean; activeTurn: boolean; cwd?: string; source?: ChangeSource; files?: TurnFileChange[]; onOpenFile?: (path: string) => void; onFork?: (itemId: string) => void; detail?: (item: CodexConversationItem) => ReactNode }) {
-  const show = (shown: CodexConversationItem) => <AgentItem key={shown.id} item={shown} timed={timed} live={live} activeTurn={activeTurn} cwd={cwd} onOpenFile={onOpenFile} onFork={onFork} detail={detail} />;
+const RowView = memo(function RowView({ item, steps, timed, live, activeTurn, cwd, source, files, onOpenFile, onFork, detail }: Row & { /** The thinking in it that is being written. */ live?: string; activeTurn: boolean; cwd?: string; source?: ChangeSource; files?: TurnFileChange[]; onOpenFile?: (path: string) => void; onFork?: (itemId: string) => void; detail?: (item: CodexConversationItem) => ReactNode }) {
+  const show = (shown: CodexConversationItem) => <AgentItem key={shown.id} item={shown} timed={timed} live={live === shown.id} activeTurn={activeTurn} cwd={cwd} onOpenFile={onOpenFile} onFork={onFork} detail={detail} />;
   return <div className="agent-row" data-prompt={item.kind === "message" && item.role === "user" ? "" : undefined} data-entry-id={item.id} data-readable={item.kind === "message" && !item.pending && !item.streaming ? "" : undefined}>
     {steps ? <WorkSummary memoryKey={source && JSON.stringify([source.provider, source.sessionId, item.id])} steps={steps.steps}>{steps.items.map(show)}</WorkSummary> : show(item)}
     {files && source && cwd && <TurnChanges files={files} provider={source.provider} sessionId={source.sessionId} replyEntryId={item.id} cwd={cwd} />}
   </div>;
+}, (before, after) => {
+  // Both are made anew for every update, mostly of what was there already.
+  const { steps: steps1, files: files1, ...rest1 } = before, { steps: steps2, files: files2, ...rest2 } = after;
+  return sameFields(rest1, rest2) && sameFields(steps1?.items, steps2?.items) && files1?.length === files2?.length && !!files1?.every((file, index) => file.path === files2![index].path && file.additions === files2![index].additions && file.deletions === files2![index].deletions && file.edits.length === files2![index].edits.length) === !!files1;
 });
 const CODEX_SLASH_COMMANDS = ["/model", "/review", "/compact"];
 const NO_FORK_TARGETS = new Map<string, string>();
@@ -112,6 +117,7 @@ function QueueControls({ draftKey, queue, running }: { draftKey: string; queue: 
 export function AgentThread({ active, contextUsage, startedAt, findingAnchor = false, changeSource, aboveComposer, items, maxImageBytes = 5 * 1024 * 1024, running, loaded = true, approvals, requestCards, canSteer = true, slashCommands = CODEX_SLASH_COMMANDS, permissionOptions = CODEX_CHAT_PERMISSION_OPTIONS, cwd, draftKey, modelLabel, modelValue, modelOptions, modelMenuRequest, customModel, livePermissions, reasoningEffort, serviceTier, approvalPolicy, approvalLabel, activityLabel, activityDetail, noticeLabel, contextLabel, forkDisabled, turnOrder, forkPoints, toolDetail, onModelChange, onReasoningEffortChange, onServiceTierChange, onApprovalPolicyChange, onFork, onForkFrom, onSend, onSteer, onStop, onApproval, onOpenFile }: { active?: boolean; contextUsage?: { used: number; limit?: number } | null; startedAt?: number | null; findingAnchor?: boolean; changeSource?: ChangeSource; aboveComposer?: ReactNode; items: CodexConversationItem[]; /** Largest image file the composer attaches. */ maxImageBytes?: number; running: boolean; /** Whether `running` is known yet; queued messages wait until it is. */ loaded?: boolean; approvals?: CodexServerRequest[]; /** Rendered after the messages, like `approvals`. */ requestCards?: ReactNode; canSteer?: boolean; slashCommands?: SlashCommand[]; permissionOptions?: PermissionOption[]; cwd?: string; draftKey: string; modelLabel: string; modelValue: string; modelOptions: AgentModelOption[]; modelMenuRequest?: number; customModel?: boolean; livePermissions?: boolean; reasoningEffort: string; serviceTier: string; approvalPolicy: string; approvalLabel: string; /** What the running turn is doing; shortened until clicked. */ activityLabel?: string; /** Shown after it, never cut off (e.g. how long the turn has run). */ activityDetail?: ReactNode; noticeLabel?: string; contextLabel?: string; forkDisabled: boolean; /** The thread's turn ids in order; a user message that starts a later turn can be forked from. */ turnOrder?: string[]; /** Instead of `turnOrder`: the user messages that can be forked from, by item id, and their fork targets. */ forkPoints?: Map<string, string>; /** Shown under a tool call (Claude's sub-agent steps). */ toolDetail?: (item: CodexConversationItem) => ReactNode; onModelChange: (model: string) => void; onReasoningEffortChange: (effort: string) => void; onServiceTierChange: (tier: string) => void; onApprovalPolicyChange: (policy: string) => void; onFork?: () => void; /** Forks the turns through `lastTurnId` (or a `forkPoints` target); `text` is the message forked from. */ onForkFrom?: (lastTurnId: string, text: string) => void; onSend: (text: string, images?: ChatDraftImage[]) => Promise<boolean>; onSteer: (text: string, images: ChatDraftImage[]) => Promise<"steered" | "queue" | "failed">; onStop: () => Promise<void>; onApproval?: (requestId: string, answer: CodexRequestAnswer) => void; onOpenFile?: (path: string) => void }) {
   const scope = useWorkspaceScope();
   const { subscribeChatQueues, getChatQueue, moveChatQueue, pauseStaleChatQueue, claimChatQueueSend, finishChatQueueSend, updateChatQueue } = chatQueueStoreFor(scope);
+  const { moveDraft } = draftStoreFor(scope);
   const { display } = useConversationDisplay(changeSource ? draftKey : undefined);
   const compact = display.mode === "compact";
   const last = items.at(-1);
@@ -141,6 +147,17 @@ export function AgentThread({ active, contextUsage, startedAt, findingAnchor = f
   useDisplayAnchor(viewportRef, changeSource ? draftKey : undefined);
   const followRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
+  // Only going up ends the following: what grows meanwhile also leaves the end further away.
+  const lastTop = useRef(0);
+  const onScroll = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const top = viewport.scrollTop, up = top < lastTop.current - 1;
+    lastTop.current = top;
+    if (viewport.scrollHeight - top - viewport.clientHeight < 96) followRef.current = true;
+    else if (up) followRef.current = false;
+    setShowJump(!followRef.current);
+  }, []);
   const newReplies = useNewReplies(viewportRef, draftKey, showJump && loaded, rows.at(-1)?.item.id);
   useReadingPosition(viewportRef, draftKey, !findingAnchor && loaded && rows.length > 0 && (!anchor || anchorIndex < 0 || rows.some(({ item, steps }) => item.id === anchor || steps?.items.some(({ id }) => id === anchor))), followRef, setShowJump);
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => { const viewport = viewportRef.current; if (!viewport) return; viewport.scrollTo({ top: viewport.scrollHeight, behavior }); followRef.current = true; setShowJump(false); }, []);
@@ -160,8 +177,8 @@ export function AgentThread({ active, contextUsage, startedAt, findingAnchor = f
   useEffect(() => {
     const previous = previousKeyRef.current;
     previousKeyRef.current = draftKey;
-    if (previous !== draftKey) moveChatQueue(previous, draftKey);
-  }, [draftKey, moveChatQueue]);
+    if (previous !== draftKey) { moveChatQueue(previous, draftKey); moveDraft(previous, draftKey); }
+  }, [draftKey, moveChatQueue, moveDraft]);
   // A queue already there when the chat opens with no turn running waits for
   // Retry instead of sending stale messages. Checked once, when the chat has
   // loaded whether a turn runs (a chat that mounts again mid-turn is not
@@ -238,9 +255,9 @@ export function AgentThread({ active, contextUsage, startedAt, findingAnchor = f
     }}];
   });
   return <DisplayContext.Provider value={display}><OutlineContext.Provider value={outline}><div className="agent-chat" data-touch={touch || undefined} {...handlers}>{over && <DropOverlay />}
-    <div ref={viewportRef} className="agent-viewport" onScroll={() => { const viewport = viewportRef.current; if (!viewport) return; const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96; followRef.current = nearBottom; setShowJump(!nearBottom); }}><div ref={listRef}>
+    <div ref={viewportRef} className="agent-viewport" onScroll={onScroll}><div ref={listRef}>
       {items.length > shown && <button type="button" className="agent-earlier" onClick={() => setVisibleCount((count) => Math.max(count, shown) + 300)}>Show {Math.min(300, items.length - shown)} earlier items</button>}
-      {rows.map((row) => <RowView key={row.item.id} {...row} live={liveThinking === row.item.id} activeTurn={!!activeThoughts?.has(row.item.id)} cwd={cwd} source={source} files={summaries?.get(row.item.id)} onOpenFile={onOpenFile} onFork={forkTargets.has(row.item.id) ? onForkItem : undefined} detail={toolDetail} />)}
+      {rows.map((row) => <RowView key={row.item.id} {...row} live={liveThinking && (row.item.id === liveThinking || row.steps?.items.some(({ id }) => id === liveThinking)) ? liveThinking : undefined} activeTurn={!!activeThoughts?.has(row.item.id)} cwd={cwd} source={source} files={summaries?.get(row.item.id)} onOpenFile={onOpenFile} onFork={forkTargets.has(row.item.id) ? onForkItem : undefined} detail={toolDetail} />)}
     </div></div>
     {showJump && <button type="button" className="agent-jump" onClick={() => scrollToBottom()} aria-label="Latest">↓ {newReplies > 0 && (newReplies+" new · ")}{approvals?.length || Children.count(requestCards) ? "Waiting for input" : running ? "Running" : "Latest"}</button>}
     {active && loaded && changeSessionId && <ReadingMarker key={"reading:" + draftKey} viewport={viewportRef}

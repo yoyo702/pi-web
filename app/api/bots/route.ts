@@ -87,7 +87,8 @@ export async function PATCH(request: Request) {
         if (body.position !== "before" && body.position !== "after") throw badRequest("position is required");
         moveBot(id, String(body.targetId ?? ""), body.position);
         break;
-      case "pause": updateBot(id, null, { paused: true }); break;
+      // Also tells the machines where work of it waits.
+      case "pause": updateBot(id, null, { paused: true }); void botWork().pump(); break;
       case "resume": updateBot(id, null, { paused: false }); retryBotReports(id); break;
       case "delete": deleteBot(id); withdrawBotQuestions(id); await stopServices((service) => service.botId !== id); break;
       case "stop-work": await botWork().stop(id, workId); break;

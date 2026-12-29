@@ -6,16 +6,16 @@ import { randomUUID } from "node:crypto";
 import { HttpError } from "./http-error";
 import type { BotMachine, BotMachineState, BotMachineView } from "./bot-types";
 
-/** Nothing happened there as far as is known: the same call may be sent again. */
+/** Nothing happened there as far as is known: the same call may be sent again. `sent` tells whether it left at all. */
 export class PeerUnreachable extends HttpError {
-  constructor(message: string) { super(503, message); }
+  constructor(message: string, readonly sent = true) { super(503, message); }
 }
 
 const CALL_MS = 75_000;
 /** A merge waits for Git and its hooks. Longer than the Hub's own limit, so that its answer comes first. */
 const SLOW_MS = 390_000;
 const SLOW = new Set(["merge", "discard"]);
-/** The Hub ends the stream of a machine that sends more at once. */
+/** In bytes. The Hub ends the stream of a machine that sends more at once. */
 const MAX_CALL = 900_000;
 const RETRY = new Set([429, 502, 503, 504]);
 
@@ -61,6 +61,11 @@ export function setDirectory(grantId: string, value: unknown): void {
   changed();
 }
 
+/** This machine left the Hub, or was taken out of it: what the Hub told is over. */
+export function forgetHub(grantId: string): void {
+  if (peers().directories.delete(grantId)) changed();
+}
+
 /** Every other machine, by name. Without its Hub each one is offline. */
 export function botMachines(): BotMachineView[] {
   const { links, directories } = peers();
@@ -85,11 +90,11 @@ function end(id: string): Call | undefined {
 /** Runs `op` on another machine. Throws PeerUnreachable, or the refusal of that machine. */
 export function callMachine<T = unknown>(ref: BotMachine, op: string, input: object, timeout = SLOW.has(op) ? SLOW_MS : CALL_MS): Promise<T> {
   const machine = findMachine(ref);
-  if (machine?.state === "too_old") return Promise.reject(new PeerUnreachable(`「${ref.name}」上的 TianForge 太旧，还不支持别的机器派活：更新并重启它`));
+  if (machine?.state === "too_old") return Promise.reject(new PeerUnreachable(`「${ref.name}」上的 TianForge 太旧，还不支持别的机器派活：更新并重启它`, false));
   const link = machine?.state === "online" ? [...peers().directories].filter(([, all]) => all.some(({ id }) => id === machine.id)).map(([grantId]) => peers().links.get(grantId)).find(Boolean) : undefined;
-  if (!machine || !link) return Promise.reject(new PeerUnreachable(`「${ref.name}」现在连不上`));
+  if (!machine || !link) return Promise.reject(new PeerUnreachable(`「${ref.name}」现在连不上`, false));
   const id = randomUUID(), frame = { type: "bot_call", id, to: machine.id, op, input };
-  if (JSON.stringify(frame).length > MAX_CALL) return Promise.reject(new HttpError(413, "内容太多，不能一次发给另一台机器"));
+  if (Buffer.byteLength(JSON.stringify(frame)) > MAX_CALL) return Promise.reject(new HttpError(413, "内容太多，不能一次发给另一台机器"));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { end(id); reject(new PeerUnreachable(`「${ref.name}」没有回应，不确定它有没有收到`)); }, timeout);
     timer.unref?.();

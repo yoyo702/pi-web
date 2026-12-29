@@ -74,7 +74,7 @@ type ThreadRead = {
 /** Saved turns as the events that built them; items keep their turn id. Only a turn's own times are saved. */
 function persistedEventsOf(turns: ThreadTurn[]): AppEvent[] {
   return turns.flatMap((turn) => (turn.items ?? []).map((item, index, all) => {
-    const seconds = item.type === "userMessage" ? turn.startedAt : index === all.length - 1 ? turn.completedAt : null;
+    const seconds = item.type === "userMessage" ? index === all.findIndex((other) => other.type === "userMessage") ? turn.startedAt : null : index === all.length - 1 ? turn.completedAt : null;
     return { method: "item/completed", params: { item, ...(turn.id ? { turnId: turn.id } : {}), ...(seconds ? { completedAtMs: seconds * 1000 } : {}) } };
   }));
 }

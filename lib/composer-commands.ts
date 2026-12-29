@@ -16,7 +16,9 @@ export const commandQuery = (value: string): string | null => /^\/\S*$/.test(val
 const namesOf = ({ name, aliases = [] }: ComposerCommand) => [name, ...aliases, ...(name.includes(":") ? [name.slice(name.indexOf(":") + 1)] : [])].map((item) => item.toLowerCase());
 function rank(command: ComposerCommand, query: string): number {
   const names = namesOf(command);
-  if (names.includes(query)) return 0;
+  // Its own name before what another one is called too.
+  if (names[0] === query) return 0;
+  if (names.includes(query)) return 0.5;
   if (names.some((name) => name.startsWith(query))) return 1;
   // One or two letters are somewhere in most of them.
   if (query.length > 1 && names.some((name) => name.includes(query))) return 2;

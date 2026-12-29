@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { forwardRef, memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowUp, Cpu, History, Square, X } from "lucide-react";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import { BotMention, useBotMention } from "@/components/bots/BotStrip";
@@ -78,6 +78,8 @@ interface Props {
   onGesture?: () => void;
 }
 
+/** Text from a table or a document comes with a picture of itself; a copied file only with its name. */
+const onlyNames = (text: string, files: File[]) => text.split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean).every((line) => files.some(({ name }) => line === name || line.endsWith(`/${name}`)));
 const EMPTY: ChatDraft = { value: "", images: [] };
 const HEIGHT = 200, HISTORY = 50, NARROW = 680, TEXT_FILE = 1024 * 1024;
 /** Safari ends the composition just before the Enter that did it. */
@@ -101,10 +103,10 @@ async function readText(file: File): Promise<string> {
 /**
  * The message box of every chat: text and images with their draft, `/` for commands, `@` for files and Bots,
  * earlier messages, sending, and a toolbar. What an agent offers besides comes in as `model` and `controls`.
- * Memoized, because a chat renders again for every streamed update.
+ * Memoized for Pi, whose chat renders again for every streamed update with the same props.
  */
 export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer({ draftKey, cwd, running, history, commands, commandsLoading, loadCommands, images: limit, model, controls, status, tools, above, noteFor, onSend, onSteer, onQueue, queueCommands, onCommand, onStop, stopOther, onGesture }, ref) {
-  const { getDraft, setDraft, clearDraft, beginSend } = draftStoreFor(useWorkspaceScope());
+  const { getDraft, setDraft, beginSend } = draftStoreFor(useWorkspaceScope());
   const phone = useIsMobile(), [narrow, setNarrow] = useState(false), compact = phone || narrow;
   const [draft, setShown] = useState<ChatDraft>(() => restored(draftKey ? getDraft(draftKey) : null)), { value, images } = draft;
   // Several changes can come before the next render.
@@ -114,11 +116,14 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
 
   const show = useCallback((next: ChatDraft) => { latest.current = next; setShown(next); }, []);
   const change = useCallback((patch: Partial<ChatDraft>) => { const next = { ...latest.current, ...patch }; show(next); if (draftKey) setDraft(draftKey, next); }, [draftKey, setDraft, show]);
+  // Another chat, or this one shown again: a message that was refused while it was hidden is only in the store.
   useEffect(() => {
-    if (owner.current === draftKey) return;
+    const other = owner.current !== draftKey;
     owner.current = draftKey;
-    show(restored(draftKey ? getDraft(draftKey) : null));
-    setError(null);
+    if (!other && !draftKey) return;
+    const saved = restored(draftKey ? getDraft(draftKey) : null);
+    if (other || saved.value !== latest.current.value || saved.images.length !== latest.current.images.length) show(saved);
+    if (other) setError(null);
   }, [draftKey, getDraft, show]);
 
   const fit = useCallback(() => {
@@ -199,22 +204,28 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
     return entries;
   }, [history]);
 
+  /** Takes a message out of the box, and leaves what was written while it was being dealt with. */
+  const take = useCallback(({ value: written, images: attached }: ChatDraft) => {
+    const { value: now, images: kept } = latest.current;
+    change({ value: now.startsWith(written) ? now.slice(written.length).trimStart() : now, images: kept.filter((image) => !attached.includes(image)) });
+  }, [change]);
+  const commanding = useRef(false);
   const submit = useCallback(async (how: "send" | "steer" | "queue") => {
     const { value: written, images: attached } = latest.current, text = written.trim(), question = btwQuestion(text);
     if (question !== null) { btw.current?.ask(question, attached.length > 0); change({ value: "" }); return; }
-    if (toBot.current() || (!text && !attached.length)) return;
+    if (commanding.current || toBot.current() || (!text && !attached.length)) return;
     const send = how === "send" ? onSend : how === "steer" ? onSteer : onQueue;
     if (!send || (how === "send") === running || (running && attached.length && !limit.whileRunning)) return;
     onGesture?.();
     setError(null); closeLists(); setStep(-1);
     if (!running && !attached.length && text.startsWith("/") && onCommand) {
-      const done = await onCommand(text);
-      if (done === "done" && latest.current.value === written) change({ value: "" });
+      commanding.current = true;
+      const done = await onCommand(text).finally(() => { commanding.current = false; });
+      if (done === "done") take({ value: written, images: attached });
       if (done) return;
     }
     const pending = draftKey ? beginSend(draftKey, { value: written, images: attached }) : null;
-    show(EMPTY);
-    if (draftKey) clearDraft(draftKey);
+    take({ value: written, images: attached });
     let result: SendResult;
     try { await pending?.committed; result = await send(text, attached); }
     catch (cause) { result = cause instanceof Error ? cause.message : "the message could not be sent"; }
@@ -222,7 +233,7 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
     pending?.finish(result === true);
     if (result !== true && !pending) change({ value: [written, latest.current.value].filter(Boolean).join("\n\n"), images: [...attached, ...latest.current.images] });
     if (typeof result === "string") setError(`Not sent: ${result}`);
-  }, [beginSend, change, clearDraft, closeLists, draftKey, limit.whileRunning, onCommand, onGesture, onQueue, onSend, onSteer, running, show]);
+  }, [beginSend, change, closeLists, draftKey, limit.whileRunning, onCommand, onGesture, onQueue, onSend, onSteer, running, take]);
   const steers = !!onSteer && !(queueCommands && value.trimStart().startsWith("/"));
   const send = () => void submit(!running ? "send" : steers ? "steer" : "queue");
 
@@ -257,6 +268,8 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
     close: closeLists,
   } : null;
 
+  // What it lists can get shorter while one further down is marked.
+  const marked = list ? Math.min(active, Math.max(0, list.items.length - 1)) : 0, listId = useId();
   const composing = useRef(false), composedAt = useRef(0);
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const plainEnter = event.key === "Enter" && !event.shiftKey;
@@ -265,10 +278,10 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
     if (list) {
       const count = list.items.length;
       if (event.key === "Escape") { event.preventDefault(); return list.close(); }
-      if (count && (event.key === "ArrowDown" || event.key === "ArrowUp")) { event.preventDefault(); return setActive(active >= count ? event.key === "ArrowDown" ? 0 : count - 1 : (active + (event.key === "ArrowDown" ? 1 : count - 1)) % count); }
-      // A command that is written out in full is sent, not completed.
-      const whole = found && !historyOpen && plainEnter && all.some((command) => command.name.toLowerCase() === slash && !command.hint);
-      if (active < count && !whole && (event.key === "Tab" || plainEnter)) { event.preventDefault(); return list.pick(active); }
+      if (count && (event.key === "ArrowDown" || event.key === "ArrowUp")) { event.preventDefault(); return setActive((marked + (event.key === "ArrowDown" ? 1 : count - 1)) % count); }
+      // A marked command that is written out in full is sent, not completed.
+      const chosen = found && !historyOpen ? found[marked] : undefined, whole = plainEnter && !!chosen && chosen.name.toLowerCase() === slash && !chosen.hint;
+      if (count && !whole && (event.key === "Tab" || plainEnter)) { event.preventDefault(); return list.pick(marked); }
     }
     if (event.key === "Escape" && running && !event.repeat) { event.preventDefault(); return onStop(); }
     if (plainEnter) { event.preventDefault(); return send(); }
@@ -297,7 +310,7 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
     {above}
     {error && <p className="composer-error" role="alert">{error}</p>}
     <div className="composer-box">
-      {list && <SuggestionList ref={floating} list={list} active={active} onActive={setActive} />}
+      {list && <SuggestionList ref={floating} id={listId} list={list} active={marked} onActive={setActive} />}
       <BotMention mention={mention} />
       {images.length > 0 && <div className="composer-images">{images.map((image, index) => <span key={index}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -305,13 +318,13 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
         <button type="button" title="Remove image" aria-label={`Remove attachment ${index + 1}`} onClick={() => change({ images: images.filter((_, at) => at !== index) })}><X size={10} aria-hidden="true" /></button>
       </span>)}</div>}
       <div className="composer-row">
-        <textarea ref={input} value={value} rows={1} placeholder={placeholder}
+        <textarea ref={input} value={value} rows={1} placeholder={placeholder} aria-autocomplete="list" aria-controls={list ? listId : undefined} aria-activedescendant={list?.items.length ? `${listId}-${marked}` : undefined}
           onChange={(event) => { change({ value: event.target.value }); setError(null); setHistoryOpen(false); lookForFile(event.target.value, event.target.selectionStart); }}
           onSelect={(event) => lookForFile(event.currentTarget.value, event.currentTarget.selectionStart)}
           onKeyDown={keys}
           onCompositionStart={() => { composing.current = true; }}
           onCompositionEnd={(event) => { composing.current = false; composedAt.current = Date.now(); lookForFile(event.currentTarget.value, event.currentTarget.selectionStart); }}
-          onPaste={(event) => { const { files: pasted, types } = event.clipboardData; if (!pasted.length || types.includes("text/plain")) return; event.preventDefault(); addFiles(Array.from(pasted)); }} />
+          onPaste={(event) => { const pasted = Array.from(event.clipboardData.files); if (!pasted.length || !onlyNames(event.clipboardData.getData("text/plain"), pasted)) return; event.preventDefault(); addFiles(pasted); }} />
         {running ? <RunningSend disabled={!filled || (images.length > 0 && !limit.whileRunning)} reason={images.length && !limit.whileRunning ? "Images cannot be sent during a turn" : undefined}
           steer={steers ? () => void submit("steer") : undefined} queue={onQueue && (() => void submit("queue"))} />
           : <button type="submit" className="composer-send" aria-label="Send" disabled={!filled}><ArrowUp size={phone ? 18 : 15} aria-hidden="true" />{!phone && "Send"}</button>}
@@ -357,13 +370,13 @@ interface Suggestions {
   close(): void;
 }
 /** Above the box; the keys stay in the text. */
-const SuggestionList = forwardRef<HTMLDivElement, { list: Suggestions; active: number; onActive(index: number): void }>(function SuggestionList({ list, active, onActive }, ref) {
+const SuggestionList = forwardRef<HTMLDivElement, { id: string; list: Suggestions; active: number; onActive(index: number): void }>(function SuggestionList({ id, list, active, onActive }, ref) {
   const options = useRef<HTMLDivElement>(null);
   useEffect(() => { options.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }); }, [active, list.items.length]);
   return <div ref={ref} className="composer-suggestions" data-kind={list.label}>
-    <div ref={options} role="listbox" aria-label={list.label}>
+    <div ref={options} id={id} role="listbox" aria-label={list.label}>
       {list.items.map((item, index) => [item.group && item.group !== list.items[index - 1]?.group && <h4 key={`group:${item.group}`}>{item.group}</h4>,
-        <button key={item.key} type="button" role="option" aria-selected={index === active} title={item.label} onPointerMove={() => { if (index !== active) onActive(index); }} onPointerDown={(event) => event.preventDefault()} onClick={() => list.pick(index)}>
+        <button key={item.key} id={`${id}-${index}`} type="button" role="option" aria-selected={index === active} title={item.label} onPointerMove={() => { if (index !== active) onActive(index); }} onPointerDown={(event) => event.preventDefault()} onClick={() => list.pick(index)}>
           {item.icon}<strong>{item.label}{item.hint && <em> {item.hint}</em>}</strong>{item.detail && <small>{item.detail}</small>}
         </button>])}
     </div>

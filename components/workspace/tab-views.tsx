@@ -11,7 +11,7 @@ import type { TerminalSplit } from "@/lib/workspace/panel-state";
 import type { CenterTab, ClaudeChatTab, ClaudePermissionMode, CodexApprovalPolicy, CodexChatTab, FileTab, TerminalTab } from "@/lib/workspace/tabs";
 import { useWorkspaceActions } from "./WorkspaceActions";
 
-// Panels below pull in heavy dependencies (xterm, assistant-ui, provider icon
+// Panels below pull in heavy dependencies (xterm, provider icon
 // sets, diff/preview renderers) and are only shown on demand, so keep them out
 // of the initial chat bundle.
 const AgentTerminalPanel = dynamic(() => import("../agents/AgentTerminalPanel").then((m) => m.AgentTerminalPanel), { ssr: false });

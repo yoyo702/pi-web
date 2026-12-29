@@ -16,7 +16,7 @@ async function open(page: Page, engine: "Pi" | "Claude" | "Codex") {
       { role: "user", content: "/compact shortly", timestamp: 3 }, { role: "assistant", content: [{ type: "text", text: "Working on it" }], stopReason: "stop", timestamp: 4 },
     ] });
   } else {
-    await page.route("**/api/claude/chat/commands?*", (route) => route.fulfill({ json: { commands: [{ name: "context", description: "Show usage" }] } }));
+    await page.route("**/api/claude/chat/commands?*", (route) => route.fulfill({ json: { commands: [{ name: "context", description: "Show usage" }, { name: "review" }, { name: "security-review" }] } }));
     await page.route("**/api/codex/models?*", (route) => route.fulfill({ json: { result: { data: [] } } }));
     await openProject(page, "/tmp", "Shared tmp");
     await page.goto("/");
@@ -104,4 +104,59 @@ test("Pi: messages, the message box and the chat's name share one column, also i
   const at = await middle(composer);
   expect(Math.abs(await middle(page.locator("[data-reading-viewport]")) - at)).toBeLessThan(1.5);
   expect(Math.abs(await middle(page.getByRole("button", { name: "Locate current session in list" })) - at)).toBeLessThan(1.5);
+});
+
+test("Claude: Enter takes the marked command, a typed model sends nothing, and menus work with keys", async ({ page, isMobile }) => {
+  test.skip(isMobile, "keys");
+  const { composer, input } = await open(page, "Claude"), sent: string[] = [];
+  page.on("request", (request) => { if (request.method() === "POST" && /\/api\/claude\/chat/.test(request.url())) sent.push(request.url()); });
+  await input.fill("/review");
+  const commands = composer.getByRole("listbox", { name: "Commands" });
+  await expect(commands.getByRole("option", { name: "/review", exact: true })).toHaveAttribute("aria-selected", "true");
+  await input.press("ArrowDown");
+  const marked = commands.getByRole("option", { selected: true });
+  await expect(marked).toHaveText(/security-review/);
+  expect(await input.getAttribute("aria-activedescendant")).toBe(await marked.getAttribute("id"));
+  await input.press("Enter");
+  await expect(input).toHaveValue("/security-review ");
+
+  await input.fill("Not yet");
+  await composer.getByRole("button", { name: "Default model" }).click();
+  const models = page.getByRole("dialog", { name: "Model" });
+  await models.getByLabel("Model ID").fill("claude-test-1");
+  await models.getByRole("button", { name: "Use" }).click();
+  await expect(composer.getByRole("button", { name: /claude-test-1/ })).toBeVisible();
+  await expect(input).toHaveValue("Not yet");
+  expect(sent).toEqual([]);
+
+  const permissions = composer.getByRole("button", { name: "Permissions" });
+  await permissions.focus();
+  await page.keyboard.press("Enter");
+  const options = page.getByRole("listbox", { name: "Permissions" }).getByRole("option");
+  await expect(options.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(options.nth(1)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(permissions).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(options.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(options).toHaveCount(0);
+  await expect(permissions).toBeFocused();
+});
+
+test("a copied image file is attached although its name comes with it, and text from a document stays text", async ({ page, isMobile }) => {
+  test.skip(isMobile, "the same box");
+  const { composer, input } = await open(page, "Codex");
+  const paste = (text: string) => input.evaluate((element, [text, png]) => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(png), (char) => char.charCodeAt(0))], "shot.png", { type: "image/png" }));
+    data.setData("text/plain", text);
+    return element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, [text, PNG]);
+  expect(await paste("Total 3")).toBe(true);
+  await expect(composer.getByRole("img")).toHaveCount(0);
+  expect(await paste("shot.png")).toBe(false);
+  await expect(composer.getByRole("img", { name: "Attachment 1" })).toBeVisible();
 });

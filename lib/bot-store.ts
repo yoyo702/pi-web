@@ -292,22 +292,18 @@ export function createBot(input: BotInput): Bot {
 
 const guestId = (botId: string) => `guest-${botId}`.slice(0, 64);
 /** The stand-in for a Bot of another machine, with the settings that count for its work here. */
-export function saveGuest(botId: string, machine: BotMachine, input: Pick<BotInput, "name" | "approvals" | "limits" | "notify">, grant?: BotGrant): Bot {
+export function saveGuest(botId: string, machine: BotMachine, input: Pick<BotInput, "name" | "approvals" | "limits" | "notify" | "paused">, grant?: BotGrant): Bot {
   if (!BOT_ID.test(botId)) throw badRequest("Invalid Bot id");
   const id = guestId(botId), now = Date.now(), known = getBot(id);
   const blank: Bot = known ?? { version: 1, id, name: "", handle: id, avatar: avatarOf(null), description: "", paused: false, grants: [], limits: { ...DEFAULT_BOT_LIMITS },
     agent: { engine: "pi", model: null, effort: "" }, notify: notifyOf(null), workers: [...DEFAULT_BOT_WORKERS], approvals: "ask", schedules: [], createdAt: now, updatedAt: now, revision: 0 };
   const grants = grant ? [...blank.grants.filter((item) => item.projectRoot !== grant.projectRoot), grant].slice(-BOT_LIMITS.grants) : blank.grants;
-  const bot: Bot = { ...applied(blank, { name: input.name, approvals: input.approvals, limits: input.limits, notify: input.notify, grants }), guest: { botId, machine } };
+  const bot: Bot = { ...applied(blank, { name: input.name, approvals: input.approvals, limits: input.limits, notify: input.notify, paused: input.paused, grants }), guest: { botId, machine } };
   mkdirSync(botDir(id), { recursive: true, mode: 0o700 });
   saveBot(bot);
   return bot;
 }
-export const requireGuest = (botId: string): Bot => {
-  const bot = getBot(guestId(botId));
-  if (!bot) throw notFound("没有这个 Bot 派来的活");
-  return bot;
-};
+export const getGuest = (botId: string): Bot | null => getBot(guestId(botId));
 
 /** `revision` is the one the editor loaded; null for changes that cannot overwrite an edit. */
 export function updateBot(id: string, revision: number | null, input: BotInput): Bot {

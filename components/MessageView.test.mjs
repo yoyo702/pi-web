@@ -8,7 +8,7 @@ const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconf
 const { MessageView } = await jiti.import("./MessageView.tsx");
 
 test("an empty assistant error still displays its detail with a Copy error action", () => {
-  const html = renderToStaticMarkup(React.createElement(MessageView, { isCoarsePointer: false,
+  const html = renderToStaticMarkup(React.createElement(MessageView, {
     message: { role: "assistant", content: [], stopReason: "error", errorMessage: '400 {"error":{"message":"Long provider error\\nFinal detail"}}', timestamp: 0 },
   }));
   assert.match(html, /Request failed/);

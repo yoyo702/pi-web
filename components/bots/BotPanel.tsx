@@ -89,7 +89,10 @@ function Tasks({ bot }: { bot: BotView }) {
 function Task({ work, busy, change }: { work: BotWork; busy: string | null; change: ReturnType<typeof useBotChange>["change"] }) {
   const { openSession } = useWorkspaceActions(), openInHub = useContext(OpenHubChat);
   const [open, setOpen] = useState(false);
-  const { machine } = work, elsewhere = machine && !openInHub;
+  const { machine } = work;
+  // Pi's chats are read without their folder; Claude and Codex have none without it.
+  const closed = machine && !openInHub ? `It is on ${machine.name}. Open TianForge from the Hub to go there.` : machine?.offline ? `${machine.name} is offline`
+    : work.engine !== "pi" && work.worktree && work.delivery ? `Its worktree is gone, and ${BOT_ENGINE_LABELS[work.engine]} opens a chat only in its folder. What it reported is under the title.` : undefined;
   const show = () => {
     const chat = { title: work.title, cwd: work.cwd ?? work.projectRoot, projectRoot: work.projectRoot };
     if (machine) openInHub?.({ ...chat, machineId: machine.id, kind: work.engine, id: work.sessionId!, updatedAt: work.endedAt ?? work.startedAt ?? work.createdAt });
@@ -111,7 +114,7 @@ function Task({ work, busy, change }: { work: BotWork; busy: string | null; chan
       <dl><dt>Agent</dt><dd>{BOT_ENGINE_LABELS[work.engine]}{work.model?.modelId ? ` · ${work.model.modelId}` : ""}{work.effort || work.model?.thinkingLevel ? ` · ${work.effort || work.model?.thinkingLevel}` : ""}</dd><dt>Access</dt><dd>{work.access === "read" ? "Read" : work.worktree ? `Write, on ${work.worktree.branch}` : "Write, in the folder itself"}</dd>{work.startedAt && <><dt>Took</dt><dd>{took(work.startedAt, work.endedAt ?? now())}</dd></>}</dl>
     </div>}
     <span className="bot-actions">
-      {work.sessionId && <button type="button" className="bot-button" aria-label={`Open ${work.title}`} disabled={elsewhere || machine?.offline} title={elsewhere ? `It is on ${machine.name}. Open TianForge from the Hub to go there.` : undefined} onClick={show}>Open session</button>}
+      {work.sessionId && <button type="button" className="bot-button" aria-label={`Open ${work.title}`} disabled={!!closed} title={closed} onClick={show}>Open session</button>}
       {!ended && <button type="button" className="bot-button" disabled={locked} aria-label={`Stop ${work.title}`} onClick={() => void change(work.id, { action: "stop-work", workId: work.id })}>Stop</button>}
       {toDecide(work) && <button type="button" className={`bot-button${failed ? "" : " is-primary"}`} disabled={locked} aria-label={`Merge ${work.title}`} onClick={merge}>{busy === work.id ? "Working…" : "Merge"}</button>}
       {/* Also without a change to merge: its worktree is still there. */}

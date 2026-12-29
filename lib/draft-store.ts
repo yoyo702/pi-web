@@ -49,6 +49,18 @@ export const draftStoreFor = workspaceService(scope => {
   function clearDraft(key: string) {
     setDraft(key, { value: "", images: [] });
   }
+  /** Where a message went that is being sent while its chat gets another key. */
+  const movedTo = new WeakMap<ChatDraft, string>();
+  /** A new chat got its id: what was written since its first message goes along. */
+  function moveDraft(from: string, to: string) {
+    if (from === to) return;
+    for (const item of unconfirmed(from)) movedTo.set(item, to);
+    const draft = getDraft(from), there = getDraft(to);
+    if (!draft) return;
+    clearDraft(from);
+    setDraft(to, { value: [draft.value, there?.value].filter(Boolean).join("\n\n"), images: [...draft.images, ...(there?.images ?? [])] });
+    notify(to, true);
+  }
   function unconfirmed(key: string) {
     return readChatStorage<ChatDraft[]>("sending:" + key) ?? [];
   }
@@ -85,18 +97,20 @@ export const draftStoreFor = workspaceService(scope => {
         const rest = pending.filter(entry => entry !== item);
         const count = sending.get(key) ?? 1;
         if (count > 1) sending.set(key, count - 1); else sending.delete(key);
+        const home = movedTo.get(item) ?? key;
         if (!accepted) {
-          const draft = combined(key, item);
-          if (draft) setDraft(key, draft);
+          const draft = combined(home, item);
+          if (draft) setDraft(home, draft);
           else rest.push(item);
         }
         writeChatStorage("sending:" + key, rest.length ? rest : undefined);
         notify(key, !accepted);
+        if (home !== key && !accepted) notify(home, true);
         release();
       },
     };
   }
-  return { getDraft, setDraft, clearDraft, subscribe, beginSend, recover, unconfirmed, canRecover: (key: string, item: ChatDraft) => !!combined(key, item), isSending: (key: string) => sending.has(key) };
+  return { getDraft, setDraft, clearDraft, moveDraft, subscribe, beginSend, recover, unconfirmed, canRecover: (key: string, item: ChatDraft) => !!combined(key, item), isSending: (key: string) => sending.has(key) };
 });
 
 export const { getDraft, setDraft, clearDraft } = draftStoreFor(standalone);
