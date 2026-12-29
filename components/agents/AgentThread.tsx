@@ -255,11 +255,11 @@ export function AgentThread({ active, contextUsage, startedAt, findingAnchor = f
     }}];
   });
   return <DisplayContext.Provider value={display}><OutlineContext.Provider value={outline}><div className="agent-chat" data-touch={touch || undefined} {...handlers}>{over && <DropOverlay />}
-    <div ref={viewportRef} className="agent-viewport" onScroll={onScroll}><div ref={listRef}>
+    <div className="agent-viewport-frame"><div ref={viewportRef} className="agent-viewport" onScroll={onScroll}><div ref={listRef}>
       {items.length > shown && <button type="button" className="agent-earlier" onClick={() => setVisibleCount((count) => Math.max(count, shown) + 300)}>Show {Math.min(300, items.length - shown)} earlier items</button>}
       {rows.map((row) => <RowView key={row.item.id} {...row} live={liveThinking && (row.item.id === liveThinking || row.steps?.items.some(({ id }) => id === liveThinking)) ? liveThinking : undefined} activeTurn={!!activeThoughts?.has(row.item.id)} cwd={cwd} source={source} files={summaries?.get(row.item.id)} onOpenFile={onOpenFile} onFork={forkTargets.has(row.item.id) ? onForkItem : undefined} detail={toolDetail} />)}
     </div></div>
-    {showJump && <button type="button" className="agent-jump" onClick={() => scrollToBottom()} aria-label="Latest">↓ {newReplies > 0 && (newReplies+" new · ")}{approvals?.length || Children.count(requestCards) ? "Waiting for input" : running ? "Running" : "Latest"}</button>}
+    {showJump && <button type="button" className="agent-jump" onClick={() => scrollToBottom()} aria-label="Latest">↓ {newReplies > 0 && (newReplies+" new · ")}{approvals?.length || Children.count(requestCards) ? "Waiting for input" : running ? "Running" : "Latest"}</button>}</div>
     {active && loaded && changeSessionId && <ReadingMarker key={"reading:" + draftKey} viewport={viewportRef}
       conversation={draftKey} tail={JSON.stringify([rows.at(-1)?.item.id, running])} />}
     <FollowUps key={followUps.key} model={followUps} />

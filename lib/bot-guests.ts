@@ -78,14 +78,14 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
     .map(({ projectRoot, label }) => ({ projectRoot, label, access: "read", worktree: true }));
 
   async function start(botId: string, input: Input): Promise<BotWork> {
-    const { id, title, prompt, engine, access, projectRoot, worker, model, effort, adopted, sessionId, inbox, createdAt } = (input.work ?? {}) as Partial<BotWork>;
+    const { id, title, prompt, engine, access, projectRoot, worker, model, effort, adopted, of, sessionId, inbox, createdAt } = (input.work ?? {}) as Partial<BotWork>;
     if (typeof id !== "string" || !/^w-[0-9a-f]{8}$/.test(id) || !title || !prompt || prompt.length > BOT_LIMITS.prompt || !BOT_ENGINES.includes(engine!) || (access !== "read" && access !== "write")) throw badRequest("看不懂派来的活：两边的 TianForge 版本可能不一样");
     const [project] = projects([projectRoot]);
     if (!project) throw notFound(`这台机器的项目里没有 ${String(projectRoot)}`);
     // The user agreed to a session of this project, and only this machine knows where it runs.
     const own = adopted ? await findProjectSession([project], engine!, String(sessionId)) : null;
     return manager.accept({ id, botId, chatId: "", title: title.slice(0, BOT_LIMITS.workTitle), prompt, engine: engine!, access, projectRoot: project.projectRoot, projectLabel: project.label,
-      ...(worker ? { worker } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(adopted ? { adopted } : {}), ...(inbox?.length ? { inbox } : {}),
+      ...(worker ? { worker } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(adopted ? { adopted } : {}), ...(of && access === "read" ? { of } : {}), ...(inbox?.length ? { inbox } : {}),
       status: "queued", cwd: own?.cwd ?? null, sessionId: own?.id ?? null, createdAt: createdAt ?? Date.now(), startedAt: null, endedAt: null });
   }
 
@@ -117,7 +117,7 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
     switch (op) {
       case "start": return stamped(workOf(id, (await start(id, input)).id));
       case "settings": void manager.pump(); return {};
-      case "message": await manager.message(id, workId, String(input.text ?? ""), { id: "", engine: "pi" }, input.interrupt === true); break;
+      case "message": await manager.message(id, workId, String(input.text ?? ""), { id: "", engine: "pi" }, input.interrupt === true, input.renew === true); break;
       case "stop": await manager.stop(id, workId); break;
       case "permit": await manager.answer(id, workId, String(input.askId ?? ""), input.allow === true); break;
       case "merge": case "discard": {

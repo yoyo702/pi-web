@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, type ReactNode } from "react";
-import type { CodexConversationItem } from "@/lib/agents/codex-conversation";
+import { shellCommand, type CodexConversationItem } from "@/lib/agents/codex-conversation";
 import { CodexAgentsCard } from "../agents/codex/CodexAgentsCard";
 import { ActiveTurn, InlineThinking } from "../ConversationDisplay";
 import { Reply, ReplyText, UserMessage } from "./Message";
@@ -36,9 +36,8 @@ export const AgentItem = memo(function AgentItem({ item, timed, live, activeTurn
       const failed = item.status === "cancelled" || (item.exitCode != null && item.exitCode !== 0);
       const seconds = item.durationMs ? Math.round(item.durationMs / 1000) : 0;
       // A running command already shows what it has printed.
-      return <ToolCard name="bash" input={{ command: item.command }} result={item.done || item.output ? { text: item.output ?? "", isError: failed } : undefined} running={!item.done} seconds={seconds || undefined} />;
+      return <ToolCard name="bash" input={{ command: shellCommand(item.command) }} result={item.done || item.output ? { text: item.output ?? "", isError: failed } : undefined} running={!item.done} seconds={seconds || undefined} />;
     }
-    case "tool": return <ToolCard name={item.title || "tool"} result={item.done || item.output ? { text: item.output ?? "" } : undefined} running={!item.done} />;
     case "fileChange": return <ToolCard name="edit" files={item.files} result={item.done ? { text: item.files.join("\n") || "(no files reported)", isError: item.isError, diff: item.diff } : undefined} cwd={cwd} onOpenFile={onOpenFile} />;
     case "toolCall": return <><ToolCard name={item.toolName} input={item.input} result={item.done ? { text: item.output ?? "", isError: item.isError, diff: item.diff } : undefined} cwd={cwd} onOpenFile={onOpenFile} />{detail?.(item)}</>;
     case "todo": return <TodoList item={item} />;

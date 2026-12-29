@@ -1432,7 +1432,7 @@ span.linenumber {
 
 /* Claude and Codex chats around their messages (messages.css) */
 .agent-chat{position:relative;height:100%;display:flex;flex-direction:column;background:var(--bg);color:var(--text)}
-.agent-viewport{flex:1;overflow:auto;padding:16px max(16px,calc((100% - 820px)/2));scroll-behavior:smooth}
+.agent-viewport{flex:1;min-height:0;overflow:auto;padding:16px max(16px,calc((100% - 820px)/2));scroll-behavior:smooth}
 .agent-approval{max-width:680px;margin:4px 0 20px;padding:13px 14px;border:1px solid color-mix(in srgb,#f59e0b 48%,var(--border));border-radius:12px;background:color-mix(in srgb,#f59e0b 7%,var(--tool-bg));color:var(--text);font-size:12px;box-shadow:0 4px 16px rgb(0 0 0 / 8%)}
 .agent-approval-title{display:flex;align-items:center;gap:7px;color:#f59e0b}
 .agent-approval-title span{display:grid;width:18px;height:18px;place-items:center;border:1px solid currentColor;border-radius:50%;font-weight:700}
@@ -1495,7 +1495,8 @@ span.linenumber {
 .agent-activity[aria-expanded="true"] .agent-activity-text{flex:1;max-height:30vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;cursor:text;user-select:text}
 .agent-activity[aria-expanded="true"] .agent-activity-pulse{margin-top:4px}
 .agent-activity-pulse{width:6px;height:6px;flex-shrink:0;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
-.agent-jump{position:absolute;right:18px;bottom:82px;z-index:2;padding:7px 10px;border:1px solid var(--border);border-radius:999px;background:var(--bg-panel);color:var(--text);box-shadow:0 4px 14px rgb(0 0 0 / 20%);cursor:pointer;font:12px/1.2 inherit}
+.agent-viewport-frame{position:relative;display:flex;flex-direction:column;flex:1;min-height:0}
+.agent-jump{position:absolute;right:18px;bottom:10px;z-index:2;padding:7px 10px;border:1px solid var(--border);border-radius:999px;background:var(--bg-panel);color:var(--text);box-shadow:0 4px 14px rgb(0 0 0 / 20%);cursor:pointer;font:12px/1.2 inherit}
 .agent-earlier{display:block;margin:0 auto 18px;padding:6px 10px;border:1px solid var(--border);border-radius:999px;background:var(--bg-panel);color:var(--text-muted);cursor:pointer;font:11px/1.2 inherit}
 .agent-queue{padding:5px 14px;border-top:1px solid var(--border);background:var(--tool-bg);color:var(--text-muted);font-size:11px}
 .agent-queue button{margin-left:7px;border:0;background:transparent;color:var(--accent);cursor:pointer;font:inherit}

@@ -71,3 +71,15 @@ test("sub-agent tool calls become cards that name their agents and hide encrypte
   assert.equal(items[2].task, undefined);
   assert.equal(agentsCallTitle(items[2]), "Starting a sub-agent failed");
 });
+
+test("a tool of another program shows its name, what it was given and what came of it", async () => {
+  const { reduceCodexEvent, shellCommand } = await import("../../lib/agents/codex-conversation.ts");
+  const item = { id: "m", type: "mcpToolCall", server: "tianforge_bot", tool: "bot_start_work", arguments: { project: "shop" }, status: "inProgress" };
+  let items = reduceCodexEvent([], { method: "item/started", params: { item } });
+  assert.deepEqual(items[0], { id: "m", kind: "toolCall", toolName: "bot_start_work", input: { project: "shop" }, output: "", done: false });
+  items = reduceCodexEvent(items, { method: "item/completed", params: { item: { ...item, status: "completed", result: { content: [{ type: "text", text: "queued" }, { type: "image" }] } } } });
+  assert.deepEqual([items[0].output, items[0].done, items[0].isError], ["queued\n[image]", true, undefined]);
+  items = reduceCodexEvent(items, { method: "item/completed", params: { item: { ...item, status: "failed", error: { message: "no such project" } } } });
+  assert.deepEqual([items[0].output, items[0].isError], ["no such project", true]);
+  assert.deepEqual([`/bin/zsh -lc 'npm test'`, `/bin/bash -c "echo \\"a\\""`, `bash -lc 'it'"'"'s'`, `zsh -lc "node <<'E'\\n"'$x'"\\nE"`, "npm test", "zsh script.sh", "sh -c echo hi", "bash -c 'open"].map(shellCommand), ["npm test", 'echo "a"', "it's", "node <<'E'\\n$x\\nE", "npm test", "zsh script.sh", "sh -c echo hi", "bash -c 'open"]);
+});

@@ -120,12 +120,16 @@ const nested = (diff: string[]) => diff.filter((line) => /^:(?!160000)\d+ 160000
 const refuseNested = (paths: string[]) => { if (paths.length) throw conflict(`没有合并：${listed(paths)} 是工作树里另外的 Git 仓库，合并只会留下一个空链接。让这个活删掉里面的 .git，或把它移出工作树，再合并`); };
 const isLocal = ({ local = [] }: BotWorktree) => (path: string) => local.some((name) => path === name || path.startsWith(`${name}/`));
 
+/** Without what the user set up for commits of their own. */
+const PLAIN = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "merge.autoStash=false"];
 /** Commits what the work left uncommitted, so that nothing it did is missing from the merge. Returns the tip of its branch. */
-async function commitRest({ path, branch, local = [] }: BotWorktree, title: string): Promise<string> {
+async function commitRest({ path, branch, local = [], conflicts = [] }: BotWorktree, title: string): Promise<string> {
   const on = await git(path, ["symbolic-ref", "-q", "--short", "HEAD"]).then((value) => value.trim(), () => "");
   if (on !== branch) throw conflict(`没有合并：它的工作树现在${on ? `在分支 ${on} 上` : "不在任何分支上"}，那里的提交不会被合并。让这个活回到 ${branch}，把提交带过来，再合并`);
   const unresolved = lines(await git(path, ["-c", "core.quotePath=false", "ls-files", "-u"])).map(afterTab);
   if (unresolved.length) throw conflict(`没有合并：它的工作树里还有没解决的冲突：${listed(unresolved)}。让这个活解决完，再合并`);
+  const marked = conflicts.filter((file) => { try { return /^(?:<{7}|>{7})(?: |$)/m.test(readFileSync(join(path, file), "utf8")); } catch { return false; } });
+  if (marked.length) throw conflict(`没有合并：这些文件里还有冲突标记：${listed(marked)}。让这个活解决完，再合并`);
   if (lines(await git(path, ["status", "--porcelain"])).length) {
     await git(path, ["add", "-A"]);
     // Files brought along for tests stay out, also when the work changed what the project ignores.
@@ -135,9 +139,28 @@ async function commitRest({ path, branch, local = [] }: BotWorktree, title: stri
     refuseNested(inside);
     const merging = existsSync(resolve(path, (await git(path, ["rev-parse", "--git-path", "MERGE_HEAD"])).trim()));
     // The user's hooks and signature are for their own commits; the project's checks already ran.
-    if (staged.length || merging) await git(path, ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "commit", "-q", "--no-verify", "-m", title], GIT_LONG_TIMEOUT_MS);
+    if (staged.length || merging) await git(path, [...PLAIN, "commit", "-q", "--no-verify", "-m", title], GIT_LONG_TIMEOUT_MS);
   }
   return sha(path, "HEAD");
+}
+
+/**
+ * Brings the newest of the base branch into the work's worktree. The server does it, since a session in a
+ * sandbox can change files but not Git; conflicts are committed with their markers, for the session to resolve.
+ */
+export async function updateBotWork(work: BotWork): Promise<BotWorktree> {
+  const worktree = work.worktree!, { path, base, repoRoot } = worktree;
+  if (!existsSync(path)) throw conflict("它的工作树已经不在了");
+  await commitRest(worktree, work.title);
+  const target = await sha(repoRoot, `refs/heads/${base}`), conflicts: string[] = [];
+  try { await git(path, [...PLAIN, "merge", "-q", "--no-edit", target], GIT_LONG_TIMEOUT_MS); }
+  catch (error) {
+    conflicts.push(...new Set(lines(await git(path, ["-c", "core.quotePath=false", "ls-files", "-u"])).map(afterTab)));
+    if (!conflicts.length) throw conflict(`不能把 ${base} 合并进它的工作树：${reason(error)}`);
+    await git(path, ["add", "-A", "--", ...conflicts]);
+    await git(path, [...PLAIN, "commit", "-q", "--no-verify", "-m", `Merge ${base}`], GIT_LONG_TIMEOUT_MS);
+  }
+  return { ...worktree, baseSha: target, conflicts: conflicts.length ? conflicts : undefined };
 }
 
 /** One squashed commit of the work on its base branch, then the worktree and branch are removed. */
@@ -154,7 +177,7 @@ export async function mergeBotWork(work: BotWork, botName: string): Promise<{ co
     const output = String((error as { stdout?: string }).stdout ?? "");
     if ((error as { code?: unknown }).code !== 1 || !output) throw conflict(`没有合并：${reason(error)}`);
     const files = [...new Set(lines(output).slice(1))];
-    throw conflict(`和 ${base} 有冲突，没有合并：${files.slice(0, 10).join("、")}。可以让这个活把 ${base} 合并进自己的分支、解决冲突，再合并`);
+    throw conflict(`和 ${base} 有冲突，没有合并：${files.slice(0, 10).join("、")}。让 Bot 先更新这个活、解决冲突，再合并`);
   }
   let commitSha: string | undefined;
   if (tree !== (await git(repoRoot, ["rev-parse", `${target}^{tree}`])).trim()) {

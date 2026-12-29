@@ -116,6 +116,8 @@ export interface BotWorktree {
   base: string;
   baseSha: string;
   repoRoot: string;
+  /** Files that got conflict markers when the newest of its base was brought in. */
+  conflicts?: string[];
   /** Files copied into it for tests that the project does not have in Git; they are never merged. */
   local?: string[];
 }
@@ -154,6 +156,8 @@ export interface BotWork {
   once?: true;
   /** Work to finish first; this one fails when that one does not end done. */
   after?: string;
+  /** Read work that looks at the change of this one: it runs in its folder. */
+  of?: string;
   /** Pi: provider and model. Claude and Codex: `modelId` alone, empty for their default. */
   model?: BotModel & { thinkingLevel?: string };
   /** How hard Claude or Codex think; Pi has it with its model. */
@@ -285,10 +289,10 @@ export function botStatus(bot: Pick<BotView, "paused" | "works" | "description" 
   };
 }
 
-const SENT_LABELS: Record<string, string> = { "Bot 回报": "Results", "Bot 派活": "Task from a Bot", "Bot 检查": "Check failed", "定时": "Scheduled", "交办": "Handed over" };
+const SENT_LABELS: Record<string, string> = { "Bot 回报": "Results", "Bot 派活": "Task from a Bot", "Bot 消息": "Message from a Bot", "Bot 检查": "Check failed", "定时": "Scheduled", "交办": "Handed over" };
 /** A message the server sent for a Bot: it arrives as a user message, but is not the user's. `lines` say what it is about. */
 export function botMessage(text: string): { label: string; lines: string[] } | null {
-  const [, kind, first] = /^【(Bot 回报|Bot 派活|Bot 检查|定时|交办)】([^\n]*)/.exec(text) ?? [];
+  const [, kind, first] = /^【(Bot 回报|Bot 派活|Bot 消息|Bot 检查|定时|交办)】([^\n]*)/.exec(text) ?? [];
   if (!kind) return null;
   const works = kind === "Bot 回报" ? [...text.matchAll(/^## \[w-[0-9a-f]+\] (.+)$/gm)].map((match) => match[1]) : [];
   return { label: SENT_LABELS[kind], lines: works.length ? works : [first.trim()] };

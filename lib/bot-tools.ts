@@ -45,7 +45,8 @@ const fields = <T,>(input: unknown) => input as T;
 
 const summary = (work: BotWork) => ({
   id: work.id, title: work.title, project: work.projectLabel, ...(work.worker ? { worker: work.worker } : {}), agent: work.engine, access: work.access, status: work.status,
-  ...(work.after ? { after: work.after } : {}), ...(work.worktree && !work.delivery ? { folder: work.cwd, branch: work.worktree.branch, base: work.worktree.base } : {}),
+  ...(work.status === "stopped" ? { note: "被停下的：不是你用 bot_stop_work 停的，就是用户停的" } : {}),
+  ...(work.after ? { after: work.after } : {}), ...(work.of ? { of: work.of } : {}), ...(work.worktree && !work.delivery ? { folder: work.cwd, branch: work.worktree.branch, base: work.worktree.base } : {}),
   ...(changeText(work) ? { change: changeText(work) } : {}), ...(checksText(work) ? { checks: checksText(work) } : {}), ...(work.delivery ? { delivery: work.delivery.state } : {}),
   ...(work.ask ? { waitsForUser: work.ask.text } : {}), ...(work.resumeAt ? { resumesAt: new Date(work.resumeAt).toISOString() } : {}), ...(work.inbox?.length ? { messagesWaiting: work.inbox.length } : {}), ...(work.error ? { error: work.error } : {}),
   ...(work.machine && !BOT_WORK_ENDED.has(work.status) && machineState(work.machine) !== "online" ? { machineUnreachable: work.machine.name } : {}),
@@ -123,9 +124,11 @@ export function botTools(caller: BotCaller): BotTool[] {
         agent: { ...ENGINE, description: "Only when the user asks for this agent, or for `session`: overrides that of the kind of work" },
         session: { ...ID, description: "Id of an existing idle session of the user's (from bot_sessions) to go on in, instead of a new one. Asks the user first; pass its agent too" },
         after: { ...ID, description: "Id of work that must be done first" },
+        of: { ...ID, description: "Read work only: id of the work whose unmerged change it looks at, such as for a review. It runs in that work's folder and waits until it has ended" },
       }, required: ["project", "title", "task", "access"], additionalProperties: false },
       async run(input, signal) {
-        const { project, title, task, access, after, worker, agent, session } = fields<{ project: string; title: string; task: string; access: "read" | "write"; after?: string; worker?: string; agent?: BotEngine; session?: string }>(input);
+        const { project, title, task, access, after, of, worker, agent, session } = fields<{ project: string; title: string; task: string; access: "read" | "write"; after?: string; of?: string; worker?: string; agent?: BotEngine; session?: string }>(input);
+        if (of && session) throw new Error("of 和 session 不能一起用");
         const { workers } = requireBot(botId), kind = worker ? workers.find((item) => item.name === worker || item.id === worker) : workers[0];
         if (!kind) throw new Error(`没有叫「${worker}」的工作类型。可选：${workers.map((item) => item.name).join("、")}`);
         const allowed = await askAccess(project, access, signal);
@@ -145,7 +148,7 @@ export function botTools(caller: BotCaller): BotTool[] {
           // The provider of this chat may not be set up on another machine.
           : engine === "pi" && !allowed.project.machine ? caller.model?.() : undefined;
         const effort = session || engine === "pi" ? undefined : chosen?.effort;
-        return { work: summary(botWork().start({ botId, chatId: caller.chatId(), chatEngine: caller.engine, title, prompt: task, access, engine, ...(session ? {} : { worker: kind.name }), ...allowed, ...(own ? { session: own } : {}), ...(after ? { after } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) })) };
+        return { work: summary(botWork().start({ botId, chatId: caller.chatId(), chatEngine: caller.engine, title, prompt: task, access, engine, ...(session ? {} : { worker: kind.name }), ...allowed, ...(own ? { session: own } : {}), ...(after ? { after } : {}), ...(of ? { of } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) })) };
       },
     },
 
@@ -164,11 +167,11 @@ export function botTools(caller: BotCaller): BotTool[] {
     },
 
     { name: "bot_send_work", label: "Message work",
-      description: "Send a message to a work session: an answer, a correction or a follow-up. Running work gets it when its turn ends; with `interrupt` its turn stops and it gets the message at once. Ended work goes on in the same session and folder with everything it knows, and reports again.",
-      parameters: { type: "object", properties: { id: ID, message: { type: "string", minLength: 1, maxLength: BOT_LIMITS.prompt }, interrupt: { type: "boolean" } }, required: ["id", "message"], additionalProperties: false },
+      description: "Send a message to a work session: an answer, a correction or a follow-up. Running work gets it when its turn ends; with `interrupt` its turn stops and it gets the message at once. Ended work goes on in the same session and folder with everything it knows, and reports again. With `update` the server first merges the newest of its base branch into its worktree and leaves conflicts as markers in the files; do this when a merge was refused for a conflict, or when it needs what was merged meanwhile. It needs no Git itself.",
+      parameters: { type: "object", properties: { id: ID, message: { type: "string", minLength: 1, maxLength: BOT_LIMITS.prompt }, interrupt: { type: "boolean" }, update: { type: "boolean", description: "For ended work with a worktree" } }, required: ["id", "message"], additionalProperties: false },
       async run(input) {
-        const { id, message, interrupt } = fields<{ id: string; message: string; interrupt?: boolean }>(input);
-        return { work: summary(await botWork().message(botId, id, message, { id: caller.chatId(), engine: caller.engine }, interrupt === true)) };
+        const { id, message, interrupt, update } = fields<{ id: string; message: string; interrupt?: boolean; update?: boolean }>(input);
+        return { work: summary(await botWork().message(botId, id, message, { id: caller.chatId(), engine: caller.engine }, interrupt === true, update === true)) };
       },
     },
 

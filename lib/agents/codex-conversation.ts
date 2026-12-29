@@ -7,7 +7,6 @@ export type CodexConversationItem =
   | { id: string; kind: "reasoning"; summary: string; content: string }
   | { id: string; kind: "command"; command: string; cwd?: string; output?: string; exitCode?: number | null; durationMs?: number | null; status?: string; done: boolean }
   | { id: string; kind: "fileChange"; files: string[]; diff?: string; done: boolean; isError?: boolean; changes?: RecordedFileChange[] }
-  | { id: string; kind: "tool"; title: string; output?: string; done: boolean }
   | { id: string; kind: "plan"; text: string; streaming?: boolean }
   | { id: string; kind: "review"; text: string; done: boolean }
   // A tool call shown with its input and result; `diff` is a unified diff of the edit.
@@ -23,8 +22,24 @@ export type TodoStep = { text: string; status: "pending" | "inProgress" | "compl
 export type SubAgentState = SubAgentModelInfo & { id: string; name?: string; status?: string; message?: string };
 type FileChange = { path?: string; kind?: { type?: string; move_path?: string | null }; diff?: string };
 
-type AppItem = { id?: string; clientId?: string; type?: string; model?: string | null; reasoningEffort?: string | null; text?: string; tool?: string; prompt?: string | null; receiverThreadIds?: string[]; agentsStates?: Record<string, { status?: string; message?: string | null } | undefined>; kind?: string; agentThreadId?: string; agentPath?: string; command?: string; cwd?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; status?: string; changes?: FileChange[]; summary?: string[]; content?: (string | { type?: string; text?: string })[] };
+type AppItem = { server?: string; arguments?: unknown; result?: { content?: unknown[] } | null; error?: { message?: string } | null; contentItems?: unknown[] | null; success?: boolean | null; query?: string; id?: string; clientId?: string; type?: string; model?: string | null; reasoningEffort?: string | null; text?: string; tool?: string; prompt?: string | null; receiverThreadIds?: string[]; agentsStates?: Record<string, { status?: string; message?: string | null } | undefined>; kind?: string; agentThreadId?: string; agentPath?: string; command?: string; cwd?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; status?: string; changes?: FileChange[]; summary?: string[]; content?: (string | { type?: string; text?: string })[] };
 type AppEvent = { method?: string; params?: { startedAtMs?: number; completedAtMs?: number; item?: AppItem; itemId?: string; delta?: string; turnId?: string; text?: string; explanation?: string | null; plan?: { step?: string; status?: string }[] } };
+
+/** What was run, without the shell that Codex starts for it: `zsh -lc` and one word, quoted in pieces. */
+export function shellCommand(command: string): string {
+  const word = /^(?:\S*\/)?(?:ba|z)?sh -l?c ([\s\S]+)$/.exec(command.trim())?.[1];
+  if (!word) return command;
+  let inner = "", quote = "";
+  for (let at = 0; at < word.length; at++) {
+    const char = word[at], next = word[at + 1];
+    if (char === quote) quote = "";
+    else if (!quote && (char === "'" || char === '"')) quote = char;
+    else if (char === "\\" && next !== undefined && (!quote || (quote === '"' && '"\\$`'.includes(next)))) { inner += next; at++; }
+    else if (!quote && /\s/.test(char)) return command;
+    else inner += char;
+  }
+  return quote ? command : inner;
+}
 
 function upsert(items: CodexConversationItem[], item: CodexConversationItem) {
   const index = items.findIndex((candidate) => candidate.id === item.id);
@@ -165,6 +180,11 @@ export function reduceCodexEvent(items: CodexConversationItem[], event: AppEvent
       ? { ...candidate, agents: candidate.agents.map((agent): SubAgentState => agent.id === item.agentThreadId ? { ...agent, ...(!agent.name && name ? { name } : {}), ...(item.model ? { model: item.model.slice(0, 200), modelSource: "reported", ...(agent.model !== item.model ? { thinkingLevel: undefined, thinkingSource: undefined } : {}) } : {}), ...(item.reasoningEffort ? { thinkingLevel: item.reasoningEffort, thinkingSource: "reported" } : {}) } : agent) }
       : candidate);
   }
-  if (["mcpToolCall", "dynamicToolCall", "webSearch"].includes(item.type ?? "")) return upsert(items, { id: item.id, kind: "tool", title: item.text ?? item.type ?? "Tool", output: item.aggregatedOutput ?? undefined, done });
+  if (item.type === "webSearch") return upsert(items, { id: item.id, kind: "toolCall", toolName: "websearch", input: item.query ? { query: item.query } : {}, done });
+  if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
+    const input = item.arguments && typeof item.arguments === "object" && !Array.isArray(item.arguments) ? item.arguments as Record<string, unknown> : {};
+    const output = item.error?.message ?? (item.result?.content ?? item.contentItems ?? []).map((part) => { const { type, text } = (part ?? {}) as { type?: string; text?: string }; return typeof text === "string" ? text : `[${type ?? "content"}]`; }).join("\n");
+    return upsert(items, { id: item.id, kind: "toolCall", toolName: item.tool ?? item.server ?? "tool", input, output, done, ...(item.error || item.status === "failed" || item.success === false ? { isError: true } : {}) });
+  }
   return items;
 }
