@@ -85,6 +85,8 @@ export const serverListStoreFor = workspaceService(scope => {
     return {
       load,
       current: () => items,
+      /** Whether the list is known, also when it is empty. */
+      isLoaded: () => items !== empty,
       /** Starts a change through another route (e.g. a favorite group change); pass the result to `set`. */
       begin: (): number => ++latest,
       /** Takes the list that route sent back, unless a later request has started since; false then. */

@@ -114,7 +114,7 @@ export function HubRail({ managing, close, hub, currentId, selected, open, switc
       </div>}
       {error && <button role="alert" className="project-group-error" onClick={() => setError("")}>{error}</button>}
       <div className="project-rail-list" ref={list}>
-        <BotSection folded={folded.has("bots")} onFold={value => fold("bots", value)} rows={bots.map(bot => ({ ...bot, name: bot.label, active: selected === bot.key }))}
+        <BotSection ready={hub.machines.some(({ connection }) => connection === "online")} folded={folded.has("bots")} onFold={value => fold("bots", value)} rows={bots.map(bot => ({ ...bot, name: bot.label, active: selected === bot.key }))}
           onOpen={id => open(bots.find(bot => bot.key === id)!)} onNew={() => command("bots", "new")}/>
         {sections.map(section => {
           const expanded = !groups.length || !folded.has(section.id);

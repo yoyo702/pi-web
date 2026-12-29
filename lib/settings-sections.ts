@@ -6,6 +6,7 @@ export const SETTINGS_SECTIONS = [
   { id: "network", label: "Network diagnostics", description: "Network speed, session timings and slow requests", keywords: "network performance diagnostics speed latency 测速 网络 性能 诊断" },
   { id: "devices", label: "Devices", description: "Manage signed-in browsers", keywords: "login sign out browser 设备 登录 浏览器" },
   { id: "models", label: "Models", description: "Providers, API keys and model configuration", keywords: "provider api key oauth 模型 服务商 密钥" },
+  { id: "bots", label: "Bots", description: "Role, agent, projects and schedules of each Bot", keywords: "bot assistant 机器人 助手 派活" },
   { id: "instructions", label: "Custom instructions", description: "Global and project instructions", keywords: "agents claude codex prompt rules 指令 规则 提示词" },
   { id: "skills", label: "Skills", description: "Browse and configure project skills", keywords: "skill 技能", projectRequired: true },
   { id: "plugins", label: "Plugins", description: "Manage project packages and extensions", keywords: "plugin extension package 插件 扩展", projectRequired: true },

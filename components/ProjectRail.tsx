@@ -114,7 +114,7 @@ export function ProjectRail({ workspaces, bots, gitRefreshKey, statusById, botto
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const { changeBots } = botsFor(scope);
+  const { changeBots, store: { isLoaded: botsLoaded } } = botsFor(scope);
   const [contextMenu, setContextMenu] = useState<{ workspace: ProjectWorkspace; x: number; y: number } | null>(null);
   const [renameTarget, setRenameTarget] = useState<ProjectWorkspace | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -393,7 +393,7 @@ export function ProjectRail({ workspaces, bots, gitRefreshKey, statusById, botto
       {isOpen(workspace) && <><button type="button" aria-label={`Archive ${workspace.label}`} onClick={() => archiveWorkspace(workspace)}><Archive size={13} /></button><button type="button" aria-label={`Close ${workspace.label}`} onClick={() => closeWorkspace(workspace)}><X size={13} /></button></>}
     </div>
   </Fragment>;
-  const botSection = (mobile = false) => <BotSection folded={collapsedGroups.has("bots")} onFold={(folded) => setGroupCollapsed("bots", folded)}
+  const botSection = (mobile = false) => <BotSection ready={botsLoaded()} folded={collapsedGroups.has("bots")} onFold={(folded) => setGroupCollapsed("bots", folded)}
     rows={bots.map((bot) => ({ key: bot.id, name: bot.name, avatar: bot.avatar, active: bot.workspace === activeId, ...botStatus(bot, activityById[bot.workspace]) }))}
     onOpen={(id) => { if (mobile) setMobileOpen(false); openBot(bots.find((bot) => bot.id === id)!); }}
     onNew={() => { if (mobile) setMobileOpen(false); manageBots("new"); }}

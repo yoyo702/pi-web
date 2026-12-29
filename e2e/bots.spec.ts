@@ -472,3 +472,29 @@ test("in the Hub, Bots are apart from the projects of all machines and open in t
     await machine.close();
   }
 });
+
+test("without a Bot the rail and Settings lead to the first one, and Settings list those there are", async ({ page, isMobile }, testInfo) => {
+  let bots: object[] = [];
+  await page.route("**/api/bots", (route) => route.request().method() === "GET" ? route.fulfill({ json: { bots } }) : route.continue());
+  await page.goto("/");
+  await openRail(page, isMobile);
+  await page.screenshot({ path: testInfo.outputPath("none.png") });
+  await rail(page, isMobile).getByRole("region", { name: "Bots" }).getByRole("button", { name: "New Bot" }).click();
+  const fresh = page.getByRole("main", { name: "New Bot" });
+  await expect(fresh).toBeVisible();
+
+  bots = [{ id: "keeper", name: "Keeper", handle: "keeper", description: "Looks after the shop", avatar: { text: "", color: "#c2410c" }, workspace: "/nowhere/bots/keeper/workspace", agent: { engine: "pi", effort: "" }, workers: [], grants: [], schedules: [], works: [], notify: { waiting: true, done: true }, limits: {}, approvals: "ask", paused: false }];
+  await page.goto("/");
+  if (isMobile) {
+    await page.getByRole("button", { name: "Show sidebar" }).click();
+    await page.getByRole("button", { name: "TianForge app menu" }).click();
+    await page.getByRole("menuitem", { name: "Settings" }).click();
+  } else await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Bots" }).click();
+  await expect(settings.getByRole("button", { name: /Keeper/ })).toContainText("Looks after the shop");
+  await page.screenshot({ path: testInfo.outputPath("settings.png") });
+  await settings.getByRole("button", { name: /New Bot/ }).click();
+  await expect(settings).toHaveCount(0);
+  await expect(fresh).toBeVisible();
+});

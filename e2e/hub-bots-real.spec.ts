@@ -74,6 +74,22 @@ test.afterAll(async () => {
   rmSync(resolve(DIST), { recursive: true, force: true });
 });
 
+test("the first Bot is made from the Hub's own bar", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await hub.signIn(page.request);
+  await page.goto(`${hub.url}/hub`);
+  const list = page.getByRole("region", { name: "Bots", exact: true });
+  await expect(page.getByRole("textbox", { name: /message/i }).first()).toBeVisible({ timeout: 90_000 });
+  await list.getByRole("button", { name: "New Bot" }).click();
+  const fresh = page.getByRole("main", { name: "New Bot" });
+  await fresh.getByLabel("Name", { exact: true }).fill("First", { timeout: 60_000 });
+  await fresh.getByRole("button", { name: /^Create/ }).click();
+  await expect(list.getByRole("button", { name: /First/ }).first()).toBeVisible({ timeout: 60_000 });
+  const { url } = machines.home, [{ id }] = (await (await page.request.get(`${url}/api/bots`)).json()).bots as BotView[];
+  expect((await page.request.patch(`${url}/api/bots`, { headers: { Origin: url }, data: { action: "delete", id } })).ok()).toBe(true);
+});
+
 test("a Bot is given a project of another machine, works there, and its change is merged from its own panel", async ({ page }, info) => {
   test.setTimeout(240_000);
   const { url } = machines.home, headers = { Origin: url };

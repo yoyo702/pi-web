@@ -7,7 +7,7 @@ import { PushNotificationsToggle } from "@/components/PushNotificationsToggle";
 import { HubNotificationMachines } from "@/hooks/useHubNotifications";
 import { useContext, useEffect, useRef, useState } from "react";
 import { NetworkDiagnostics } from "./NetworkDiagnostics";
-import { Activity, Bell, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
+import { Activity, Bell, Bot, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
 import { useAudio } from "@/hooks/useAudio";
 import { MobileAccessDialog } from "./MobileAccessDialog";
 import { ModelsConfig } from "./ModelsConfig";
@@ -16,6 +16,7 @@ import { ProductStatusGuide } from "./ProductStatus";
 import { ServerMemoryDiagnostics } from "./ServerMemoryDiagnostics";
 import { SignedInDevices } from "./SignedInDevices";
 import { SkillsConfig } from "./SkillsConfig";
+import { BotSettings } from "./bots/BotSettings";
 import { CustomInstructions } from "./CustomInstructions";
 import { SETTINGS_SECTIONS, type SettingsSection } from "@/lib/settings-sections";
 import { confirmAction } from "@/lib/confirm-action";
@@ -31,7 +32,7 @@ interface Props {
   onPluginsReloaded?: () => void;
 }
 
-const sectionIcons = { general: Settings, notifications: Bell, access: Wifi, network: Activity, devices: MonitorSmartphone, models: Box, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
+const sectionIcons = { general: Settings, notifications: Bell, access: Wifi, network: Activity, devices: MonitorSmartphone, models: Box, bots: Bot, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
 const sections = SETTINGS_SECTIONS.map((section) => ({ ...section, projectRequired: "projectRequired" in section && section.projectRequired, icon: sectionIcons[section.id] }));
 
 const UNSAVED_MODELS_WARNING = "You have unsaved changes to Models. Discard them?";
@@ -91,6 +92,7 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
           {section === "network" && <NetworkDiagnostics sessionId={sessionId} />}
           {section === "devices" && <SignedInDevices />}
           {section === "models" && <ModelsConfig embedded onClose={() => { onModelsChanged?.(); closeChild(); }} onDirtyChange={setModelsDirty} />}
+          {section === "bots" && <BotSettings onLeave={onClose} />}
           {section === "instructions" && <CustomInstructions cwd={cwd} sessionId={sessionId} onDirtyChange={setInstructionsDirty} onSavingChange={setInstructionsSaving} />}
           {section === "skills" && cwd && <SkillsConfig embedded cwd={cwd} onClose={closeChild} />}
           {section === "plugins" && cwd && <PluginsConfig embedded cwd={cwd} sessionId={sessionId} onClose={closeChild} onReloaded={onPluginsReloaded} />}
