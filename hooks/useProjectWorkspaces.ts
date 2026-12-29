@@ -68,7 +68,7 @@ export function useProjectWorkspaces() {
       recover: async () => {
         const [data] = await Promise.all([readSessionListWithin(10_000), loadArchivedProjects()]);
         const archived = archivedProjectPaths();
-        return recoverProjectWorkspaceSnapshot(data.sessions.filter((session) => !session.archived && !isBotWorkspace(session.cwd) && !archived.has(session.projectRoot || session.cwd))).workspaces;
+        return recoverProjectWorkspaceSnapshot(data.sessions.filter((session) => !session.archived && !session.bot && !isBotWorkspace(session.cwd) && !archived.has(session.projectRoot || session.cwd))).workspaces;
       },
     });
     client.current = sync;

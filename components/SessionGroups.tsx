@@ -4,7 +4,7 @@ import { sessionGroupsFor } from "@/hooks/useSessionGroups";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, CirclePlay, Folder, FolderPlus, MessageCircle, Pencil, Plus, X } from "lucide-react";
+import { ChevronDown, CirclePlay, Folder, FolderPlus, MessageCircle, Pencil, Plus, X, type LucideIcon } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
 import { SESSION_GROUP_NAME_MAX, sessionForkSubtree, sessionGroupActivity, sessionGroupFor, sessionProjectLabel, type SessionGroup } from "@/lib/session-groups";
 import { getProductStatus } from "@/lib/product-status";
@@ -150,18 +150,18 @@ export function SessionGroupMove({ session, sessions, groups, onClose }: { sessi
     </GroupDialog>;
 }
 
-function GroupSection({ collapseKey, name, count, onEdit, onNewSession, activity, revealKey, query, children }: {
-  collapseKey: string; name: string; count: number; onEdit?: () => void; onNewSession?: () => Promise<void>;
+export function GroupSection({ collapseKey, startsCollapsed, icon: Icon = Folder, name, count, onEdit, onNewSession, activity, revealKey, query, children }: {
+  collapseKey: string; startsCollapsed?: boolean; icon?: LucideIcon; name: string; count: number; onEdit?: () => void; onNewSession?: () => Promise<void>;
   activity: { running: number; replyPending: number }; revealKey?: number; query: string; children: ReactNode;
 }) {
-  const [collapsed, setCollapsed] = useSessionListCollapse(collapseKey, query);
+  const [collapsed, setCollapsed] = useSessionListCollapse(collapseKey, query, startsCollapsed);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { if (revealKey !== undefined) setCollapsed(false); }, [revealKey, setCollapsed]);
   return <section aria-label={`Session group: ${name}`}>
     <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "3px 8px", background: "var(--bg-hover)" }}>
       <button type="button" aria-label={`${collapsed ? "Expand" : "Collapse"} group: ${name}`} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)} style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0, minHeight: 29, padding: 0, border: 0, background: "none", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontSize: 11, fontWeight: 600 }}>
-        <ChevronDown size={12} style={{ flexShrink: 0, transform: collapsed ? "rotate(-90deg)" : undefined }} /><Folder size={12} style={{ flexShrink: 0 }} />
+        <ChevronDown size={12} style={{ flexShrink: 0, transform: collapsed ? "rotate(-90deg)" : undefined }} /><Icon size={12} style={{ flexShrink: 0 }} />
         <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
         {activity.running > 0 && <span role="status" aria-label={`${activity.running} running`} title={`${activity.running} running`} style={{ display: "flex", alignItems: "center", gap: 3, color: getProductStatus("running").color }}><CirclePlay size={11} />{activity.running}</span>}
         {activity.replyPending > 0 && <span role="status" aria-label={`${activity.replyPending} awaiting reply`} title={`${activity.replyPending} awaiting reply`} style={{ display: "flex", alignItems: "center", gap: 3, color: getProductStatus("approval").color }}><MessageCircle size={11} />{activity.replyPending}</span>}

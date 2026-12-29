@@ -220,7 +220,9 @@ function applied(bot: Bot, input: BotInput): Bot {
   };
 }
 
-function saveBot(bot: Bot): void { writePrivate(join(botDir(bot.id), "bot.json"), `${JSON.stringify(bot, null, 2)}\n`); }
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const sessionIndex = () => require("../server/bot-session-index.cjs") as { noteBotSessions(bot: Pick<Bot, "id" | "name">, ids: string[]): void; renameBot(bot: Pick<Bot, "id" | "name">): void };
+function saveBot(bot: Bot): void { writePrivate(join(botDir(bot.id), "bot.json"), `${JSON.stringify(bot, null, 2)}\n`); sessionIndex().renameBot(bot); }
 
 export function getBot(id: string): Bot | null {
   if (!BOT_ID.test(id)) return null;
@@ -380,13 +382,20 @@ export function addWork(work: BotWork): void {
 }
 
 /** Changes one entry; a field set to undefined is removed. Null when it is gone. */
+/** The sessions its work runs in here and that it started itself. */
+export function noteWorkSessions(bot: Bot, works: BotWork[] = readWorks(bot.id)): void {
+  sessionIndex().noteBotSessions(bot, works.flatMap((work) => work.sessionId && !work.adopted && !work.machine ? [work.sessionId] : []));
+}
+
 export function patchWork(botId: string, workId: string, patch: Partial<BotWork>): BotWork | null {
-  if (!getBot(botId)) return null;
+  const bot = getBot(botId);
+  if (!bot) return null;
   const ledger = readLedger(botId);
   const work = ledger.works.find((item) => item.id === workId);
   if (!work) return null;
   Object.assign(work, patch);
   saveLedger(botId, ledger);
+  if (patch.sessionId) noteWorkSessions(bot, [work]);
   return work;
 }
 

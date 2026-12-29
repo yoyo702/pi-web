@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 "use strict"; // Optional Claude Code session API.
 
+const { withBot } = require("../bot-session-index.cjs");
 const catalog = require("./claude-sessions.cjs");
 const terminalApi = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
@@ -16,7 +17,7 @@ function withRuntime(session) {
   const result = { ...session, runtime: runtimeFor(session.id) };
   delete result.path;
   delete result.modifiedAt;
-  return result;
+  return withBot(result);
 }
 
 const STATUS = { invalid_session: 400, invalid_cwd: 400, invalid_body: 400, invalid_name: 400, forbidden_cwd: 403, not_found: 404, session_busy: 409 };

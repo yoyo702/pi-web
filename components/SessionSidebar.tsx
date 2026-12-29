@@ -25,7 +25,8 @@ import { useWorkspaceStatusMessages, useWorkspaceStatusSelector } from "@/hooks/
 import { ChevronDown, Folder, FolderPlus, GitFork, Settings } from "lucide-react";
 import { GroupedSessionList, SessionGroupMove, SessionGroupEditor } from "./SessionGroups";
 import { useSessionGroups } from "@/hooks/useSessionGroups";
-import { sessionGroupFor, sessionProjectLabel, type SessionGroup } from "@/lib/session-groups";
+import { BotFolder, botSessionTitle } from "./chat-list/BotFolder";
+import { sessionGroupActivity, sessionGroupFor, sessionProjectLabel, type SessionGroup } from "@/lib/session-groups";
 import { useSessionListCollapse } from "@/hooks/useSessionListCollapse";
 
 declare global {
@@ -618,12 +619,12 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
         // Session not found — notify parent so it can show the placeholder
         onInitialRestoreDone?.();
       }
-      // Start in the most recent project the user hasn't archived.
+      // Start in the most recent project the user hasn't archived: one they worked in themselves, never a Bot's folder.
       let cancelled = false;
       void loadArchivedProjects().then(() => {
         if (cancelled) return;
         const archived = archivedProjectPaths();
-        const projects = getRecentProjects(allSessions.filter((s) => !s.archived)).filter((root) => !archived.has(root));
+        const projects = getRecentProjects(allSessions.filter((s) => !s.archived && !s.bot && !isBotWorkspace(s.cwd))).filter((root) => !archived.has(root));
         if (projects.length > 0) setSelectedCwd((current) => current ?? projects[0]);
       });
       return () => { cancelled = true; };
@@ -857,9 +858,16 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     setShowArchivedSessions(Boolean(target.archived));
   }, [piRevealRequest, allSessions, botFolder, selectSidebarMode]);
 
+  // Where a Bot works is apart from the user's own, unless they put it in a group of theirs.
+  const isBotWork = useCallback((session: SessionInfo) => Boolean(session.bot) && !sessionGroupFor(session, groups), [groups]);
+  const [ownSessions, botSessions] = useMemo(() => {
+    const own = filteredSessions.filter((session) => !isBotWork(session));
+    return [own, sortSessionsByRecent(filteredSessions.filter(isBotWork))];
+  }, [filteredSessions, isBotWork]);
   // Build parent-child tree within the filtered set
-  const sessionTree = useMemo(() => buildSessionTree(filteredSessions), [filteredSessions]);
-  const recentSessions = useMemo(() => sortSessionsByRecent(filteredSessions), [filteredSessions]);
+  const sessionTree = useMemo(() => buildSessionTree(ownSessions), [ownSessions]);
+  const recentSessions = useMemo(() => sortSessionsByRecent(ownSessions), [ownSessions]);
+  const ownActivity = useMemo(() => activitySessions.filter((session) => !isBotWork(session)), [activitySessions, isBotWork]);
   const allSessionsById = useMemo(() => new Map(allSessions.map((session) => [session.id, session])), [allSessions]);
   // Lineage labels are derived once per session list rather than on every
   // render, and keep stable object identities for the memoized rows.
@@ -886,6 +894,12 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     onSessionDeleted?.(id);
     void loadSessions();
   }, [onSessionDeleted, loadSessions]);
+
+  const renderSessions = (members: SessionInfo[]) => buildSessionTree(members).map((node) => <SessionTreeItem key={node.session.id} node={node}
+    groupCandidates={allSessions} expandForQuery={sessionSearch}
+    selectedSessionId={selectedSessionId} revealRequest={piRevealRequest ?? createdSessionReveal} onRevealHandled={handleGroupRevealHandled}
+    runningSessionIds={runningSessionIds} unreadSessionIds={unreadSessionIds}
+    onSelectSession={handleSelectSessionFromList} onRenamed={loadSessions} onSessionDeleted={handleListSessionDeleted} depth={0} />);
 
   if (botFolder) return <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}><div style={{ padding: "12px 10px 4px" }}><TianForgeTitle onOpenSettings={onOpenSettings} /></div><BotChats key={selectedCwdProp || selectedCwd} workspace={(selectedCwdProp || selectedCwd)!} activeId={activeChatId} reveal={piRevealRequest} onRevealed={onPiRevealHandled} /></div>;
   return (
@@ -1439,14 +1453,12 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
           />
         ))}
         {sessionView === "groups" && <GroupedSessionList sessions={recentSessions} groups={groups} selectedProject={selectedProject} query={sessionSearch} showEmpty={!showArchivedSessions}
-          onNewSession={createGroupSession} activitySessions={activitySessions} runningIds={runningSessionIds} replyIds={replySessionIds}
+          onNewSession={createGroupSession} activitySessions={ownActivity} runningIds={runningSessionIds} replyIds={replySessionIds}
           reveal={piRevealRequest ?? createdSessionReveal} onEdit={(group) => setGroupEditor({ projectRoot: group.projectRoot, group })}
-          renderSessions={(members) => buildSessionTree(members).map((node) => <SessionTreeItem key={node.session.id} node={node}
-            groupCandidates={allSessions} expandForQuery={sessionSearch}
-            selectedSessionId={selectedSessionId} revealRequest={piRevealRequest ?? createdSessionReveal} onRevealHandled={handleGroupRevealHandled}
-            runningSessionIds={runningSessionIds} unreadSessionIds={unreadSessionIds}
-            onSelectSession={handleSelectSessionFromList} onRenamed={loadSessions} onSessionDeleted={handleListSessionDeleted} depth={0} />)}
+          renderSessions={renderSessions}
         />}
+        <BotFolder listKey={`pi:${selectedProject ?? ""}`} items={botSessions} query={sessionSearch} reveal={piRevealRequest} render={renderSessions}
+          activity={(items) => sessionGroupActivity(items, runningSessionIds, replySessionIds)} />
       </div>}
       </>}
 
@@ -1793,7 +1805,7 @@ const SessionItem = memo(function SessionItem({
   const replyRequested = useWorkspaceStatusSelector((snapshot) => snapshot.notifications?.find((entry) => entry.kind === "pi" && entry.targetId === session.id && entry.replyPending)?.detail ?? null);
   const groups = useSessionGroupSnapshot(), group = sessionGroupFor(session, groups);
   const [moving, setMoving] = useState(false);
-  const title = getSessionDisplayTitle(session), project = session.projectRoot ?? session.cwd;
+  const fullTitle = getSessionDisplayTitle(session), title = session.bot && !group ? botSessionTitle(fullTitle) : fullTitle, project = session.projectRoot ?? session.cwd;
   const waits = replyRequested && !isRunning;
   return <>
     <ChatRow chat={{ engine: "pi", id: session.id, cwd: session.cwd, projectRoot: session.projectRoot, title }} givenName={session.name ?? ""} archived={Boolean(session.archived)} selected={isSelected} at={session.modified} depth={depth}

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 "use strict"; // Optional Codex session API.
 
+const { withBot } = require("../bot-session-index.cjs");
 const catalog = require("./codex-sessions.cjs");
 const terminalApi = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
@@ -12,7 +13,7 @@ const { readBody } = require("../http-body.cjs");
 function withRuntime(session) {
   const result = { ...session, runtime: codexAppServer.runtimeForSession(session.id) || terminalManager.runtimeForSession(session.id) };
   delete result.path;
-  return result;
+  return withBot(result);
 }
 
 const STATUS = { unsafe_rollout: 409, incomplete_delete: 409, invalid_session: 400, invalid_name: 400, invalid_cwd: 400, invalid_body: 400, forbidden_cwd: 403, not_found: 404, already_archived: 409, not_archived: 409, session_busy: 409, catalog_unavailable: 503, cli_missing: 503 };

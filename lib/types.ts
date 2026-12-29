@@ -302,8 +302,12 @@ export interface SessionInfo {
   projectRoot?: string;
   /** Branch name when cwd is a linked git worktree (not the main checkout) */
   worktreeBranch?: string;
+  /** That worktree was removed: it cannot be opened, its project can. */
+  worktreeGone?: boolean;
   /** Hidden by pi-web's archive overlay; Pi's session file is unchanged. */
   archived?: boolean;
+  /** The Bot that started it for its work (server/bot-session-index.cjs). */
+  bot?: { id: string; name: string };
 }
 
 export interface SessionContext {

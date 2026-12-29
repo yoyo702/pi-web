@@ -31,6 +31,7 @@ export interface RecoverableProjectSession {
   cwd: string;
   modified: string;
   projectRoot?: string;
+  worktreeGone?: boolean;
 }
 
 export function projectLabel(path: string): string {
@@ -101,9 +102,9 @@ export function recoverProjectWorkspaceSnapshot(sessions: RecoverableProjectSess
     latestByProject.set(projectRoot, {
       id: projectRoot,
       projectRoot,
-      cwd: session.cwd,
+      cwd: session.worktreeGone ? projectRoot : session.cwd,
       label: projectLabel(projectRoot),
-      sessionId: session.id,
+      sessionId: session.worktreeGone ? null : session.id,
       lastActive,
       pinned: false,
     });

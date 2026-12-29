@@ -8,14 +8,14 @@ const STORAGE_KEY = "pi-web:session-list-collapse-v1";
 const MAX_SAVED = 2000;
 
 
-/** Browser-local preferences; temporary search expansion never overwrites them. */
-export function useSessionListCollapse(key: string, query = "") {
+/** Browser-local preferences; temporary search expansion never overwrites them. What starts collapsed is remembered when it is open. */
+export function useSessionListCollapse(key: string, query = "", startsCollapsed = false) {
   const scope = useWorkspaceScope();
   const { collapsedKeys } = sessionListCollapseFor(scope);
   const { workspaceStorage } = scope;
 
-  const [collapsed, setCollapsedState] = useState(false);
-  useLayoutEffect(() => { setCollapsedState(query.trim() ? false : collapsedKeys().has(key)); }, [collapsedKeys, key, query]);
+  const [collapsed, setCollapsedState] = useState(startsCollapsed);
+  useLayoutEffect(() => { setCollapsedState(query.trim() ? false : collapsedKeys().has(key) !== startsCollapsed); }, [collapsedKeys, key, query, startsCollapsed]);
   const setCollapsed = useCallback((next: boolean) => {
     setCollapsedState(next);
     // Collapse while searching is temporary too, so clearing the query restores
@@ -23,10 +23,10 @@ export function useSessionListCollapse(key: string, query = "") {
     if (query.trim()) return;
     const keys = collapsedKeys();
     keys.delete(key);
-    if (next) keys.add(key);
+    if (next !== startsCollapsed) keys.add(key);
     while (keys.size > MAX_SAVED) keys.delete(keys.values().next().value!);
     try { workspaceStorage.setItem(STORAGE_KEY, JSON.stringify([...keys])); } catch { /* keep the UI usable */ }
-  }, [collapsedKeys, key, query, workspaceStorage]);
+  }, [collapsedKeys, key, query, startsCollapsed, workspaceStorage]);
   return [collapsed, setCollapsed] as const;
 }
 

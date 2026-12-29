@@ -22,6 +22,8 @@ export interface ProjectInfo {
    *  False for repo subdirectories and non-git dirs — the worktree switcher
    *  is only meaningful at the top level. */
   isTopLevel: boolean;
+  /** A worktree that was removed; only told by its path. */
+  isGone?: true;
 }
 
 export interface WorktreeInfo {
@@ -76,7 +78,7 @@ function inferRemovedWorktree(cwd: string): ProjectInfo | null {
   if (!parent.endsWith("-worktrees")) return null;
   const repoRoot = parent.slice(0, -"-worktrees".length);
   if (!repoRoot || !existsSync(join(repoRoot, ".git"))) return null;
-  return { projectRoot: repoRoot, branch: basename(cwd), isWorktree: true, isTopLevel: true };
+  return { projectRoot: repoRoot, branch: basename(cwd), isWorktree: true, isTopLevel: true, isGone: true };
 }
 
 export async function resolveProject(cwd: string): Promise<ProjectInfo> {

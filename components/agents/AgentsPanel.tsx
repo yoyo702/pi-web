@@ -5,6 +5,7 @@ import { GitFork } from "lucide-react";
 import { locateRow } from "@/lib/locate-row";
 import { activityNotificationsFor } from "@/lib/activity-notifications";
 import { ActionMenu, MenuButton } from "@/components/ActionMenu";
+import { BotFolder, botSessionTitle } from "@/components/chat-list/BotFolder";
 import { ChatRow } from "@/components/chat-list/ChatRow";
 import { ChatListTools } from "@/components/chat-list/ChatListTools";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
@@ -45,6 +46,8 @@ interface CodexSession {
   lastUserMessage?: string;
   archived?: boolean;
   runtime?: { state: "idle" | "running" | "approval" } | null;
+  /** The Bot that started it for its work. */
+  bot?: { id: string; name: string };
 }
 interface CatalogModel { id: string; label: string; description: string; isDefault: boolean; defaultReasoningEffort: string; reasoningEfforts: { id: string; description: string }[]; defaultServiceTier: string; serviceTiers: { id: string; name: string; description: string }[] }
 interface ProjectScript { name: string; command: string }
@@ -403,7 +406,8 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
     const selector = revealing.terminalId ? `[data-agent-terminal="${CSS.escape(revealing.terminalId)}"]` : `[data-chat="${CSS.escape(revealing.sessionId ?? "")}"]`;
     const row = document.querySelector<HTMLElement>(selector);
     if (!row) return;
-    locateRow(row);
+    // The folder it lies in opens with this same change.
+    requestAnimationFrame(() => locateRow(row));
     setRevealing(null);
   }, [revealing, open, codexOpen, claudeOpen, shellOpen, codexHistory, claudeHistory, terminals]);
   const matchingProjectScripts = projectScripts.filter((script) => `${script.name} ${script.command}`.toLowerCase().includes(projectScriptQuery.trim().toLowerCase()));
@@ -637,6 +641,33 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
     else void clearEndedTerminalRecords(pending.provider);
   }, [clearEndedTerminalRecords, deleteTemplate, pendingAction, removeTerminalRecord, runTemplate, stopTerminal]);
 
+  const codexRow = (session: CodexSession) => <ChatRow key={session.id} chat={{ engine: "codex", id: session.id, cwd: session.cwd || cwd, projectRoot, title: session.bot ? botSessionTitle(session.name) : session.name }} archived={showArchived} selected={active?.sessionId === session.id} at={session.updatedAt}
+    status={session.runtime?.state === "running" ? "running" : session.runtime?.state === "approval" ? "approval" : null}
+    tooltip={[session.name, session.cwd, session.model && `Model: ${session.model}`, session.forkedFromId && `Forked from ${sessionNames.get(session.forkedFromId) || session.forkedFromId}`].filter(Boolean).join("\n")}
+    leading={session.forkedFromId && <GitFork size={12} color="var(--text-dim)" aria-label="Fork" />}
+    detail={[session.forkedFromId && `Fork of ${sessionNames.get(session.forkedFromId) || session.forkedFromId.slice(0, 8)}`, session.lastUserMessage || "No prompt yet", session.model].filter(Boolean).join(" · ")}
+    onOpen={showArchived ? undefined : () => configureLaunch(session, "chat", "resume")}
+    onChanged={(action, name) => { onCodexSessionChanged?.({ id: session.id, action, name }); void loadSessions(true); }}
+    menu={!showArchived && <>
+      <MenuButton onClick={() => configureLaunch(session, "chat", "resume")}>Open in Chat…</MenuButton>
+      <MenuButton onClick={() => configureLaunch(session, "terminal", "resume")}>Resume in Terminal…</MenuButton>
+      <MenuButton onClick={() => configureLaunch(session, "chat", "fork")}>Fork to Chat…</MenuButton>
+      <MenuButton onClick={() => configureLaunch(session, "terminal", "fork")}>Fork to Terminal…</MenuButton>
+    </>} />;
+  const claudeRow = (session: ClaudeSession) => <ChatRow key={session.id} chat={{ engine: "claude", id: session.id, cwd, projectRoot, title: session.bot ? botSessionTitle(session.title) : session.title }} archived={claudeShowArchived} selected={active?.sessionId === session.id} at={session.updatedAt}
+    status={session.runtime?.owner !== "chat" ? null : session.runtime.state === "running" ? "running" : session.runtime.state === "approval" ? "approval" : null}
+    tooltip={[session.title, session.firstMessage !== session.title && session.firstMessage, session.gitBranch && `Branch: ${session.gitBranch}`, session.id].filter(Boolean).join("\n")}
+    detail={[session.firstMessage !== session.title && session.firstMessage, formatBytes(session.size)].filter(Boolean).join(" · ")}
+    deleteNote="With its sub-agents' transcripts and saved copies in this browser"
+    onOpen={claudeShowArchived ? undefined : () => openClaudeSession(session)}
+    onChanged={(action, name) => { onCodexSessionChanged?.({ id: session.id, action, name }); void reloadClaudeSessions(true); }}
+    menu={!claudeShowArchived && <>
+      {onOpenClaudeChat && <MenuButton onClick={() => onOpenClaudeChat({ sessionId: session.id, sessionName: session.title, cwd })}>Open in Chat</MenuButton>}
+      {onForkClaudeChat && <MenuButton onClick={() => onForkClaudeChat({ sessionId: session.id, sessionName: session.title, cwd })}>Fork to Chat</MenuButton>}
+      <MenuButton onClick={() => { setClaudeError(null); setClaudeLaunch({ session, mode: "resume", permission: "confirm" }); }}>Resume in Terminal…</MenuButton>
+      <MenuButton onClick={() => { setClaudeError(null); setClaudeLaunch({ session, mode: "fork", permission: "confirm" }); }}>Fork to Terminal…</MenuButton>
+    </>} />;
+
   return <><section style={{ borderTop: "1px solid var(--border)", display: "flex", flexDirection: "column", flex: "0 0 auto", minHeight: 0, overflow: "hidden", ...style }}>
     <button type="button" onClick={() => { const next = !open; setOpen(next); onExpandedChange?.(next); }} aria-expanded={open} style={headerStyle}>
       <Chevron open={open} />
@@ -718,19 +749,9 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
         {loading ? <InlineMessage>Loading sessions…</InlineMessage>
           : error ? <button type="button" onClick={() => void loadSessions()} style={retryStyle}>Couldn&apos;t load sessions · Retry</button>
             : codexHistory.length === 0 && (showArchived || codexTerminals.length === 0) ? <InlineMessage>{sessionQuery ? "No matching sessions" : `No ${showArchived ? "archived" : "active"} Codex sessions`}</InlineMessage>
-              : codexHistory.map((session) => <ChatRow key={session.id} chat={{ engine: "codex", id: session.id, cwd: session.cwd || cwd, projectRoot, title: session.name }} archived={showArchived} selected={active?.sessionId === session.id} at={session.updatedAt}
-                status={session.runtime?.state === "running" ? "running" : session.runtime?.state === "approval" ? "approval" : null}
-                tooltip={[session.name, session.cwd, session.model && `Model: ${session.model}`, session.forkedFromId && `Forked from ${sessionNames.get(session.forkedFromId) || session.forkedFromId}`].filter(Boolean).join("\n")}
-                leading={session.forkedFromId && <GitFork size={12} color="var(--text-dim)" aria-label="Fork" />}
-                detail={[session.forkedFromId && `Fork of ${sessionNames.get(session.forkedFromId) || session.forkedFromId.slice(0, 8)}`, session.lastUserMessage || "No prompt yet", session.model].filter(Boolean).join(" · ")}
-                onOpen={showArchived ? undefined : () => configureLaunch(session, "chat", "resume")}
-                onChanged={(action, name) => { onCodexSessionChanged?.({ id: session.id, action, name }); void loadSessions(true); }}
-                menu={!showArchived && <>
-                  <MenuButton onClick={() => configureLaunch(session, "chat", "resume")}>Open in Chat…</MenuButton>
-                  <MenuButton onClick={() => configureLaunch(session, "terminal", "resume")}>Resume in Terminal…</MenuButton>
-                  <MenuButton onClick={() => configureLaunch(session, "chat", "fork")}>Fork to Chat…</MenuButton>
-                  <MenuButton onClick={() => configureLaunch(session, "terminal", "fork")}>Fork to Terminal…</MenuButton>
-                </>} />)}
+              : codexHistory.filter((session) => !session.bot).map(codexRow)}
+        <BotFolder listKey={`codex:${cwd}`} items={codexHistory.flatMap((session) => session.bot ? [session] : [])} query={sessionQuery} reveal={revealing?.sessionId ? { id: revealing.sessionId, key: revealing.key } : null} render={(items) => items.map(codexRow)}
+          activity={(items) => ({ running: items.filter((session) => session.runtime?.state === "running").length, replyPending: items.filter((session) => session.runtime?.state === "approval").length })} />
         {!loading && !error && nextCursor && <button type="button" disabled={loadingMore} onClick={() => void loadMoreSessions()} style={retryStyle}>{loadingMore ? "Loading…" : "Load more sessions"}</button>}
       </div>}
       <ProviderRow provider="claude" label="Claude" badge="A" badgeColor="#d97706" open={claudeOpen} count={claudeTerminals.length + claudeHistory.length} running={claudeTerminals.filter(terminalIsBusy).length + claudeHistory.filter((session) => session.runtime?.owner === "chat" && session.runtime.state !== "idle").length} onToggle={() => setClaudeOpen((value) => !value)} onNewAgent={onNewAgent} onNewChat={onNewClaudeChat ? () => onNewClaudeChat(cwd) : undefined} />
@@ -742,19 +763,9 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
         {claudeCatalog.loading && claudeCatalog.sessions.length === 0 ? <InlineMessage>Loading sessions…</InlineMessage>
           : claudeCatalog.error ? <button type="button" onClick={() => void claudeCatalog.reload()} style={retryStyle}>Couldn&apos;t load sessions · Retry</button>
             : claudeHistory.length === 0 && (claudeShowArchived || claudeTerminals.length === 0) ? <InlineMessage>{claudeQuery ? "No matching sessions" : `No ${claudeShowArchived ? "archived" : "active"} Claude sessions`}</InlineMessage>
-              : claudeHistory.map((session) => <ChatRow key={session.id} chat={{ engine: "claude", id: session.id, cwd, projectRoot, title: session.title }} archived={claudeShowArchived} selected={active?.sessionId === session.id} at={session.updatedAt}
-                status={session.runtime?.owner !== "chat" ? null : session.runtime.state === "running" ? "running" : session.runtime.state === "approval" ? "approval" : null}
-                tooltip={[session.title, session.firstMessage !== session.title && session.firstMessage, session.gitBranch && `Branch: ${session.gitBranch}`, session.id].filter(Boolean).join("\n")}
-                detail={[session.firstMessage !== session.title && session.firstMessage, formatBytes(session.size)].filter(Boolean).join(" · ")}
-                deleteNote="With its sub-agents' transcripts and saved copies in this browser"
-                onOpen={claudeShowArchived ? undefined : () => openClaudeSession(session)}
-                onChanged={(action, name) => { onCodexSessionChanged?.({ id: session.id, action, name }); void reloadClaudeSessions(true); }}
-                menu={!claudeShowArchived && <>
-                  {onOpenClaudeChat && <MenuButton onClick={() => onOpenClaudeChat({ sessionId: session.id, sessionName: session.title, cwd })}>Open in Chat</MenuButton>}
-                  {onForkClaudeChat && <MenuButton onClick={() => onForkClaudeChat({ sessionId: session.id, sessionName: session.title, cwd })}>Fork to Chat</MenuButton>}
-                  <MenuButton onClick={() => { setClaudeError(null); setClaudeLaunch({ session, mode: "resume", permission: "confirm" }); }}>Resume in Terminal…</MenuButton>
-                  <MenuButton onClick={() => { setClaudeError(null); setClaudeLaunch({ session, mode: "fork", permission: "confirm" }); }}>Fork to Terminal…</MenuButton>
-                </>} />)}
+              : claudeHistory.filter((session) => !session.bot).map(claudeRow)}
+        <BotFolder listKey={`claude:${cwd}`} items={claudeHistory.flatMap((session) => session.bot ? [session] : [])} query={claudeQuery} reveal={revealing?.sessionId ? { id: revealing.sessionId, key: revealing.key } : null} render={(items) => items.map(claudeRow)}
+          activity={(items) => ({ running: items.filter((session) => session.runtime?.state === "running").length, replyPending: items.filter((session) => session.runtime?.state === "approval").length })} />
         {!claudeCatalog.loading && !claudeCatalog.error && claudeCatalog.nextCursor && <button type="button" disabled={claudeCatalog.loadingMore} onClick={() => void claudeCatalog.loadMore()} style={retryStyle}>{claudeCatalog.loadingMore ? "Loading…" : claudeCatalog.loadMoreError ? "Couldn't load more · Retry" : "Load more sessions"}</button>}
       </div>}
     </div>}

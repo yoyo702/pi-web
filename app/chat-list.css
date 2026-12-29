@@ -104,3 +104,6 @@
   .model-list [role="option"] { min-height: 42px; }
   .model-list > form input { height: 38px; font-size: 16px; }
 }
+
+/* The folders of several Bots within that of all. */
+.bot-folder-list { margin-left: 10px; }

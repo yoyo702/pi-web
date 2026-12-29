@@ -5,7 +5,7 @@
 // persisted, retried, sent once the chat is free, and held after the user's Stop until they write again.
 // Unlike there, a chat that asked the user something still hears of its other work.
 /* eslint-disable @typescript-eslint/no-require-imports */
-import { allBots, botIdOfCwd, botWakesFile, clearLaunchFiles, getBot, listBots, markSchedule, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
+import { allBots, botIdOfCwd, botWakesFile, clearLaunchFiles, getBot, listBots, markSchedule, noteWorkSessions, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
 import { BOT_REPORT_PREFIX, botReport } from "./bot-context";
 import { listServices, startService, stopServices } from "./bot-commands";
 import { installBotAgents } from "./bot-agents";
@@ -175,6 +175,8 @@ function shared(): Shared {
     if (webProcess()) throw new Error("Bots live in the web process");
     const created = globalThis.__tianforgeBots = create();
     clearLaunchFiles();
+    // Work from before there was a list of its sessions.
+    for (const bot of allBots()) noteWorkSessions(bot);
     const boot = Date.now().toString(36);
     bus().registerProvider("bots", () => ({ revision: `${boot}:${globalThis.__tianforgeBots?.revision ?? 0}` }));
     installBotAgents();

@@ -69,6 +69,7 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
       parentSessionId: parentSessionPath ? pathToId.get(sessionPathKey(parentSessionPath)) : undefined,
       projectRoot: project?.projectRoot ?? s.cwd,
       ...(project?.isWorktree && project.branch ? { worktreeBranch: project.branch } : {}),
+      ...(project?.isGone ? { worktreeGone: true } : {}),
     };
   });
 }

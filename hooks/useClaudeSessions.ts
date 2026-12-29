@@ -15,6 +15,8 @@ export interface ClaudeSession {
   updatedAt: string;
   size: number;
   archived: boolean;
+  /** The Bot that started it for its work. */
+  bot?: { id: string; name: string };
   /** Set while a terminal resumes (writes) this session or Claude Chat runs it. */
   runtime: { owner: "terminal"; state: "running"; terminalId: string } | { owner: "chat"; state: "idle" | "running" | "approval"; connected: boolean } | null;
 }

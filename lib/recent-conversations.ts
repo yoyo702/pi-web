@@ -8,6 +8,8 @@ export const RECENT_CONVERSATION_LIMIT = 20;
 /** Most removed conversations remembered; the oldest are forgotten first. */
 export const HIDDEN_CONVERSATION_LIMIT = 200;
 const FETCH_LIMIT_MAX = 200;
+/** Sessions of Bots that may lie between the user's own. */
+const BOT_WORK_SPARE = 50;
 
 /** Conversations removed from the recent list: key -> last activity when removed. */
 export type HiddenConversations = Record<string, number>;
@@ -37,12 +39,14 @@ export interface RecentConversation {
   updatedAt: number;
   /** A Claude or Codex session a terminal is resuming; the status stream only knows chat processes. */
   terminalRunning?: boolean;
+  /** Started by a Bot for its work: found by a search, but not among what the user did last. */
+  botWork?: true;
   target: ActivityTarget;
 }
 
 /** The fields read from `/api/claude/sessions` and `/api/codex/sessions`. */
-export interface ClaudeSessionSummary { id: string; title: string; firstMessage: string | null; cwd: string | null; projectRoot?: string; updatedAt: string; runtime?: { owner: string; state: string } | null }
-export interface CodexSessionSummary { id: string; name: string; cwd: string | null; projectRoot?: string; updatedAt: string; runtime?: { owner?: string; state?: string } | null }
+export interface ClaudeSessionSummary { id: string; title: string; firstMessage: string | null; cwd: string | null; projectRoot?: string; updatedAt: string; runtime?: { owner: string; state: string } | null; bot?: object }
+export interface CodexSessionSummary { id: string; name: string; cwd: string | null; projectRoot?: string; updatedAt: string; runtime?: { owner?: string; state?: string } | null; bot?: object }
 
 const time = (value: string | undefined | null) => {
   const parsed = value ? Date.parse(value) : NaN;
@@ -56,7 +60,7 @@ export function piConversation(session: SessionInfo): RecentConversation {
     key: `pi:${session.id}`, kind: "pi", id: session.id,
     title: firstLine(session.name) || firstLine(session.firstMessage) || "Untitled session",
     cwd: session.cwd, ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}),
-    updatedAt: time(session.modified),
+    updatedAt: time(session.modified), ...(session.bot ? { botWork: true } : {}),
     target: { kind: "pi", id: session.id, session },
   };
 }
@@ -69,7 +73,7 @@ export function claudeConversation(session: ClaudeSessionSummary): RecentConvers
   return {
     key: `claude:${session.id}`, kind: "claude", id: session.id, title, cwd,
     ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}),
-    updatedAt: time(session.updatedAt),
+    updatedAt: time(session.updatedAt), ...(session.bot ? { botWork: true } : {}),
     ...(session.runtime?.owner === "terminal" && session.runtime.state === "running" ? { terminalRunning: true } : {}),
     target: { kind: "claude", id: session.id, cwd, title },
   };
@@ -82,7 +86,7 @@ export function codexConversation(session: CodexSessionSummary): RecentConversat
     key: `codex:${session.id}`, kind: "codex", id: session.id,
     title: firstLine(session.name) || "Untitled session",
     cwd: session.cwd, ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}),
-    updatedAt: time(session.updatedAt),
+    updatedAt: time(session.updatedAt), ...(session.bot ? { botWork: true } : {}),
     ...(session.runtime?.owner === "terminal" ? { terminalRunning: true } : {}),
     target: { kind: "codex", id: session.id, cwd: session.cwd },
   };
@@ -118,9 +122,10 @@ export function mergeRecentConversations(lists: RecentConversation[][], limit = 
 export function matchConversations(conversations: RecentConversation[], query: string, active: { cwd: string | null; projectRoot: string | null }, limit = RECENT_CONVERSATION_LIMIT): RecentConversation[] {
   const needle = query.trim().toLowerCase();
   const folderName = (conversation: RecentConversation) => (conversation.projectRoot ?? conversation.cwd).split("/").filter(Boolean).at(-1) ?? "";
+  const own = conversations.filter((conversation) => !conversation.botWork);
   const matches = needle
     ? conversations.filter((conversation) => `${conversation.title}\n${folderName(conversation)}`.toLowerCase().includes(needle))
-    : active.cwd ? conversations.filter((conversation) => conversation.cwd === active.cwd || (active.projectRoot !== null && (conversation.projectRoot ?? conversation.cwd) === active.projectRoot)) : conversations;
+    : active.cwd ? own.filter((conversation) => conversation.cwd === active.cwd || (active.projectRoot !== null && (conversation.projectRoot ?? conversation.cwd) === active.projectRoot)) : own;
   return [...matches].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
 }
 
@@ -178,7 +183,7 @@ export const recentListFor = workspaceService(scope => {
     const archivedProjects = options.archivedProjects ?? new Set<string>();
     // Removed and starred conversations may all come from one source; ask each for enough to still fill the list.
     // Archived projects can hold any number of the newest conversations: fetch the most.
-    const fetchLimit = String(archivedProjects.size ? FETCH_LIMIT_MAX : Math.min(FETCH_LIMIT_MAX, limit + Object.keys(hidden).length + favorites.length));
+    const fetchLimit = String(archivedProjects.size ? FETCH_LIMIT_MAX : Math.min(FETCH_LIMIT_MAX, limit + Object.keys(hidden).length + favorites.length + BOT_WORK_SPARE));
     const archivedPi = new Set<string>();
     const sources: Array<[ConversationKind, Promise<RecentConversation[]>]> = [
       ["pi", getJson<{ sessions: SessionInfo[] }>(fetchImpl, "/api/sessions", options.signal).then(({ sessions }) => sessions.map((session) => {
@@ -192,7 +197,7 @@ export const recentListFor = workspaceService(scope => {
     const failed = sources.flatMap(([kind], index) => settled[index].status === "rejected" ? [kind] : []);
     const loaded = settled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
     const starred = resolveFavorites(favorites.filter((favorite) => !failed.includes(favorite.kind)), loaded.flat());
-    const lists = loaded.map((list) => list.filter((conversation) => !archivedPi.has(conversation.key) && !archivedProjects.has(conversation.projectRoot ?? conversation.cwd)));
+    const lists = loaded.map((list) => list.filter((conversation) => (options.perKind || !conversation.botWork) && !archivedPi.has(conversation.key) && !archivedProjects.has(conversation.projectRoot ?? conversation.cwd)));
     const conversations = options.perKind
       ? mergeRecentConversations(lists.map((list) => mergeRecentConversations([list], limit, hidden)), Infinity)
       : mergeRecentConversations(lists, limit, hidden);

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { getAgentDir, listAllSessions } from "@/lib/session-reader";
 import { getRunningRpcSessionIds } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
+import type { SessionInfo } from "@/lib/types";
 import { archivedPiSessionIds } from "@/lib/pi-web-archive";
 
 export async function GET(request: Request) {
@@ -16,7 +17,9 @@ export async function GET(request: Request) {
     }
     // The archive overlay is read per request, outside the cached scan.
     const archived = archivedPiSessionIds();
-    const sessions = (await listAllSessions()).map((session) => archived.has(session.id) ? { ...session, archived: true } : session);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { withBot } = require("@/server/bot-session-index.cjs") as { withBot(session: SessionInfo): SessionInfo };
+    const sessions = (await listAllSessions()).map((session) => withBot(archived.has(session.id) ? { ...session, archived: true } : session));
     const runningSessionIds = getRunningRpcSessionIds();
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     require("@/server/notifications.cjs").pruneMissingPi(join(getAgentDir(), "sessions"), new Set([...runningSessionIds, ...sessions.map(session => session.id)]));
