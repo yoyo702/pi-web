@@ -32,11 +32,11 @@ function placed<T extends { machine?: BotMachine }>(item: T): T {
 const listed = () => ({ bots: listBots().map((bot) => { const view = botView(bot); return { ...view, topics: topics(bot.id), grants: view.grants.map(placed), works: shown(view.works).map(placed), services: botServices(bot.id), questions: botQuestions(bot.id), handoffs: readHandoffs(bot.id).reverse(), heldReports: heldReports(bot.id) }; }) });
 
 /** Every Bot with its role, memory, work and why reports are kept back. Starts no session. */
-export async function GET(request?: Request) {
+export async function GET(request: Request) {
   try {
-    const params = request && new URL(request.url).searchParams;
-    const id = params?.get("id");
-    if (id && params) {
+    const params = new URL(request.url).searchParams;
+    const id = params.get("id");
+    if (id) {
       const bot = requireBot(id), works = readWorks(bot.id).reverse();
       if (params.has("history")) return NextResponse.json({ works: works.map(placed).map((w) => ({ ...w, inbox: undefined, prompt: w.prompt.slice(0, 500), result: w.result?.slice(0, 1500) })) }, NO_STORE);
       const work = works.find((w) => w.id === params.get("work"));
