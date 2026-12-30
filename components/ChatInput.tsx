@@ -9,6 +9,7 @@ import type { ComposerCommand } from "@/lib/composer-commands";
 import type { ChatDraftImage } from "@/lib/draft-store";
 import { MAX_ATTACHED_IMAGE_BYTES, MAX_ATTACHED_IMAGES } from "@/lib/image-attachments";
 import { formatContextWindow, modelAccessLabel, modelConnectionLabel, type ModelListEntry } from "@/lib/model-display";
+import { useUiLanguage } from "@/hooks/useUiLanguage";
 import { SkillPicker } from "./SkillPicker";
 
 type ToolPreset = "none" | "default" | "full";
@@ -95,6 +96,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   thinkingLevel = "auto", onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap, retryInfo, queuedMessages, inputHistory = [], onRecallQueue,
   slashCommands, slashCommandsLoading, onLoadSlashCommands, onBuiltinCommand, onAudioUnlock, draftKey, cwd,
 }, ref) {
+  const { chat } = useUiLanguage().messages;
   const composer = useRef<ComposerHandle>(null);
   useImperativeHandle(ref, () => ({
     insertText: (text) => composer.current?.insertText(text),
@@ -152,7 +154,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       commands={commands} commandsLoading={slashCommandsLoading} loadCommands={onLoadSlashCommands} onCommand={onBuiltinCommand && command}
       model={shownModel} controls={controls} noteFor={shellNote}
       onSend={send} onSteer={during("steer", onSteer)} onQueue={during("followUp", onFollowUp)} onStop={onAbort} onGesture={onAudioUnlock}
-      stopOther={isCompacting && onAbortCompaction ? { label: "Stop compaction", onStop: onAbortCompaction } : undefined}
+      stopOther={isCompacting && onAbortCompaction ? { label: chat.stopCompaction, onStop: onAbortCompaction } : undefined}
       tools={cwd ? (value, close) => <SkillPicker key={cwd} cwd={cwd} selectedSkill={value.trimStart().match(/^\/skill:([^\s]+)/)?.[1]} onSelect={applySkill} onOpen={() => { close(); onAudioUnlock?.(); }} /> : undefined}
       above={<>
         <ModelErrorBanner error={modelError} />

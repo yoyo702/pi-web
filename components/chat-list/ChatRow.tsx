@@ -16,6 +16,7 @@ import { FAVORITE_COLOR } from "../FavoriteButton";
 import { ProductStatusDot } from "../ProductStatus";
 
 export interface ChatRowProps {
+  labels?: { menu: string; manage: string; add: string; remove: string; rename: string; archive: string; restore: string; delete: string; cancel: string; deleteChat(title: string): string };
   chat: { engine: BotEngine; id: string; cwd: string; projectRoot?: string; title: string };
   archived: boolean;
   selected: boolean;
@@ -52,7 +53,7 @@ const NAME_LIMIT: Record<BotEngine, number> = { pi: 200, claude: 120, codex: 120
 const NAMES: Record<ChatAction, string> = { rename: "Rename", archive: "Archive", unarchive: "Restore", delete: "Delete" };
 
 /** One chat in any list of chats, on any agent: the same row, menu, renaming and deleting everywhere. */
-export function ChatRow({ chat, archived, selected, at, status, detail, tooltip, leading, trailing, depth = 0, menu, givenName, keep, deleteNote, revealKey, onRevealed, onOpen, onChanged }: ChatRowProps) {
+export function ChatRow({ chat, labels, archived, selected, at, status, detail, tooltip, leading, trailing, depth = 0, menu, givenName, keep, deleteNote, revealKey, onRevealed, onOpen, onChanged }: ChatRowProps) {
   const scope = useWorkspaceScope(), { toggleFavoriteConversation } = favoriteConversationsFor(scope);
   const starred = isFavoriteConversation(useFavoriteConversations(), { kind: chat.engine, id: chat.id });
   const [mode, setMode] = useState<"row" | "rename" | "delete">("row"), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
@@ -97,9 +98,9 @@ export function ChatRow({ chat, archived, selected, at, status, detail, tooltip,
         onKeyDown={(event) => { if (isComposingKeyEvent(event)) return; if (event.key === "Enter") void rename(event.currentTarget.value); if (event.key === "Escape") { event.stopPropagation(); done.current = true; setError(null); setMode("row"); } }} />
       {error && <small role="alert" title={error}>{error}</small>}
     </span> : mode === "delete" ? <>
-      <span className="chat-row-text"><strong>Delete “{chat.title}”?</strong><small title={deleteNote}>{deleteNote ?? "With its saved copies in this browser"}</small></span>
-      <button type="button" className="chat-row-button is-danger" autoFocus disabled={busy} onClick={async () => { if (!await act("delete")) setMode("row"); }}>Delete</button>
-      <button type="button" className="chat-row-button" disabled={busy} onClick={() => setMode("row")}>Cancel</button>
+      <span className="chat-row-text"><strong>{labels?.deleteChat(chat.title) ?? `Delete “${chat.title}”?`}</strong><small title={deleteNote}>{deleteNote ?? "With its saved copies in this browser"}</small></span>
+      <button type="button" className="chat-row-button is-danger" autoFocus disabled={busy} onClick={async () => { if (!await act("delete")) setMode("row"); }}>{labels?.delete ?? "Delete"}</button>
+      <button type="button" className="chat-row-button" disabled={busy} onClick={() => setMode("row")}>{labels?.cancel ?? "Cancel"}</button>
     </> : <>
       <button type="button" className="chat-row-main" disabled={busy} aria-disabled={!onOpen || undefined} title={tooltip ?? chat.title} onClick={onOpen}>
         {leading}
@@ -109,12 +110,12 @@ export function ChatRow({ chat, archived, selected, at, status, detail, tooltip,
         </span>
         <span className="chat-row-when">{status && status !== "idle" && <ProductStatusDot status={status} size={7} />}{relativeTime(at)}</span>
       </button>
-      <ActionMenu label={`Manage ${chat.title}`}>
+      <ActionMenu title={labels?.menu} label={`${labels?.manage ?? "Manage"} ${chat.title}`}>
         {menu && <>{menu}<MenuDivider /></>}
-        <MenuButton onClick={() => void toggleFavoriteConversation({ kind: chat.engine, id: chat.id, title: chat.title, cwd: chat.cwd, projectRoot: chat.projectRoot })}>{starred ? "Remove from favorites" : "Add to favorites"}</MenuButton>
-        <MenuButton onClick={() => { done.current = false; setMode("rename"); }}>Rename</MenuButton>
-        {archived ? <MenuButton onClick={() => void act("unarchive")}>Restore</MenuButton> : <MenuButton disabled={!!keep} title={keep} onClick={() => void act("archive")}>Archive</MenuButton>}
-        <MenuButton danger onClick={() => setMode("delete")}>Delete…</MenuButton>
+        <MenuButton onClick={() => void toggleFavoriteConversation({ kind: chat.engine, id: chat.id, title: chat.title, cwd: chat.cwd, projectRoot: chat.projectRoot })}>{starred ? labels?.remove ?? "Remove from favorites" : labels?.add ?? "Add to favorites"}</MenuButton>
+        <MenuButton onClick={() => { done.current = false; setMode("rename"); }}>{labels?.rename ?? "Rename"}</MenuButton>
+        {archived ? <MenuButton onClick={() => void act("unarchive")}>{labels?.restore ?? "Restore"}</MenuButton> : <MenuButton disabled={!!keep} title={keep} onClick={() => void act("archive")}>{labels?.archive ?? "Archive"}</MenuButton>}
+        <MenuButton danger onClick={() => setMode("delete")}>{labels?.delete ?? "Delete"}…</MenuButton>
       </ActionMenu>
       {trailing}
     </>}

@@ -7,12 +7,14 @@ import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { validateToolArguments, type Tool, type ToolCall } from "@earendil-works/pi-ai";
+import { sessionSkills } from "./bot-session-skills";
+import { stageSkills } from "./bot-skill-stage";
 import { BOT_GUIDELINES } from "./bot-context";
-import { allBots, botIdOfCwd, getBot, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
+import { allBots, botIdOfCwd, getBot, isWorkspaceWorker, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
 import { botNote, botTools, type BotCaller } from "./bot-tools";
 import { botRunNotice, botsChanged, noteBotUserAction } from "./bots";
-import { notFound } from "./http-error";
-import { ASKING_TOOLS, BOT_WORK_ENDED, type BotEngine, type BotQuestion } from "./bot-types";
+import { conflict, notFound } from "./http-error";
+import { ASKING_TOOLS, BOT_WORK_ENDED, type BotDeliveryRequest, type BotEngine, type BotQuestion } from "./bot-types";
 
 export const BOT_MCP_NAME = "tianforge_bot";
 type CliEngine = Exclude<BotEngine, "pi">;
@@ -34,6 +36,8 @@ type Asked = BotQuestion & { botId: string; answer(option: string | undefined): 
 type Shared = {
   tokens: Map<string, { botId: string; engine: CliEngine; state: CliState }>;
   questions: Map<string, Asked>;
+  sessionSkills: typeof sessionSkills;
+  stageSkills: typeof stageSkills;
   launch(engine: CliEngine, state: CliState): BotLaunch | null;
   call(token: unknown, method: unknown, params: unknown, signal: AbortSignal): Promise<unknown>;
   /** Whether the end of this run is no news for the user. */
@@ -47,7 +51,7 @@ declare global { var __tianforgeBotAgents: Shared | undefined }
 const idOf = (state: CliState) => state.sessionId ?? state.threadId ?? "";
 function launch(engine: CliEngine, state: CliState): BotLaunch | null {
   const botId = botIdOfCwd(state.cwd), bot = botId ? getBot(botId) : null;
-  if (!bot) return null;
+  if (!bot || isWorkspaceWorker(idOf(state))) return null;
   const { tokens } = shared(), token = randomBytes(24).toString("hex"), name = randomBytes(6).toString("hex");
   tokens.set(token, { botId: bot.id, engine, state });
   const role = readRole(bot.id).trim();
@@ -71,16 +75,29 @@ function launch(engine: CliEngine, state: CliState): BotLaunch | null {
   };
 }
 
-function callerOf(botId: string, engine: CliEngine, state: CliState): BotCaller {
-  const ask = (question: string, detail: string, options: string[], signal?: AbortSignal) => new Promise<string | undefined>((resolve, reject) => {
+function askBot(botId: string, chatId: string, engine: BotEngine, question: string, detail: string, options: string[], signal?: AbortSignal, delivery?: BotDeliveryRequest) {
+  return new Promise<string | undefined>((resolve, reject) => {
     const { questions } = shared(), id = `q-${randomBytes(5).toString("hex")}`;
     const end = () => { questions.delete(id); signal?.removeEventListener("abort", gone); botsChanged(); };
     const gone = () => { end(); reject(new Error("提问已取消")); };
     if (signal?.aborted) return reject(new Error("提问已取消"));
     signal?.addEventListener("abort", gone, { once: true });
-    questions.set(id, { id, botId, chatId: idOf(state), engine, question, detail, options, createdAt: Date.now(), answer(option) { end(); resolve(option); } });
+    questions.set(id, { id, botId, chatId, engine, ...(delivery ? { delivery } : {}), question, detail, options, createdAt: Date.now(), answer(option) { end(); resolve(option); } });
     botsChanged();
   });
+}
+
+// Pi tools run in the web process too. One structured question lets all three
+// engines open the same review, including the worktree version under approval.
+export async function requestDelivery(caller: BotCaller, delivery: BotDeliveryRequest, title: string, signal?: AbortSignal) {
+  const chatId = caller.chatId();
+  if (!chatId) throw new Error("Missing chat for review");
+  return await askBot(caller.botId, chatId, caller.engine, title, "", [delivery.action, "reject"], signal, delivery) === delivery.action;
+}
+
+function callerOf(botId: string, engine: CliEngine, state: CliState): BotCaller {
+  const ask = (question: string, detail: string, options: string[], signal?: AbortSignal) =>
+    askBot(botId, idOf(state), engine, question, detail, options, signal);
   return { botId, engine, cwd: state.cwd, chatId: () => idOf(state),
     confirm: async (question, detail, signal) => await ask(question, detail, [YES, NO], signal) === YES,
     choose: (question, options, signal) => ask(question, "", options, signal) };
@@ -105,11 +122,14 @@ async function call(token: unknown, method: unknown, params: unknown, signal: Ab
 
 /** What the chats of a Bot ask the user right now, oldest first. */
 export const botQuestions = (botId?: string): BotQuestion[] => [...shared().questions.values()].filter((item) => !botId || item.botId === botId)
-  .map(({ id, chatId, engine, question, detail, options, createdAt }) => ({ id, chatId, engine, question, detail, options, createdAt }));
-export function answerBotQuestion(botId: string, id: string, option: string): void {
+  .map(({ id, chatId, engine, question, detail, options, createdAt, delivery }) => ({ id, chatId, engine, question, detail, options, createdAt, ...(delivery ? { delivery } : {}) }));
+export function answerBotQuestion(botId: string, id: string, option: string, version?: string): void {
   const asked = shared().questions.get(id);
   if (!asked || asked.botId !== botId) throw notFound("This question is no longer open");
   if (!asked.options.includes(option)) throw notFound("Unknown answer");
+  if (asked.delivery && option === asked.delivery.action && version !== asked.delivery.version) {
+    throw conflict("Refresh the diff and review this request again.");
+  }
   asked.answer(option);
 }
 /** The Bot was deleted: nobody can answer it any more. */
@@ -120,14 +140,14 @@ export function withdrawBotQuestions(botId: string): void {
 function shared(): Shared {
   const current = globalThis.__tianforgeBotAgents ??= { tokens: new Map(), questions: new Map() } as unknown as Shared;
   // Again after a hot reload: the runtimes call what is here now.
-  if (current.launch !== launch) Object.assign(current, { launch, call,
+  if (current.launch !== launch) Object.assign(current, { launch, call, sessionSkills, stageSkills,
     quiet: (state: CliState) => {
       const notice = botRunNotice(idOf(state), state.cwd, state.botWake ?? 0);
       return state.botWake === undefined ? !!botIdOfCwd(state.cwd) && notice === "skip" : notice !== "notify";
     },
     quietAsk: (state: CliState & { quiet?: boolean }, what = "") => {
       const own = botIdOfCwd(state.cwd);
-      if (own) return getBot(own)?.notify.waiting === false;
+      if (own && !isWorkspaceWorker(idOf(state))) return getBot(own)?.notify.waiting === false;
       if (!state.quiet) return false;
       for (const bot of allBots()) {
         const work = readWorks(bot.id).find((item) => item.sessionId === idOf(state) && !BOT_WORK_ENDED.has(item.status));

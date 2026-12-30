@@ -2,13 +2,15 @@
 // a stand-in, a hidden Bot of its own (`saveGuest`), so that its work runs through the same manager as any
 // other: order, worktrees, checks, limits, restarts. What happens to it is told to the machine of the Bot after
 // every change, all of it each time, until that machine has confirmed it.
+import { botDiff } from "./bot-git";
+import { incomingSkills } from "./bot-skill-library";
 import { createHash } from "node:crypto";
 import { badRequest, conflict, HttpError, notFound } from "./http-error";
-import { callMachine, findMachine, machineState } from "./bot-peers";
+import { callMachine, machineState } from "./bot-peers";
 import { findProjectSession, listProjectSessions, readProjectSession } from "./bot-sessions";
 import { allBots, getBot, getGuest, machineOf, patchWork, readWorks, saveGuest, type BotInput } from "./bot-store";
-import { BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_NEWS, sameMachine, type Bot, type BotEngine, type BotGrant, type BotMachine, type BotWork, type BotWorkNews } from "./bot-types";
-import type { BotWorkManager } from "./bot-work";
+import { botWorkDeliverable, BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_NEWS, sameMachine, type Bot, type BotEngine, type BotGrant, type BotMachine, type BotWork, type BotWorkNews, type PortableSkill } from "./bot-types";
+import { readWorkReview, type BotWorkManager } from "./bot-work";
 import { getProjectCatalog } from "./project-catalog";
 
 const COLLECT = 250;
@@ -16,9 +18,30 @@ const COLLECT = 250;
 const RECENT = 7 * 24 * 3_600_000;
 
 type Input = Record<string, unknown>;
+
+const validDigest = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+function validRequest(ref: PortableSkill) {
+  return ref && Object.keys(ref).length === 4 &&
+    typeof ref.name === "string" && /^[a-z0-9-]{1,64}$/.test(ref.name) &&
+    typeof ref.source === "string" && ref.source.length <= 256 && /^[\w.-]+\/[\w.-]+@[a-z0-9-]+$/.test(ref.source) &&
+    validDigest(ref.version) && validDigest(ref.id);
+}
+// Read-only calls must not rely on the manager or guest dispatcher cached
+// before a dev reload. They must not change the guest's grants or settings.
+export function readGuestDiff(from: unknown, input: Input) {
+  const machine = machineOf(from);
+  const botId = (input.bot as { id?: unknown } | undefined)?.id;
+  if (typeof botId !== "string") throw badRequest("bot is required");
+  const guest = getGuest(botId);
+  if (!guest?.guest || !sameMachine(guest.guest.machine, machine)) throw new HttpError(403, "This work belongs to another machine");
+  const work = readWorks(guest.id).find(item => item.id === input.workId);
+  if (!work || work.machine || work.adopted || !botWorkDeliverable(work)) throw notFound("No worktree to review");
+  return botDiff(work);
+}
+
 export type BotGuests = ReturnType<typeof createBotGuests>;
 
-export function createBotGuests({ manager, call = callMachine, state = machineState, find = findMachine }: { manager: BotWorkManager; call?: typeof callMachine; state?: typeof machineState; find?: typeof findMachine }) {
+export function createBotGuests({ manager, call = callMachine, state = machineState }: { manager: BotWorkManager; call?: typeof callMachine; state?: typeof machineState }) {
   /** What the other machine has confirmed: a hash by work, for each stand-in. */
   const confirmed = new Map<string, Map<string, string>>();
   /** Stand-ins that are telling right now, and whether something changed meanwhile. */
@@ -78,23 +101,29 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
     .map(({ projectRoot, label }) => ({ projectRoot, label, access: "read", worktree: true }));
 
   async function start(botId: string, input: Input): Promise<BotWork> {
-    const { id, title, prompt, engine, access, projectRoot, worker, model, effort, adopted, of, sessionId, inbox, createdAt } = (input.work ?? {}) as Partial<BotWork>;
+    const { id, title, prompt, engine, access, projectRoot, worker, model, effort, adopted, of, sessionId, inbox, createdAt, rules } = (input.work ?? {}) as Partial<BotWork>;
     if (typeof id !== "string" || !/^w-[0-9a-f]{8}$/.test(id) || !title || !prompt || prompt.length > BOT_LIMITS.prompt || !BOT_ENGINES.includes(engine!) || (access !== "read" && access !== "write")) throw badRequest("看不懂派来的活：两边的 TianForge 版本可能不一样");
     const [project] = projects([projectRoot]);
     if (!project) throw notFound(`这台机器的项目里没有 ${String(projectRoot)}`);
     // The user agreed to a session of this project, and only this machine knows where it runs.
     const own = adopted ? await findProjectSession([project], engine!, String(sessionId)) : null;
-    return manager.accept({ id, botId, chatId: "", title: title.slice(0, BOT_LIMITS.workTitle), prompt, engine: engine!, access, projectRoot: project.projectRoot, projectLabel: project.label,
-      ...(worker ? { worker } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(adopted ? { adopted } : {}), ...(of && access === "read" ? { of } : {}), ...(inbox?.length ? { inbox } : {}),
+    const refs = (input.work as BotWork).requestedSkills ?? [];
+    if (!Array.isArray(refs) || refs.length > 500 || !refs.every(validRequest)) throw badRequest("Invalid skill request");
+    const machine = getBot(botId)?.guest?.machine;
+    const skills = !adopted && machine ? await incomingSkills(machine.id,project.projectRoot,refs) : [];
+    const missingSkills = refs.filter(r=>!skills.some(s=>s.name===r.name && s.version===r.version && s.skillPackage===r.source)).map(r=>r.source);
+    return manager.accept({ ...(refs.length ? {requestedSkills:refs,missingSkills} : {}), id, botId, chatId: "", title: title.slice(0, BOT_LIMITS.workTitle), prompt, engine: engine!, access, projectRoot: project.projectRoot, projectLabel: project.label,
+      ...(typeof rules === "string" ? { rules: rules.slice(0, 12000) } : {}), ...(worker ? { worker } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(adopted ? { adopted } : {}), ...(of && access === "read" ? { of } : {}), ...(inbox?.length ? { inbox } : {}),
       status: "queued", cwd: own?.cwd ?? null, sessionId: own?.id ?? null, createdAt: createdAt ?? Date.now(), startedAt: null, endedAt: null });
   }
 
   /** Whether what belongs to `owner` is none of this machine's business. One that left the Hub and came back under another name is let in. */
-  const isOthers = (owner: BotMachine | undefined, machine: BotMachine) => !!owner && !sameMachine(owner, machine) && !!find(owner);
+  const isOthers = (owner: BotMachine | undefined, machine: BotMachine) => !!owner && !sameMachine(owner, machine);
   const refused = () => new HttpError(403, "这不是这台机器派的活");
 
   /** A call from `from`, whose id and name the Hub vouches for. */
   async function handle(from: unknown, op: string, input: Input): Promise<unknown> {
+    if (op === "diff") return readGuestDiff(from, input);
     const machine: BotMachine = machineOf(from);
     if (op === "news") {
       const news = input.news as BotWorkNews | undefined;
@@ -111,19 +140,29 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
     const workId = String(input.workId ?? "");
     if (typeof botId !== "string") throw badRequest("bot is required");
     const guest = getGuest(botId);
-    if (!guest && op !== "start") throw notFound("没有这个 Bot 派来的活");
     if (isOthers(guest?.guest?.machine, machine)) throw refused();
+    if (op === "review") {
+      const work = guest && readWorks(guest.id).find(w => w.id === workId);
+      if (!work && input.inspect === true) return {missing:workId};
+      if (!work || work.machine || work.adopted) throw notFound("No worktree to review");
+      return readWorkReview(work);
+    }
+    if (!guest && op !== "start") throw notFound("没有这个 Bot 派来的活");
     const { id } = saveGuest(botId, machine, settings, input.grant as BotGrant);
     switch (op) {
       case "start": return stamped(workOf(id, (await start(id, input)).id));
       case "settings": void manager.pump(); return {};
       case "message": await manager.message(id, workId, String(input.text ?? ""), { id: "", engine: "pi" }, input.interrupt === true, input.renew === true); break;
       case "stop": await manager.stop(id, workId); break;
+      case "reply": await manager.reply(id, workId, String(input.askId ?? ""), String(input.answer ?? "")); break;
       case "permit": await manager.answer(id, workId, String(input.askId ?? ""), input.allow === true); break;
       case "merge": case "discard": {
         const { delivery } = workOf(id, workId);
         // Asked again because the answer got lost.
-        if (delivery?.state !== (op === "merge" ? "merged" : "discarded")) await manager[op](id, workId, typeof input.seen === "number" ? input.seen : undefined);
+        if (delivery?.state !== (op === "merge" ? "merged" : "discarded")) {
+          if (typeof input.version !== "string" || !validDigest(input.version)) throw conflict("Update the sender and verify the current changes");
+          await manager[op](id, workId, typeof input.seen === "number" ? input.seen : undefined, input.version);
+        }
         break;
       }
       default: throw conflict(`这台机器的 TianForge 还不支持「${op}」：更新它`);

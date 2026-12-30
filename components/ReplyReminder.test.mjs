@@ -19,6 +19,11 @@ test("an existing conversation without notification metadata shows its question 
   assert.match(html, /Dismiss reminder/);
 });
 
+test("the local fallback does not turn future confirmation into a reply banner", () => {
+  const content = "两个任务做完后，我分别核对，再请你确认合并。\n\n现在不需要你操作，可以继续试玩。";
+  assert.equal(render({ messages: [{ role: "assistant", stopReason: "stop", content }] }), "");
+});
+
 test("running work and a newly submitted user response do not keep an old question on screen", () => {
   assert.equal(render({ busy: true }), "");
   assert.equal(render({ messages: [...messages, { role: "user", content: "ok" }] }), "");

@@ -1,11 +1,10 @@
 import { sessionJson } from "@/lib/session-json";
 import { NextResponse } from "next/server";
 import { join } from "node:path";
-import { getAgentDir, listAllSessions } from "@/lib/session-reader";
+import { getAgentDir, listPiSessions } from "@/lib/session-reader";
 import { getRunningRpcSessionIds } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
 import type { SessionInfo } from "@/lib/types";
-import { archivedPiSessionIds } from "@/lib/pi-web-archive";
 
 export async function GET(request: Request) {
   const start = performance.now();
@@ -15,14 +14,13 @@ export async function GET(request: Request) {
     if (new URL(request.url).searchParams.get("running") === "1") {
       return NextResponse.json({ runningSessionIds: getRunningRpcSessionIds() });
     }
-    // The archive overlay is read per request, outside the cached scan.
-    const archived = archivedPiSessionIds();
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { withBot } = require("@/server/bot-session-index.cjs") as { withBot(session: SessionInfo): SessionInfo };
-    const sessions = (await listAllSessions()).map((session) => withBot(archived.has(session.id) ? { ...session, archived: true } : session));
+    const { withBot, hidden } = require("@/server/bot-session-index.cjs") as { hidden(id: string): boolean; withBot(session: SessionInfo): SessionInfo };
+    const all = await listPiSessions();
+    const sessions = all.filter((s) => !hidden(s.id)).map(withBot);
     const runningSessionIds = getRunningRpcSessionIds();
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    require("@/server/notifications.cjs").pruneMissingPi(join(getAgentDir(), "sessions"), new Set([...runningSessionIds, ...sessions.map(session => session.id)]));
+    require("@/server/notifications.cjs").pruneMissingPi(join(getAgentDir(), "sessions"), new Set([...runningSessionIds, ...all.map(session => session.id)]));
     const response = await sessionJson(request, { sessions, runningSessionIds });
     response.headers.set("Server-Timing", `pi;dur=${(performance.now() - start).toFixed(1)}`);
     return response;

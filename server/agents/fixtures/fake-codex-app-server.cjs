@@ -26,6 +26,7 @@ const save = (state) => fs.writeFileSync(statePath, JSON.stringify(state));
 const reply = (id, result) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
 const fail = (id, message, data) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32600, message, ...(data ? { data } : {}) } })}\n`);
 const notify = (method, params, id) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...(id == null ? {} : { id }), method, params })}\n`);
+let roots = [];
 let activeTurn = null;
 let reviewTurn = false;
 const publicThread = (thread, withTurns = false) => { const result = { ...thread, turns: withTurns ? thread.turns ?? [] : [] }; delete result.archived; delete result.unmaterialized; return result; };
@@ -44,6 +45,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const thread = state.threads.find((item) => item.id === params.threadId);
   switch (method) {
     case "initialize": return process.env.FAKE_CODEX_INIT_ERROR ? fail(id, "bad config") : reply(id, {});
+    case "skills/extraRoots/set": roots = params.extraRoots; return reply(id, {});
+    case "skills/list": return reply(id, { data: [{ skills: roots.flatMap(root => fs.readdirSync(root).map(name => ({
+      name, path: require("node:path").join(root, name, "SKILL.md"), enabled: true,
+    }))) }] });
     case "test/crash": return process.exit(1);
     case "test/hang": return undefined;
     case "thread/list": {

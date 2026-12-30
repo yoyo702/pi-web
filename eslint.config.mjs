@@ -25,10 +25,6 @@ const eslintConfig = [
       ],
     },
   },
-  {
-    files: ["lib/confirm-action.ts"],
-    rules: { "no-restricted-properties": "off", "no-restricted-globals": "off" },
-  },
 ];
 
 export default eslintConfig;

@@ -97,3 +97,29 @@ test("Fork and Compact stay inline on desktop and collapse into More on mobile",
   await mockRunningSession(page, undefined, { busy: false, compacting: true });
   await expect(page.getByRole("button", { name: "Stop compaction", exact: true })).toBeVisible();
 });
+
+for (const busy of [false, true]) {
+  test(`portrait compaction keeps the toolbar usable ${busy ? "during a turn" : "on its own"}`, async ({ page, isMobile }, info) => {
+    test.skip(!isMobile, "portrait");
+    const { agentPosts } = await mockRunningSession(page, undefined, { busy, compacting: true });
+    const toolbar = page.locator(".composer-toolbar:visible").first();
+    const stop = page.getByRole("button", { name: "Stop compaction", exact: true });
+    const input = page.locator(".composer-row textarea:visible").first();
+    await expect(stop).toBeVisible();
+    await expect(toolbar.getByRole("button", { name: "Stop", exact: true })).toHaveCount(busy ? 1 : 0);
+    for (const width of [390, 320, 360, 412]) {
+      await page.setViewportSize({ width, height: 740 });
+      await page.locator(".composer-box:visible").first().screenshot({ path: info.outputPath(`compact-${width}.png`), scale: "css" });
+      await expect(stop).toBeInViewport();
+      expect(await input.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+      await expect(toolbar.locator(".composer-model > span > span")).toBeInViewport();
+      expect(await toolbar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      expect(await toolbar.evaluate(el => el.clientHeight)).toBeLessThanOrEqual(60);
+    }
+    await input.fill("Keep this draft while cancelling compaction.");
+    await stop.click();
+    await expect.poll(() => agentPosts.some(body => body.type === "abort_compaction")).toBe(true);
+    await expect(input).toHaveValue("Keep this draft while cancelling compaction.");
+    expect(agentPosts.some(body => body.type === "abort")).toBe(false);
+  });
+}

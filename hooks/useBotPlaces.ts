@@ -5,15 +5,11 @@ import type { BotPageId } from "@/components/bots/BotPage";
 import type { BotPanelTab } from "@/components/bots/BotPanel";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { notificationTarget } from "@/lib/activity-notifications";
-import { botIdOfWorkspace, type BotChat, type BotView } from "@/lib/bot-types";
+import { botIdOfWorkspace, type BotAgent, type BotChat, type BotView } from "@/lib/bot-types";
 import { confirmAction } from "@/lib/confirm-action";
-import { draftStoreFor } from "@/lib/draft-store";
-import { fetchJsonFor } from "@/lib/fetch-json";
+import { botsFor } from "@/hooks/useBots";
 import type { ActivationResult, ProjectWorkspace } from "@/lib/project-workspaces";
 import type { ActivityTarget } from "@/lib/rail-activity";
-import { randomId } from "@/lib/random-id";
-import type { CenterAction } from "@/lib/workspace/panel-state";
-import { claudeChatTabId, codexChatTabId } from "@/lib/workspace/tabs";
 
 type Activated = (activation: { token: number; cwd: string }) => void;
 /** What to open in a Bot once its tabs are loaded: a chat, or an empty one. */
@@ -58,15 +54,14 @@ interface Options {
   switchToken: RefObject<number>;
   activate(workspace: ProjectWorkspace, onActivated?: Activated): Promise<ActivationResult>;
   openItem(workspace: ProjectWorkspace, item: ActivityTarget): void;
-  newPiChat(cwd: string): void;
-  dispatchCenter(action: CenterAction): void;
+  newWorkspaceChat(cwd: string, agent: BotAgent, draft?: string): void;
   setRightPanelOpen(open: boolean): void;
 }
 
 /** Going to a Bot, and to projects from its settings. */
-export function useBotPlaces({ view, bots, workspaces, activeId, activeCwd, activeFileTabId, centerReady, sideReady, isMobile, switchToken, activate, openItem, newPiChat, dispatchCenter, setRightPanelOpen }: Options) {
+export function useBotPlaces({ view, bots, workspaces, activeId, activeCwd, activeFileTabId, centerReady, sideReady, isMobile, switchToken, activate, openItem, newWorkspaceChat, setRightPanelOpen }: Options) {
   const scope = useWorkspaceScope(), { workspaceStorage } = scope;
-  const { fetchJsonWithTimeout } = fetchJsonFor(scope), { getDraft, setDraft } = draftStoreFor(scope);
+  const { chats } = botsFor(scope);
   const { leaveBotPage, botPanel, setBotPanel } = view;
   const botHere = bots.find((bot) => bot.workspace === activeCwd);
   const [opening, setOpening] = useState<Opening | null>(null);
@@ -78,13 +73,12 @@ export function useBotPlaces({ view, bots, workspaces, activeId, activeCwd, acti
     const choice = ++chosen.current, bot = botIdOfWorkspace(workspace.id);
     if (!bot || workspace.sessionId || workspaces.some((item) => item.id === workspace.id)) return workspace;
     const token = switchToken.current;
-    const chats = await fetchJsonWithTimeout<{ chats?: BotChat[] }>(`/api/bots/chats?id=${encodeURIComponent(bot)}`, { cache: "no-store" }, 10_000).then(({ response, body }) => response.ok ? body.chats ?? [] : [], () => []);
+    const [latest] = await chats(bot, false, 10_000).catch(() => []);
     if (choice !== chosen.current || token !== switchToken.current) return null;
-    const [latest] = chats;
     if (latest?.engine === "pi") return { ...workspace, sessionId: latest.id };
     setOpening({ workspace: workspace.id, chat: latest ?? null });
     return workspace;
-  }, [fetchJsonWithTimeout, switchToken, workspaces]);
+  }, [chats, switchToken, workspaces]);
   /** Activates it once the settings are left. */
   const goTo = useCallback(async (workspace: ProjectWorkspace, onActivated?: Activated): Promise<ActivationResult> => {
     if (!await leaveBotPage()) return { ok: false, reason: "cancelled" };
@@ -96,24 +90,20 @@ export function useBotPlaces({ view, bots, workspaces, activeId, activeCwd, acti
   const openWorkspace = useCallback((workspace: ProjectWorkspace) => {
     void leaveBotPage().then((left) => left ? withLatestChat(workspace) : null).then((target) => { if (target) void goTo(target); });
   }, [goTo, leaveBotPage, withLatestChat]);
-  const openInBot = useCallback((bot: BotView, chat: BotChat | null, draft?: string) => {
+  const openInBot = useCallback((bot: BotView, draft?: string) => {
     chosen.current++;
-    setOpening({ workspace: bot.workspace, chat, ...(draft && { draft }) });
+    setOpening({ workspace: bot.workspace, chat: null, draft });
     if (bot.workspace === activeCwd) return;
     void goTo({ id: bot.workspace, projectRoot: bot.workspace, cwd: bot.workspace, label: bot.name, lastActive: Date.now(), ...workspaces.find((item) => item.id === bot.workspace), sessionId: null });
   }, [activeCwd, goTo, workspaces]);
   // Its saved tabs are restored first, which would replace what is opened before.
   useEffect(() => {
     if (!opening || !botHere || opening.workspace !== botHere.workspace || centerReady !== botHere.workspace) return;
-    const { chat, draft } = opening, { agent, workspace: cwd } = botHere, model = agent.model?.modelId;
-    const start = randomId(), id = agent.engine === "claude" ? claudeChatTabId(`new-${start}`) : codexChatTabId(`new-${start}`), key = agent.engine === "pi" ? `new:${cwd}` : `${agent.engine}:${id}`;
-    if (draft && !chat) { const previous = getDraft(key); setDraft(key, { value: [draft, previous?.value].filter((part) => part?.trim()).join("\n\n"), images: previous?.images ?? [] }); }
+    const { chat, draft } = opening, { agent, workspace: cwd } = botHere;
     setOpening(null);
     if (chat) openItem({ id: cwd, projectRoot: cwd, cwd, label: botHere.name, sessionId: null, lastActive: Date.now() }, notificationTarget({ kind: chat.engine, targetId: chat.id, title: chat.title, projectRoot: cwd, cwd }));
-    else if (agent.engine === "claude") dispatchCenter({ type: "open", tab: { id, label: "New chat", kind: "claude-chat", cwd, newChat: true, permissionMode: "default", ...(model && { model }) } });
-    else if (agent.engine === "codex") dispatchCenter({ type: "open", tab: { id, label: "New chat", kind: "codex-chat", cwd, newChat: true, approvalPolicy: "on-request", ...(model && { model }), ...(agent.effort && { reasoningEffort: agent.effort }) } });
-    else newPiChat(cwd);
-  }, [botHere, centerReady, dispatchCenter, getDraft, newPiChat, openItem, opening, setDraft]);
+    else newWorkspaceChat(cwd, agent, draft);
+  }, [botHere, centerReady, newWorkspaceChat, openItem, opening]);
 
   // The panel opens with a Bot until it is closed there.
   const panelKey = botHere && `tianforge:bot-panel-closed:${botHere.id}`;

@@ -1,3 +1,4 @@
+import { sessionIndex } from "./bot-store";
 import { execFile } from "child_process";
 import { createReadStream } from "fs";
 import { stat } from "fs/promises";
@@ -141,7 +142,7 @@ export async function searchMessages(roots: SessionRoots, query: string, options
       const file = candidates[next++];
       try {
         const found = await searchFile(file.provider, file.path, file.mtimeMs, lower, needle, options.signal);
-        if (found && (!options.accept || await options.accept(found, deadline))) results.push(found);
+        if (found && !sessionIndex().hidden(found.id) && (!options.accept || await options.accept(found, deadline))) results.push(found);
       } catch { /* removed or unreadable since the search began */ }
     }
   }));

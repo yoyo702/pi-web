@@ -1,7 +1,8 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, Bell, BookOpen, Check, ChevronRight, Clock, Folder, Gauge, ListChecks, Monitor, PauseCircle, Plus, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowLeft, ArrowUp, Bell, BookOpen, Check, ChevronDown, ChevronRight, Clock, Folder, Gauge, ListChecks, Monitor, LibraryBig, Plug, ShieldCheck, Radio, PackageOpen, PauseCircle, Plus, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { useWorkspaceActions } from "@/components/workspace/WorkspaceActions";
 import { botsFor, useBotMachines, useBots } from "@/hooks/useBots";
 import { useProjectGroups } from "@/hooks/useProjectGroups";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
@@ -10,11 +11,16 @@ import { confirmAction } from "@/lib/confirm-action";
 import { fetchJsonFor } from "@/lib/fetch-json";
 import { isComposingKeyEvent } from "@/lib/keyboard";
 import { AgentPicker, useAgentCatalog, type AgentCatalog } from "./AgentPicker";
+import { Group, Row, Unsaved, useUnsaved } from "./BotSettingRows";
+import { formatMessage } from "@/lib/ui-messages";
+import { botAccessLabels } from "@/lib/bot-access-labels";
+import { useUiLanguage } from "@/hooks/useUiLanguage";
+import { BotAccess, type AccessPage } from "./BotAccess";
 import { BotAvatar } from "./BotAvatar";
 import { BotFolder } from "./BotPanel";
 import { Switch } from "../Switch";
 
-export type BotPageId = "identity" | "agent" | "work" | "projects" | "memory" | "schedules" | "notifications" | "limits" | "lifecycle";
+export type BotPageId = AccessPage | "identity" | "agent" | "work" | "projects" | "memory" | "schedules" | "notifications" | "limits" | "lifecycle";
 interface Project { projectRoot: string; label: string }
 /** Lists and groups of settings are saved whole, so a change is made from what the change before it left. */
 type Patch = Record<string, unknown> | ((bot: BotView) => Record<string, unknown>);
@@ -38,18 +44,13 @@ const ROLES = [
 - 只读检查，不修改任何东西。
 - 汇报控制在十行以内，只说需要我处理的事；一切正常就说一句正常。` },
 ];
-const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const weekday = (language: string, index: number) =>
+  new Date(2023, 0, 1 + index).toLocaleDateString(language, { weekday: "long" }); // Jan 1 was Sunday.
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 const count = (number: number, noun: string) => `${number} ${noun}${number === 1 ? "" : "s"}`;
 const reason = (cause: unknown) => cause instanceof Error ? cause.message : "Could not change this Bot";
 const handleFrom = (name: string) => name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 24);
 
-/** Counts what is not saved on a page: each part adds itself, so that one that is saved does not hide another. */
-const Unsaved = createContext<(() => () => void) | null>(null);
-function useUnsaved(dirty: boolean) {
-  const note = useContext(Unsaved);
-  useEffect(() => dirty ? note?.() : undefined, [dirty, note]);
-}
 /** Tells the page around it, the browser before it closes and the Hub (`data-unsaved`). */
 function useUnsavedCount(onDirtyChange: (dirty: boolean) => void) {
   const [unsaved, setUnsaved] = useState(0), dirty = unsaved > 0;
@@ -87,13 +88,6 @@ function useProjects(): Project[] | null {
   }, [fetchJsonWithTimeout]);
   return projects;
 }
-
-const Group = ({ title, note, action, children }: { title?: string; note?: string; action?: ReactNode; children: ReactNode }) => <section className="bot-group">
-  {(title || action) && <header>{title && <h2>{title}</h2>}{action}</header>}
-  <div className="bot-rows">{children}</div>
-  {note && <p>{note}</p>}
-</section>;
-const Row = ({ title, hint, children }: { title: string; hint?: string; children?: ReactNode }) => <div className="bot-set-row"><div><strong>{title}</strong>{hint && <small>{hint}</small>}</div>{children}</div>;
 
 /** A field that saves by itself: on Enter or when it is left. Empty or refused values go back. */
 function TextField({ value, label, onSave, placeholder, maxLength, required, prefix, className = "" }: { value: string; label: string; onSave(next: string): Promise<boolean> | void; placeholder?: string; maxLength?: number; required?: boolean; prefix?: string; className?: string }) {
@@ -143,23 +137,31 @@ function AvatarField({ value, name, onChange }: { value: Avatar; name: string; o
 
 // Settings of one Bot, a page at a time. What is changed applies at once.
 
-const NAV: { id: BotPageId; label: string; icon: typeof Bell; sub: string }[][] = [
+const navigation = ({ pages, sections }: ReturnType<typeof botAccessLabels>): { id: BotPageId; label: string; icon: typeof Bell; sub: string }[][] => [
   [
-    { id: "identity", label: "Identity", icon: UserRound, sub: "Who it is and what it looks after. Only you can change its role." },
-    { id: "agent", label: "Agent", icon: Sparkles, sub: "Which agent and model its new chats start with. You can switch inside each chat." },
-    { id: "work", label: "Kinds of work", icon: ListChecks, sub: "Who does the work it hands out. It picks the kind that fits; the first is used when none does." },
+    { id: "identity", label: sections.identity, icon: UserRound, sub: "Who it is and what it looks after. Only you can change its role." },
+    { id: "agent", label: sections.agent, icon: Sparkles, sub: "Which agent and model its new chats start with. You can switch inside each chat." },
+    { id: "work", label: sections.work, icon: ListChecks, sub: "Who does the work it hands out. It picks the kind that fits; the first is used when none does." },
   ], [
-    { id: "projects", label: "Projects", icon: Folder, sub: "It touches only what is listed here. For anything else it asks you in the chat first." },
-    { id: "memory", label: "Memory", icon: BookOpen, sub: "What it noted for later, shared by all its chats." },
-    { id: "schedules", label: "Schedules", icon: Clock, sub: "Jobs it starts by itself, each in a chat of its own." },
+    { id: "projects", label: sections.projects, icon: Folder, sub: "It touches only what is listed here. For anything else it asks you in the chat first." },
+    { id: "memory", label: sections.memory, icon: BookOpen, sub: "What it noted for later, shared by all its chats." },
+    { id: "schedules", label: sections.schedules, icon: Clock, sub: "Jobs it starts by itself, each in a chat of its own." },
   ], [
-    { id: "notifications", label: "Notifications", icon: Bell, sub: "When your devices hear of it." },
-    { id: "limits", label: "Limits", icon: Gauge, sub: "Guards against runs that get out of hand." },
-    { id: "lifecycle", label: "Pause and delete", icon: PauseCircle, sub: "Stop it from taking new work, or remove it." },
+    { id: "skills", icon: LibraryBig, ...pages.skills },
+    { id: "mcp", icon: Plug, ...pages.mcp },
+    { id: "access", icon: ShieldCheck, ...pages.access },
+    { id: "channels", icon: Radio, ...pages.channels },
+  ], [
+    { id: "notifications", label: sections.notifications, icon: Bell, sub: "When your devices hear of it." },
+    { id: "limits", label: sections.limits, icon: Gauge, sub: "Guards against runs that get out of hand." },
+    { id: "transfer", icon: PackageOpen, ...pages.transfer },
+    { id: "lifecycle", label: sections.lifecycle, icon: PauseCircle, sub: "Stop it from taking new work, or remove it." },
   ],
 ];
 
 export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted }: { botId: string; page: BotPageId; onPage(page: BotPageId): void; onClose(): void; onDirtyChange(dirty: boolean): void; onDeleted(): void }) {
+  const labels = botAccessLabels(useUiLanguage().messages.access);
+  const nav = navigation(labels);
   const bots = useBots(), bot = bots.find((item) => item.id === botId);
   const { changeBots } = botsFor(useWorkspaceScope());
   const [error, setError] = useState<string | null>(null);
@@ -196,13 +198,25 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
     return run;
   };
   const save: Save = (patch) => change((current) => ({ action: "update", bot: typeof patch === "function" ? patch(current) : patch }));
-  const { label, sub } = NAV.flat().find((item) => item.id === page)!;
+  const { label, sub } = nav.flat().find((item) => item.id === page)!;
+  const navigate = (id: BotPageId) => { if (id !== page) void leave(() => onPage(id)); };
   const counts: Partial<Record<BotPageId, number>> = { projects: bot.grants.length, memory: bot.memories.length, schedules: bot.schedules.length };
   return <Unsaved.Provider value={note}><main className="bot-page" aria-label={`${bot.name} settings`} data-unsaved={dirty || undefined}>
     <aside>
-      <button type="button" className="bot-page-back" onClick={() => void leave(onClose)}><ArrowLeft size={14} />Back to chat</button>
+      <button type="button" className="bot-page-back" onClick={() => void leave(onClose)}><ArrowLeft size={14} />{labels.back}</button>
       <div className="bot-page-who"><BotAvatar bot={bot} size={34} /><span><strong>{bot.name}</strong><small>@{bot.handle}{bot.paused ? " · Paused" : ""}</small></span></div>
-      <nav aria-label="Bot settings">{NAV.map((group, index) => <div key={index}>{group.map(({ id, label: name, icon: Icon }) => <button key={id} type="button" aria-current={page === id ? "page" : undefined} onClick={() => { if (id !== page) void leave(() => onPage(id)); }}><Icon size={15} />{name}{!!counts[id] && <small>{counts[id]}</small>}</button>)}</div>)}</nav>
+      <nav aria-label={labels.navigation}>
+        <label className="bot-page-jump">
+          {labels.allSettings}<ChevronDown size={14} />
+          <select aria-label={labels.allSettings} value={page} onChange={e => navigate(e.target.value as BotPageId)}>
+            {nav.flat().map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+        {nav.map((group, index) => <div key={index}>{group.map(({ id, label: name, icon: Icon }) =>
+          <button key={id} type="button" aria-current={page === id ? "page" : undefined} onClick={() => navigate(id)}>
+            <Icon size={15} />{name}{!!counts[id] && <small>{counts[id]}</small>}
+          </button>)}</div>)}
+      </nav>
     </aside>
     <div className="bot-page-scroll" ref={scroll}><div className="bot-page-body" key={page}>
       <h1>{label}</h1><p className="bot-page-sub">{sub}</p>
@@ -211,13 +225,15 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
       {page === "agent" && <AgentSettings bot={bot} save={save} />}
       {page === "work" && <WorkKinds bot={bot} save={save} />}
       {page === "projects" && <Projects bot={bot} save={save} />}
-      {page === "memory" && <Memory bot={bot} change={change} />}
-      {page === "schedules" && <Schedules bot={bot} save={save} />}
+      {page === "memory" && <><Memory bot={bot} change={change} /><BotAccess bot={bot} save={save} page="memory" labels={labels} /></>}
+      {(page === "access" || page === "skills" || page === "mcp" || page === "channels" || page === "transfer") &&
+        <BotAccess bot={bot} save={save} page={page} labels={labels} />}
+      {page === "schedules" && <Schedules bot={bot} save={save} retry={key=>change({action:"retry-schedule",targetId:key})} />}
       {page === "notifications" && <Notifications value={bot.notify} save={save} />}
       {page === "limits" && <Limits value={bot.limits} save={save} />}
       {page === "lifecycle" && <Group>
         <Row title={bot.paused ? `${bot.name} is paused` : `Pause ${bot.name}`} hint={bot.paused ? "It takes no new work until you resume it." : "It takes no new work and its schedules rest. What is running finishes."}><button type="button" className="bot-button" onClick={() => void change({ action: bot.paused ? "resume" : "pause" })}>{bot.paused ? "Resume" : "Pause"}</button></Row>
-        <Row title={`Delete ${bot.name}`} hint="Its role, memory, schedules and folder go. Its chats, work sessions and unmerged worktrees stay."><button type="button" className="bot-button is-danger" onClick={async () => { if (await confirmAction(`Delete “${bot.name}” with its role, memory, schedules and folder? This cannot be undone.`) && await change({ action: "delete" })) onDeleted(); }}><Trash2 size={13} />Delete…</button></Row>
+        <Row title={`Delete ${bot.name}`} hint="Deletes its role, memory, schedules, workspace and local worktrees. Chat history and worktrees in other projects stay."><button type="button" className="bot-button is-danger" onClick={async () => { if (await confirmAction(`Delete “${bot.name}” with its role, memory, schedules, workspace and local worktrees? This cannot be undone.`) && await change({ action: "delete" })) onDeleted(); }}><Trash2 size={13} />Delete…</button></Row>
       </Group>}
     </div></div>
   </main></Unsaved.Provider>;
@@ -352,18 +368,19 @@ function Commands({ grant, change }: { grant: BotGrant; change(patch: Partial<Bo
 }
 
 function Memory({ bot, change }: { bot: BotView; change(body: Record<string, unknown>): Promise<boolean> }) {
+  const l = botAccessLabels(useUiLanguage().messages.access);
   const { value: editing, open, change: setEditing, close } = useForm<{ id?: string; title: string; body: string }>();
   const form = editing && <form className="bot-memory-form" onSubmit={async (event) => { event.preventDefault(); if (await change({ action: "save-memory", memoryId: editing.id, title: editing.title, text: editing.body })) close(); }}>
-    <input aria-label="Title" autoFocus placeholder="Title, such as: How releases are written" maxLength={BOT_LIMITS.memoryTitle} value={editing.title} onChange={(event) => setEditing({ ...editing, title: event.target.value })} />
-    <textarea aria-label="Details" rows={5} placeholder="Details (optional)" maxLength={BOT_LIMITS.memoryBody} value={editing.body} onChange={(event) => setEditing({ ...editing, body: event.target.value })} />
-    <footer><button type="button" className="bot-button" onClick={close}>Cancel</button><button type="submit" className="bot-button is-primary" disabled={!editing.title.trim()}>Save</button></footer>
+    <input aria-label={l.noteTitle} autoFocus placeholder={l.noteTitle} maxLength={BOT_LIMITS.memoryTitle} value={editing.title} onChange={(event) => setEditing({ ...editing, title: event.target.value })} />
+    <textarea aria-label={l.noteBody} rows={5} placeholder={l.noteBody} maxLength={BOT_LIMITS.memoryBody} value={editing.body} onChange={(event) => setEditing({ ...editing, body: event.target.value })} />
+    <footer><button type="button" className="bot-button" onClick={close}>{l.cancel}</button><button type="submit" className="bot-button is-primary" disabled={!editing.title.trim()}>{l.save}</button></footer>
   </form>;
-  return <Group action={!editing && <button type="button" className="bot-button" onClick={() => void open({ title: "", body: "" })}><Plus size={14} />Note something</button>}>
+  return <Group action={!editing && <button type="button" className="bot-button" onClick={() => void open({ title: "", body: "" })}><Plus size={14} />{l.newNote}</button>}>
     {editing && !editing.id && form}
-    {!bot.memories.length && !editing && <p className="bot-empty">Nothing yet. What it learns about your projects and preferences collects here, and you can note rules yourself.</p>}
+    {!bot.memories.length && !editing && <p className="bot-empty">{l.noNotes}</p>}
     {bot.memories.map((memory) => editing?.id === memory.id ? <div key={memory.id}>{form}</div> : <details key={memory.id} className="bot-fold is-row">
       <summary><ChevronRight size={13} /><span>{memory.title}</span><small>{new Date(memory.updatedAt).toLocaleDateString()}</small></summary>
-      <div className="bot-fold-body"><p>{memory.body || "No details"}</p><span className="bot-actions"><button type="button" className="bot-button" onClick={() => void open({ id: memory.id, title: memory.title, body: memory.body })}>Edit</button><button type="button" className="bot-button is-danger" aria-label={`Forget ${memory.title}`} onClick={() => void change({ action: "delete-memory", memoryId: memory.id })}>Forget</button></span></div>
+      <div className="bot-fold-body"><p>{memory.body || "—"}</p><span className="bot-actions"><button type="button" className="bot-button" onClick={() => void open({ id: memory.id, title: memory.title, body: memory.body })}>{l.edit}</button><button type="button" className="bot-button is-danger" aria-label={`${l.forget} ${memory.title}`} onClick={() => void change({ action: "delete-memory", memoryId: memory.id })}>{l.forget}</button></span></div>
     </details>)}
   </Group>;
 }
@@ -372,37 +389,59 @@ const TIMINGS: Record<BotTiming["kind"], (timeZone: string) => BotTiming> = {
   daily: (timeZone) => ({ kind: "daily", time: "09:00", timeZone }), weekly: (timeZone) => ({ kind: "weekly", time: "09:00", weekday: 1, timeZone }),
   interval: (timeZone) => ({ kind: "interval", minutes: 60, timeZone }), once: (timeZone) => ({ kind: "once", at: new Date(Date.now() + 3_600_000).toISOString(), timeZone }),
 };
-const when = (timing: BotTiming) => timing.kind === "daily" ? `Every day at ${timing.time}` : timing.kind === "weekly" ? `Every ${DAYS[timing.weekday]} at ${timing.time}` : timing.kind === "interval" ? `Every ${count(timing.minutes, "minute")}` : `Once, ${new Date(timing.at).toLocaleString()}`;
+function when(timing: BotTiming, language: string, l: ReturnType<typeof botAccessLabels>) {
+  switch (timing.kind) {
+    case "daily": return formatMessage(l.atTime, { time: timing.time });
+    case "weekly": return formatMessage(l.onWeekday, { day: weekday(language, timing.weekday), time: timing.time });
+    case "interval": return formatMessage(l.every, {
+      interval: new Intl.NumberFormat(language, { style: "unit", unit: "minute", unitDisplay: "long" }).format(timing.minutes),
+    });
+    case "once": return formatMessage(l.runOnce, { date: new Date(timing.at).toLocaleString(language) });
+  }
+}
 type ScheduleDraft = Pick<BotSchedule, "title" | "prompt" | "timing" | "enabled"> & { id?: string };
 
-function Schedules({ bot, save }: { bot: BotView; save: Save }) {
+function Schedules({ bot, save, retry }: { bot: BotView; save: Save; retry(key:string):Promise<boolean> }) {
+  const { language, messages } = useUiLanguage(), l = botAccessLabels(messages.access);
+  const {openSession} = useWorkspaceActions();
+  const status = {starting:l.runStarting,started:l.runSent,skipped:l.runSkipped,failed:l.runError,uncertain:l.runUnknown};
+  const runs = bot.scheduleRuns ?? [];
   const { value: editing, open, change, close } = useForm<ScheduleDraft>();
   const put = (draft: ScheduleDraft) => save(({ schedules }) => ({ schedules: draft.id ? schedules.map((item) => item.id === draft.id ? { ...item, ...draft } : item) : [...schedules, draft] }));
   const form = editing && <ScheduleForm draft={editing} change={change} onSave={async () => { if (await put(editing)) close(); }} onCancel={close} onDelete={editing.id ? () => { void save(({ schedules }) => ({ schedules: schedules.filter((item) => item.id !== editing.id) })); close(); } : undefined} />;
-  return <Group note="You can also ask for one in the chat, such as “check the projects every morning at nine”." action={!editing && <button type="button" className="bot-button" onClick={() => void open({ title: "", prompt: "", enabled: true, timing: TIMINGS.daily(zone()) })}><Plus size={14} />New schedule</button>}>
+  return <><Group note={l.scheduleHint} action={!editing && <button type="button" className="bot-button" onClick={() => void open({ title: "", prompt: "", enabled: true, timing: TIMINGS.daily(zone()) })}><Plus size={14} />{l.scheduleAdd}</button>}>
     {editing && !editing.id && form}
-    {!bot.schedules.length && !editing && <p className="bot-empty">Nothing scheduled.</p>}
+    {!bot.schedules.length && !editing && <p className="bot-empty">{l.scheduleEmpty}</p>}
     {bot.schedules.map((schedule) => editing?.id === schedule.id ? <div key={schedule.id}>{form}</div> : <div key={schedule.id} className="bot-set-row">
-      <button type="button" className="bot-row-open" onClick={() => void open(schedule)}><strong>{schedule.title}</strong><small>{[when(schedule.timing), schedule.enabled && schedule.nextAt && `next ${new Date(schedule.nextAt).toLocaleString()}`, schedule.lastError].filter(Boolean).join(" · ")}</small></button>
-      <Switch label={`${schedule.title} on`} checked={schedule.enabled} onChange={(enabled) => void put({ ...schedule, enabled })} />
+      <button type="button" className="bot-row-open" onClick={() => void open(schedule)}><strong>{schedule.title}</strong><small>{[when(schedule.timing, language, l), schedule.timing.timeZone, schedule.enabled && schedule.nextAt && `${l.nextRun} ${new Date(schedule.nextAt).toLocaleString(language)}`, schedule.lastError].filter(Boolean).join(" · ")}</small></button>
+      <Switch label={formatMessage(l.scheduleEnabled, { title: schedule.title })} checked={schedule.enabled} onChange={(enabled) => void put({ ...schedule, enabled })} />
     </div>)}
-  </Group>;
+  </Group>
+  {!!runs.length && <Group title={l.runHistory}>
+    {runs.map(run=><Row key={run.key} title={run.title + " · " + status[run.state]}
+      hint={[new Date(run.plannedAt).toLocaleString(language),run.retryOf && l.retryRun,run.error === "Paused" ? l.runPaused : run.error === "Missed" ? l.runMissed : run.error].filter(Boolean).join(" · ")}>
+      {run.session && <button className="bot-button" onClick={()=>openSession({kind:run.engine,sessionId:run.session!,title:run.title,cwd:bot.workspace,projectRoot:bot.workspace})}>{l.openChat}</button>}
+      {["failed","skipped"].includes(run.state) && !runs.some(r=>r.retryOf===run.key) && bot.schedules.some(s=>s.id===run.schedule) &&
+        <button className="bot-button" disabled={bot.paused} onClick={async()=>{if(await confirmAction(l.retryHint)) await retry(run.key);}}>{l.retryRun}</button>}
+    </Row>)}
+  </Group>}</>;
 }
 
 function ScheduleForm({ draft, change, onSave, onCancel, onDelete }: { draft: ScheduleDraft; change(next: ScheduleDraft): void; onSave(): void; onCancel(): void; onDelete?(): void }) {
+  const { language, messages } = useUiLanguage(), l = botAccessLabels(messages.access);
   const { timing } = draft, set = (next: BotTiming) => change({ ...draft, timing: next });
   const local = (at: string) => { const date = new Date(at); return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); };
   return <form className="bot-memory-form" onSubmit={(event) => { event.preventDefault(); onSave(); }}>
-    <input aria-label="Schedule title" autoFocus placeholder="Morning check" maxLength={BOT_LIMITS.workTitle} value={draft.title} onChange={(event) => change({ ...draft, title: event.target.value })} />
-    <textarea aria-label="Schedule message" rows={3} placeholder="What to do each time" value={draft.prompt} onChange={(event) => change({ ...draft, prompt: event.target.value })} />
+    <input aria-label={l.scheduleName} autoFocus placeholder={l.scheduleName} maxLength={BOT_LIMITS.workTitle} value={draft.title} onChange={(event) => change({ ...draft, title: event.target.value })} />
+    <textarea aria-label={l.schedulePrompt} rows={3} placeholder={l.schedulePrompt} value={draft.prompt} onChange={(event) => change({ ...draft, prompt: event.target.value })} />
     <div className="bot-schedule-time">
-      <select aria-label="Repeat" value={timing.kind} onChange={(event) => set(TIMINGS[event.target.value as BotTiming["kind"]](timing.timeZone))}><option value="daily">Every day</option><option value="weekly">Every week</option><option value="interval">Every few minutes</option><option value="once">Once</option></select>
-      {timing.kind === "weekly" && <select aria-label="Weekday" value={timing.weekday} onChange={(event) => set({ ...timing, weekday: Number(event.target.value) })}>{DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</select>}
-      {(timing.kind === "daily" || timing.kind === "weekly") && <input aria-label="Time" type="time" value={timing.time} onChange={(event) => set({ ...timing, time: event.target.value })} />}
-      {timing.kind === "interval" && <input aria-label="Minutes" type="number" min={5} max={43200} value={timing.minutes || ""} onChange={(event) => set({ ...timing, minutes: Number(event.target.value) })} />}
-      {timing.kind === "once" && <input aria-label="Date and time" type="datetime-local" value={local(timing.at)} onChange={(event) => { const at = new Date(event.target.value); if (!Number.isNaN(at.getTime())) set({ ...timing, at: at.toISOString() }); }} />}
+      <select aria-label={l.scheduleRepeat} value={timing.kind} onChange={(event) => set(TIMINGS[event.target.value as BotTiming["kind"]](timing.timeZone))}><option value="daily">{l.daily}</option><option value="weekly">{l.weekly}</option><option value="interval">{l.interval}</option><option value="once">{l.once}</option></select>
+      {timing.kind === "weekly" && <select aria-label={l.weekday} value={timing.weekday} onChange={(event) => set({ ...timing, weekday: Number(event.target.value) })}>{Array.from({ length: 7 }, (_, index) => <option key={index} value={index}>{weekday(language, index)}</option>)}</select>}
+      {(timing.kind === "daily" || timing.kind === "weekly") && <input aria-label={l.time} type="time" value={timing.time} onChange={(event) => set({ ...timing, time: event.target.value })} />}
+      {timing.kind === "interval" && <input aria-label={l.minutes} type="number" min={5} max={43200} value={timing.minutes || ""} onChange={(event) => set({ ...timing, minutes: Number(event.target.value) })} />}
+      {timing.kind === "once" && <input aria-label={l.dateTime} type="datetime-local" value={local(timing.at)} onChange={(event) => { const at = new Date(event.target.value); if (!Number.isNaN(at.getTime())) set({ ...timing, at: at.toISOString() }); }} />}
     </div>
-    <footer><small>{timing.timeZone}</small>{onDelete && <button type="button" className="bot-button is-danger" onClick={onDelete}>Delete</button>}<button type="button" className="bot-button" onClick={onCancel}>Cancel</button><button type="submit" className="bot-button is-primary" disabled={!draft.title.trim() || !draft.prompt.trim()}>Save</button></footer>
+    <footer><small>{timing.timeZone}</small>{onDelete && <button type="button" className="bot-button is-danger" onClick={onDelete}>{l.remove}</button>}<button type="button" className="bot-button" onClick={onCancel}>{l.cancel}</button><button type="submit" className="bot-button is-primary" disabled={!draft.title.trim() || !draft.prompt.trim()}>{l.save}</button></footer>
   </form>;
 }
 

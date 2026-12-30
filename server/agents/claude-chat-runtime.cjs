@@ -128,7 +128,12 @@ function probeCommands(cwd) {
  * `models` (`{ id, label, resolved, description }[]`) and `defaultModel`;
  * empty (for a minute) when Claude cannot list them.
  */
-async function catalogFor(cwd) {
+async function catalogFor(cwd, sessionId) {
+  const live = sessionId && sessions.get(sessionId);
+  if (live?.cwd === cwd && live.child && live.botCatalog) {
+    const snapshot = await global.__tianforgeBotAgents?.sessionSkills?.("claude", cwd, sessionId);
+    if (snapshot && snapshot.fingerprint === live.skillFingerprint) return live.botCatalog;
+  }
   const cached = commandCache.get(cwd);
   let entry = cached && Date.now() < cached.until ? cached : null;
   if (!entry) {
@@ -382,7 +387,7 @@ function write(state, message) {
   child.stdin.write(`${JSON.stringify(message)}\n`, (error) => { if (error) onExit(state, child, error); });
 }
 
-function spawnChild(state, { model, permissionMode, effort }) {
+function spawnChild(state, { model, permissionMode, effort }, snapshot) {
   const resume = Boolean(catalog.sessionFile(state.sessionId, state.cwd));
   // A fork keeps its source until the new session is written, so a process
   // that failed before writing it forks again.
@@ -390,9 +395,13 @@ function spawnChild(state, { model, permissionMode, effort }) {
     ? ["--resume", state.fork.sessionId, "--fork-session", ...(state.fork.resumeAt ? ["--resume-session-at", state.fork.resumeAt] : [])]
     : [];
   // A Bot's own chat gets its rules and tools (lib/bot-agents.ts); null for every other folder.
-  const bot = global.__tianforgeBotAgents?.launch("claude", state) ?? null;
+  const staged = snapshot?.enabled.length ? global.__tianforgeBotAgents.stageSkills(snapshot, "claude") : null;
+  let bot;
+  try { bot = global.__tianforgeBotAgents?.launch("claude", state) ?? null; }
+  catch (error) { staged?.done(); throw error; }
   const args = [
     ...runtimeOptions.args, ...PROTOCOL_ARGS,
+    ...(staged ? ["--plugin-dir", staged.root] : []),
     ...(bot ? [
       // As files: other users of this machine can read the arguments of a process.
       "--append-system-prompt-file", bot.files.prompt,
@@ -407,6 +416,11 @@ function spawnChild(state, { model, permissionMode, effort }) {
     ...(permissionMode ? ["--permission-mode", permissionMode] : []),
   ];
   const child = spawn(runtimeOptions.command, args, { cwd: state.cwd, env: runtimeOptions.env, stdio: ["pipe", "pipe", "pipe"] });
+  state.skillFingerprint = snapshot?.fingerprint;
+  state.botCatalog = null;
+  state.skillReport = snapshot ? { botId: snapshot.botId, role: snapshot.role, fingerprint: snapshot.fingerprint,
+    state: staged ? "pending" : "empty" } : null;
+  if (staged) { child.once("exit", staged.done); child.once("error", staged.done); }
   if (bot) { child.once("exit", bot.done); child.once("error", bot.done); }
   state.child = child;
   state.buffer = "";
@@ -440,9 +454,16 @@ function spawnChild(state, { model, permissionMode, effort }) {
   // versions without it keep the probe's list.
   control(state, { subtype: "initialize" }).then((response) => {
     if (state.child !== child || !Array.isArray(response.commands)) return;
-    const { commands, models, defaultModel } = remember(state.cwd, response);
+    // Never put a worker's plugin commands into the project's shared catalog.
+    const catalog = staged ? { commands: commandList(response.commands), ...modelList(response.models) } : remember(state.cwd, response);
+    if (staged) {
+      state.botCatalog = catalog;
+      const names = new Set(catalog.commands.map(c => c.name));
+      state.skillReport.state = snapshot.enabled.every(s => names.has("tianforge-bot:" + s.name)) ? "loaded" : "unavailable";
+    }
+    const { commands, models, defaultModel } = catalog;
     emit(state, { type: "pi/commands", commands, models, defaultModel });
-  }, () => undefined);
+  }, () => { if (state.child === child && staged) state.skillReport.state = "unavailable"; });
   workspaceStatus.notify("claude_runtimes");
 }
 
@@ -461,14 +482,15 @@ async function send(state, { text = "", images = [], uuid, model = "", permissio
   const id = typeof uuid === "string" && /^[0-9a-f-]{36}$/i.test(uuid) ? uuid : crypto.randomUUID();
   state.starting = true;
   try {
+    const snapshot = await global.__tianforgeBotAgents?.sessionSkills?.("claude", state.cwd, state.sessionId);
     // Compare the mode with the live one: "Allow for session" can switch it.
-    if (state.child && (state.launchModel !== model || state.permissionMode !== permissionMode || (effort && state.launchEffort !== effort))) {
+    if (state.child && (state.skillFingerprint !== snapshot?.fingerprint || state.launchModel !== model || state.permissionMode !== permissionMode || (effort && state.launchEffort !== effort))) {
       if (state.tasks.size) throw fail("agents_running", "A background agent is still running. Change the model or permission mode when it finishes.");
       await stopProcess(state);
     }
     // The server may have shut the runtimes down while the old process exited.
     if (sessions.get(state.sessionId) !== state) throw fail("runtime_unavailable", "Claude chat was closed");
-    if (!state.child) spawnChild(state, { model, permissionMode, effort });
+    if (!state.child) spawnChild(state, { model, permissionMode, effort }, snapshot);
   } finally { state.starting = false; scheduleIdleShutdown(state); }
   if (!state.title) state.title = text.replace(/\s+/g, " ").trim().slice(0, 120) || "Image";
   cancelIdleShutdown(state);
@@ -621,4 +643,4 @@ function describe(state) {
 
 module.exports = { configure, catalogFor, open, get, send, setPermissionMode, interrupt, respond, stopAndWait, shutdownRuntimes, subscribe, runtimeForSession, isBusySession, listRuntimes, describe, handleRecord };
 
-workspaceStatus.registerProvider("claude_runtimes", (options) => ({ runtimes: listRuntimes(options) }));
+workspaceStatus.registerProvider("claude_runtimes", (options) => ({ runtimes: listRuntimes(options).filter(item => !require("../bot-session-index.cjs").hidden(item.sessionId)) }));

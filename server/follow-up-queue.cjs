@@ -76,6 +76,7 @@ function createQueue({ dir, send, state, now = Date.now }) {
       items: items.map(m => ({ id: m.id, text: m.text, images: m.images.length })) };
   }
   function apply(body) {
+    if (require("./bot-session-index.cjs").hidden(body.id)) invalid("Open this session from Bot Tasks");
     const q = get(identity(body));
     const current = q.data;
     if (body.action === "list") return body.revision === current.revision ? null : view(q);
@@ -183,6 +184,7 @@ function runtimeState({ kind, id, cwd }) {
 }
 async function dispatch(target, item, allowStart) {
   const { kind, id, cwd } = target;
+  if (require("./bot-session-index.cjs").hidden(id)) invalid("Session is private");
   if (kind === "pi") {
     const session = global.__piSessions.get(id);
     await new Promise((resolve, reject) => {

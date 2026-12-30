@@ -303,9 +303,11 @@ async function lastReply(id) {
   if (!turn || turn.status === "failed" || turn.status === "interrupted") return null;
   return turn.items?.findLast((item) => item.type === "agentMessage" && item.text?.trim())?.text.trim() ?? null;
 }
-async function getSessionPreview(id) {
-  const session = withSummary(await requireSession(id));
-  return { session, recentMessages: readRecentMessages(session).slice(-6) };
+async function getSessionPreview(id, { cwd, limit = 6 } = {}) {
+  const found = await requireSession(id);
+  if (cwd && found.cwd !== cwd) throw error("not_found", "Codex session not found in this workspace");
+  const session = withSummary(found);
+  return { session, recentMessages: readRecentMessages(session, undefined, limit).slice(-limit) };
 }
 async function latestTurnId(id) {
   const { path: file } = await requireSession(id);
@@ -398,4 +400,4 @@ async function rename(id, name) {
   return { ...session, name: name.trim() };
 }
 
-module.exports = { lastReply, workflowResult, listSessions, requireSession, getSessionPreview, latestTurnId, readRecentMessages, archive, unarchive, remove, rename };
+module.exports = { withSummary, lastReply, workflowResult, listSessions, requireSession, getSessionPreview, latestTurnId, readRecentMessages, archive, unarchive, remove, rename };

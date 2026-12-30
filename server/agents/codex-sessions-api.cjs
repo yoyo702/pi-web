@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 "use strict"; // Optional Codex session API.
 
-const { withBot } = require("../bot-session-index.cjs");
+const { publicSession, listSessionPage } = require("./session-reads.cjs");
 const catalog = require("./codex-sessions.cjs");
 const terminalApi = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
@@ -9,12 +9,7 @@ const codexAppServer = require("./codex-app-server.cjs");
 const projectRoot = require("./project-root.cjs");
 const { readBody } = require("../http-body.cjs");
 
-// Session file paths stay on the server.
-function withRuntime(session) {
-  const result = { ...session, runtime: codexAppServer.runtimeForSession(session.id) || terminalManager.runtimeForSession(session.id) };
-  delete result.path;
-  return withBot(result);
-}
+const withRuntime = (session) => publicSession("codex", session);
 
 const STATUS = { unsafe_rollout: 409, incomplete_delete: 409, invalid_session: 400, invalid_name: 400, invalid_cwd: 400, invalid_body: 400, forbidden_cwd: 403, not_found: 404, already_archived: 409, not_archived: 409, session_busy: 409, catalog_unavailable: 503, cli_missing: 503 };
 function json(res, status, body) { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(body)); }
@@ -50,13 +45,13 @@ function isCodexSessionPath(pathname) { return pathname === "/api/codex/runtime"
 async function handleCodexSessionRequest(req, res, url) {
   try {
     if (url.pathname === "/api/codex/runtime" && req.method === "GET") {
-      return json(res, 200, { runtimes: codexAppServer.listRuntimes() });
+      return json(res, 200, { runtimes: codexAppServer.listRuntimes().filter(item => !require("../bot-session-index.cjs").hidden(item.threadId)) });
     }
     const parts = url.pathname.split("/").filter(Boolean);
     if (url.pathname === "/api/codex/sessions" && req.method === "GET") {
       const cwd = url.searchParams.get("cwd");
       const canonical = cwd ? terminalApi.authorizedCwd(cwd) : undefined;
-      const { sessions, nextCursor } = await catalog.listSessions({
+      const { sessions, nextCursor } = await listSessionPage("codex", {
         cwd: canonical,
         query: url.searchParams.get("q") || "",
         archived: url.searchParams.get("archived") === "true",
@@ -66,7 +61,7 @@ async function handleCodexSessionRequest(req, res, url) {
       // The project a worktree thread belongs to, so the activity center opens it there.
       const roots = new Map(await Promise.all([...new Set(sessions.map((session) => session.cwd).filter(Boolean))]
         .map(async (sessionCwd) => [sessionCwd, await projectRoot.resolveProjectRoot(sessionCwd)])));
-      return json(res, 200, { sessions: sessions.map((session) => ({ ...withRuntime(session), ...(roots.has(session.cwd) ? { projectRoot: roots.get(session.cwd) } : {}) })), nextCursor });
+      return json(res, 200, { sessions: sessions.map((session) => ({ ...session, ...(roots.has(session.cwd) ? { projectRoot: roots.get(session.cwd) } : {}) })), nextCursor });
     }
     const id = parts[3];
     const action = parts[4];

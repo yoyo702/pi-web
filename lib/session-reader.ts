@@ -1,3 +1,4 @@
+import { archivedPiSessionIds } from "./pi-web-archive";
 import { webProcess } from "./pi-web-process";
 import {
   buildContextEntries as piBuildContextEntries,
@@ -7,7 +8,7 @@ import {
 import { closeSync, openSync, readSync } from "fs";
 import { readdir } from "fs/promises";
 import { join, normalize as normalizePath } from "path";
-import type { AgentMessage, AssistantMessage, SessionEntry, SessionHeader, SessionInfo, SessionContext } from "./types";
+import type { AgentMessage, AssistantMessage, UserMessage, SessionEntry, SessionHeader, SessionInfo, SessionContext } from "./types";
 import type { SessionEntry as PiSessionEntry } from "@earendil-works/pi-coding-agent";
 import { normalizeToolCalls } from "./normalize";
 import { isModelContextOnlyMessage } from "./model-context-messages";
@@ -72,6 +73,13 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
       ...(project?.isGone ? { worktreeGone: true } : {}),
     };
   });
+}
+
+/** Apply the archive overlay outside the shared filesystem scan, including on cache hits. */
+export async function listPiSessions(): Promise<SessionInfo[]> {
+  const sessions = await listAllSessions();
+  const archived = archivedPiSessionIds();
+  return sessions.map((session) => archived.has(session.id) ? { ...session, archived: true } : session);
 }
 
 export async function listAllSessions(): Promise<SessionInfo[]> {
@@ -234,6 +242,22 @@ export function readSessionHeader(filePath: string): SessionHeader | null {
 export function getSessionEntries(filePath: string): SessionEntry[] {
   const entries = openSessionForRead(filePath).getEntries();
   return entries as unknown as SessionEntry[];
+}
+
+/** The same SDK-selected entries as the UI, without rendering tools, media or synthetic summaries. */
+export function readActiveConversation(filePath: string, id: string, cwd: string): (UserMessage | AssistantMessage)[] {
+  const sm = openSessionForRead(filePath);
+  const header = sm.getHeader();
+  if (header?.id !== id || header.cwd !== cwd) throw new Error("Session not found in this workspace");
+  const entries = sm.getEntries();
+  const branch = piBuildContextEntries(entries, sm.getLeafId(), new Map(entries.map((entry) => [entry.id, entry])));
+  const messages: (UserMessage | AssistantMessage)[] = [];
+  for (const entry of branch) {
+    if (entry.type !== "message") continue;
+    const message = entry.message as AgentMessage;
+    if ((message.role === "user" || message.role === "assistant") && !isModelContextOnlyMessage(message)) messages.push(message);
+  }
+  return messages;
 }
 
 export function buildSessionContext(

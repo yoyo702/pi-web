@@ -53,7 +53,6 @@ export interface WorkspaceActions {
   openSession(target: { kind: "pi" | "claude" | "codex"; sessionId: string; cwd: string; projectRoot: string; title: string }): void;
   /** Opens a Bot where this browser left it, else in its latest chat. */
   openBot(bot: { workspace: string; name: string }): void;
-  openBotChat(bot: BotView, chat: BotChat): void;
   /** An empty chat on the Bot's agent. */
   newBotChat(bot: BotView): void;
   /** What a list did to a chat of a Bot: its tab takes the new name, or goes. */

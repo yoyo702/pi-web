@@ -1,3 +1,4 @@
+import { sessionIndex } from "@/lib/bot-store";
 import { getRunningRpcSessionIds, subscribeRpcSessionEvents, subscribeRunningSessions } from "@/lib/rpc-manager";
 import "@/lib/project-catalog";
 import { createBoundedSseWriter, SSE_QUEUE_BYTES } from "@/lib/bounded-sse";
@@ -53,6 +54,7 @@ export async function GET(req: Request) {
       });
       const unsubscribeSessionEvents = subscribeRpcSessionEvents((sessionId, event) => {
         try {
+          if (sessionIndex().hidden(sessionId)) return;
           encode({ type: "session_event", sessionId, event }, true);
         } catch {
           // controller already closed

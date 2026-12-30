@@ -10,16 +10,20 @@
 // Work in a project of another machine runs there, under a stand-in for the Bot (bot-guests.ts) and by the same
 // rules. Its entry here waits for its turn and for that machine, is handed over once, and then only follows
 // what the machine tells: whatever changes the work is asked of that machine, never done here.
+import { checkIncomingSkills, loadBotSkills, portableSkill } from "./bot-skill-catalog";
+import { sharedNotes } from "./bot-memory";
+import { workerRules, ruleAnswer } from "./bot-rules";
 import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, normalize } from "node:path";
 import { badRequest, conflict, HttpError, notFound } from "./http-error";
 import { runChecks } from "./bot-commands";
 import { limitResetAt, type WorkerEvent, type WorkerSession, type WorkerSetup } from "./bot-engines";
-import { createBotWorktree, discardBotWork, mergeBotWork, readBotChange, readBotState, updateBotWork } from "./bot-git";
-import { PeerUnreachable } from "./bot-peers";
-import { addWork, allBots, getBot, patchWork, readWorks, requireBot } from "./bot-store";
-import { BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_LABELS, BOT_WORK_NEWS, botWorkDeliverable, grantName, sameGrant, type Bot, type BotCheck, type BotEngine, type BotGrant, type BotMachine, type BotMachineState, type BotWork, type BotWorkNews } from "./bot-types";
+import { snapshot, reviewInfo } from "./bot-git-snapshot";
+import { botDiff, unusedCheckout, createBotWorktree, discardBotWork, mergeBotWork, readBotChange, readBotState, updateBotWork } from "./bot-git";
+import { callMachine, PeerUnreachable } from "./bot-peers";
+import { addWork, allBots, readRole, sessionIndex, botWorkspace, ensureWorkspace, getBot, patchWork, readWorks, requireBot } from "./bot-store";
+import { BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_LABELS, BOT_WORK_NEWS, botWorkDeliverable, grantName, sameGrant, type Bot, type BotCheck, type BotEngine, type BotGrant, type BotMachine, type BotMachineState, type BotReview, type BotWork, type BotWorkNews } from "./bot-types";
 
 const RESTARTED = "服务重启时它还在运行，已中断；会话还在，可以用 bot_send_work 让它继续";
 /** How often failed checks go back to the session, and how often one piece of work waits for a limit. */
@@ -30,6 +34,32 @@ const UNCHANGED_KEPT = 24 * 3_600_000;
 const MINUTE = 60_000;
 /** Until a machine that did not answer is asked again. */
 const HAND_OVER_AGAIN = 30_000;
+
+/** Review is a stateless read. A running manager may predate this route. */
+export async function readWorkDiff(work: BotWork, call: NonNullable<BotWorkDeps["remote"]>["call"] = callMachine) {
+  if (!work.machine) return botDiff(work);
+  if (!botWorkDeliverable(work)) throw conflict("Nothing to review");
+  try {
+    const diff = await call(work.machine, "diff", { bot: { id: work.botId }, workId: work.id }) as Awaited<ReturnType<typeof botDiff>>;
+    if (diff?.version && typeof diff.patch === "string") return diff;
+  } catch (error) {
+    if (!(error instanceof HttpError && [400, 409].includes(error.status) && /Unknown operation|还不支持「diff」/.test(error.message))) throw error;
+  }
+  throw new HttpError(409, "Update the Hub and the task machine to review this version.", { code: "remote_review_unavailable" });
+}
+
+/** A missing receipt is an explicit answer from the owner, never inferred from a transport error. */
+export async function readWorkReview(work: BotWork, call: NonNullable<BotWorkDeps["remote"]>["call"] = callMachine): Promise<BotReview | {missing: string}> {
+  if (!botWorkDeliverable(work)) throw conflict("Nothing to deliver");
+  if (!work.machine) return reviewInfo(await snapshot(work));
+  const result = await call(work.machine, "review", {bot:{id:work.botId}, workId:work.id, inspect:true}) as BotReview | {missing:string};
+  if (result && "missing" in result && result.missing === work.id) return {missing:work.id};
+  if (!result || !("version" in result) || !validVersion(result.version) || !result.change)
+    throw new HttpError(409, "Update the task machine to verify the current changes.", {code:"remote_review_unavailable"});
+  return result;
+}
+
+const validVersion = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
 export interface BotWorkDeps {
   /** `id` null starts a new session. */
@@ -47,9 +77,10 @@ export interface BotWorkDeps {
 }
 
 export interface StartWork {
+  retryOf?: string;
   botId: string; chatId: string; chatEngine?: BotEngine; effort?: string; title: string; prompt: string;
-  /** As the Bot names it, or the grant itself. */
-  project: string | Pick<BotGrant, "machine" | "projectRoot">;
+  /** Name or grant of a project. An omitted or null project runs in the Bot workspace. */
+  project?: string | null | Pick<BotGrant, "machine" | "projectRoot">;
   access: "read" | "write"; engine?: BotEngine; worker?: string; after?: string; /** Read work: whose change it looks at, in its folder. */ of?: string; model?: BotWork["model"];
   /** A project outside the grants that the user allowed for this work only. */
   once?: BotGrant;
@@ -68,7 +99,12 @@ export function findProject<T extends Pick<BotGrant, "machine" | "projectRoot" |
   return undefined;
 }
 export const findGrant = (bot: Bot, project: string): BotGrant | undefined => findProject(bot.grants, project);
-const grantOf = (bot: Bot, work: BotWork): BotGrant | undefined => bot.grants.find((grant) => sameGrant(grant, work));
+const workspaceGrant = (bot: Bot): BotGrant => ({ projectRoot: botWorkspace(bot.id), label: bot.name, access: "write", worktree: false });
+function grantOf(bot: Bot, work: BotWork): BotGrant | undefined {
+  if (!work.workspace) return bot.grants.find((grant) => sameGrant(grant, work));
+  if (bot.guest || work.adopted || work.machine || work.worktree || work.projectRoot !== botWorkspace(bot.id) || (work.cwd && work.cwd !== work.projectRoot)) return;
+  return workspaceGrant(bot);
+}
 
 /** The first prompt of a work session: the task, then the rules of where and how it works. */
 export function workBrief(work: BotWork, botName: string, { uncommitted = 0, checks = [], reviewed }: { uncommitted?: number; checks?: string[]; reviewed?: BotWork } = {}): string {
@@ -79,10 +115,12 @@ export function workBrief(work: BotWork, botName: string, { uncommitted = 0, che
       ? [`你在独立的 Git 工作树里：${work.worktree.path}，分支 ${work.worktree.branch}（从 ${work.worktree.base} 切出）。只改这里的文件。`,
         "不需要提交，服务器会替你提交。不要推送，不要合并，不要切换分支。",
         ...(uncommitted ? [`用户的项目目录里还有 ${uncommitted} 个文件没有提交，你的工作树里没有这些改动；如果影响这个活，在报告里说明。`] : [])]
-      : ["你直接在用户的项目目录里改。那里可能有用户没提交的改动，不要覆盖或撤销。除非上面明确要求，不要提交，也不要推送。"];
-  return [`【Bot 派活】${botName}：${work.title}`, "", work.prompt, "", "---", ...rules,
+      : work.workspace
+        ? ["你在 Bot 的共享工作目录里。notes/ 放笔记和成果，inbox/ 放待处理材料，tmp/ 放临时文件。保留其他会话的文件，除非明确要求，不要提交或推送。"]
+        : ["你直接在用户的项目目录里改。那里可能有用户没提交的改动，不要覆盖或撤销。除非上面明确要求，不要提交，也不要推送。"];
+  return [`【Bot 派活】${botName}：${work.title}`, "", work.prompt, "", "---", ...(work.rules ? ["执行规则（不能扩大授权）", work.rules] : []), ...rules,
     ...(work.access === "write" && checks.length ? [`你结束后服务器会自动运行这些检查，没过会退回给你：${checks.map((check) => `\`${check}\``).join("、")}。`] : []),
-    "你的最后一条回复会原样作为报告交给 Bot：写清做了什么、改了哪些文件、怎么验证的和结果、还有什么没解决。没有人在这个会话里回答问题，需要别人决定的事写在最后一条回复里。"].join("\n");
+    "你的最后一条回复会原样作为报告交给 Bot：先说明用户能看到的功能变化，再写出如何手动验证及预期结果、改动文件、实际运行的检查与结果、未解决的问题。没有人在这个会话里回答问题，需要别人决定的事写在最后一条回复里。"].join("\n");
 }
 
 function checksFailed(checks: BotCheck[]): string {
@@ -102,6 +140,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
   let closed = false;
   /** Work whose change is being merged or discarded. */
   const delivering = new Set<string>();
+  const mergingTargets = new Set<string>();
   const lockOf = (work: BotWork) => `${work.botId} ${work.id}`;
   /** Work on its way to another machine. */
   const sending = new Set<string>();
@@ -123,6 +162,15 @@ export function createBotWorkManager(deps: BotWorkDeps) {
   };
   const release = (id: string) => { const follow = following.get(id); following.delete(id); follow?.off?.(); follow?.checks?.abort(); };
 
+  function take(work: BotWork) {
+    release(work.id);
+    sessionIndex().visibility(work.sessionId!, "user");
+    const saved = update(work, { takeover: "user", privateChat: undefined, status: BOT_WORK_ENDED.has(work.status) ? work.status : "stopped",
+      endedAt: work.endedAt ?? now(), inbox: undefined, ask: undefined, askedAt: undefined, resumeAt: undefined, quietSince: undefined, reportPending: undefined });
+    void pump();
+    return saved;
+  }
+
   async function changeOf(work: BotWork): Promise<Pick<BotWork, "change">> {
     if (!work.worktree || !existsSync(work.worktree.path)) return {};
     try { return { change: await readBotChange(work.worktree) }; }
@@ -130,9 +178,12 @@ export function createBotWorkManager(deps: BotWorkDeps) {
   }
 
   async function finish(work: BotWork, outcome: Partial<BotWork> & { status: BotWork["status"] }, report = true): Promise<void> {
+    const owner = current(work);
+    if (owner?.takeover) { if (owner.takeover === "waiting") take(owner); return; }
     release(work.id);
     const change = await changeOf(work), latest = current(work);
     // The user may have stopped it while the change was read.
+    if (latest?.takeover) return;
     if (outcome.status !== "stopped" && latest?.status === "stopped") return;
     // A message that came in at the very end is work still to do, not an outcome.
     const again = outcome.status === "done" && !!latest?.inbox?.length;
@@ -164,6 +215,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
   async function onEnd(work: BotWork, session: WorkerSession, event: Extract<WorkerEvent, { type: "end" }>): Promise<void> {
     const saved = current(work), state = following.get(work.id);
     if (!saved || !state || BOT_WORK_ENDED.has(saved.status)) return;
+    if (saved.takeover) { take(saved); return; }
     if (saved.status === "checking") {
       // An idle session is closed after a while; its turn had ended, and the checks go on without it.
       if (event.status === "interrupted") { state.closed = true; return; }
@@ -188,19 +240,23 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     }
     const bot = getBot(work.botId), commands = saved.access === "write" && bot ? grantOf(bot, saved)?.checks ?? [] : [];
     const change = await changeOf(saved);
+    if (following.get(work.id) !== state) return;
     if (!commands.length || change.change?.files === 0) return finish(work, { status: "done", error: undefined, checks: undefined, ...result });
     const abort = state.checks = new AbortController();
     update(work, { status: "checking", ...result, ...change });
+    const checksAtState = saved.worktree ? await snapshot(saved).then(view => view.state, () => undefined) : undefined;
+    if (abort.signal.aborted || following.get(work.id) !== state) return;
     const checks = await (deps.checks ?? runChecks)(commands, saved.cwd!, abort.signal);
     if (abort.signal.aborted || following.get(work.id) !== state) return;
     state.checks = undefined;
     // A message of the Bot that arrived meanwhile is newer than what was checked.
     const waiting = current(work)?.inbox ?? [], failed = checks.find((check) => !check.ok), rounds = saved.checkRounds ?? 0;
-    if (!waiting.length && !failed) return finish(work, { status: "done", error: undefined, checks });
+    if (!waiting.length && !failed) return finish(work, { status: "done", error: undefined, checks, checksAtState });
     // Sent back and nothing changed: the session has said why, and asking again only costs.
     const checkedState = failed ? await readBotState(saved.cwd!) : undefined, unchanged = !!checkedState && checkedState === saved.checkedState;
-    if (!waiting.length && (rounds >= CHECK_ROUNDS || unchanged)) return finish(work, { status: "failed", error: `检查没有通过：${failed!.command}（已退回给它 ${rounds} 次${unchanged ? "，它没有再改动" : ""}）`, checks });
-    update(work, { checks, checkedState, inbox: undefined, ...(failed ? { checkRounds: rounds + 1 } : {}) });
+    if (following.get(work.id) !== state) return;
+    if (!waiting.length && (rounds >= CHECK_ROUNDS || unchanged)) return finish(work, { status: "failed", error: `检查没有通过：${failed!.command}（已退回给它 ${rounds} 次${unchanged ? "，它没有再改动" : ""}）`, checks, checksAtState });
+    update(work, { checks, checksAtState, checkedState, inbox: undefined, ...(failed ? { checkRounds: rounds + 1 } : {}) });
     await next(work, session, [...(failed ? [checksFailed(checks)] : []), ...waiting].join("\n\n"));
   }
 
@@ -223,7 +279,23 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       // The user's time to answer does not count towards the limit of the run.
       const waited = !ask && saved.askedAt ? { runAt: (saved.runAt ?? now()) + now() - saved.askedAt } : {};
       const changed = update(work, { status: ask ? "waiting_user" : "running", ask: ask ?? undefined, askedAt: ask ? saved.askedAt ?? now() : undefined, quietSince: undefined, ...waited });
-      if (changed && ask) deps.asking(changed);
+      if (changed && ask) {
+        const answer = ask.question && !changed.takeover && session.reply && ruleAnswer(readRole(work.botId), ask.text);
+        if (!answer) { deps.asking(changed); return; }
+        // The open request is already visible in the main chat. Notify if the adapter stalls.
+        let notified = false;
+        const fallback = () => {
+          if (notified) return;
+          notified = true;
+          if (current(work)?.ask?.id === ask.id && following.get(work.id) === state) deps.asking(changed);
+        };
+        const timeout = setTimeout(fallback, 5000);
+        timeout.unref?.();
+        void session.reply!(ask.id, answer).then(() => clearTimeout(timeout), () => {
+          clearTimeout(timeout);
+          fallback();
+        });
+      }
     });
   }
 
@@ -245,18 +317,27 @@ export function createBotWorkManager(deps: BotWorkDeps) {
         // Saved before the session starts: a failure from here on still knows its worktree.
         // The real folder: agents record their sessions under it, also when the project is reached through a link.
         // An earlier attempt may have got as far as its worktree: it goes on there, never in the project folder.
-        work = update(work, { cwd: cut?.cwd ?? reviewed?.cwd ?? (work.worktree ? work.cwd : realpathSync(work.projectRoot)), ...(cut ? { worktree: cut.worktree } : {}) }) ?? work;
+        work = update(work, { cwd: work.workspace ? work.projectRoot : cut?.cwd ?? reviewed?.cwd ?? (work.worktree ? work.cwd : realpathSync(work.projectRoot)), ...(cut ? { worktree: cut.worktree } : {}) }) ?? work;
         // Other work for this project waited to see whether this one keeps to itself.
         if (cut) void pump();
-        message = [workBrief(work, bot.name, { uncommitted: cut?.uncommitted, checks: grant?.checks, reviewed }), ...waiting].join("\n\n");
+        message = [workBrief(bot.guest ? work : { ...work, rules: undefined }, bot.name, { uncommitted: cut?.uncommitted, checks: grant?.checks, reviewed }), ...waiting].join("\n\n");
       }
       if (stopped()) return void following.delete(work.id);
-      const session = await deps.open({ engine: work.engine, access: work.access, model: work.model, effort: work.effort, title: `[${bot.name}] ${work.title}`, cwd: work.cwd!, approvals: bot.approvals, root: work.worktree?.path }, work.sessionId);
+      if (!bot.guest && work.chatId) await checkIncomingSkills(bot.id,work.chatId);
+      const session = await deps.open({ ...(!work.adopted ? { owner: { botId: bot.id, workId: work.id } } : {}), engine: work.engine, access: work.access, model: work.model, effort: work.effort, title: `[${bot.name}] ${work.title}`, cwd: work.cwd!, approvals: bot.approvals, root: work.worktree?.path }, work.sessionId);
       if (session.busy()) throw conflict("这个会话正在运行别的内容，没有打断它：等它结束再派");
       work = update(work, { sessionId: session.id }) ?? work;
       if (stopped()) return void following.delete(work.id);
       follow(work, session);
       update(work, { inbox: undefined, runAt: now(), error: undefined });
+      if (!queued.sessionId && !bot.guest) {
+        const latest = requireBot(work.botId);
+        const currentGrant = grantOf(latest,work);
+        if (latest.paused || (!work.once && (!currentGrant || (work.access==="write" && currentGrant.access!=="write")))) throw conflict("Project no longer granted");
+        const notes = work.workspace || work.once ? [] : sharedNotes(bot.id, work.projectRoot);
+        const rules = [workerRules(readRole(bot.id)), ...notes.map(n => "项目记忆 · " + n.title + " · " + n.body)].filter(Boolean).join("\n").slice(0, 12000);
+        if (rules) message += "\n\n执行规则（不能扩大授权）\n" + rules;
+      }
       await send(work, session, message);
     } catch (error) {
       if (stopped()) following.delete(work.id);
@@ -310,8 +391,11 @@ export function createBotWorkManager(deps: BotWorkDeps) {
 
   async function handOver(work: BotWork): Promise<void> {
     try {
-      const { title, prompt, engine, worker, model, effort, access, projectRoot, adopted, of, cwd, sessionId, inbox, createdAt } = work;
-      const news = await ask(work, "start", { work: { id: work.id, title, prompt, engine, worker, model, effort, access, projectRoot, adopted, of, cwd, sessionId, inbox, createdAt } });
+      const { title, prompt, engine, worker, model, effort, access, projectRoot, adopted, of, cwd, sessionId, inbox, createdAt, rules } = work;
+      await checkIncomingSkills(work.botId,work.chatId);
+      const requestedSkills = adopted || work.once ? [] : (await loadBotSkills(work.botId)).enabled.flatMap(s=>portableSkill(s) ?? []);
+      if (current(work)?.status==="stopped") return;
+      const news = await ask(work, "start", { work: { ...(requestedSkills.length ? {requestedSkills} : {}), id: work.id, title, prompt, engine, worker, model, effort, access, projectRoot, adopted, of, cwd, sessionId, inbox, createdAt, rules } });
       unanswered.delete(work.id);
       if (current(work)?.status === "stopped") await stopThere(update(work, { dispatched: true }) ?? work);
       else { update(work, { inbox: undefined }); apply(work, news); }
@@ -347,7 +431,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       if (before.status !== "done") return "wait";
     }
     if (work.resumeAt && work.resumeAt > now()) return "wait";
-    if (!work.once) {
+    if (work.workspace || !work.once) {
       const grant = grantOf(bot, work);
       if (!grant || (work.access === "write" && grant.access !== "write")) return new Error(`「${work.projectLabel}」的${work.access === "write" ? "写" : "读"}授权已被收回`);
     }
@@ -386,6 +470,11 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     let due = false;
     for (const bot of allBots()) for (const work of worksOf(bot)) {
       if (work.machine) { due ||= !BOT_WORK_ENDED.has(work.status) || !!work.stopWanted; continue; }
+      if (work.takeover === "waiting") {
+        if (!following.get(work.id)?.session?.busy()) take(work);
+        continue;
+      }
+      if (work.takeover) continue;
       if (botWorkDeliverable(work) && work.change?.files === 0 && now() - (work.endedAt ?? now()) > UNCHANGED_KEPT) void tidy(work);
       if (work.status === "queued" && work.resumeAt && work.resumeAt <= now()) due = true;
       const session = following.get(work.id)?.session;
@@ -411,20 +500,31 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     if (reader) throw conflict(`「${reader.title}」正在看它的改动：等它结束，或先停掉它`);
   }
   /** Runs `act` while nothing else can merge, discard or continue the work. `seen` is when the run ended that the user decided on. */
-  async function deliver(botId: string, workId: string, refusal: string, seen: number | undefined, act: (work: BotWork) => Promise<BotWork["delivery"]>, op?: "merge" | "discard"): Promise<BotWork> {
+  async function deliver(botId: string, workId: string, refusal: string, seen: number | undefined, act: (work: BotWork) => Promise<BotWork["delivery"]>, op?: "merge" | "discard" | "forget", version?: string): Promise<BotWork> {
     const work = find(botId, workId);
     const lock = lockOf(work);
     if (delivering.has(lock)) throw conflict("这个活正在合并或丢弃");
     if (!botWorkDeliverable(work)) throw conflict(refusal);
     if (seen !== undefined && work.endedAt !== seen) throw conflict("这个活在你确认之前又跑过一次：看过新的改动再决定");
     refuseReaders(work);
+    const target = !work.machine && op === "merge" ? JSON.stringify([work.worktree!.repoRoot, work.worktree!.base]) : undefined;
+    if (target && mergingTargets.has(target)) throw conflict("Another task is merging into this branch");
+    if (target) mergingTargets.add(target);
     delivering.add(lock);
-    try { return work.machine ? apply(work, await ask(work, op!, { seen: work.endedAt })) : update(work, { delivery: await act(work) }) ?? work; }
-    catch (error) {
-      // That machine was set up anew and knows nothing of it: there is nothing left to throw away.
-      if (work.machine && op === "discard" && error instanceof HttpError && error.status === 404) return update(work, { delivery: { state: "discarded", at: now() } }) ?? work;
-      throw error;
-    } finally { delivering.delete(lock); }
+    try {
+      if (op === "forget") {
+        if (!work.machine || seen == null || !("missing" in await readWorkReview(work, there(work).call))) throw conflict("Refresh this task");
+        const latest = find(botId, workId);
+        if (!botWorkDeliverable(latest) || latest.endedAt !== seen || latest.syncedAt !== work.syncedAt) throw conflict("Refresh this task");
+      } else {
+        if (op && !validVersion(version)) throw conflict("Review the current changes before deciding");
+        if (work.machine) return apply(work, await ask(work, op!, { seen: work.endedAt, version }));
+      }
+      return update(work, { delivery: await act(work) }) ?? work;
+    } finally {
+      delivering.delete(lock);
+      if (target) mergingTargets.delete(target);
+    }
   }
   /** Removes the worktree of work that changed nothing and was not taken up again. */
   async function tidy(work: BotWork): Promise<void> {
@@ -433,7 +533,14 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       const { change } = await changeOf(work);
       if (change?.files !== 0) { update(work, { change }); return; }
     }
-    await deliver(work.botId, work.id, "", work.endedAt ?? undefined, async (found) => { await discardBotWork(found); return { state: "discarded", at: now() }; })
+    if (!await unusedCheckout(work)) {
+      update(work,{ change:undefined, error:"Kept worktree because it contains changes, commits or cannot be verified" });
+      return;
+    }
+    await deliver(work.botId, work.id, "", work.endedAt ?? undefined, async (found) => {
+      const { version } = await snapshot(found);
+      if (!await unusedCheckout(found)) throw conflict("Worktree changed during cleanup");
+      await discardBotWork(found, version); return { state: "discarded", at: now() }; })
       .catch((error) => { console.warn(`[bots] the unused worktree of ${work.id} is still there: ${String(error)}`); update(work, { change: undefined }); });
   }
 
@@ -452,8 +559,13 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       if (!title || !prompt) throw badRequest("需要标题和任务说明");
       if (input.access !== "read" && input.access !== "write") throw badRequest("access 只能是 read 或 write");
       if (prompt.length > BOT_LIMITS.prompt) throw badRequest(`任务说明最多 ${BOT_LIMITS.prompt} 字`);
-      const { project } = input, grant = input.once ?? (typeof project === "string" ? findGrant(bot, project) : bot.grants.find((item) => sameGrant(item, project)));
-      if (!grant) throw notFound(`「${typeof project === "string" ? project : project.projectRoot}」不在授权的项目里`);
+      const { project } = input;
+      if (project == null) {
+        if (bot.guest || input.session || input.once) throw badRequest("需要指定项目");
+        ensureWorkspace(bot.id);
+      }
+      const grant = project == null ? workspaceGrant(bot) : input.once ?? (typeof project === "string" ? findGrant(bot, project) : bot.grants.find((item) => sameGrant(item, project)));
+      if (!grant) throw notFound(`「${typeof project === "string" ? project : project?.projectRoot}」不在授权的项目里`);
       if (input.access === "write" && grant.access !== "write") throw conflict(`「${grant.label}」只授权了读`);
       if (input.after) find(bot.id, input.after);
       const reviewed = input.of ? find(bot.id, input.of) : undefined;
@@ -464,16 +576,20 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       }
       // It waits for a change that is still being made.
       const after = input.after ?? (reviewed && !BOT_WORK_ENDED.has(reviewed.status) ? reviewed.id : undefined);
+      if (input.session && (sessionIndex().taken(input.session.id) || sessionIndex().hidden(input.session.id))) throw conflict("会话已由用户接管或仅供原任务使用");
       const taken = input.session && allBots().flatMap((other) => readWorks(other.id)).find((work) => work.sessionId === input.session!.id && !BOT_WORK_ENDED.has(work.status));
       if (taken) throw conflict(`这个会话已经在做「${taken.title}」（${taken.id}）`);
       const work: BotWork = {
         id: `w-${randomBytes(4).toString("hex")}`, botId: bot.id, chatId: input.chatId, title, prompt, engine: input.engine ?? bot.workers[0].engine,
         ...(input.chatEngine && input.chatEngine !== "pi" ? { chatEngine: input.chatEngine } : {}), ...(input.worker ? { worker: input.worker } : {}), ...(input.effort ? { effort: input.effort } : {}),
         ...(grant.machine ? { machine: grant.machine } : {}), projectRoot: grant.projectRoot, projectLabel: grantName(grant), access: input.access,
-        ...(input.once ? { once: true as const } : {}), ...(after ? { after } : {}), ...(reviewed ? { of: reviewed.id } : {}), ...(input.model ? { model: input.model } : {}),
+        ...(project == null ? { workspace: true as const } : {}), ...(input.once ? { once: true as const } : {}), ...(after ? { after } : {}), ...(reviewed ? { of: reviewed.id } : {}), ...(input.model ? { model: input.model } : {}),
         ...(input.session ? { adopted: true as const } : {}),
         status: "queued", cwd: input.session?.cwd ?? null, sessionId: input.session?.id ?? null, createdAt: now(), startedAt: null, endedAt: null,
       };
+      if (input.retryOf) work.retryOf = input.retryOf;
+      // A queued task must not retain a copy of a subsequently removed note.
+      if (work.machine && !input.session) work.rules = workerRules(readRole(bot.id)) || undefined;
       addWork(work);
       deps.changed();
       void pump();
@@ -515,6 +631,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       let message = text.trim();
       if (!message || message.length > BOT_LIMITS.prompt) throw badRequest(`消息需要 1–${BOT_LIMITS.prompt} 字`);
       let work = find(botId, workId);
+      if (work.takeover || (work.sessionId && sessionIndex().taken(work.sessionId))) throw conflict("用户已接管这个会话");
       if (requireBot(botId).paused) throw conflict("这个 Bot 已暂停");
       if (delivering.has(lockOf(work))) throw conflict("这个活正在合并或丢弃：等它结束");
       if (work.delivery) throw conflict(`这个活的改动已${work.delivery.state === "merged" ? "合并" : "丢弃"}，工作树也删了：请另派一个新活`);
@@ -551,7 +668,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
         if (interrupt && state?.session?.busy()) { state.interrupted = true; await state.session.stop(); }
         return saved;
       }
-      const saved = update(work, { status: "queued", inbox: [...(work.inbox ?? []), message], chatId: chat.id, chatEngine: chat.engine === "pi" ? undefined : chat.engine, after: undefined, error: undefined, checks: undefined, checkRounds: undefined, checkedState: undefined, limitWaits: undefined, reportPending: undefined });
+      const saved = update(work, { status: "queued", inbox: [...(work.inbox ?? []), message], chatId: chat.id, chatEngine: chat.engine === "pi" ? undefined : chat.engine, after: undefined, error: undefined, checks: undefined, checkRounds: undefined, checkedState: undefined, checksAtState: undefined, limitWaits: undefined, reportPending: undefined });
       void pump();
       return saved ?? work;
     },
@@ -562,6 +679,36 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       if (work.machine && work.ask?.id === askId) { apply(work, await ask(work, "permit", { askId, allow })); return; }
       if (!session || work.ask?.id !== askId || !work.ask.answerable) throw conflict("This request is no longer open");
       await session.answer(askId, allow);
+    },
+
+    visibility(botId: string, workId: string, hide: boolean) {
+      const work = find(botId, workId);
+      if (!work.sessionId || work.takeover || work.adopted || work.machine || work.workspace || work.delivery) throw conflict("此会话无法更改可见性");
+      sessionIndex().visibility(work.sessionId, hide ? "private" : "project");
+      update(work, { privateChat: hide || undefined });
+    },
+
+    async takeover(botId: string, workId: string, stop: boolean) {
+      const work = find(botId, workId);
+      if (!work.sessionId || work.adopted || work.machine || work.workspace || work.delivery || delivering.has(lockOf(work))) throw conflict("此会话无法接管");
+      if (work.takeover === "user") return;
+      const session = following.get(work.id)?.session;
+      const runtime = globalThis as typeof globalThis & { __piWebForgetQueue?(target: { kind: BotEngine; id: string; cwd: string }): void };
+      if (work.cwd) runtime.__piWebForgetQueue?.({ kind: work.engine, id: work.sessionId, cwd: work.cwd });
+      const saved = update(work, { takeover: "waiting", inbox: undefined, reportPending: undefined, resumeAt: undefined })!;
+      if (session?.busy()) {
+        if (!stop) return;
+        await session.stop();
+        if (session.busy()) return;
+      }
+      take(saved);
+    },
+
+    async reply(botId: string, workId: string, askId: string, answer: string) {
+      const work = find(botId, workId), session = following.get(work.id)?.session;
+      if (work.machine && work.ask?.question && work.ask.id === askId) { apply(work, await ask(work, "reply", { askId, answer })); return; }
+      if (!session?.reply || !work.ask?.question || work.ask.id !== askId || !answer.trim() || answer.length > 4000) throw conflict("问题已结束或答复无效");
+      await session.reply(askId, answer.trim());
     },
 
     async stop(botId: string, workId: string): Promise<BotWork> {
@@ -576,20 +723,35 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       return find(botId, workId);
     },
 
-    merge: (botId: string, workId: string, seen?: number): Promise<BotWork> => deliver(botId, workId, "这个活没有等着合并的改动", seen, async (work) => {
-      const { commitSha } = await mergeBotWork(work, requireBot(botId).name);
-      return { state: "merged", at: now(), ...(commitSha ? { commitSha } : {}) };
-    }, "merge"),
+    async diff(botId: string, workId: string) {
+      const work = find(botId, workId);
+      return readWorkDiff(work, work.machine ? there(work).call : undefined);
+    },
+    async review(botId:string, workId:string): Promise<string> {
+      const work = find(botId,workId);
+      const result = await readWorkReview(work, work.machine ? there(work).call : undefined);
+      if ("missing" in result) throw notFound("Remote task missing");
+      return result.version;
+    },
+    forgetMissing: (botId: string, workId: string, seen?: number) => deliver(botId, workId, "Refresh this task", seen,
+      async () => ({state:"discarded", at:now(), missing:true}), "forget"),
+    merge: (botId: string, workId: string, seen?: number, version?: string): Promise<BotWork> => deliver(botId, workId, "这个活没有等着合并的改动", seen, async (work) => {
+      const result = await mergeBotWork(work, requireBot(botId).name, version!);
+      return { state: "merged", at: now(), ...result };
+    }, "merge",version),
 
-    discard: (botId: string, workId: string, seen?: number): Promise<BotWork> => deliver(botId, workId, "这个活没有可以丢弃的工作树", seen, async (work) => {
-      await discardBotWork(work);
+    discard: (botId: string, workId: string, seen?: number, version?: string): Promise<BotWork> => deliver(botId, workId, "这个活没有可以丢弃的工作树", seen, async (work) => {
+      await discardBotWork(work, version!);
       return { state: "discarded", at: now() };
-    }, "discard"),
+    }, "discard",version),
 
     /** After a restart: runs nobody follows any more are interrupted, and waiting work goes on. */
     recover(): void {
       for (const bot of allBots()) for (const work of worksOf(bot)) {
-        if (!work.machine && active(work) && !following.has(work.id)) void finish(work, { status: "interrupted", error: RESTARTED });
+        if (work.sessionId && !work.machine && (work.takeover || work.privateChat))
+          sessionIndex().visibility(work.sessionId, work.takeover === "user" ? "user" : work.privateChat ? "private" : "project");
+        if (work.takeover === "waiting") take(work);
+        else if (!work.machine && active(work) && !following.has(work.id)) void finish(work, { status: "interrupted", error: RESTARTED });
         else if (work.reportPending) deps.report(work);
       }
       void pump();

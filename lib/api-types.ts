@@ -33,12 +33,26 @@ export interface SkillUpdateResult {
   message?: string;
 }
 
+export interface BotSkillStatus {
+  engine: "pi" | "codex" | "claude";
+  role: "chat" | "worker";
+  state: "loaded" | "pending" | "reload" | "compat" | "unavailable" | "empty";
+  count: number;
+}
+
 export interface SkillInfo {
   name: string;
   description: string;
   filePath: string;
   baseDir: string;
   disableModelInvocation: boolean;
+  workspaceLocal?: boolean;
+  skillId?: string;
+  skillPackage?: string;
+  linked?: boolean;
+  references?: number;
+  version?: string;
+  reason?: "conflict" | "disabled" | "excluded" | "unavailable" | "changed";
   canToggle?: boolean;
   removal?: { path: string; link: boolean; version: string };
   sourceInfo: {

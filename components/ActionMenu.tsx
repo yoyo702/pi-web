@@ -1,14 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 /** The "…" of a row in a list, with its menu. */
-export function ActionMenu({ label, children }: { label: string; children: ReactNode }) {
+export function ActionMenu({ label, title = "Session actions", children }: { label: string; title?: string; children: ReactNode }) {
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<DOMRect | null>(null);
+  const keyboardOpen = useRef(false);
   const closeMenu = useCallback(() => {
     setPosition(null);
     triggerRef.current?.blur();
@@ -26,6 +27,10 @@ export function ActionMenu({ label, children }: { label: string; children: React
       ? anchor.bottom + gap
       : Math.max(gutter, anchor.top - menuRect.height - gap);
     if (Math.abs(position.top - top) > 0.5 || Math.abs(position.left - left) > 0.5) setPosition({ top, left });
+    else if (keyboardOpen.current) {
+      keyboardOpen.current = false;
+      menuRef.current.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    }
   }, [position]);
 
   useEffect(() => {
@@ -59,7 +64,7 @@ export function ActionMenu({ label, children }: { label: string; children: React
   };
 
   return <>
-    <button ref={triggerRef} className="agent-action-trigger" type="button" aria-label={label} aria-haspopup="menu" aria-expanded={Boolean(position)} title="Session actions" onClick={toggle} style={{ ...menuTriggerStyle, ...(position ? menuTriggerOpenStyle : {}) }}>
+    <button ref={triggerRef} className="agent-action-trigger" type="button" aria-label={label} aria-haspopup="menu" aria-expanded={Boolean(position)} title={title} onClick={event => { keyboardOpen.current = event.detail === 0; toggle(); }} style={{ ...menuTriggerStyle, ...(position ? menuTriggerOpenStyle : {}) }}>
       <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="13" cy="8" r="1.25" /></svg>
     </button>
     {position && createPortal(<div ref={menuRef} className="agent-action-menu" role="menu" aria-label={label} style={{ ...menuStyle, top: position.top, left: position.left }} onClick={closeMenu}>{children}</div>, document.body)}
@@ -68,8 +73,15 @@ export function ActionMenu({ label, children }: { label: string; children: React
 
 export const MenuDivider = () => <span role="separator" style={{ display: "block", height: 1, margin: "4px 5px", background: "var(--border)" }} />;
 
-export function MenuButton({ children, danger, disabled, title, onClick }: { children: ReactNode; danger?: boolean; disabled?: boolean; title?: string; onClick: () => void }) {
-  return <button className="agent-action-menu-item" role="menuitem" type="button" disabled={disabled} title={title} onClick={onClick} style={{ ...menuButtonStyle, color: danger ? "#f87171" : "var(--text)", ...(disabled && { opacity: .5, cursor: "default" }) }}>{children}</button>;
+export function MenuButton({ children, danger, disabled, title, hint, onClick }: { children: ReactNode; danger?: boolean; disabled?: boolean; title?: string; hint?: string; onClick: () => void }) {
+  const hintId = useId();
+  return <button className="agent-action-menu-item" role="menuitem" type="button" disabled={disabled} title={title}
+    aria-label={hint && typeof children === "string" ? children : undefined} aria-describedby={hint ? hintId : undefined}
+    data-hint={hint}
+    onClick={onClick} style={{ ...menuButtonStyle, color: danger ? "#f87171" : "var(--text)", ...(disabled && { opacity: .5, cursor: "default" }) }}>
+    {children}
+    {hint && <span id={hintId} className="agent-action-hint">{hint}</span>}
+  </button>;
 }
 
 const menuTriggerStyle: CSSProperties = { display: "grid", width: 28, height: 30, marginRight: 1, padding: 0, placeItems: "center", alignSelf: "center", flex: "0 0 auto", border: "1px solid transparent", borderRadius: 6, background: "transparent", color: "var(--text-dim)", cursor: "pointer" };

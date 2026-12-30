@@ -151,7 +151,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
 
   useEffect(() => {
     const abort = new AbortController();
-    void fetch(`/api/claude/chat/commands?${new URLSearchParams({ cwd })}`, { cache: "no-store", signal: abort.signal })
+    void fetch(`/api/claude/chat/commands?${new URLSearchParams({ cwd, ...(sessionId ? { sessionId } : {}) })}`, { cache: "no-store", signal: abort.signal })
       .then(async (response) => {
         if (!response.ok) return;
         const data = await response.json() as { commands?: SlashCommand[]; models?: ClaudeModelOption[]; defaultModel?: string | null };
@@ -161,7 +161,7 @@ export function ClaudeChatPanel({ active = true, sessionId: initialSessionId, cw
       })
       .catch(() => undefined);
     return () => abort.abort();
-  }, [cwd, fetch]);
+  }, [cwd, fetch, sessionId]);
 
   const apply = useCallback((event: ClaudeEvent) => {
     if (event.type === "user") setRunning(true);

@@ -83,6 +83,7 @@ if (!require("./pi-cli-dispatch.mjs").dispatchPiCli()) {
         cwd: inner.sessionManager.getCwd(),
         empty: s.forcesEmptySystemPrompt,
         fingerprint: s.resourceConfigFingerprint,
+        skillReport: s.skillReport ?? null,
         sources: inner.resourceLoader?.getAgentsFiles?.().agentsFiles.map((f) => f.path) ?? [],
       }),
     };

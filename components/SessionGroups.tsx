@@ -16,7 +16,7 @@ import { useSessionListCollapse } from "@/hooks/useSessionListCollapse";
 const buttonStyle: CSSProperties = { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, minHeight: 30, padding: "5px 10px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg-hover)", color: "var(--text)", font: "inherit", fontSize: 12, cursor: "pointer" };
 const inputStyle: CSSProperties = { width: "100%", boxSizing: "border-box", minHeight: 34, padding: "7px 9px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)", color: "var(--text)", font: "inherit", fontSize: 13 };
 
-export function GroupDialog({ title, busy, onClose, children }: { title: string; busy: boolean; onClose: () => void; children: ReactNode }) {
+export function GroupDialog({ title, busy, onClose, children, wide, closeLabel = "Close group dialog" }: { wide?: boolean; closeLabel?: string; title: string; busy: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useDialogEscape(onClose, busy);
@@ -30,13 +30,13 @@ export function GroupDialog({ title, busy, onClose, children }: { title: string;
     <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={(event) => {
       event.stopPropagation();
       if (event.key !== "Tab") return;
-      const items = [...(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]') ?? [])];
+      const items = [...(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], summary, [tabindex="0"]') ?? [])];
       const next = event.shiftKey ? items[items.length - 1] : items[0];
       if ((event.shiftKey && document.activeElement === items[0]) || (!event.shiftKey && document.activeElement === items[items.length - 1])) { event.preventDefault(); next?.focus(); }
-    }} style={{ display: "flex", flexDirection: "column", gap: 12, width: "min(520px, 100%)", maxHeight: "min(720px, 85dvh)", minHeight: 0, padding: 16, border: "1px solid var(--border)", borderRadius: 12, background: "var(--bg-panel)", color: "var(--text)", boxShadow: "0 20px 70px #0005", overflow: "hidden" }}>
+    }} style={{ display: "flex", flexDirection: "column", gap: 12, width: wide ? "min(1000px, 100vw - 32px)" : "min(520px, 100%)", maxHeight: wide ? "min(920px, 100dvh - 32px)" : "min(720px, 85dvh)", minHeight: 0, padding: 16, border: "1px solid var(--border)", borderRadius: 12, background: "var(--bg-panel)", color: "var(--text)", boxShadow: "0 20px 70px #0005", overflow: "hidden" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexShrink: 0 }}>
         <strong id={titleId} style={{ fontSize: 15 }}>{title}</strong>
-        <button type="button" aria-label="Close group dialog" disabled={busy} onClick={onClose} style={{ ...buttonStyle, padding: 5, background: "none", border: 0 }}><X size={16} /></button>
+        <button type="button" aria-label={closeLabel} disabled={busy} onClick={onClose} style={{ ...buttonStyle, padding: 5, background: "none", border: 0 }}><X size={16} /></button>
       </div>
       {children}
     </div>

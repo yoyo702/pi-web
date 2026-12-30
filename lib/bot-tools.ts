@@ -2,15 +2,20 @@
 // (bot-extension.ts), Claude and Codex over MCP (bot-agents.ts). What only the user decides goes through a
 // question to them: access to a project that is not granted, commands the server will run for a project,
 // taking over a session of theirs, schedules, and merging or discarding a change.
+import { checkIncomingSkills } from "./bot-skill-catalog";
+import { mcpApproval } from "./bot-mcp";
+import { skillText, callMcp } from "./bot-capabilities";
+import { effectiveNotes, proposeMemory } from "./bot-memory";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, normalize } from "node:path";
-import { addGrant, deleteMemory, listMemories, readRole, readWorks, requireBot, saveMemory, updateBot } from "./bot-store";
+import { listBots, isDelegatedChat, addGrant, botIdOfCwd, deleteMemory, listMemories, readRole, readWorks, requireBot, saveMemory, updateBot } from "./bot-store";
 import { serviceLog, stopService } from "./bot-commands";
+import { requestDelivery } from "./bot-agents";
 import { botStateNote, changeText, checksText } from "./bot-context";
 import { findProjectSession, listProjectSessions, readProjectSession, type ProjectSession, type SessionMessage } from "./bot-sessions";
 import { botMachines, callMachine, machineState } from "./bot-peers";
 import { findGrant, findProject } from "./bot-work";
-import { botsChanged, botServices, botWork, notifyAsking, startBotService } from "./bots";
+import { handToBot, botsChanged, botServices, botWork, notifyAsking, startBotService } from "./bots";
 import { BOT_ENGINE_LABELS, BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, botWorkDeliverable, grantName, sameGrant, sameMachine, type BotEngine, type BotGrant, type BotMachine, type BotServiceConfig, type BotTiming, type BotWork } from "./bot-types";
 import { resolveProject } from "./worktree";
 
@@ -44,7 +49,7 @@ const instantOf = (at: string, timeZone: string): string => {
 const fields = <T,>(input: unknown) => input as T;
 
 const summary = (work: BotWork) => ({
-  id: work.id, title: work.title, project: work.projectLabel, ...(work.worker ? { worker: work.worker } : {}), agent: work.engine, access: work.access, status: work.status,
+  id: work.id, title: work.title, project: work.workspace ? null : work.projectLabel, ...(work.worker ? { worker: work.worker } : {}), agent: work.engine, access: work.access, status: work.status,
   ...(work.status === "stopped" ? { note: "被停下的：不是你用 bot_stop_work 停的，就是用户停的" } : {}),
   ...(work.after ? { after: work.after } : {}), ...(work.of ? { of: work.of } : {}), ...(work.worktree && !work.delivery ? { folder: work.cwd, branch: work.worktree.branch, base: work.worktree.base } : {}),
   ...(changeText(work) ? { change: changeText(work) } : {}), ...(checksText(work) ? { checks: checksText(work) } : {}), ...(work.delivery ? { delivery: work.delivery.state } : {}),
@@ -74,7 +79,14 @@ async function readSession(grants: BotGrant[], engine: BotEngine, id: string, me
 }
 
 /** The state of a Bot as its chats get it. */
-export const botNote = (botId: string): string => botStateNote(requireBot(botId), readWorks(botId), listMemories(botId), botServices(botId), botMachines());
+export function botNote(botId: string) {
+  const bot = requireBot(botId);
+  const global = effectiveNotes(botId).filter(n => n.scope === "global").map(n => n.title + " · " + n.body).join("\n").slice(0, 4000);
+  return [botStateNote(bot, readWorks(botId), listMemories(botId), botServices(botId), botMachines()),
+    global && "全局记忆（同名时项目优先，其次 Bot）\n" + global,
+    bot.mcp?.length && "可调用的 MCP 工具 · " + bot.mcp.join(", "),
+    !bot.disabledTools?.includes("bot_skill") && "用 bot_skill 查询当前可用的技能及版本，按需读取说明和文本附件。"].filter(Boolean).join("\n");
+}
 
 export function botTools(caller: BotCaller): BotTool[] {
   const { botId } = caller;
@@ -99,6 +111,7 @@ export function botTools(caller: BotCaller): BotTool[] {
     const own = known ?? requireBot(botId).grants.find((grant) => sameGrant(grant, { machine, projectRoot: root }));
     if (own && (access === "read" || own.access === "write")) return { project: own };
     const real = machine ? root : realpathSync(root);
+    if (!machine && botIdOfCwd(real)) throw new Error("Bot 的工作目录不能作为项目授权。在自己的工作目录派活时请省略 project。");
     const question = `Bot「${bot.name}」想${access === "write" ? "修改" : "读取"}${machine ? `机器「${machine.name}」上的` : ""}项目 ${root}${real === root ? "" : `（实际位置 ${real}）`}`;
     asking(question);
     const answer = await caller.choose(question, [ONCE, ALWAYS, DENY], signal);
@@ -115,11 +128,44 @@ export function botTools(caller: BotCaller): BotTool[] {
     return grant;
   };
 
-  return [
+  const tools: BotTool[] = [
+    { name: "bot_skill", label: "Bot skills", description: "List enabled skills and versions. Pass name for instructions. For a referenced text file, also supply its relative resource path and the listed version.",
+      parameters: { type: "object", properties: { name: { type: "string" }, resource: { type: "string" }, version: { type: "string" } }, additionalProperties: false },
+      run: async input => {
+        const { name, resource, version } = fields<{ name?: string; resource?: string; version?: string }>(input);
+        return skillText(botId, name, resource, version);
+      } },
+    { name: "bot_mcp", label: "Bot MCP", description: "Call one enabled server/tool with its arguments. Requires user approval.",
+      parameters: { type: "object", properties: { tool: { type: "string" }, args: { type: "object" } }, required: ["tool", "args"], additionalProperties: false },
+      async run(input, signal) {
+        const { tool, args } = fields<{tool: string; args: object}>(input);
+        const session = caller.chatId(), approval = mcpApproval(botId, tool, session);
+        if (!await confirm(`Run ${tool}?`, JSON.stringify(args), signal)) throw new Error("Tool not approved");
+        return callMcp(botId, tool, args, signal, caller.chatId(), approval);
+      } },
+    { name: "bot_notes", label: "Scoped memory", description: "Read effective memory for one granted local project, or Bot and global memory.",
+      parameters: { type: "object", properties: { project: PROJECT }, additionalProperties: false },
+      async run(input) {
+        const { project } = fields<{project?: string}>(input);
+        const grant = project ? granted(project) : undefined;
+        if (grant?.machine) throw new Error("Local projects only");
+        return effectiveNotes(botId, grant?.projectRoot);
+      } },
+    { name: "bot_delegate", label: "Delegate to another Bot",
+      description: "Ask the user before a one-hop, same-machine delegation. Send only the task text. No history or files are shared. Results return to this chat.",
+      parameters: { type: "object", properties: { handle: { type: "string" }, task: { type: "string" } }, required: ["handle", "task"], additionalProperties: false },
+      async run(input, signal) {
+        const { handle, task } = fields<{handle: string; task: string}>(input);
+        const target = listBots().find((bot) => bot.handle === handle.replace(/^@/, "") && bot.id !== botId);
+        if (!target || isDelegatedChat(botId, caller.chatId())) throw new Error("请选择另一台本机 Bot，已委派的话题不能再转交");
+        if (!await confirm(`把任务交给 ${target.name}？`, task, signal)) throw new Error("用户取消了委派");
+        const job = await handToBot(target.id, task, { engine: caller.engine, sessionId: caller.chatId(), title: requireBot(botId).name, cwd: caller.cwd });
+        return { id: job.id, status: job.status };
+      } },
     { name: "bot_start_work", label: "Start work",
-      description: "Start a work session in one of the user's projects. It runs in the background as a session of its own; its outcome wakes this chat. It sees only `task`, so make that self-contained. A project that is not granted asks the user first. Returns the work id; its status is queued while it waits for a slot, for `after`, or for other work in the same folder.",
+      description: "Start a work session in this Bot's workspace or in one of the user's projects. It runs in the background as a session of its own; its outcome wakes this chat. It sees only `task`, so make that self-contained. A project that is not granted asks the user first. Returns the work id; its status is queued while it waits for a slot, for `after`, or for other work in the same folder.",
       parameters: { type: "object", properties: {
-        project: { ...PROJECT, description: "Name or path of a granted project, `machine/name` for one on another machine, or the absolute path of another folder here" },
+        project: { anyOf: [PROJECT, { type: "null" }], description: "Omit or pass null to work in this Bot's own workspace. Otherwise use the name or path of a granted project, `machine/name` for one on another machine, or the absolute path of another folder here" },
         title: { type: "string", minLength: 1, maxLength: BOT_LIMITS.workTitle, description: "Short title of the work" },
         task: { type: "string", minLength: 1, maxLength: BOT_LIMITS.prompt, description: "The complete task: goal, files, constraints, agreements with other projects, what counts as done" },
         access: { type: "string", enum: ["read", "write"], description: "read: look and report only. write: change files and run commands" },
@@ -128,18 +174,19 @@ export function botTools(caller: BotCaller): BotTool[] {
         session: { ...ID, description: "Id of an existing idle session of the user's (from bot_sessions) to go on in, instead of a new one. Asks the user first; pass its agent too" },
         after: { ...ID, description: "Id of work that must be done first" },
         of: { ...ID, description: "Read work only: id of the work whose unmerged change it looks at, such as for a review. It runs in that work's folder and waits until it has ended" },
-      }, required: ["project", "title", "task", "access"], additionalProperties: false },
+      }, required: ["title", "task", "access"], additionalProperties: false },
       async run(input, signal) {
-        const { project, title, task, access, after, of, worker, agent, session } = fields<{ project: string; title: string; task: string; access: "read" | "write"; after?: string; of?: string; worker?: string; agent?: BotEngine; session?: string }>(input);
+        const { project, title, task, access, after, of, worker, agent, session } = fields<{ project?: string | null; title: string; task: string; access: "read" | "write"; after?: string; of?: string; worker?: string; agent?: BotEngine; session?: string }>(input);
         if (of && session) throw new Error("of 和 session 不能一起用");
         const { workers } = requireBot(botId), kind = worker ? workers.find((item) => item.name === worker || item.id === worker) : workers[0];
         if (!kind) throw new Error(`没有叫「${worker}」的工作类型。可选：${workers.map((item) => item.name).join("、")}`);
-        const allowed = await askAccess(project, access, signal);
+        if (project == null && session) throw new Error("继续用户会话时必须指定项目");
+        const allowed = project == null ? { project: null } : await askAccess(project, access, signal);
         const bot = requireBot(botId), engine = agent ?? kind.engine;
         let own: { id: string; cwd: string } | undefined;
         if (session) {
           const { session: found, grant } = await readSession(bot.grants, engine, session, 0);
-          if (!sameGrant(grant, allowed.project)) throw new Error(`这个会话属于「${grantName(grant)}」`);
+          if (!allowed.project || !sameGrant(grant, allowed.project)) throw new Error(`这个会话属于「${grantName(grant)}」`);
           if (found.state !== "idle") throw new Error("这个会话正在运行，等它结束再接着用");
           if (!await confirm(`在你的会话「${found.title}」里继续工作？`, `${grantName(grant)} · ${BOT_ENGINE_LABELS[engine]}\n要做的事：${title}\n它会直接在 ${found.cwd} 里工作，不另建工作树。`, signal)) throw new Error("用户没有同意使用这个会话：另开新会话，或问用户想怎么做");
           own = { id: session, cwd: found.cwd };
@@ -149,7 +196,7 @@ export function botTools(caller: BotCaller): BotTool[] {
         // A session of the user's keeps its own model.
         const model = session ? undefined : chosen?.model ? { ...chosen.model, ...(engine === "pi" && chosen.effort ? { thinkingLevel: chosen.effort } : {}) } 
           // The provider of this chat may not be set up on another machine.
-          : engine === "pi" && !allowed.project.machine ? caller.model?.() : undefined;
+          : engine === "pi" && !allowed.project?.machine ? caller.model?.() : undefined;
         const effort = session || engine === "pi" ? undefined : chosen?.effort;
         return { work: summary(botWork().start({ botId, chatId: caller.chatId(), chatEngine: caller.engine, title, prompt: task, access, engine, ...(session ? {} : { worker: kind.name }), ...allowed, ...(own ? { session: own } : {}), ...(after ? { after } : {}), ...(of ? { of } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) })) };
       },
@@ -185,18 +232,19 @@ export function botTools(caller: BotCaller): BotTool[] {
     },
 
     { name: "bot_deliver_work", label: "Merge or discard work",
-      description: "Merge the change of ended work into the branch it was cut from (one squashed commit, never pushed), or discard it with its worktree. Asks the user to confirm. The user's other uncommitted changes stay as they are; a conflict or a file they also changed refuses the merge and names it.",
-      parameters: { type: "object", properties: { id: ID, action: { type: "string", enum: ["merge", "discard"] } }, required: ["id", "action"], additionalProperties: false },
+      description: "Merge the change of ended work into the branch it was cut from (one squashed commit, never pushed), or discard it with its worktree. Provide a concise user-facing summary of what changed and verification steps or limitations for the review. The user's other uncommitted changes stay as they are; a conflict or a file they also changed refuses the merge and names it.",
+      parameters: { type: "object", properties: { id: ID, action: { type: "string", enum: ["merge", "discard"] }, summary: {type:"string", maxLength:1600}, verify: {type:"string", maxLength:1600} }, required: ["id", "action"], additionalProperties: false },
       async run(input, signal) {
-        const { id, action } = fields<{ id: string; action: "merge" | "discard" }>(input);
+        const { id, action, summary: overview, verify } = fields<{ id: string; action: "merge" | "discard"; summary?:string; verify?:string }>(input);
         const work = readWorks(botId).find((item) => item.id === id);
+        if (work?.takeover) throw new Error("已接管的任务只能由用户交付");
         if (!work?.worktree) throw new Error("这个活没有独立工作树，没有可以合并或丢弃的分支");
         if (!botWorkDeliverable(work)) throw new Error(work.delivery ? "它的改动已经合并或丢弃了" : "它还没有结束：等它做完再合并或丢弃");
-        const question = action === "merge" ? `合并「${work.title}」到 ${work.projectLabel} 的 ${work.worktree.base}？` : `丢弃「${work.title}」的全部改动？`;
-        const ok = await confirm(question, [changeText(work) || "没有读到改动统计", checksText(work) ? `检查：${checksText(work)}` : "没有运行过检查",
-          action === "merge" ? "压成一个提交，不推送；合并后删除它的工作树。" : "工作树和分支会一起删除，不能恢复。"].join("\n"), signal);
+        const version = await botWork().review(botId,id);
+        asking(work.title);
+        const ok = await requestDelivery(caller, { workId:id, action, version, summary:overview?.trim(), verify:verify?.trim() }, work.title, signal);
         if (!ok) throw new Error("用户没有同意：改动保持原样");
-        return { work: summary(await (action === "merge" ? botWork().merge(botId, id, work.endedAt!) : botWork().discard(botId, id, work.endedAt!))) };
+        return { work: summary(await (action === "merge" ? botWork().merge(botId, id, work.endedAt!,version) : botWork().discard(botId, id, work.endedAt!,version))) };
       },
     },
 
@@ -207,18 +255,23 @@ export function botTools(caller: BotCaller): BotTool[] {
         const { project, query, id, agent, messages } = fields<{ project?: string; query?: string; id?: string; agent?: BotEngine; messages?: number }>(input);
         const { grants } = requireBot(botId);
         if (!grants.length) throw new Error("还没有授权的项目");
-        const works = new Map(readWorks(botId).filter((work) => work.sessionId).map((work) => [work.sessionId!, work.id]));
+        const wanted = project ? [granted(project)] : grants;
+        const works = new Map(readWorks(botId).filter((work) => work.sessionId).map((work) => [`${work.engine}:${work.sessionId}`, work]));
         if (id) {
-          const found = await readSession(grants, agent ?? "pi", id, messages);
-          return { session: { ...found.session, grant: undefined, project: grantName(found.grant), ...(works.has(id) ? { work: works.get(id) } : {}) }, messages: found.messages };
+          const found = await readSession(wanted, agent ?? "pi", id, messages);
+          const work = works.get(`${found.session.engine}:${id}`);
+          return { session: { ...found.session, grant: undefined, project: grantName(found.grant), ...(work ? { work: work.id } : {}) }, messages: found.messages };
         }
-        const wanted = project ? [granted(project)] : grants, unreachable: string[] = [];
+        const unreachable: string[] = [];
         const lists = await Promise.all([listProjectSessions(wanted.filter((grant) => !grant.machine), { engine: agent, query }), ...elsewhere(wanted).map(({ machine, roots }) =>
           callMachine<{ sessions: ProjectSession[] }>(machine, "sessions", { roots, engine: agent, query }, LOOK_MS).then((answer) => answer.sessions.map((session) => ({ ...session, project: `${machine.name}/${session.project}` })),
             (error: Error) => { unreachable.push(error.message); return []; }))]);
         const live = (session: ProjectSession) => session.state === "idle" ? 0 : 1;
         const sessions = lists.flat().sort((a, b) => live(b) - live(a) || b.updatedAt.localeCompare(a.updatedAt));
-        return { ...(unreachable.length ? { unreachable } : {}), sessions: sessions.slice(0, 40).map((session) => ({ ...session, startedBy: works.has(session.id) ? `bot (${works.get(session.id)})` : "user" })), ...(sessions.length > 40 ? { more: sessions.length - 40 } : {}) };
+        return { ...(unreachable.length ? { unreachable } : {}), sessions: sessions.slice(0, 40).map((session) => {
+          const work = works.get(`${session.engine}:${session.id}`);
+          return { ...session, startedBy: work && !work.adopted ? `bot (${work.id})` : "user" };
+        }), ...(sessions.length > 40 ? { more: sessions.length - 40 } : {}) };
       },
     },
 
@@ -305,6 +358,11 @@ export function botTools(caller: BotCaller): BotTool[] {
       async run(input) {
         const { action, id, title, body } = fields<{ action: "save" | "read" | "list" | "delete"; id?: string; title?: string; body?: string }>(input);
         if (action === "list") return { memories: listMemories(botId).map(({ id: key, title: name }) => ({ id: key, title: name })) };
+        if ((action === "save" || action === "delete") && isDelegatedChat(botId, caller.chatId())) {
+          const proposal = proposeMemory(botId, caller.chatId(), action, { id, title, body });
+          botsChanged();
+          return { pendingReview: proposal };
+        }
         if (action === "save") {
           if (!title) throw new Error("保存记忆需要 title");
           const { id: key } = saveMemory(botId, { title, body, ...(id ? { id } : {}) });
@@ -326,4 +384,10 @@ export function botTools(caller: BotCaller): BotTool[] {
       },
     },
   ];
+  const disabled = requireBot(botId).disabledTools ?? [];
+  return tools.filter(t => !disabled.includes(t.name)).map(t => ({ ...t, async run(input, signal) {
+    if (requireBot(botId).disabledTools?.includes(t.name)) throw new Error("Tool disabled");
+    if (caller.chatId) await checkIncomingSkills(botId,caller.chatId());
+    return t.run(input, signal);
+  } }));
 }

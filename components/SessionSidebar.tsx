@@ -1,7 +1,8 @@
 "use client";
 
+import { confirmAction } from "@/lib/confirm-action";
 import { ChatRow } from "./chat-list/ChatRow";
-import { ChatListTools } from "./chat-list/ChatListTools";
+import { ChatListTools, useChatListFilter } from "./chat-list/ChatListTools";
 import { MenuButton } from "./ActionMenu";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { sessionNetworkFor } from "@/lib/session-network";
@@ -13,7 +14,7 @@ import { memo, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRe
 import type { SessionInfo } from "@/lib/types";
 import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
 import { BotChats } from "./bots/BotChats";
-import { isBotWorkspace } from "@/lib/bot-types";
+import { isBotWorkspace, type BotView } from "@/lib/bot-types";
 import type { TerminalProvider } from "@/lib/agents/terminal";
 import { AgentsPanel, type ActiveAgent, type AgentRevealRequest } from "./agents/AgentsPanel";
 import { type BackgroundAgentEvent } from "@/lib/session-background-sync";
@@ -75,6 +76,9 @@ interface Props {
   explorerRevealKey?: number;
   /** The chat on screen, on any agent. */
   activeChatId?: string | null;
+  activeBot?: BotView;
+  botCheckout?: string | null;
+  onBotCheckout?: (checkout: { workspace: string; path: string } | null) => void;
   worktreeRequest?:number;
   explorerRevealRequest?: { path: string; key: number } | null;
   cwdResetKey?: number;
@@ -85,6 +89,7 @@ interface WorktreeEntry {
   path: string;
   branch: string | null;
   isMain: boolean;
+  unborn?: true;
 }
 
 interface WorktreeState {
@@ -322,7 +327,7 @@ function TianForgeTitle({ onOpenSettings }: { onOpenSettings?: () => void }) {
   </div>;
 }
 
-export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, onMobileModule, explorerRevealKey, activeChatId = null, worktreeRequest, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
+export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onSessionsLoaded, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onExplorerPathRenamed, onExplorerPathDeleted, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, gitReviewOpen, onNewAgent, onAgentTerminalRemoved, onCodexSessionChanged, activeAgent, piRevealRequest, onPiRevealHandled, agentRevealRequest, onAgentRevealHandled, requestedModule, onMobileModule, explorerRevealKey, activeBot, botCheckout, onBotCheckout, activeChatId = null, worktreeRequest, explorerRevealRequest, cwdResetKey = 0, onOpenSettings }: Props) {
   const scope = useWorkspaceScope();
   const { workspaceStorage, fetch } = scope;
   const { loadUnreadSessionIds, saveUnreadSessionIds } = sessionSidebarFor(scope);
@@ -340,14 +345,18 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
   const handleGroupRevealHandled = useCallback(() => { setCreatedSessionReveal(null); onPiRevealHandled?.(); }, [onPiRevealHandled]);
   const sessionPane = useVerticalPaneSize("pi-sidebar-sessions-h", 280, 100, 640);
   const [sessionsExpanded, setSessionsExpanded] = useState(true);
-  const [sessionSearch, setSessionSearch] = useState("");
+  const filter = useChatListFilter();
+  const { query: sessionSearch, archived: showArchivedSessions, reset: resetFilter } = filter;
   const [sessionView, setSessionView] = useState<"tree" | "recent" | "groups">("groups");
-  const [showArchivedSessions, setShowArchivedSessions] = useState(false);
   const [agentsExpanded, setAgentsExpanded] = useState(true);
   const [sidebarMode, setSidebarMode] = useState<"sessions" | "agents">("sessions");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedCwd, setSelectedCwd] = useState<string | null>(null);
+  const workspace = selectedCwdProp || selectedCwd;
+  const botFolder = workspace && isBotWorkspace(workspace) ? workspace : null;
+  const checkout = botFolder ? botCheckout ?? botFolder : selectedCwd;
+  const bot = activeBot?.workspace === botFolder ? activeBot : undefined;
   const [homeDir, setHomeDir] = useState<string>("");
   const [projectPathCopied, setProjectPathCopied] = useState(false);
   const projectPathCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -372,8 +381,8 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
   }, [workspaceStorage]);
   useEffect(() => {
     if (requestedModule === "explorer") setExplorerOpen(true);
-    else if (requestedModule) selectSidebarMode(requestedModule);
-  }, [requestedModule, selectSidebarMode]);
+    else if (requestedModule && !botFolder) selectSidebarMode(requestedModule);
+  }, [botFolder, requestedModule, selectSidebarMode]);
   useEffect(() => { if (explorerRevealKey !== undefined) setExplorerOpen(true); }, [explorerRevealKey]);
   useEffect(() => { if (explorerRevealRequest) setExplorerOpen(true); }, [explorerRevealRequest]);
   useEffect(() => { if (agentRevealRequest) selectSidebarMode("agents"); }, [agentRevealRequest, selectSidebarMode]);
@@ -390,9 +399,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
   const wtDropdownRef = useRef<HTMLDivElement>(null);
   const wtNewInputRef = useRef<HTMLInputElement>(null);
   const [explorerOpen, setExplorerOpen] = useState(true);
-  // A Bot has chats on any agent, and no path, branches or files to show here.
-  const botFolder = isBotWorkspace(selectedCwdProp || selectedCwd || "");
-  const filesOnly = requestedModule === "explorer" && Boolean(selectedCwdProp || selectedCwd);
+  const filesOnly = requestedModule === "explorer" && Boolean(workspace);
   const splitExplorer = !requestedModule && explorerOpen;
   const [explorerKey, setExplorerKey] = useState(0);
   const [explorerUploadBusy, setExplorerUploadBusy] = useState(false);
@@ -585,6 +592,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
           setWorktreeState(null);
           return;
         }
+        if (botFolder === selectedCwd && botCheckout && !d.worktrees?.some((tree) => tree.path === botCheckout)) onBotCheckout?.(null);
         setWorktreeState({
           forCwd: selectedCwd,
           projectRoot: d.projectRoot,
@@ -600,7 +608,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
         }
       });
     return () => { cancelled = true; };
-  }, [selectedCwd, wtRefreshKey, refreshKey, fetch]);
+  }, [selectedCwd, wtRefreshKey, refreshKey, explorerRefreshKey, fetch, botFolder, botCheckout, onBotCheckout]);
 
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
@@ -644,6 +652,30 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     if (item.engine === "codex") actions.newCodexChat(item.cwd);
     if (item.engine === "claude") actions.newClaudeChat(item.cwd);
   }, [selectedCwd, hydratedCwd, actions, onNewSession]);
+  const selectCheckout = useCallback((path: string, main = false) => {
+    if (botFolder) onBotCheckout?.(main ? null : { workspace: botFolder, path });
+    else setSelectedCwd(path);
+  }, [botFolder, onBotCheckout]);
+
+  const [initError, setInitError] = useState<{ cwd: string; message: string } | null>(null);
+  async function initializeGit(cwd: string) {
+    if (wtBusy || !await confirmAction(`Initialize a local Git repository in ${cwd}? Files will stay in place. Nothing will be committed or pushed.`)) return;
+    setWtBusy(true);
+    setInitError(null);
+    try {
+      const response = await fetch("/api/git/init", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error || `HTTP ${response.status}`);
+      onExplorerRefresh?.();
+    } catch (error) {
+      setInitError({ cwd, message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setWtBusy(false);
+      setWtRefreshKey((key) => key + 1);
+    }
+  }
+
   const handleCreateWorktree = useCallback(async () => {
     const branch = wtNewBranch.trim();
     if (!branch || wtBusy || !worktreeState) return;
@@ -668,11 +700,11 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
       // treating the new cwd as a different project).
       setWorktreeState((prev) => prev ? {
         ...prev,
-        forCwd: data.path!,
+        forCwd: botFolder ?? data.path!,
         worktrees: [...prev.worktrees, { path: data.path!, branch, isMain: false }],
       } : prev);
-      if (isolatedChat) pendingChat.current = { cwd:data.path, engine:isolatedChat };
-      setSelectedCwd(data.path);
+      if (!botFolder && isolatedChat) pendingChat.current = { cwd:data.path, engine:isolatedChat };
+      selectCheckout(data.path);
       setIsolatedChat("");
       setWtRefreshKey((k) => k + 1);
     } catch (e) {
@@ -680,7 +712,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     } finally {
       setWtBusy(false);
     }
-  }, [wtNewBranch, wtBusy, worktreeState, fetch, isolatedChat]);
+  }, [wtNewBranch, wtBusy, worktreeState, fetch, isolatedChat, botFolder, selectCheckout]);
 
   const handleRemoveWorktree = useCallback(async (path: string, force: boolean) => {
     if (!worktreeState || wtBusy) return;
@@ -703,14 +735,14 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
         return;
       }
       setWtConfirmRemove(null);
-      if (selectedCwd === path) setSelectedCwd(worktreeState.projectRoot);
+      if (checkout === path) selectCheckout(worktreeState.projectRoot, true);
       setWtRefreshKey((k) => k + 1);
     } catch (e) {
       setWtError(e instanceof Error ? e.message : String(e));
     } finally {
       setWtBusy(false);
     }
-  }, [worktreeState, wtBusy, fetch, selectedCwd]);
+  }, [worktreeState, wtBusy, fetch, checkout, selectCheckout]);
 
   // Close the worktree dropdown on outside click.
   useEffect(() => {
@@ -760,11 +792,11 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
   const createGroupSession = useCallback(async (group: SessionGroup) => {
     const cwd = selectedProject === group.projectRoot && selectedCwd ? selectedCwd : group.projectRoot;
     const session = await createSessionInGroup(cwd, group.id);
-    setSessionSearch(""); setShowArchivedSessions(false); selectSessionView("groups");
+    resetFilter(); selectSessionView("groups");
     setCreatedSessionReveal({ id: session.id, key: Date.now() });
     handleSelectSessionFromList(session);
     void loadSessions();
-  }, [selectedProject, selectedCwd, createSessionInGroup, selectSessionView, handleSelectSessionFromList, loadSessions]);
+  }, [selectedProject, selectedCwd, createSessionInGroup, selectSessionView, handleSelectSessionFromList, loadSessions, resetFilter]);
   const notifications = useWorkspaceStatusSelector((snapshot) => snapshot.notifications);
   const replySessionIds = useMemo(() => {
     const ids = new Set<string>();
@@ -777,7 +809,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     return ids;
   }, [notifications]);
   const activitySessions = useMemo(() => allSessions.filter((session) => Boolean(session.archived) === showArchivedSessions), [allSessions, showArchivedSessions]);
-  const displayedProjectPath = selectedProject ?? selectedCwd;
+  const displayedProjectPath = botFolder ?? selectedProject ?? selectedCwd;
   const copyProjectPath = useCallback(async () => {
     if (!displayedProjectPath) return;
     try {
@@ -811,8 +843,11 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
       session.projectRoot ?? session.cwd, sessionView === "groups" ? sessionGroupFor(session, groups)?.id ?? null : null,
     ]));
   }, [allSessions, selectedProject, sessionSearch, showArchivedSessions, groups, sessionView]);
+  const currentFolder = worktreeState?.forCwd === selectedCwd && (!botFolder || selectedCwd === botFolder);
+  const canInit = currentFolder && worktreeState && !worktreeState.isGit && !wtBusy;
   const showWorktreeSwitcher = Boolean(
-    worktreeState?.isGit
+    currentFolder
+    && worktreeState?.isGit
     && worktreeState.isTopLevel
     && selectedCwd
     && selectedProject === worktreeState.projectRoot
@@ -824,7 +859,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     setWtDropdownOpen(true);
     wtDropdownRef.current?.scrollIntoView({block:"nearest"});
   },[worktreeRequest,showWorktreeSwitcher]);
-  const worktreeGuide = selectedCwd
+  const worktreeGuide = currentFolder && selectedCwd
     && worktreeState
     && selectedProject === worktreeState.projectRoot
     && !showWorktreeSwitcher
@@ -834,8 +869,8 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
             title: "Open the repository root to manage worktrees.",
           }
         : {
-            label: "Git repo root only",
-            title: "Worktrees are available in Git repository roots.",
+            label: "Initialize Git",
+            title: "Create a local Git repository in this folder",
           })
     : null;
   const worktreeLoading = Boolean(selectedCwd && worktreeLoadingCwd === selectedCwd);
@@ -854,9 +889,8 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     if (!target || isBotWorkspace(target.cwd)) return;
     selectSidebarMode("sessions");
     setSessionsExpanded(true);
-    setSessionSearch("");
-    setShowArchivedSessions(Boolean(target.archived));
-  }, [piRevealRequest, allSessions, botFolder, selectSidebarMode]);
+    resetFilter(Boolean(target.archived));
+  }, [piRevealRequest, allSessions, botFolder, selectSidebarMode, resetFilter]);
 
   // Where a Bot works is apart from the user's own, unless they put it in a group of theirs.
   const isBotWork = useCallback((session: SessionInfo) => Boolean(session.bot) && !sessionGroupFor(session, groups), [groups]);
@@ -901,29 +935,35 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
     runningSessionIds={runningSessionIds} unreadSessionIds={unreadSessionIds}
     onSelectSession={handleSelectSessionFromList} onRenamed={loadSessions} onSessionDeleted={handleListSessionDeleted} depth={0} />);
 
-  if (botFolder) return <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}><div style={{ padding: "12px 10px 4px" }}><TianForgeTitle onOpenSettings={onOpenSettings} /></div><BotChats key={selectedCwdProp || selectedCwd} workspace={(selectedCwdProp || selectedCwd)!} activeId={activeChatId} reveal={piRevealRequest} onRevealed={onPiRevealHandled} /></div>;
+  const canCreate = botFolder ? !!bot : !!selectedCwd;
+  const listExpanded = !!botFolder || (sidebarMode === "sessions" ? sessionsExpanded : agentsExpanded);
+  const listLabel = botFolder ? "Chats" : sidebarMode === "sessions" ? "Pi sessions" : "Agents";
+  const listStyle: CSSProperties = workspace && splitExplorer
+    ? { flex: `0 1 ${sessionPane.size}px`, height: sessionPane.size }
+    : { flex: "1 1 auto" };
+
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      {/* Header */}
       <div
         style={{
-          padding: "12px 10px 10px",
-          borderBottom: "1px solid var(--border)",
+          padding: bot ? "12px 12px 0" : "12px 10px 10px",
+          borderBottom: bot ? undefined : "1px solid var(--border)",
           flexShrink: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: bot ? 4 : 10 }}>
           <TianForgeTitle onOpenSettings={onOpenSettings} />
           <div style={{ display: "flex", gap: 6 }}>
             <button
-              onClick={handleNewSession}
-              disabled={!selectedCwd}
+              onClick={bot ? () => actions.newBotChat(bot) : handleNewSession}
+              aria-label={botFolder ? "New chat" : undefined}
+              disabled={!canCreate}
               style={{
                 display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
                 background: "var(--bg-hover)",
                 border: "1px solid var(--border)",
-                color: selectedCwd ? "var(--text-muted)" : "var(--text-dim)",
-                cursor: selectedCwd ? "pointer" : "not-allowed",
+                color: canCreate ? "var(--text-muted)" : "var(--text-dim)",
+                cursor: canCreate ? "pointer" : "not-allowed",
                 height: 32,
                 paddingLeft: 10,
                 paddingRight: 12,
@@ -934,16 +974,16 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
                 flexShrink: 0,
                 transition: "background 0.12s, color 0.12s, border-color 0.12s",
               }}
-              title={selectedCwd ? `New session in ${selectedCwd}` : "Select a project first"}
+              title={botFolder ? "New chat" : canCreate ? `New session in ${selectedCwd}` : "Select a project first"}
               onMouseEnter={(e) => {
-                if (!selectedCwd) return;
+                if (!canCreate) return;
                 e.currentTarget.style.background = "var(--bg-selected)";
                 e.currentTarget.style.color = "var(--accent)";
                 e.currentTarget.style.borderColor = "rgba(37,99,235,0.35)";
               }}
               onMouseLeave={(e) => {
                 e.currentTarget.style.background = "var(--bg-hover)";
-                e.currentTarget.style.color = selectedCwd ? "var(--text-muted)" : "var(--text-dim)";
+                e.currentTarget.style.color = canCreate ? "var(--text-muted)" : "var(--text-dim)";
                 e.currentTarget.style.borderColor = "var(--border)";
               }}
             >
@@ -995,13 +1035,12 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
           </div>
         </div>
 
-        {/* Current project path — workspace switching lives in ProjectRail. */}
-        <button
+        {!bot && <button
           type="button"
           onClick={() => void copyProjectPath()}
           disabled={!displayedProjectPath}
           aria-label={displayedProjectPath
-            ? (projectPathCopied ? "Project path copied" : `Copy project path: ${displayedProjectPath}`)
+            ? (projectPathCopied ? "Project path copied" : `Copy ${botFolder ? "Bot folder" : "project path"}: ${displayedProjectPath}`)
             : "No project selected"}
           title={displayedProjectPath
             ? (projectPathCopied ? "Copied" : `Copy path: ${displayedProjectPath}`)
@@ -1028,6 +1067,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
               text={displayCwd(displayedProjectPath, homeDir)}
               style={{
                 flex: 1,
+                direction: "rtl",
                 fontFamily: "var(--font-mono)",
                 fontSize: 11,
                 color: "var(--text)",
@@ -1050,7 +1090,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
               </svg>
             )
           )}
-        </button>
+        </button>}
         {/* Worktree switcher — shown only for git projects at a checkout top
             level (repo subdirs keep their own project identity, so switching
             from them would jump projects). Rendered whenever the selected cwd
@@ -1060,7 +1100,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
             project share the same list anyway. */}
         {showWorktreeSwitcher && (() => {
           if (!worktreeState) return null;
-          const currentWt = worktreeState.worktrees.find((w) => w.path === selectedCwd)
+          const currentWt = worktreeState.worktrees.find((w) => w.path === checkout)
             ?? worktreeState.worktrees.find((w) => w.isMain);
           return (
             <div ref={wtDropdownRef} style={{ position: "relative", marginTop: 6 }}>
@@ -1125,7 +1165,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
               >
                   <div style={{ maxHeight: "min(40vh, 300px)", overflowY: "auto" }}>
                     {worktreeState.worktrees.map((wt) => {
-                      const isCurrent = wt.path === selectedCwd || (wt.isMain && !worktreeState.worktrees.some((w) => w.path === selectedCwd));
+                      const isCurrent = wt === currentWt;
                       if (wtConfirmRemove === wt.path) {
                         return (
                           <div key={wt.path} style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 10px", borderBottom: "1px solid var(--border)", background: "rgba(239,68,68,0.06)" }}>
@@ -1156,7 +1196,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
                         >
                           <button
                             onClick={() => {
-                              setSelectedCwd(wt.path);
+                              selectCheckout(wt.path, wt.isMain);
                               setWtDropdownOpen(false);
                               setWtError(null);
                             }}
@@ -1216,7 +1256,8 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
                     })}
                   </div>
 
-                  {!wtNewOpen ? (
+                  {botFolder && <div style={{ padding: "6px 10px", fontSize: 11 }}>Switching changes Explorer and Git Review. Chats stay in the Bot workspace.</div>}
+                  {currentWt?.unborn ? <div style={{ padding: "6px 10px", fontSize: 11 }}>Make the first commit before creating a worktree.</div> : !wtNewOpen ? (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1280,7 +1321,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
                           boxSizing: "border-box",
                         }}
                       />
-                      <label style={{ display:"grid", gap:4, marginBlock:8, fontSize:12 }}>
+                      {!botFolder && <label style={{ display:"grid", gap:4, marginBlock:8, fontSize:12 }}>
                         Open after creation
                         <select value={isolatedChat} disabled={wtBusy} onChange={e=>setIsolatedChat(e.target.value)}
                           style={{ width:"100%", color:"var(--text)", background:"var(--bg)", border:"1px solid var(--border)", borderRadius:6, minHeight:36 }}>
@@ -1289,7 +1330,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
                           <option value="codex">New Codex chat</option>
                           <option value="claude">New Claude chat</option>
                         </select>
-                      </label>
+                      </label>}
                       <div style={{ display: "flex", gap: 5, marginTop: 5 }}>
                         <button
                           onClick={() => void handleCreateWorktree()}
@@ -1342,11 +1383,12 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
             </div>
           );
         })()}
-        {inactiveWorktreeSelector && (
+        {canInit && initError?.cwd === selectedCwd && <div role="alert" style={{ fontSize: 12 }}>{initError.message}</div>}
+        {!bot && inactiveWorktreeSelector && (
           <button
             type="button"
-            aria-disabled="true"
-            tabIndex={-1}
+            disabled={!canInit}
+            onClick={() => { if (selectedCwd && canInit) void initializeGit(selectedCwd); }}
             title={inactiveWorktreeSelector.title}
             style={{
               width: "100%",
@@ -1360,13 +1402,13 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
               border: "1px solid var(--border)",
               borderRadius: 7,
               background: "var(--bg-hover)",
-              color: "var(--text-dim)",
+              color: canInit ? "var(--text)" : "var(--text-dim)",
               fontSize: 11,
               lineHeight: 1.35,
               whiteSpace: "nowrap",
               textAlign: "left",
-              cursor: "default",
-              opacity: 0.82,
+              cursor: canInit ? "pointer" : "default",
+              opacity: canInit ? 1 : 0.82,
             }}
           >
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
@@ -1379,15 +1421,24 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
           </button>
         )}
       </div>
+      {(!botFolder || onMobileModule) && <nav className="sidebar-module-nav" aria-label="Sidebar modules" style={sidebarModuleNavStyle}>
+        {botFolder ? <SidebarModuleButton active={!filesOnly} onClick={() => onMobileModule?.("sessions")} label="Chats" title="Bot chats" /> : <>
+          <SidebarModuleButton active={!filesOnly && sidebarMode === "sessions"} onClick={() => { onMobileModule?.("sessions"); selectSidebarMode("sessions"); }} label="Pi" title="Pi sessions" />
+          <SidebarModuleButton active={!filesOnly && sidebarMode === "agents"} onClick={() => { onMobileModule?.("agents"); selectSidebarMode("agents"); }} label="Agents" title="Agent sessions and terminals" />
+        </>}
+        {onMobileModule && workspace && <SidebarModuleButton active={filesOnly} onClick={() => { setExplorerOpen(true); onMobileModule("explorer"); }} label="Files" title={botFolder ? "Bot files" : "Project files"} />}
+      </nav>}
 
-      <nav className="sidebar-module-nav" aria-label="Sidebar modules" style={sidebarModuleNavStyle}>
-        <SidebarModuleButton active={!filesOnly && sidebarMode === "sessions"} onClick={() => { onMobileModule?.("sessions"); selectSidebarMode("sessions"); }} label="Pi" title="Pi sessions" />
-        <SidebarModuleButton active={!filesOnly && sidebarMode === "agents"} onClick={() => { onMobileModule?.("agents"); selectSidebarMode("agents"); }} label="Agents" title="Agent sessions and terminals" />
-        {onMobileModule && (selectedCwdProp || selectedCwd) && <SidebarModuleButton active={filesOnly} onClick={() => { setExplorerOpen(true); onMobileModule("explorer"); }} label="Files" title="Project files" />}
-      </nav>
+      {botFolder && !bot && <p className="bot-empty">Loading…</p>}
+      {bot && <div style={{ ...(filesOnly ? { flex: "0 0 auto" } : listStyle), display: "flex", minHeight: filesOnly ? undefined : 186, flexDirection: "column" }}>
+        <BotChats key={bot.id} bot={bot} filesOnly={filesOnly}
+          copied={projectPathCopied} copyFolder={() => void copyProjectPath()}
+          initializeGit={canInit && selectedCwd ? () => void initializeGit(selectedCwd) : undefined}
+          refreshKey={agentsRefreshKey} activeId={activeChatId} reveal={piRevealRequest} onRevealed={onPiRevealHandled} />
+      </div>}
 
       {/* Session list */}
-      {!filesOnly && sidebarMode === "sessions" && <>
+      {!botFolder && !filesOnly && sidebarMode === "sessions" && <>
       <div style={{ ...sidebarSectionHeaderStyle, padding: "4px 7px 4px 0", cursor: "default" }}>
         <button type="button" onClick={() => setSessionsExpanded((value) => !value)} aria-expanded={sessionsExpanded} style={{ minWidth: 0, flex: 1, height: 25, display: "flex", alignItems: "center", gap: 6, padding: "0 0 0 10px", border: 0, background: "none", color: "inherit", cursor: "pointer", font: "inherit", fontWeight: "inherit", letterSpacing: "inherit", textTransform: "inherit", textAlign: "left" }}>
           <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ transform: sessionsExpanded ? "rotate(90deg)" : "none", transition: "transform 0.15s", flexShrink: 0 }}><polyline points="3 2 7 5 3 8" /></svg>
@@ -1402,8 +1453,8 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
           <SessionViewButton view="recent" active={sessionView === "recent"} onClick={() => selectSessionView("recent")} />
         </div>
       </div>
-      {sessionsExpanded && <div style={{ flex: (selectedCwdProp || selectedCwd) && splitExplorer ? `0 1 ${sessionPane.size}px` : "1 1 auto", height: (selectedCwdProp || selectedCwd) && splitExplorer ? sessionPane.size : undefined, overflowY: "auto", padding: "0", minHeight: 80 }}>
-        <div style={{ margin: "0 8px 6px" }}><ChatListTools kind="Pi" query={sessionSearch} archived={showArchivedSessions} onQuery={setSessionSearch} onArchived={setShowArchivedSessions} /></div>
+      {sessionsExpanded && <div style={{ ...listStyle, overflowY: "auto", padding: "0", minHeight: 80 }}>
+        <div style={{ margin: "0 8px 6px" }}><ChatListTools kind="Pi" {...filter} /></div>
         {loading && (
           <div style={{ padding: "16px 14px", color: "var(--text-muted)", fontSize: 12 }}>
             Loading...
@@ -1463,14 +1514,14 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
       </>}
 
       {/* Optional external agents — separate from the Pi session browser and file explorer. */}
-      {!filesOnly && sidebarMode === "agents" && (selectedCwdProp || selectedCwd) && onNewAgent && <>
-        <AgentsPanel cwd={(selectedCwdProp || selectedCwd)!} projectRoot={selectedProject ?? undefined} refreshKey={agentsRefreshKey} style={agentsExpanded && splitExplorer ? { flex: `0 1 ${sessionPane.size}px`, height: sessionPane.size, minHeight: 90 } : agentsExpanded ? { flex: "1 1 0", minHeight: 90 } : { flex: "0 0 auto" }} onExpandedChange={setAgentsExpanded} onNewAgent={onNewAgent} onOpenCodexSession={actions.openCodexChat} onNewCodexChat={actions.newCodexChat} onOpenClaudeChat={actions.openClaudeChat} onNewClaudeChat={actions.newClaudeChat} onForkClaudeChat={actions.forkClaudeChat} onOpenTerminal={actions.openTerminal} onTerminalRemoved={onAgentTerminalRemoved} onCodexSessionChanged={onCodexSessionChanged} active={activeAgent} reveal={agentRevealRequest} onRevealHandled={onAgentRevealHandled} />
+      {!botFolder && !filesOnly && sidebarMode === "agents" && workspace && onNewAgent && <>
+        <AgentsPanel cwd={workspace} projectRoot={selectedProject ?? undefined} refreshKey={agentsRefreshKey} style={agentsExpanded && splitExplorer ? { flex: `0 1 ${sessionPane.size}px`, height: sessionPane.size, minHeight: 90 } : agentsExpanded ? { flex: "1 1 0", minHeight: 90 } : { flex: "0 0 auto" }} onExpandedChange={setAgentsExpanded} onNewAgent={onNewAgent} onOpenCodexSession={actions.openCodexChat} onNewCodexChat={actions.newCodexChat} onOpenClaudeChat={actions.openClaudeChat} onNewClaudeChat={actions.newClaudeChat} onForkClaudeChat={actions.forkClaudeChat} onOpenTerminal={actions.openTerminal} onTerminalRemoved={onAgentTerminalRemoved} onCodexSessionChanged={onCodexSessionChanged} active={activeAgent} reveal={agentRevealRequest} onRevealHandled={onAgentRevealHandled} />
       </>}
 
-      {/* Shared file explorer — remains mounted below either Pi or Agents. */}
-      {(selectedCwdProp || selectedCwd) && (
+      {/* One Explorer for Pi, Agents and Bot chats. */}
+      {workspace && (
         <>
-        {splitExplorer && (sidebarMode === "sessions" ? sessionsExpanded : agentsExpanded) && <div className="resize-handle resize-handle--h" onMouseDown={sessionPane.onDragStart} role="separator" aria-orientation="horizontal" aria-label={`Resize ${sidebarMode === "sessions" ? "Pi sessions" : "Agents"} and Explorer`} title="Drag to resize panels" />}
+        {splitExplorer && listExpanded && <div className="resize-handle resize-handle--h" onMouseDown={sessionPane.onDragStart} role="separator" aria-orientation="horizontal" aria-label={`Resize ${listLabel} and Explorer`} title="Drag to resize panels" />}
         <div
           style={{
             borderTop: "1px solid var(--border)",
@@ -1510,7 +1561,7 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
               </svg>
               Explorer
             </button>
-            {worktreeState?.isGit && (
+            {currentFolder && worktreeState?.isGit && (!botFolder || worktreeState.isTopLevel) && (
               <button
                 onClick={actions.toggleGitReview}
                 title={gitReviewOpen ? "Close Git Review" : "Open Git Review"}
@@ -1608,11 +1659,12 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
             <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden" }}>
               <FileExplorer
                 ref={fileExplorerRef}
-                cwd={selectedCwd ?? selectedCwdProp!}
+                key={botFolder ? checkout : "project"}
+                cwd={checkout ?? workspace}
                 onOpenFile={openExplorerFile}
                 refreshKey={explorerKey}
-                onAtMention={onAtMention}
-                onAtMentions={onAtMentions}
+                onAtMention={botCheckout && onAtMention ? (path, dir) => onAtMention(`${botCheckout}/${path}`, dir) : onAtMention}
+                onAtMentions={botCheckout && onAtMentions ? (paths) => onAtMentions(paths.map((path) => `${botCheckout}/${path}`)) : onAtMentions}
                 onUploadBusyChange={setExplorerUploadBusy}
                 onPathRenamed={onExplorerPathRenamed}
                 onPathDeleted={onExplorerPathDeleted}

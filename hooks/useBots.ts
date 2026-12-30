@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useSessionCatalog } from "@/hooks/useSessionCatalog";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useWorkspaceStatusSelector } from "@/hooks/useWorkspaceStatus";
 import { serverListStoreFor } from "@/hooks/server-list-store";
 import { fetchJsonFor } from "@/lib/fetch-json";
 import { workspaceService } from "@/lib/workspace-scope";
-import type { BotMachineView, BotView } from "@/lib/bot-types";
+import type { BotChat, BotMachineView, BotView } from "@/lib/bot-types";
 
 /**
  * Every Bot with its work; read once the status stream is up, so it does not compete with what a page needs
@@ -27,7 +28,7 @@ export function useBotMachines(): BotMachineView[] {
   useEffect(() => {
     let gone = false;
     fetchJsonFor(scope).fetchJsonWithTimeout<{ machines: BotMachineView[] }>("/api/bots/machines", { cache: "no-store" }, 15_000)
-      .then(({ response, body }) => { if (!gone && response.ok) setMachines(body.machines); }, () => { /* The next change asks again. */ });
+      .then(({ response, body }) => { if (!gone && response.ok && Array.isArray(body?.machines)) setMachines(body.machines); }, () => { /* The next change asks again. */ });
     return () => { gone = true; };
   }, [revision, scope]);
   return machines;
@@ -44,6 +45,23 @@ export const botsFor = workspaceService((scope) => {
   };
   return {
     store,
+    async page(id: string, archived: boolean, query: string, find?: string, cursor?: string) {
+      const params = new URLSearchParams({id});
+      if (archived) params.set("archived","1");
+      if (query) params.set("q",query);
+      if (find) params.set("find",find);
+      if (cursor) params.set("cursor",cursor);
+      const {response, body} = await fetchJsonWithTimeout<{ chats?: BotChat[]; nextCursor?: string; error?: string }>(
+        "/api/bots/chats?" + params, {cache:"no-store"},30000);
+      if (!response.ok) throw new Error(body.error || "HTTP " + response.status);
+      return {page:body.chats ?? [],cursor:body.nextCursor ?? null};
+    },
+    async chats(id: string, archived = false, timeout = 30_000) {
+      const { response, body } = await fetchJsonWithTimeout<{ chats?: BotChat[]; error?: string }>(
+        `/api/bots/chats?id=${encodeURIComponent(id)}${archived ? "&archived=1" : ""}`, { cache: "no-store" }, timeout);
+      if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+      return body.chats ?? [];
+    },
     /** Several components follow the same revision; one reload is enough. */
     follow(revision: string) {
       if (seen === revision) return;
@@ -66,3 +84,15 @@ export const botsFor = workspaceService((scope) => {
     },
   };
 });
+
+/** One mixed list, refreshed when a chat changes on any of its engines. */
+export function useBotChats({ workspace, id }: BotView, archived: boolean, activeId: string | null, refreshKey: number, query = "", reveal?: string) {
+  const { page } = botsFor(useWorkspaceScope());
+  const changeKey = useWorkspaceStatusSelector((snapshot) => [
+    activeId, snapshot.botsRevision, snapshot.runningSessionIds?.join(),
+    snapshot.claudeRuntimes?.filter((item) => item.cwd === workspace).map((item) => item.sessionId + item.state).join(),
+    snapshot.codexRuntimes?.filter((item) => item.cwd === workspace).map((item) => item.threadId + item.state).join(),
+  ].join("|"));
+  const read = useCallback((cursor?:string) => page(id, archived, query, reveal, cursor), [archived, page, id, query, reveal]);
+  return useSessionCatalog(read, { refreshKey, changeKey, debounceMs: 250 });
+}

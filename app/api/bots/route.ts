@@ -1,12 +1,19 @@
 import { NextResponse } from "next/server";
+import { readWorkDiff, readWorkReview } from "@/lib/bot-work";
+import { retrySchedule } from "@/lib/bots";
+import { shareSkill, changeLink, setRemoteSkill } from "@/lib/bot-skill-library";
+import { addBotSkill } from "@/lib/bot-skills";
+import { topics, splitTopic, startTopic } from "@/lib/bot-topics";
+import { cancelDelegation, delegate } from "@/lib/bot-delegation";
+import { readProjectSession } from "@/lib/bot-sessions";
 import { existsSync } from "node:fs";
 import { allowFileRoot } from "@/lib/allowed-roots";
 import { stopService, stopServices } from "@/lib/bot-commands";
 import { answerBotQuestion, botQuestions, withdrawBotQuestions } from "@/lib/bot-agents";
 import { findMachine } from "@/lib/bot-peers";
 import { botServices, botWork, botsChanged, handToBot, heldReports, retryBotReports, startBotService } from "@/lib/bots";
-import { botView, createBot, deleteBot, deleteMemory, ensureWorkspace, listBots, readHandoffs, moveBot, requireBot, saveHandoff, saveMemory, updateBot, type BotInput } from "@/lib/bot-store";
-import { BOT_ENGINES, BOT_WORK_ENDED, botWorkDeliverable, sameGrant, type BotGrant, type BotHandoffSource, type BotMachine, type BotWork } from "@/lib/bot-types";
+import { botView, patchWork, readWorks, createBot, deleteBot, deleteMemory, ensureWorkspace, listBots, readHandoffs, moveBot, requireBot, saveHandoff, saveMemory, updateBot, type BotInput } from "@/lib/bot-store";
+import { BOT_ENGINES, BOT_WORK_ENDED, botWorkDeliverable, canArchiveWork, sameGrant, type BotGrant, type BotHandoffSource, type BotMachine, type BotWork } from "@/lib/bot-types";
 import { badRequest, errorResponse, HttpError } from "@/lib/http-error";
 
 export const dynamic = "force-dynamic";
@@ -22,15 +29,39 @@ function placed<T extends { machine?: BotMachine }>(item: T): T {
   const { id, name, state } = findMachine(item.machine) ?? { ...item.machine, state: "offline" };
   return { ...item, machine: { id, name, ...(state === "online" ? {} : { offline: true }) } };
 }
-const listed = () => ({ bots: listBots().map((bot) => { const view = botView(bot); return { ...view, grants: view.grants.map(placed), works: shown(view.works).map(placed), services: botServices(bot.id), questions: botQuestions(bot.id), handoffs: readHandoffs(bot.id).reverse(), heldReports: heldReports(bot.id) }; }) });
+const listed = () => ({ bots: listBots().map((bot) => { const view = botView(bot); return { ...view, topics: topics(bot.id), grants: view.grants.map(placed), works: shown(view.works).map(placed), services: botServices(bot.id), questions: botQuestions(bot.id), handoffs: readHandoffs(bot.id).reverse(), heldReports: heldReports(bot.id) }; }) });
 
 /** Every Bot with its role, memory, work and why reports are kept back. Starts no session. */
-export async function GET() {
-  try { return NextResponse.json(listed(), NO_STORE); }
+export async function GET(request?: Request) {
+  try {
+    const params = request && new URL(request.url).searchParams;
+    const id = params?.get("id");
+    if (id && params) {
+      const bot = requireBot(id), works = readWorks(bot.id).reverse();
+      if (params.has("history")) return NextResponse.json({ works: works.map(placed).map((w) => ({ ...w, inbox: undefined, prompt: w.prompt.slice(0, 500), result: w.result?.slice(0, 1500) })) }, NO_STORE);
+      const work = works.find((w) => w.id === params.get("work"));
+      if (work && params.has("review")) return NextResponse.json(await readWorkReview(work), NO_STORE);
+      if (work && params.has("diff")) {
+        const report = { result: work.result, prompt: work.prompt };
+        try {
+          return NextResponse.json({ ...await readWorkDiff(work), ...report }, NO_STORE);
+        } catch (error) {
+          if (work.machine && error instanceof HttpError && error.details?.code === "remote_review_unavailable") {
+            return NextResponse.json({ ...report, readOnly: true }, NO_STORE);
+          }
+          throw error;
+        }
+      }
+      if (!work || work.machine || !work.cwd) throw badRequest("No local work");
+      if (!work.sessionId) throw badRequest("No session");
+      return NextResponse.json({ messages: await readProjectSession(work.engine, work.sessionId, work.cwd, 40) }, NO_STORE);
+    }
+    return NextResponse.json(listed(), NO_STORE);
+  }
   catch (error) { return errorResponse(error); }
 }
 
-type Body = { action?: string; id?: string; workId?: string; endedAt?: number; memoryId?: string; serviceId?: string; askId?: string; allow?: boolean; projectRoot?: string; name?: string; revision?: number; bot?: BotInput; questionId?: string; option?: string; text?: string; title?: string; targetId?: string; position?: string; from?: BotHandoffSource; handoffId?: string };
+type Body = { skillId?:string; recipient?: {id:string; machine?:string; revision:number}; version?: string; package?: string; hide?: boolean; stop?: boolean; action?: string; id?: string; workId?: string; endedAt?: number; memoryId?: string; serviceId?: string; askId?: string; allow?: boolean; projectRoot?: string; name?: string; revision?: number; bot?: BotInput; questionId?: string; option?: string; text?: string; title?: string; targetId?: string; position?: string; from?: BotHandoffSource; handoffId?: string };
 
 function assertFolders(input: BotInput | undefined, known: BotGrant[] = []): void {
   if (!Array.isArray(input?.grants)) return;
@@ -43,7 +74,7 @@ function assertFolders(input: BotInput | undefined, known: BotGrant[] = []): voi
 
 /**
  * PATCH {action: create, bot} · {action: update, id, revision, bot} · {action: pause|resume|delete, id}
- *   · {action: stop-work, id, workId} · {action: merge-work|discard-work, id, workId, endedAt?} (the run the user looked at) · {action: move, id, targetId, position} · {action: save-memory, id, memoryId?, title, text} · {action: delete-memory, id, memoryId}
+ *   · {action: stop-work, id, workId} · {action: merge-work|discard-work, id, workId, version, endedAt?} (the run the user looked at) · {action: move, id, targetId, position} · {action: save-memory, id, memoryId?, title, text} · {action: delete-memory, id, memoryId}
  *   · {action: answer-question, id, questionId, option} · {action: handoff, id, text, from} · {action: dismiss-handoff, id, handoffId}
  *   · {action: answer-work, id, workId, askId, allow} · {action: start-service, id, projectRoot, name, workId?} · {action: stop-service, id, serviceId}
  * → the new list, with `id` of a created Bot. Only the user's pages call it; a Bot has no path to it.
@@ -64,7 +95,34 @@ export async function PATCH(request: Request) {
     }
     const { id } = requireBot(String(body.id ?? ""));
     const workId = String(body.workId ?? ""), seen = typeof body.endedAt === "number" ? body.endedAt : undefined;
+    if ((body.action==="merge-work" || body.action==="discard-work") && (typeof body.version!=="string" || !body.version))
+      throw new HttpError(409,"Review the current changes before deciding");
     switch (body.action) {
+      case "retry-schedule": await retrySchedule(id, String(body.targetId)); break;
+      case "share-skill": await shareSkill(id, String(body.targetId), String(body.skillId), String(body.version)); break;
+      case "remote-skill": await setRemoteSkill(id, String(body.targetId ?? ""), String(body.skillId), String(body.version), body.allow === true); break;
+      case "unlink-skill":
+      case "rollback-skill":
+      case "uninstall-skill": changeLink(id, String(body.skillId), String(body.version), body.action==="rollback-skill" ? "rollback" : body.action==="unlink-skill" ? "unlink" : "uninstall"); break;
+      case "add-skill": await addBotSkill(id, body); break;
+      case "split-topic":
+      case "start-topic": {
+        const topic = body.action === "split-topic"
+          ? await splitTopic(id, String(body.targetId ?? ""), String(body.title ?? ""), String(body.text ?? ""))
+          : await startTopic(id, String(body.targetId ?? ""), body.text);
+        botsChanged();
+        return NextResponse.json({ ...listed(), id: topic.id }, NO_STORE);
+      }
+      case "delegate": {
+        const job = await delegate(id, String(body.targetId ?? ""), body.handoffId, String(body.name ?? "").trim(), String(body.text ?? "").trim(),body.recipient);
+        return NextResponse.json({ ...listed(), id: job.id }, NO_STORE);
+      }
+      case "cancel-handoff": {
+        const job = readHandoffs(id).find((h) => h.id === body.handoffId && h.delegatedBy && h.status === "running");
+        if (!job) throw badRequest("Delegation is not running");
+        await cancelDelegation(job);
+        break;
+      }
       case "handoff": {
         const { engine, sessionId, cwd, title } = body.from ?? {} as Partial<BotHandoffSource>;
         if (!engine || !BOT_ENGINES.includes(engine) || typeof cwd !== "string") throw badRequest("from is required");
@@ -76,7 +134,7 @@ export async function PATCH(request: Request) {
         if (handoff) saveHandoff({ ...handoff, dismissed: true });
         break;
       }
-      case "answer-question": answerBotQuestion(id, String(body.questionId ?? ""), String(body.option ?? "")); break;
+      case "answer-question": answerBotQuestion(id, String(body.questionId ?? ""), String(body.option ?? ""),body.version); break;
       // Single fields save by themselves and leave out the revision; only the role is a longer edit.
       case "update":
         assertFolders(body.bot, requireBot(id).grants);
@@ -91,10 +149,39 @@ export async function PATCH(request: Request) {
       case "pause": updateBot(id, null, { paused: true }); void botWork().pump(); break;
       case "resume": updateBot(id, null, { paused: false }); retryBotReports(id); break;
       case "delete": deleteBot(id); withdrawBotQuestions(id); await stopServices((service) => service.botId !== id); break;
+      case "visibility":
+        if (typeof body.hide !== "boolean") throw badRequest("Choose a visibility");
+        botWork().visibility(id, workId, body.hide);
+        break;
+      case "takeover": await botWork().takeover(id, workId, body.stop === true); break;
+      case "reply-work": await botWork().reply(id, workId, String(body.askId ?? ""), String(body.text ?? "")); break;
+      case "archive-work":
+      case "restore-work": {
+        const work = readWorks(id).find((item) => item.id === workId);
+        if (!work || !canArchiveWork(work) || seen !== work.endedAt) throw new HttpError(409, "Refresh this task and check for pending changes");
+        patchWork(id, workId, { archivedRun: body.action === "archive-work" ? seen : undefined });
+        break;
+      }
+      case "continue-work":
+      case "redo-work": {
+        const work = readWorks(id).find((w) => w.id === workId);
+        if (!work || !BOT_WORK_ENDED.has(work.status) || work.endedAt !== seen || work.once || work.takeover) throw badRequest("Refresh this task and check its permissions");
+        if (body.action === "continue-work") {
+          if (!work.sessionId) throw badRequest("No original session");
+          await botWork().message(id, workId, String(body.text ?? ""), { id: work.chatId, engine: work.chatEngine ?? "pi" });
+        } else {
+          if (readWorks(id).some((w) => w.retryOf === workId && !BOT_WORK_ENDED.has(w.status))) throw badRequest("A retry is still running");
+          botWork().start({ botId: id, retryOf: work.id, chatId: work.chatId, chatEngine: work.chatEngine, title: work.title, prompt: work.prompt,
+            project: work.workspace ? null : work, of: work.of, access: work.access, engine: work.engine, effort: work.effort, worker: work.worker, model: work.model });
+          if (canArchiveWork(work)) patchWork(id, workId, { archivedRun: seen });
+        }
+        break;
+      }
       case "stop-work": await botWork().stop(id, workId); break;
       case "answer-work": await botWork().answer(id, workId, String(body.askId ?? ""), body.allow === true); break;
-      case "merge-work": await botWork().merge(id, workId, seen); break;
-      case "discard-work": await botWork().discard(id, workId, seen); break;
+      case "merge-work": await botWork().merge(id, workId, seen, body.version); break;
+      case "forget-missing-work": await botWork().forgetMissing(id, workId, seen); break;
+      case "discard-work": await botWork().discard(id, workId, seen, body.version); break;
       case "start-service": await startBotService(id, String(body.projectRoot ?? ""), String(body.name ?? ""), body.workId); break;
       case "stop-service": if (botServices(id).some((service) => service.id === body.serviceId)) await stopService(body.serviceId!); break;
       case "save-memory": saveMemory(id, { title: String(body.title ?? ""), body: body.text, ...(body.memoryId ? { id: body.memoryId } : {}) }); break;

@@ -1,12 +1,13 @@
 "use client";
 
 import { forwardRef, memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowUp, Cpu, History, Square, X } from "lucide-react";
+import { ArrowUp, CircleX, Cpu, History, Square, X } from "lucide-react";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import { BotMention, useBotMention } from "@/components/bots/BotStrip";
 import { ComposerActions, btwQuestion, insertComposerText, type BtwHandle } from "@/components/ComposerActions";
 import { FolderIcon, getFileIcon } from "@/components/FileIcons";
 import { ModelList, Popover, type ModelEntry } from "@/components/ModelMenu";
+import { useUiLanguage } from "@/hooks/useUiLanguage";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { matchCommands, commandQuery, type ComposerCommand } from "@/lib/composer-commands";
@@ -107,6 +108,7 @@ async function readText(file: File): Promise<string> {
  */
 export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer({ draftKey, cwd, running, history, commands, commandsLoading, loadCommands, images: limit, model, controls, status, tools, above, noteFor, onSend, onSteer, onQueue, queueCommands, onCommand, onStop, stopOther, onGesture }, ref) {
   const { getDraft, setDraft, beginSend } = draftStoreFor(useWorkspaceScope());
+  const { chat } = useUiLanguage().messages;
   const phone = useIsMobile(), [narrow, setNarrow] = useState(false), compact = phone || narrow;
   const [draft, setShown] = useState<ChatDraft>(() => restored(draftKey ? getDraft(draftKey) : null)), { value, images } = draft;
   // Several changes can come before the next render.
@@ -133,7 +135,9 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
     element.style.height = "auto";
     if (element.value) element.style.height = `${Math.min(element.scrollHeight, HEIGHT)}px`;
   }, []);
-  useLayoutEffect(fit, [fit, value]);
+  // A second stop action shares the input row on narrow screens. Refit wrapped drafts as it comes and goes.
+  const stopInRow = compact && !!stopOther;
+  useLayoutEffect(fit, [fit, value, stopInRow]);
   useEffect(() => {
     if (!box.current || typeof ResizeObserver === "undefined") return;
     // Also where the window is wide but a panel leaves the chat little room.
@@ -304,7 +308,9 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
   }, [historyOpen]);
 
   const note = noteFor?.(value, images.length), filled = !!value.trim() || images.length > 0;
-  const placeholder = !running ? `Message… Type / for commands${cwd ? ", @ for files" : ""}` : onSteer ? "Add to this turn, or queue for the next…" : onQueue ? "Queue a message for the next turn…" : "Working…";
+  const placeholder = stopInRow
+    ? !running ? chat.messagePlaceholder : onSteer ? chat.steerOrQueue : onQueue ? chat.queuePlaceholder : chat.messagePlaceholder
+    : !running ? `Message… Type / for commands${cwd ? ", @ for files" : ""}` : onSteer ? "Add to this turn, or queue for the next…" : onQueue ? "Queue a message for the next turn…" : "Working…";
   return <form ref={box} className="composer" data-compact={compact || undefined} data-running={running || undefined} data-note={note ? note.quiet ? "quiet" : "on" : undefined} onSubmit={(event) => { event.preventDefault(); send(); }}>
     <DraftSync key={draftKey} draftKey={draftKey} onValue={(next) => show({ ...latest.current, value: next })} onRestore={(next) => show(restored(next))} />
     {above}
@@ -325,6 +331,9 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
           onCompositionStart={() => { composing.current = true; }}
           onCompositionEnd={(event) => { composing.current = false; composedAt.current = Date.now(); lookForFile(event.currentTarget.value, event.currentTarget.selectionStart); }}
           onPaste={(event) => { const pasted = Array.from(event.clipboardData.files); if (!pasted.length || !onlyNames(event.clipboardData.getData("text/plain"), pasted)) return; event.preventDefault(); addFiles(pasted); }} />
+        {stopInRow && <button type="button" className="composer-button is-stop is-icon" title={stopOther.label} aria-label={stopOther.label} onClick={stopOther.onStop}>
+          <CircleX size={19} aria-hidden="true" />
+        </button>}
         {running ? <RunningSend disabled={!filled || (images.length > 0 && !limit.whileRunning)} reason={images.length && !limit.whileRunning ? "Images cannot be sent during a turn" : undefined}
           steer={steers ? () => void submit("steer") : undefined} queue={onQueue && (() => void submit("queue"))} />
           : <button type="submit" className="composer-send" aria-label="Send" disabled={!filled}><ArrowUp size={phone ? 18 : 15} aria-hidden="true" />{!phone && "Send"}</button>}
@@ -340,8 +349,8 @@ export const Composer = memo(forwardRef<ComposerHandle, Props>(function Composer
         {model && <ModelButton model={model} compact={compact} phone={phone} open={modelOpen} onOpen={setModelOpen} />}
         <span className="composer-space" />
         <ComposerControls controls={controls} compact={compact} status={status} />
-        {stopOther && <button type="button" className="composer-button is-stop" onClick={stopOther.onStop}>{stopOther.label}</button>}
-        {running && <button type="button" className="composer-button is-stop" title="Stop agent" onClick={onStop}><Square size={compact ? 14 : 10} fill="currentColor" aria-hidden="true" /><span>Stop</span></button>}
+        {!compact && stopOther && <button type="button" className="composer-button is-stop" onClick={stopOther.onStop}>{stopOther.label}</button>}
+        {running && <button type="button" className="composer-button is-stop" title={chat.stopAgent} onClick={onStop}><Square size={compact ? 14 : 10} fill="currentColor" aria-hidden="true" /><span>{chat.stop}</span></button>}
       </div>
     </div>
   </form>;

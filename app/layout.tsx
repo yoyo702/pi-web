@@ -1,4 +1,6 @@
 import type { Metadata, Viewport } from "next";
+import { UiLanguageProvider } from "@/hooks/useUiLanguage";
+import { readUiLocales } from "@/lib/ui-locales";
 import { AppDialogs } from "@/components/AppDialogs";
 import { headers } from "next/headers";
 import { Noto_Sans_Mono } from "next/font/google";
@@ -55,11 +57,12 @@ export const viewport: Viewport = {
   ],
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const catalog = await readUiLocales();
   return (
     <html lang="en" translate="no" className={`${notoSansMono.variable} notranslate`} suppressHydrationWarning>
       <head>
@@ -76,8 +79,10 @@ export default function RootLayout({
         />
       </head>
       <body translate="no" className="notranslate" style={{ height: "100dvh", display: "flex", flexDirection: "column" }}>
-        {children}
-        <AppDialogs />
+        <UiLanguageProvider catalog={catalog}>
+          {children}
+          <AppDialogs />
+        </UiLanguageProvider>
         <ControlHints />
         <AuthExpiryGuard />
         <MobileFullscreenPrompt />

@@ -1,72 +1,93 @@
-type ConfirmHandler = (message: string) => Promise<boolean>;
-type PromptHandler = (message: string, defaultValue: string) => Promise<string | null>;
+import type { ReactNode } from "react";
 
-let confirmHandler: ConfirmHandler | null = null;
-let promptHandler: PromptHandler | null = null;
-/** The app's own dialog (components/AppDialogs.tsx), which stands in for the browser's while no handler does. */
-interface DialogHost { confirm: ConfirmHandler; prompt: PromptHandler }
-let host: DialogHost | null = null;
-export function setDialogHost(next: DialogHost | null): void {
-  if (host) { cancelDialogOf(host.confirm); cancelDialogOf(host.prompt); }
-  host = next;
+/** Keep a text equivalent for a confirmation relayed to a separate Hub window. */
+export interface ConfirmRequest {
+  message: string;
+  title: string;
+  confirmLabel: string;
+  destructive?: boolean;
+  body: ReactNode;
+}
+type ConfirmHandler = (message: string, language?: string, request?: ConfirmRequest) => Promise<boolean>;
+type PromptHandler = (message: string, defaultValue: string, language?: string) => Promise<string | null>;
+
+interface DialogHost { language?: string; confirm: ConfirmHandler; prompt: PromptHandler }
+interface DialogState {
+  host?: DialogHost | null;
+  confirmHandler?: ConfirmHandler | null;
+  promptHandler?: PromptHandler | null;
+  openDialog?: { handler: ConfirmHandler | PromptHandler; cancel: () => void; closed: Promise<void> } | null;
 }
 
-let openDialog: { handler: ConfirmHandler | PromptHandler; cancel: () => void; closed: Promise<void> } | null = null;
+// The layout and a lazy workspace can load separate copies of this module.
+// Share the host, Hub overrides and in-flight question within this window only.
+const state: DialogState = typeof window === "undefined" ? {} :
+  ((window as Window & { __piWebDialogs?: DialogState }).__piWebDialogs ??= {});
+
+export function setDialogHost(next: DialogHost | null): () => void {
+  if (state.host) { cancelDialogOf(state.host.confirm); cancelDialogOf(state.host.prompt); }
+  state.host = next;
+  return () => {
+    // An old layout unmounting must not unregister its replacement.
+    if (state.host === next) setDialogHost(null);
+  };
+}
 
 /** Lets something else ask, such as the hub around this page; null leaves it to the app's own dialog.
  * A dialog the previous handler still has open is cancelled. */
 export function setConfirmHandler(next: ConfirmHandler | null): void {
-  cancelDialogOf(confirmHandler);
-  confirmHandler = next;
+  cancelDialogOf(state.confirmHandler);
+  state.confirmHandler = next;
 }
 
 export function setPromptHandler(next: PromptHandler | null): void {
-  cancelDialogOf(promptHandler);
-  promptHandler = next;
+  cancelDialogOf(state.promptHandler);
+  state.promptHandler = next;
 }
 
-function cancelDialogOf(handler: ConfirmHandler | PromptHandler | null): void {
-  if (openDialog?.handler === handler) openDialog.cancel();
+function cancelDialogOf(handler: ConfirmHandler | PromptHandler | null | undefined): void {
+  if (handler && state.openDialog?.handler === handler) state.openDialog.cancel();
 }
 
 /** A handler's answer, or null when it fails, is replaced, or another dialog is open. */
 async function ask(handler: ConfirmHandler | PromptHandler, answer: () => Promise<unknown>): Promise<unknown> {
   // The page goes on behind the dialog, so a second click while one is open
   // must not ask again (and so cannot run its action twice): it cancels.
-  if (openDialog) return null;
+  if (state.openDialog) return null;
   let cancel = () => {};
-  const cancelled = new Promise<null>((resolve) => { cancel = () => { openDialog = null; resolve(null); }; });
+  const cancelled = new Promise<null>((resolve) => { cancel = () => { state.openDialog = null; resolve(null); }; });
   let close = () => {};
   const dialog = { handler, cancel, closed: new Promise<void>((resolve) => { close = resolve; }) };
-  openDialog = dialog;
+  state.openDialog = dialog;
   try {
     return await Promise.race([answer(), cancelled]);
   } catch {
     return null;
   } finally {
-    if (openDialog === dialog) openDialog = null;
+    if (state.openDialog === dialog) state.openDialog = null;
     setTimeout(close);
   }
 }
 
-/** Resolves after the open handler dialog is closed and its answer was acted on; null when none is open. Native dialogs never are. */
+/** Resolves after the open handler dialog is closed and its answer was acted on; null when none is open. */
 export function openDialogClosed(): Promise<void> | null {
-  return openDialog?.closed ?? null;
+  return state.openDialog?.closed ?? null;
 }
 
-/** The one way to ask the user to confirm. A failing handler means cancel. */
-export async function confirmAction(message: string): Promise<boolean> {
-  const handler = confirmHandler ?? host?.confirm;
-  if (handler) return await ask(handler, () => handler(message)) === true;
-  return window.confirm(message); // Before the page has started.
+/** Without a mounted dialog, including during teardown, nothing is approved. */
+export async function confirmAction(question: string | ConfirmRequest, language = state.host?.language): Promise<boolean> {
+  const handler = state.confirmHandler ?? state.host?.confirm;
+  if (!handler) return false;
+  return await ask(handler, () => {
+    if (typeof question === "string") return language ? handler(question, language) : handler(question);
+    return state.confirmHandler ? handler(question.message, language) : handler(question.message, language, question);
+  }) === true;
 }
 
 /** Text input counterpart of confirmAction; null means cancelled. */
-export async function promptAction(message: string, defaultValue = ""): Promise<string | null> {
-  const handler = promptHandler ?? host?.prompt;
-  if (handler) {
-    const answer = await ask(handler, () => handler(message, defaultValue));
-    return typeof answer === "string" ? answer : null;
-  }
-  return window.prompt(message, defaultValue);
+export async function promptAction(message: string, defaultValue = "", language = state.host?.language): Promise<string | null> {
+  const handler = state.promptHandler ?? state.host?.prompt;
+  if (!handler) return null;
+  const answer = await ask(handler, () => language ? handler(message, defaultValue, language) : handler(message, defaultValue));
+  return typeof answer === "string" ? answer : null;
 }

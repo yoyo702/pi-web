@@ -175,6 +175,7 @@ async function handleTerminalRequest(req, res, url) {
       const body = await readJson(req);
       if (body.title !== undefined && typeof body.title !== "string") throw Object.assign(new Error("title must be a string"), { code: "invalid_title" });
       const cwd = authorizedCwd(body.cwd);
+      if (body.sourceSessionId && require("../bot-session-index.cjs").hidden(body.sourceSessionId)) return json(res, 404, { error: "Session unavailable" });
       // Only `resume` writes the source session; `fork` starts a new one.
       if (body.provider === "codex" && body.launchMode === "resume" && typeof body.sourceSessionId === "string") {
         if (codexAppServer.isRemoving(body.sourceSessionId)) throw Object.assign(new Error("This Codex session is being archived or deleted"), { code: "session_busy" });

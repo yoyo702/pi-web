@@ -29,6 +29,12 @@ export const fetchJsonFor = workspaceService(scope => {
         Promise.resolve().then(async () => {
           if (controller.signal.aborted) throw reason;
           const response = await fetch(url, { ...init, signal: controller.signal });
+          // Framework failures and expired sign-ins can return an HTML page.
+          // Keep the status and route, never the document or query parameters.
+          if (response.headers?.get("content-type")?.toLowerCase().includes("text/html")) {
+            const path = new URL(url, "http://localhost").pathname;
+            throw new Error(`HTTP ${response.status} · ${path} · HTML`);
+          }
           const body = await response.json() as T;
           return { response, body };
         }),

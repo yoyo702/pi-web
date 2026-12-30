@@ -86,6 +86,38 @@ test("of two Bots chosen quickly the second opens, and never with the chats of t
   for (const bot of [first, second]) await removeBot(page, bot.id);
 });
 
+test("Open session returns to the originating Bot conversation even when another chat is newer", async ({ page }, testInfo) => {
+  const name = "Origin " + testInfo.workerIndex, bot = await makeBot(page, { name });
+  const work = { id: "work", botId: bot.id, sessionId: "worker", chatId: "origin", title: "Test pricing", engine: "pi",
+    projectRoot: "/tmp", cwd: "/tmp", projectLabel: "Shop", access: "read", status: "done", createdAt: 1, endedAt: Date.now() };
+  const sessions = ["newest", "origin", "worker"].map(id => {
+    const cwd = id === "worker" ? "/tmp" : bot.workspace;
+    return { id, cwd, projectRoot: cwd, path: cwd + "/" + id + ".jsonl", firstMessage: id + " question",
+      created: "2026-02-01T00:00:00.000Z", modified: "2026-02-01T00:00:00.000Z", messageCount: 2 };
+  });
+  await openProject(page, "/tmp", "Shop");
+  await page.route("**/api/bots", route => route.fulfill({ json: { bots: [{ ...bot, works: [work] }] } }));
+  await page.route("**/api/bots/chats?*", route => route.fulfill({ json: { chats: sessions.slice(0,2).map(s => ({ engine: "pi", id: s.id, title: s.firstMessage, updatedAt: s.modified, state: "idle" })) } }));
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions, runningSessionIds: [] } }));
+  for (const info of sessions) {
+    const id = info.id;
+    await page.route(`**/api/sessions/${id}?*`, route => route.fulfill({ json: { sessionId: id, filePath: info.path, info, leafId: "a", tree: [], context: {
+      messages: [{ role: "user", content: info.firstMessage, timestamp: 1 }, { role: "assistant", content: [{ type: "text", text: id + " reply" }], stopReason: "stop", timestamp: 2 }],
+      entryIds: ["u", "a"], thinkingLevel: "medium", model: null } } }));
+    await page.route(`**/api/sessions/${id}/state`, route => route.fulfill({ json: { running: false } }));
+    await page.route(`**/api/agent/${id}`, route => route.fulfill({ json: { running: false, success: true, data: [] } }));
+  }
+  await page.goto("/");
+  await botRow(page, name).click();
+  await expect(page.getByText("newest reply")).toBeVisible();
+  await page.getByRole("button", { name: "Open Test pricing" }).click();
+  await expect(page.getByText("worker reply")).toBeVisible();
+  await page.getByRole("button", { name: "Back to " + name }).click();
+  await expect(page.getByText("origin reply")).toBeVisible();
+  await expect(page.locator(".bot-work-back:visible")).toHaveCount(0);
+  await removeBot(page, bot.id);
+});
+
 test("finding a Bot's chat in its list leaves the list of the next project alone", async ({ page }, testInfo) => {
   const name = `Finder ${Date.now()}-${testInfo.workerIndex}`, bot = await makeBot(page, { name }), id = "bot-pi-chat";
   const chat = { id, path: `${bot.workspace}/x.jsonl`, cwd: bot.workspace, projectRoot: bot.workspace, created: "2026-02-01T00:00:00.000Z", modified: "2026-02-01T00:00:00.000Z", messageCount: 2, firstMessage: "Which release is next?" };

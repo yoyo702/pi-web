@@ -30,6 +30,7 @@ export interface WorktreeInfo {
   path: string;
   branch: string | null;
   isMain: boolean;
+  unborn?: true;
 }
 
 declare global {
@@ -152,6 +153,7 @@ export async function listWorktrees(cwd: string): Promise<WorktreeInfo[]> {
           path: current.path,
           branch: current.branch ?? null,
           isMain: worktrees.length === 0,
+          ...(current.unborn && { unborn: true as const }),
         });
       }
     }
@@ -162,6 +164,8 @@ export async function listWorktrees(cwd: string): Promise<WorktreeInfo[]> {
     if (line.startsWith("worktree ")) {
       flush();
       current = { path: line.slice("worktree ".length).trim() };
+    } else if (current && /^HEAD 0+$/.test(line)) {
+      current.unborn = true;
     } else if (line.startsWith("branch ") && current) {
       current.branch = line.slice("branch ".length).trim().replace(/^refs\/heads\//, "");
     } else if (line.startsWith("prunable") && current) {

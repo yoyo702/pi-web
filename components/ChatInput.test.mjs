@@ -16,6 +16,11 @@ const jiti = createJiti(import.meta.url, {
   tsconfigPaths: true,
 });
 const { ChatInput, ModelErrorBanner } = await jiti.import("./ChatInput.tsx");
+const { UiLanguageProvider } = await jiti.import("@/hooks/useUiLanguage.ts");
+const en = await jiti.import("@/server/locales/en.json", { default: true });
+const renderInput = props => renderToStaticMarkup(React.createElement(
+  UiLanguageProvider, { catalog: { en } }, React.createElement(ChatInput, props),
+));
 
 test("renders the upstream model error", () => {
   const html = renderToStaticMarkup(
@@ -34,26 +39,24 @@ test("does not render an empty model error", () => {
 });
 
 test("keeps the model selector visible when a model error leaves no options", () => {
-  const html = renderToStaticMarkup(
-    React.createElement(ChatInput, {
-      onSend() {},
-      onAbort() {},
-      onModelChange() {},
-      isStreaming: false,
-      modelError: "Invalid models.json schema",
-      modelList: [],
-      modelNames: {},
-    }),
-  );
+  const html = renderInput({
+    onSend() {},
+    onAbort() {},
+    onModelChange() {},
+    isStreaming: false,
+    modelError: "Invalid models.json schema",
+    modelList: [],
+    modelNames: {},
+  });
 
   assert.match(html, />No models</);
   assert.match(html, /title="No available models"/);
 });
 
 test("keeps the reasoning selector enabled during a run and explains when it applies", () => {
-  const html = renderToStaticMarkup(React.createElement(ChatInput, {
+  const html = renderInput({
     onSend() {}, onAbort() {}, onThinkingLevelChange() {}, isStreaming: true, thinkingLevel: "high",
-  }));
+  });
   const button = html.match(/<button[^>]*aria-label="Change reasoning level"[^>]*>/)?.[0];
   assert.ok(button, "the control must remain present while running");
   assert.doesNotMatch(button, /disabled/);

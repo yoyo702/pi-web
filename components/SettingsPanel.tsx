@@ -1,5 +1,6 @@
 "use client";
 
+import { setUiLanguage, useUiLanguage } from "@/hooks/useUiLanguage";
 import { DisplayOptions } from "@/components/ConversationDisplay";
 
 import { HubSounds } from "@/components/hub/HubSounds";
@@ -7,7 +8,7 @@ import { PushNotificationsToggle } from "@/components/PushNotificationsToggle";
 import { HubNotificationMachines } from "@/hooks/useHubNotifications";
 import { useContext, useEffect, useRef, useState } from "react";
 import { NetworkDiagnostics } from "./NetworkDiagnostics";
-import { Activity, Bell, Bot, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
+import { Activity, Languages, Bell, Bot, Box, CircleHelp, FileText, MonitorSmartphone, Moon, Puzzle, Settings, Sparkles, Sun, Volume2, VolumeX, Wifi, X } from "lucide-react";
 import { useAudio } from "@/hooks/useAudio";
 import { MobileAccessDialog } from "./MobileAccessDialog";
 import { ModelsConfig } from "./ModelsConfig";
@@ -34,6 +35,18 @@ interface Props {
 
 const sectionIcons = { general: Settings, notifications: Bell, access: Wifi, network: Activity, devices: MonitorSmartphone, models: Box, bots: Bot, instructions: FileText, skills: Sparkles, plugins: Puzzle, status: CircleHelp };
 const sections = SETTINGS_SECTIONS.map((section) => ({ ...section, projectRequired: "projectRequired" in section && section.projectRequired, icon: sectionIcons[section.id] }));
+
+function BotLanguageSetting() {
+  const { preference, language, languages, messages: { chat: labels } } = useUiLanguage();
+  return <label className="settings-action-row" lang={language}>
+    <Languages size={16} /><span><strong>{labels.language}</strong></span>
+    <select value={preference} onChange={event => setUiLanguage(event.target.value)} style={{ maxWidth: "44vw", background: "var(--bg)", color: "var(--text)", border: "1px solid var(--border)", padding: 6, borderRadius: 6 }}>
+      <option value="auto">{labels.auto}</option>
+      <option value="browser">{labels.browser}</option>
+      {languages.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+    </select>
+  </label>;
+}
 
 const UNSAVED_MODELS_WARNING = "You have unsaved changes to Models. Discard them?";
 
@@ -80,7 +93,7 @@ export function SettingsPanel({ initialSection = "general", isDark, cwd, session
         <main className={`settings-content${embedded || section === "instructions" ? " is-embedded" : ""}`}>
           {section === "general" && <>
             <div className="settings-title"><h2>Appearance</h2><p>Changes apply immediately across TianForge.</p></div>
-            <section className="settings-section"><h3>Conversation display</h3><DisplayOptions /></section>
+            <section className="settings-section"><h3>Conversation display</h3><DisplayOptions /><BotLanguageSetting /></section>
             <section className="settings-section"><h3>Theme</h3><button type="button" className="settings-action-row" onClick={onToggleTheme}>{isDark ? <Moon size={16} /> : <Sun size={16} />}<span><strong>Color theme</strong><small>{isDark ? "Dark" : "Light"}</small></span><span className="settings-value">Switch to {isDark ? "light" : "dark"}</span></button></section>
           </>}
           {section === "notifications" && <>

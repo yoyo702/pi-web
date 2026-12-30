@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { makeBot, removeBot } from "./support/bots";
 import { chatAction, deleteChat } from "./support/chat-list";
@@ -63,7 +66,171 @@ test("a Bot is created on a page of its own and set up page by page", async ({ p
   await openRail(page, isMobile);
   await rail(page, isMobile).getByRole("button", { name: `Settings of ${name}` }).click();
   const settings = page.getByRole("main", { name: `${name} settings` }), nav = settings.getByRole("navigation", { name: "Bot settings" });
-  const go = async (label: string) => { await nav.getByRole("button", { name: new RegExp(`^${label}`) }).click(); await expect(settings.getByRole("heading", { level: 1, name: label })).toBeVisible(); };
+  const go = async (label: string) => {
+    if (isMobile) await nav.getByRole("combobox", { name: "All settings" }).selectOption({ label });
+    else await nav.getByRole("button", { name: new RegExp(`^${label}`) }).click();
+    await expect(settings.getByRole("heading", { level: 1, name: label })).toBeVisible();
+  };
+  const snapshot = async (section: string) => {
+    const body = settings.locator(".bot-page-body");
+    await expect.poll(() => body.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await settings.screenshot({ path: testInfo.outputPath("bot-" + section + ".png"), scale: "css" });
+  };
+  await page.route("**/api/skills?*", async route => {
+    const response = await route.fetch();
+    const { skills } = await response.json();
+    await route.fulfill({ response, json: { skills: [
+      ...skills.filter((skill: { workspaceLocal: boolean }) => skill.workspaceLocal),
+      {name: "code-review", skillId: "a".repeat(64), description: "Review a change before merging."},
+      {name: "release-notes", skillId: "b".repeat(64), description: "Write a summary of recent changes."},
+    ] } });
+  });
+  await page.route("**/api/skills/search", route => route.fulfill({json: {results: [
+    {package: "example/team@release-notes"}, {package: "example/docs@plan-release"},
+  ]}}));
+  await go("Skills");
+  const inherit = settings.getByRole("switch", { name: "Inherit enabled skills" });
+  const review = settings.getByRole("switch", { name: "code-review" });
+  await expect(review).toBeDisabled();
+  await inherit.click();
+  await review.click();
+  await expect.poll(async () => (await read()).skills).toEqual(["release-notes"]);
+  const addSkill = settings.getByRole("button", { name: "Add skill", exact: true });
+  await addSkill.click();
+  await settings.getByRole("searchbox", { name: "Search skills.sh" }).fill("release");
+  await settings.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(settings.getByRole("button", { name: "Already available" })).toBeDisabled();
+  await expect(settings.getByRole("button", { name: "Install" })).toBeEnabled();
+  await snapshot("skill-catalog");
+  await settings.getByRole("button", { name: "Create", exact: true }).click();
+  await settings.getByLabel("Skill name").fill("release-checklist");
+  await settings.getByLabel("When to use it").fill("Check the release notes before publishing.");
+  await settings.getByLabel("Instructions", { exact: true }).fill("List the changes and group them by topic.");
+  await snapshot("skill-create");
+  await addSkill.click();
+  const checklist = settings.getByRole("switch", { name: "release-checklist" });
+  await expect(checklist).toBeChecked({ timeout: 20000 });
+  await expect.poll(async () => (await read()).skills).toEqual(["release-notes", "release-checklist"]);
+  expect((await read()).skillRefs?.map(ref => ref.name)).toEqual(["release-notes", "release-checklist"]);
+  await snapshot("skills");
+  const recipient = await makeBot(page,{name:"Release recipient "+tag,skills:[]});
+  try {
+    await settings.getByText("Source and version",{exact:true}).first().click();
+    const share=settings.getByRole("combobox",{name:/Share version/});
+    await expect(share.locator('option[value="'+recipient.id+'"]')).toHaveCount(1);
+    page.once("dialog",dialog=>void dialog.accept());
+    await share.selectOption(recipient.id);
+    await expect(settings.getByText(/Shared with @/)).toBeVisible();
+    const result = (await (await page.request.get("/api/bots")).json()).bots.find((b:BotView)=>b.id===recipient.id);
+    expect(result.skillLinks[0].name).toBe("release-checklist");
+    await page.evaluate(()=>document.documentElement.classList.add("dark"));
+    await snapshot("skills-dark");
+    await page.evaluate(()=>document.documentElement.classList.remove("dark"));
+  } finally { await removeBot(page,recipient.id); }
+  await inherit.click();
+  await expect.poll(async () => (await read()).skills).toBeUndefined();
+  await checklist.click();
+  await expect(checklist).not.toBeChecked({ timeout: 15000 });
+  await checklist.click();
+  await expect(checklist).toBeChecked({ timeout: 15000 });
+  await addSkill.click();
+  await settings.getByRole("button", { name: "Import SKILL.md" }).click();
+  await settings.locator('input[accept=".md"]').setInputFiles({name:"SKILL.md",mimeType:"text/markdown",
+    buffer: Buffer.from("---\nname: sprint-digest\ndescription: Report progress\n---\nSummarize open tasks.")});
+  await addSkill.click();
+  await expect(settings.getByRole("switch", { name: "sprint-digest" })).toBeChecked({ timeout: 20000 });
+  page.once("dialog", dialog => void dialog.accept());
+  await settings.getByRole("button", {name: "Remove sprint-digest"}).click();
+  await expect(settings.getByRole("switch", { name: "sprint-digest" })).toHaveCount(0, { timeout: 15000 });
+  await addSkill.click();
+  await settings.getByRole("button", { name: "Import SKILL.md" }).click();
+  const directory = testInfo.outputPath("release-rules");
+  mkdirSync(join(directory, "references"), { recursive: true });
+  writeFileSync(join(directory, "SKILL.md"), "---\nname: release-rules\ndescription: Verify a package\n---\nRead references/rules.md");
+  writeFileSync(join(directory, "references", "rules.md"), tag);
+  await settings.locator("input[webkitdirectory]").setInputFiles(directory);
+  await expect(settings.getByText("references/rules.md", { exact: true })).toBeVisible();
+  await addSkill.click();
+  await expect(settings.getByRole("switch", { name: "release-rules" })).toBeChecked({ timeout: 15000 });
+  expect(readFileSync(join((await read()).workspace, ".pi", "skills", "release-rules", "references", "rules.md"), "utf8")).toBe(tag);
+  await go("Identity");
+  await go("Skills");
+  await expect(checklist).toBeChecked({ timeout: 15000 });
+  await expect(settings.getByRole("switch", { name: "sprint-digest" })).toHaveCount(0);
+  await go("MCP tools");
+  await expect(settings.getByText("No MCP tools available")).toBeVisible();
+  await snapshot("mcp");
+  for (const [language,label] of [["zh","添加服务器"],["ja","サーバーを追加"],["en","Add server"]]) {
+    await page.evaluate(language=>{
+      localStorage.setItem("pi-web:ui-language",language);
+      window.dispatchEvent(new Event("storage"));
+    },language);
+    await expect(page.getByRole("button",{name:label,exact:true})).toBeVisible();
+    if (language!=="en") await page.locator(".bot-page-body").screenshot({path:testInfo.outputPath("bot-mcp-"+language+".png"),scale:"css"});
+  }
+  const fixture = testInfo.outputPath("stdio.cjs");
+  writeFileSync(fixture,`require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+    const {id,method}=JSON.parse(line);
+    if (id) console.log(JSON.stringify({jsonrpc:"2.0",id,result:method==="tools/list"?{tools:[{name:"lookup"}]}:{}}));
+  })`);
+  const serverName="docs-"+tag;
+  await settings.getByRole("button",{name:"Add server"}).click();
+  await settings.getByLabel("Server name").fill(serverName);
+  await settings.getByLabel("Executable").fill(process.execPath);
+  await settings.getByLabel("Arguments, one per line").fill(fixture);
+  await settings.getByRole("button",{name:"Test connection"}).click();
+  await expect(settings.getByText("Connection verified · lookup")).toBeVisible();
+  await snapshot("mcp-verified");
+  await settings.getByRole("button",{name:"Save",exact:true}).click();
+  const tool=settings.getByRole("switch",{name:serverName+"/lookup"});
+  await expect(tool).not.toBeChecked();
+  await tool.click();
+  await expect.poll(async()=>(await read()).mcp).toEqual([serverName+"/lookup"]);
+  await snapshot("mcp-connected");
+  page.once("dialog",dialog=>void dialog.accept());
+  await settings.getByRole("button",{name:"Disconnect"}).click();
+  await expect(settings.getByText("No MCP tools available")).toBeVisible();
+  await expect.poll(async()=>(await read()).mcp).toEqual([]);
+  await go("Permissions");
+  await snapshot("permissions");
+  const delegate = settings.getByRole("switch", { name: "Delegate to another Bot" });
+  await delegate.click();
+  await expect(delegate).not.toBeChecked();
+  await expect.poll(async () => (await read()).disabledTools).toContain("bot_delegate");
+  await delegate.click();
+  await expect(delegate).toBeChecked();
+  await expect.poll(async () => (await read()).disabledTools).toEqual([]);
+  await go("Import & export");
+  const chats = settings.getByRole("checkbox", {name: "Recent chats"});
+  await chats.check();
+  expect((await chats.boundingBox())?.width).toBe(16);
+  await snapshot("transfer");
+  const download = page.waitForEvent("download");
+  await settings.getByRole("button", { name: "Download JSON" }).click();
+  const file = testInfo.outputPath("settings.json");
+  await (await download).saveAs(file);
+  const chooser = page.waitForEvent("filechooser");
+  await settings.getByRole("button", { name: "Choose file" }).click();
+  await (await chooser).setFiles(file);
+  await expect(settings.getByText(/Name taken. New name/)).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Import as new Bot" })).toBeEnabled();
+  await go("Channels");
+  const hubInbox = settings.getByRole("switch", { name: "Hub inbox" });
+  await hubInbox.click();
+  await expect(hubInbox).toBeChecked();
+  await snapshot("channels");
+  await settings.getByRole("switch", { name: "Webhook" }).click();
+  const key = await settings.locator(".bot-hook-secret code").innerText();
+  const hook = (msg: string) => page.request.post("/api/bot-webhook", { headers: { authorization: "Bearer " + key }, data: { bot: id, id: "one", text: msg } });
+  expect((await hook("Review this")).ok()).toBeTruthy();
+  expect((await hook("Review this")).ok()).toBeTruthy();
+  expect((await hook("Different")).status()).toBe(409);
+  await settings.getByRole("button", { name: "Refresh inbox" }).click();
+  await expect(settings.getByText("one · pending")).toHaveCount(1);
+  await settings.getByText("one · pending").click();
+  await settings.getByRole("button", { name: "Decline" }).click();
+  await expect(settings.getByText("one · declined")).toBeVisible();
+  await go("Identity");
   await expect(settings.getByRole("heading", { level: 1, name: "Identity" })).toBeVisible();
 
   // Agent, model and effort are one control; what is chosen is saved at once.
@@ -112,9 +279,9 @@ test("a Bot is created on a page of its own and set up page by page", async ({ p
 
   await go("Memory");
   await settings.getByRole("button", { name: "Note something" }).click();
-  await settings.getByLabel("Title").fill("Release notes are in Chinese");
+  await settings.getByLabel("Title",{exact:true}).fill("Release notes are in Chinese");
   await settings.getByRole("button", { name: "Save", exact: true }).click();
-  await settings.getByText("Release notes are in Chinese").click();
+  await settings.getByText("Release notes are in Chinese",{exact:true}).click();
   await settings.getByRole("button", { name: "Edit" }).click();
   await settings.getByLabel("Details").fill("One section per project");
   await settings.getByRole("button", { name: "Save", exact: true }).click();
@@ -167,27 +334,113 @@ test("a Bot is created on a page of its own and set up page by page", async ({ p
   await removeBot(page, id);
 });
 
-test("beside a Bot's chats are its work, what it noted and its files", async ({ page, isMobile }, testInfo) => {
+test("a Bot can opt into Git and browse a worktree without moving its chats", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Desktop worktree picker");
+  test.setTimeout(90_000);
+  const name = `Notebook ${Date.now()}`;
+  const bot = await makeBot(page, { name });
+  const cwd = bot.workspace;
+  try {
+    await page.goto("/");
+    await rail(page, false).getByRole("region", { name: "Bots" }).getByRole("button", { name: new RegExp(`^${name}`) }).click();
+    const column = page.locator(".sidebar-container");
+    const initialize = column.getByRole("button", { name: "Initialize Git" });
+    const cancelled = new Promise<void>((resolve) => page.once("dialog", async (dialog) => { await dialog.dismiss(); resolve(); }));
+    await initialize.click();
+    await cancelled;
+    expect(existsSync(join(cwd, ".git"))).toBe(false);
+    expect((await page.request.post("/api/git/init", { data: { cwd }, headers: { Origin: "https://example.com" } })).status()).toBe(403);
+    page.once("dialog", (dialog) => { expect(dialog.message()).toContain(cwd); void dialog.accept(); });
+    await initialize.click();
+    const picker = column.getByTitle(/^Switch worktree:/);
+    await expect(picker).toBeVisible();
+    await column.getByRole("button", { name: "Open Git Review" }).click();
+    await column.getByRole("button", { name: "Close Git Review" }).click({ timeout: 8000 });
+    expect((await page.request.post("/api/git/init", { data: { cwd } })).status()).toBe(409);
+    await picker.click();
+    await expect(column.getByText(/Make the first commit/)).toBeVisible();
+    await picker.click();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    writeFileSync(join(cwd, "draft.md"), "draft");
+    git("add", "draft.md");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "First");
+    await column.getByTitle("Refresh explorer").click();
+    await picker.click();
+    await column.getByText("New worktree…").click({ timeout: 10_000 });
+    await column.getByPlaceholder("branch name").fill("review");
+    await column.getByPlaceholder("branch name").press("Enter");
+    await expect(picker).toHaveText(/review/);
+    await expect(column.locator(".bot-chats-who")).toContainText(name);
+    await expect(column.getByRole("button", { name: `Copy Bot folder: ${cwd}` })).toHaveAttribute("title", `Copy folder path: ${cwd}`);
+    await expect(column.getByText("draft.md", { exact: true })).toBeVisible();
+    await expect(column.getByText("inbox", { exact: true })).toHaveCount(0);
+    await picker.click();
+    await column.locator(".wt-row").getByText(git("branch", "--show-current"), { exact: true }).first().click({ timeout: 8000 });
+    await expect(column.getByText("inbox", { exact: true })).toBeVisible();
+  } finally { await removeBot(page, bot.id); }
+});
+
+test("a Bot keeps work on one line when only a task is running", async ({ page, isMobile }, testInfo) => {
+  const name = `Monitor ${Date.now()}-${testInfo.workerIndex}`;
+  const bot = await makeBot(page, { name });
+  try {
+    const title = "Review the refund flow and verify the integration checks for all supported payment providers";
+    const task = work("run", title, { startedAt: Date.now() - 1_800_000, quietSince: Date.now() - 1_200_000, prompt: "Check all providers." });
+    await page.route("**/api/bots", route => route.fulfill({ json: { bots: [{ ...bot, works: [task] }] } }));
+    await page.route("**/api/bots/chats?*", route => route.fulfill({ json: { chats: [] } }));
+    await page.goto("/");
+    await openRail(page, isMobile);
+    await rail(page, isMobile).getByRole("region", { name: "Bots" }).getByRole("button", { name: new RegExp(`^${name}`) }).click();
+    const progress = page.locator(".bot-progress");
+    await expect(progress.getByText(title)).toBeVisible();
+    await expect(progress.getByRole("timer")).toBeInViewport();
+    expect(await progress.evaluate(el => el.clientHeight)).toBeLessThanOrEqual(36);
+    expect(await fits(progress)).toBe(true);
+    expect(await fits(progress.locator("small"))).toBe(true);
+    await progress.screenshot({ path: testInfo.outputPath("bot-one-line.png") });
+    await progress.getByText(title).click();
+    await expect(progress).toContainText("Check all providers.");
+    await expect(progress).toContainText("No updates since");
+    await progress.getByText(title).click();
+    await progress.getByRole("button", { name: "Tasks · 1 running" }).click();
+    await expect(page.locator(".bot-side").getByRole("group", { name: "Working" })).toContainText(title);
+  } finally { await removeBot(page, bot.id); }
+});
+
+test("a Bot keeps work and memory in its panel and uses the workspace Explorer", async ({ page, isMobile }, testInfo) => {
   test.setTimeout(90_000);
   const name = `Shop lead ${Date.now()}-${testInfo.workerIndex}`;
   const bot = await makeBot(page, { name, role: "Lead." });
   const works = [
-    work("run", "Look around", { status: "running", access: "read" }),
-    work("change", "Add the refund field to the order API", { status: "done", endedAt: Date.now(), worktree: { path: "/tmp/wt", branch: "bot/x", base: "main", baseSha: "a", repoRoot: "/tmp/api" }, change: { files: 3, added: 20, removed: 4 }, checks: [{ command: "npm run typecheck", ok: true, seconds: 3 }, { command: "npm test", ok: false, seconds: 9, output: "1 test failed: refund" }] }),
+    work("run", "Look around", { status: "running", access: "read", prompt: "List the routes for **orders**.", startedAt: Date.now() - 65_000 }),
+    work("change", "Add the refund field to the order API", { result: "Adds **refund amounts** to orders.", status: "done", endedAt: Date.now(), worktree: { path: "/tmp/wt", branch: "bot/x", base: "main", baseSha: "a", repoRoot: "/tmp/api" }, change: { files: 3, added: 20, removed: 4 }, checks: [{ command: "npm run typecheck", ok: true, seconds: 3 }, { command: "npm test", ok: false, seconds: 9, output: "1 test failed: refund" }] }),
     work("ask", "Install the client", { status: "waiting_user", engine: "codex", ask: { id: "7", text: "Command: npm install left-pad", answerable: true } }),
     work("fine", "Read the docs", { status: "done", endedAt: 2 }),
-    work("broken", "Update the page", { status: "failed", endedAt: Date.now(), error: "The model request failed", worktree: { path: "/tmp/wt2", branch: "bot/y", base: "main", baseSha: "a", repoRoot: "/tmp/api" } }),
+    work("auth", "Audit refund", { status: "failed", engine: "codex", access: "read", machine: { id: "lab-1", name: "Lab" }, endedAt: Date.now(), error: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, request id: example" }),
+    work("broken", "Update the page", { machine:{ id:"lab-1", name:"Lab" }, change:{files:0,added:0,removed:0}, status: "failed", endedAt: Date.now(), error: "The model request failed", worktree: { path: "/tmp/wt2", branch: "bot/y", base: "main", baseSha: "a", repoRoot: "/tmp/api" } }),
   ];
+  const preview = { name: "Preview", command: "npm run preview", url: "http://localhost:4050" };
+  let running = false;
   const actions: unknown[] = [];
   await page.route("**/api/bots", async (route) => {
     if (route.request().method() === "PATCH") {
       const body = route.request().postDataJSON();
       actions.push(body);
       if (body.action === "merge-work") return route.fulfill({ status: 409, json: { error: "main has uncommitted changes" } });
-      if (body.action === "answer-work") Object.assign(works.find((item) => item.id === "ask")!, { status: "running", ask: undefined });
+      if (body.action === "start-service") running = true;
+      if (body.action === "stop-service") running = false;
+      if (body.action === "answer-work") Object.assign(works.find((item) => item.id === "ask")!, { status: "checking", startedAt: Date.now() - 3_600_000, ask: undefined });
+      if (body.action === "visibility") Object.assign(works[1], { privateChat: body.hide });
+      if (body.action === "takeover") Object.assign(works[1], { takeover: "user", privateChat: false });
+      if (["archive-work", "redo-work", "restore-work"].includes(body.action)) {
+        Object.assign(works.find(item => item.id === body.workId)!, { archivedRun: body.action === "restore-work" ? undefined : body.endedAt });
+      }
       if (body.action === "stop-work") Object.assign(works[0], { status: "stopped", endedAt: Date.now() });
     }
-    return route.fulfill({ json: { bots: [{ ...bot, works, memories: [{ id: "m-1", title: "Notes are in Chinese", body: "By project", updatedAt: 1 }] }] } });
+    return route.fulfill({ json: { bots: [{ ...bot, works,
+      grants: [{ projectRoot: "/tmp/api", services: [preview] }],
+      services: running ? [{ ...preview, workId: "change", state: "ready", id: "demo" }] : [],
+      memories: [{ id: "m-1", title: "Notes are in Chinese", body: "By project", updatedAt: 1 }] }] } });
   });
   await page.route("**/api/bots/chats?*", (route) => route.fulfill({ json: { chats: [] } }));
   await page.goto("/");
@@ -197,57 +450,243 @@ test("beside a Bot's chats are its work, what it noted and its files", async ({ 
   await openRail(page, isMobile);
   await expect(list.getByText(name)).toHaveCount(1);
   await row.click();
-  const strip = page.getByRole("region", { name: `${name} state` }), panel = page.getByRole("region", { name: `${name} panel` });
+  const strip = page.getByRole("region", { name: `${name} state` }), panel = page.locator(".bot-side");
   await expect(strip).toContainText("1 needs you · 1 running · 1 to merge");
   await level(strip, page.locator(".composer-box:visible"));
+  const jobs = strip.getByRole("list", { name: "Working" });
+  await expect(jobs.getByRole("listitem")).toHaveCount(1);
+  await expect(jobs).toContainText("Look around");
+  await expect(jobs.locator("small")).toHaveText("api");
+  await expect(jobs.locator("small")).toHaveAttribute("title", "api · Running");
+  expect(await jobs.evaluate(el => el.clientHeight)).toBeLessThanOrEqual(36);
+  await expect(jobs.locator('.bot-task-line > span[title="Running"]')).toHaveAttribute("style", /var\(--status-running\)/);
+  const timer = jobs.getByRole("timer");
+  await expect(timer).toHaveText(/^01:\d{2}$/);
+  const before = await timer.innerText();
+  await expect(timer).not.toHaveText(before);
+  await page.screenshot({ path: testInfo.outputPath("bot-inline.png") });
+  await jobs.getByText("Look around").click();
+  await expect(jobs.locator(".markdown-body strong")).toHaveText("orders");
+  expect(await fits(strip)).toBe(true);
+  await jobs.getByText("Look around").click();
   // What waits can be answered in the chat; phones open the panel from there.
   await expect(strip).toContainText("npm install left-pad");
   if (isMobile) { await expect(panel).toBeHidden(); await strip.getByRole("button", { name: /1 needs you/ }).click(); }
   await expect(panel.getByRole("group", { name: "Waits for you" })).toContainText("Install the client");
+  await expect(panel.locator('[data-state="waiting_user"] .bot-task-line > span[title="Needs you"]')).toHaveAttribute("style", /var\(--status-approval\)/);
   await expect(panel.getByRole("group", { name: "To merge" })).toContainText("3 files +20 −4");
   await expect(panel.getByRole("group", { name: "To merge" })).toContainText("✓ npm run typecheck");
   await expect(panel.getByRole("group", { name: "Working" })).toContainText("Look around");
+  await expect(panel.getByRole("group", { name: "Working" }).getByRole("timer")).toHaveText(/^01:\d{2}$/);
   await expect(panel.getByRole("group", { name: "Not done" })).toContainText("The model request failed");
   // Its worktree is still there, although nothing waits to be merged.
   await expect(panel.getByRole("button", { name: "Discard Update the page" })).toBeVisible();
-  await expect(panel.getByRole("button", { name: "Merge Update the page" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Review changes Update the page" })).toHaveCount(0);
   await expect(panel).not.toContainText("Read the docs");
   expect(await fits(panel.locator(".bot-side-body"))).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("bot-panel.png") });
 
+  let missing = false, checksCurrent = true;
+  await page.route("**/api/bots?id=*", route => route.fulfill({json: missing ? {missing:"broken"} : { works, checksCurrent, change:{files:4,added:25,removed:4}, version:"verified", result:"Refund amounts are visible on orders.\n\n## Implementation\n\n- Updated `orders.ts`\n- **Tests**", base:"main", from:"123456789", patch:"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+refund_added\ndiff --git a/test b/test\n--- a/test\n+++ b/test\n@@ -0,0 +1 @@\n+refund_test\n", messages:[{role:"assistant",text:"Private preview"}] }}));
+  const discard = panel.getByRole("button", { name: "Discard Update the page" });
+  page.once("dialog", () => {});
+  await discard.click();
+  const discardDialog = page.getByRole("alertdialog");
+  await expect(discardDialog).toContainText("4 files +25 −4");
+  await expect(discardDialog).not.toContainText("It changed no files");
+  await discardDialog.getByRole("button", {name:"Cancel"}).click();
+  expect(actions).toEqual([]);
+  missing = true;
+  page.once("dialog", () => {});
+  await discard.click();
+  await expect(discardDialog).toContainText("No remote files will be deleted");
+  await discardDialog.getByRole("button", { name: "Clear local record" }).click();
+  await expect(discard).toBeEnabled();
+  expect(actions.splice(0)).toEqual([{action:"forget-missing-work", id:bot.id, workId:"broken", endedAt:expect.any(Number)}]);
+  missing = false;
+  const task = panel.getByRole("group", { name: "To merge" });
+  await task.getByRole("button", { name: /Add the refund/ }).first().click();
+  const review = page.getByRole("dialog", { name: "Review changes" });
+  const reviewButton = task.getByRole("button", { name: /^Review changes/ });
+  const directMerge = task.getByRole("button", { name: /^Merge Add the refund/ });
+  await expect(directMerge).toBeVisible();
+  const reads: string[] = [];
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("/api/bots") && url.searchParams.get("work") === "change") reads.push(url.searchParams.has("diff") ? "diff" : "version");
+  });
+  let prompt = "";
+  page.once("dialog", () => {});
+  await directMerge.click();
+  const quick = page.getByRole("alertdialog", { name: "Squash merge into main?" });
+  await expect(quick).toContainText("bot/x → main");
+  await expect(quick).toContainText("Add the refund field to the order API");
+  await expect(quick).toContainText("4 files +25 −4");
+  await expect(quick.getByText("refund amounts", { exact: true })).toBeVisible();
+  await expect(quick).toContainText("Checks failed · npm test");
+  await expect(quick.getByRole("button", { name: "Merge anyway" })).toBeVisible();
+  await expect(quick).toContainText("even uncommitted ones");
+  expect(await fits(quick.locator("section").first())).toBe(true);
+  await quick.locator("section").first().screenshot({ path: testInfo.outputPath("quick-merge.png") });
+  await quick.getByRole("button", { name: "Cancel" }).click();
+  await expect(directMerge).toBeEnabled();
+  await expect(review).toBeHidden();
+  checksCurrent = false;
+  page.once("dialog", () => {});
+  await directMerge.click();
+  await expect(quick).toContainText("Previous checks do not cover this version");
+  await expect(quick).not.toContainText("Checks failed");
+  await quick.getByRole("button", {name:"Cancel"}).click();
+  checksCurrent = true;
+  expect(actions).toEqual([]);
+  page.once("dialog", dialog => void dialog.accept());
+  await directMerge.click();
+  await expect(panel.getByRole("alert")).toHaveText("main has uncommitted changes");
+  expect(reads).toEqual(["version", "version", "version"]);
+  expect(actions.splice(0)).toEqual([{action:"merge-work", workId:"change", id:bot.id, endedAt:expect.any(Number), version:"verified"}]);
+  await reviewButton.click();
+  await expect(review).toContainText("refund_added");
+  await expect(review).toContainText("Refund amounts are visible on orders.");
+  await expect(review.getByRole("heading", {name:"Implementation",level:2})).toBeVisible();
+  await expect(review.locator("li code")).toHaveText("orders.ts");
+  await expect(review.locator("li strong")).toHaveText("Tests");
+  await expect(review).toContainText("Checks failed");
+  await expect(review.getByRole("button", {name: "Merge into main"})).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("bot-delivery.png") });
+  await review.getByRole("button", {name:"test", exact:true}).click();
+  await expect(review).toContainText("refund_test");
+  expect(actions).toEqual([]);
+  await review.getByRole("button", {name: "Start", exact:true}).click();
+  await expect(review.getByRole("link", {name:/Open preview/})).toHaveAttribute("href", preview.url);
+  await expect(review.getByRole("button", {name:"Merge into main"})).toBeDisabled();
+  await review.getByRole("button", {name:"Stop", exact:true}).click();
+  await expect(review.getByRole("button", {name:"Merge into main"})).toBeEnabled();
+  await review.getByRole("button", {name: "Close"}).click();
+  expect(actions.splice(0)).toEqual([
+    {action:"start-service", id:bot.id, projectRoot:"/tmp/api", workId:"change", name:preview.name},
+    {action:"stop-service", id:bot.id, serviceId:"demo"},
+  ]);
+  await task.getByText("Bot only").click();
+  await task.getByText("Read session").click();
+  await expect(task).toContainText("Private preview");
+  await task.getByText("Close", { exact: true }).click();
+  await task.getByText("Show in project").click();
+  await expect(task.getByText("Bot only")).toBeVisible();
+  page.once("dialog", dialog => void dialog.accept());
+  await task.getByText("Take over", { exact: true }).click();
+  await expect(task).toContainText("Taken over");
+  expect(actions.splice(0).map(a => (a as {action:string}).action)).toEqual(["visibility","visibility","takeover"]);
+  await expect(panel).toContainText("Check Codex sign-in or API settings on Lab");
+  await expect(panel).not.toContainText("request id: example");
+  await panel.getByText("Audit refund", { exact: true }).click();
+  await expect(panel).toContainText("request id: example");
+  await expect(panel.getByRole("button", { name: "Move to history Update the page" })).toHaveCount(0);
+  await panel.getByRole("button", { name: "Move to history Audit refund" }).click();
+  await expect(panel).not.toContainText("Audit refund");
+  await panel.getByText("Work history").click();
+  await panel.getByRole("group", { name: "Archived failures" }).getByRole("button", { name: "Restore Audit refund" }).click();
+  await expect(panel.getByRole("group", { name: "Not done" })).toContainText("Audit refund");
+  await panel.getByText("Work history").click();
+  page.once("dialog", async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
+  await panel.getByRole("button", { name: "Retry Audit refund" }).click();
+  expect(prompt).toContain("Check Codex sign-in or API settings on Lab");
+  expect(actions.splice(0).map(a => (a as {action:string}).action)).toEqual(["archive-work","restore-work"]);
+  page.once("dialog", dialog => void dialog.accept());
+  await panel.getByRole("button", { name: "Retry Audit refund" }).click();
+  await expect(panel).not.toContainText("Audit refund");
+  expect(actions.splice(0)).toEqual([{ action: "redo-work", workId: "auth", id: bot.id, endedAt: expect.any(Number) }]);
+  await panel.getByText("Work history").click();
+  await panel.getByPlaceholder("Title, project, source chat, result").fill("Read the docs");
+  await expect(panel).toContainText("Read the docs");
+  await expect(panel).not.toContainText("Look around");
+  await panel.getByRole("button", { name: "Clear", exact: true }).click();
+  await panel.getByText("Work history").click();
   await panel.getByText("✕ npm test").click();
   await expect(panel).toContainText("1 test failed: refund");
   await panel.getByRole("button", { name: "Show 1 earlier" }).click();
   await expect(panel).toContainText("Read the docs");
   await panel.getByRole("button", { name: "Allow for Install the client" }).click();
   await expect(panel).not.toContainText("npm install left-pad");
-  await panel.getByRole("button", { name: "Stop Look around" }).click();
-  page.once("dialog", (dialog) => { expect(dialog.message()).toContain("into main of api"); expect(dialog.message()).toContain("“npm test” FAILED"); void dialog.accept(); });
-  await panel.getByRole("button", { name: /^Merge/ }).click();
-  await expect(panel.getByRole("alert")).toHaveText("main has uncommitted changes");
-  expect(actions).toEqual([{ action: "answer-work", id: bot.id, workId: "ask", askId: "7", allow: true }, { action: "stop-work", id: bot.id, workId: "run" }, { action: "merge-work", id: bot.id, workId: "change", endedAt: expect.any(Number) }]);
+  const inline = page.locator(".bot-progress");
+  await expect(inline).toContainText("2 running");
+  await expect(inline.locator("li")).toHaveCount(2);
+  await expect(inline.locator("li").last()).toContainText("Checking");
+  await expect(inline.locator('[role="timer"]').last()).toHaveText(/^1:00:\d{2}$/);
+  const switchLanguage = async (language: string) => page.evaluate(value => {
+    localStorage.setItem("pi-web:ui-language", value);
+    window.dispatchEvent(new Event("storage"));
+  }, language);
+  await switchLanguage("zh");
+  await expect(panel.getByRole("tab", { name: /任务/ })).toBeVisible();
+  await expect(inline).toContainText("2 项运行中");
+  page.once("dialog", () => {});
+  await panel.getByRole("button", { name: "停止 Look around" }).click();
+  const stopDialog = page.getByRole("alertdialog");
+  await expect(stopDialog).toContainText("确定停止任务“Look around”吗？");
+  await stopDialog.getByRole("button", { name: "取消" }).click();
+  await switchLanguage("ja");
+  await expect(panel.getByRole("group", { name: "作業中" })).toContainText("Look around");
+  await expect(inline).toContainText("チェック中");
+  await switchLanguage("en");
+  const stopWork = panel.getByRole("button", { name: "Stop Look around" });
+  page.once("dialog", async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
+  await stopWork.click();
+  expect(prompt).toBe("Stop the task “Look around”?");
+  await expect(stopWork).toBeEnabled();
+  await expect(panel.getByRole("group", { name: "Working" })).toContainText("Look around");
+  expect(actions).toHaveLength(1); // Only the earlier approval.
+  page.once("dialog", dialog => void dialog.accept());
+  await stopWork.click();
+  await expect(stopWork).toHaveCount(0);
+  await expect(inline).not.toContainText("Look around");
+  await expect(inline).toContainText("Install the client");
+  await reviewButton.click();
+  await review.getByRole("button", { name: "Merge into main" }).click();
+  await expect(review.getByRole("alert")).toHaveText("main has uncommitted changes");
+  await expect(review.getByRole("button", { name: "Merge into main" })).toBeDisabled();
+  await review.getByRole("button", { name: "Close" }).click();
+  expect(actions).toEqual([{ action: "answer-work", id: bot.id, workId: "ask", askId: "7", allow: true }, { action: "stop-work", id: bot.id, workId: "run" }, { action: "merge-work", version:"verified", id: bot.id, workId: "change", endedAt: expect.any(Number) }]);
 
   await panel.getByRole("tab", { name: "Memory 1" }).click();
   await panel.getByText("Notes are in Chinese").click();
   await expect(panel.getByText("By project")).toBeVisible();
-  await panel.getByRole("tab", { name: "Files" }).click();
-  await expect(panel).toContainText("No files yet", { timeout: 20_000 });
-  await expect(panel).toContainText(bot.workspace);
+  await expect(panel.getByRole("tab", { name: "Files" })).toHaveCount(0);
   await page.getByRole("button", { name: "Hide Bot panel" }).click();
   await expect(panel).toBeHidden();
 
-  // Its column holds its chats and nothing of a project.
+  // The folder stays out of the project catalog, but has a full Explorer.
   await openRail(page, isMobile);
   await expect(row).toHaveAttribute("aria-current", "page");
   await expect(list.getByText("workspace", { exact: true })).toHaveCount(0);
   expect(JSON.stringify((await (await page.request.get("/api/projects")).json()).projects)).not.toContain(bot.workspace);
   if (isMobile) { await page.keyboard.press("Escape"); await page.getByRole("button", { name: "Show sidebar" }).click(); }
   const column = page.locator(".sidebar-container");
+  await expect(column.getByRole("button", { name: `Copy Bot folder: ${bot.workspace}` })).toBeVisible();
   await expect(column.locator(".bot-chats")).toContainText(`@${bot.handle}`);
   await expect(column.getByRole("button", { name: "New chat" })).toBeVisible();
-  await expect(column.getByRole("navigation", { name: "Sidebar modules" })).toHaveCount(0);
-  await expect(column.getByText("Explorer", { exact: true })).toHaveCount(0);
+  if (isMobile) {
+    const modules = column.getByRole("navigation", { name: "Sidebar modules" });
+    await modules.getByRole("button", { name: "Files" }).click();
+    await expect(column.getByRole("combobox", { name: "Search files" })).toBeVisible();
+    await modules.getByRole("button", { name: "Chats" }).click();
+    await expect(column.getByRole("button", { name: "New chat" })).toBeVisible();
+    await modules.getByRole("button", { name: "Files" }).click();
+  } else {
+    await expect(column.getByRole("separator", { name: "Resize Chats and Explorer" })).toBeVisible();
+  }
+  await expect(column.getByText("Explorer", { exact: true })).toBeVisible();
+  for (const entry of ["inbox", "notes", "tmp"]) await expect(column.getByText(entry, { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("bot-column.png") });
+  await column.getByText("notes", { exact: true }).click();
+  await column.getByRole("button", { name: "New file", exact: true }).click();
+  const field = column.getByLabel("Explorer item name");
+  await field.fill("notes.md");
+  const created = page.waitForResponse((response) => response.url().endsWith("/api/workspace-files") && response.request().method() === "POST");
+  await field.press("Enter");
+  const response = await created;
+  expect(response.request().postDataJSON()).toMatchObject({ cwd: bot.workspace, name: "notes.md", path: "notes" });
+  expect(response.ok()).toBeTruthy();
+  await expect(page.getByText("notes.md", { exact: true }).last()).toBeVisible();
   await removeBot(page, bot.id);
 });
 
@@ -310,6 +749,20 @@ test("a Bot on Claude opens its chats there and starts new ones with its model",
   await openColumn();
   const chatRow = column.locator(`[data-chat="${id}"]`);
   await expect(chatRow).toHaveAttribute("aria-current", "true");
+  await column.screenshot({ path: testInfo.outputPath("bot-sidebar.png") });
+  const trigger = column.getByRole("button", { name: "Manage Is the callback idempotent?" });
+  const splitItem = page.getByRole("menuitem", { name: "Split topic", exact: true });
+  if (isMobile) await trigger.click();
+  else await trigger.press("Enter");
+  const hint = isMobile ? splitItem.locator(".agent-action-hint") : page.locator(".control-hint");
+  await expect(hint).toContainText("Start a separate chat");
+  await expect(hint).toBeInViewport();
+  await splitItem.click();
+  const split = page.getByRole("dialog", { name: "Split topic" });
+  await expect(split.getByLabel("Topic title")).toBeFocused();
+  await expect(split).toContainText("Is the callback idempotent?");
+  await page.keyboard.press("Escape");
+  await expect(split).toHaveCount(0);
   // The line that names the chat finds it in the list, also when the list is hidden.
   if (isMobile) await page.locator(".sidebar-overlay-backdrop").click({ position: { x: page.viewportSize()!.width - 8, y: 300 } });
   else await page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
@@ -319,6 +772,16 @@ test("a Bot on Claude opens its chats there and starts new ones with its model",
   await expect(page.getByText("Claude Chat · New chat")).toBeVisible();
   await expect(page.locator(".agent-chat .composer:visible").getByRole("button", { name: /Opus/ })).toBeVisible();
   await openColumn();
+  // Reopening an existing chat uses the same session action as a project.
+  const search = column.getByRole("searchbox", { name: "Search Bot sessions" });
+  await search.fill("no such title");
+  await expect(chatRow).toHaveCount(0);
+  await search.fill("CALLBACK");
+  await chatRow.getByTitle("Is the callback idempotent?", { exact: true }).click();
+  await expect(page.getByText("Not yet.")).toBeVisible();
+  await openColumn();
+  await expect(chatRow).toHaveAttribute("aria-current", "true");
+  await search.clear();
   // Put away, found again, and brought back.
   const manage = (action: string) => chatAction(page, "Is the callback idempotent?", action, column);
   await manage("Rename");
@@ -425,7 +888,18 @@ test("in the Hub, Bots are apart from the projects of all machines and open in t
     const sessions = [chat("old", "Old chat", "2026-01-01"), chat("latest", "Latest chat", "2026-02-01")];
     machine.setSummary({ projects: [project("/srv/api", "api")], bots: [{ projectRoot: folder, label: "Lead", state: "approval", text: "1 needs you" }] });
     for (const path of ["/api/agent/running/events", "/api/agent/latest/events"]) machine.route(path, (_, res) => { res.writeHead(200, { "Content-Type": "text/event-stream" }); res.write(path.includes("running") ? `data: ${JSON.stringify({ type: "bots", revision: "1" })}\n\n` : ": connected\n\n"); });
-    answer("/api/bots", { bots: [{ id: "lead-0a1b2c", name: "Lead", workspace: folder, description: "", paused: false, handle: "lead", avatar: { text: "", color: "#3b82f6" }, agent: { engine: "pi", model: null, effort: "" }, notify: { waiting: true, done: true }, workers: [], grants: [], works: [], memories: [], schedules: [], limits: {} }] });
+    const change = work("w-0a1b2c3d", "Add the refund field", {
+      botId: "lead-0a1b2c", status: "done", endedAt: Date.now(), change: { files: 1, added: 1, removed: 0 },
+      worktree: { path: "/tmp/wt", branch: "bot/refunds", base: "main", baseSha: "a", repoRoot: "/tmp/api" },
+    });
+    const remote = work("remote", "Run integration checks", {
+      botId: "lead-0a1b2c", chatId: "old", engine: "claude", status: "checking", startedAt: null,
+      projectLabel: "lab/api", machine: { id: "lab", name: "Lab", offline: true }, dispatched: true,
+    });
+    const local = work("local", "Review order changes", {
+      botId: "lead-0a1b2c", chatId: "latest", engine: "codex", worker: "Review", startedAt: Date.now() - 30 * 60_000, quietSince: Date.now() - 27 * 60_000,
+    });
+    answer("/api/bots", { version: "verified", change: {files:1,added:1,removed:0}, bots: [{ id: "lead-0a1b2c", name: "Lead", workspace: folder, description: "", paused: false, handle: "lead", avatar: { text: "", color: "#3b82f6" }, agent: { engine: "pi", model: null, effort: "" }, notify: { waiting: true, done: true }, workers: [], grants: [], works: [change, remote, local], memories: [], schedules: [], limits: {} }] });
     answer("/api/bots/chats", { chats: sessions.map(({ id, name, modified }) => ({ engine: "pi", id, title: name, updatedAt: modified, state: "idle" })).reverse() });
     answer("/api/projects", { id: "catalog", revision: 1, projects: [{ projectRoot: "/srv/api", label: "api" }] });
     answer("/api/project-groups", { groups: [] });
@@ -457,7 +931,46 @@ test("in the Hub, Bots are apart from the projects of all machines and open in t
     await expect(report).toContainText("Add the refund field · api · 完成");
     await expect(report.getByText("All done")).toBeHidden();
     await expect(page.locator(".bot-chats-who")).toContainText("Lead");
+    const running = page.locator(".bot-progress").getByRole("listitem");
+    await expect(running).toHaveCount(2);
+    await expect(running.first()).toContainText("Review order changes");
+    await expect(running.first()).not.toContainText("Other chat");
+    await expect(running.first().locator("small")).toHaveText("No updates");
+    for (const list of [page.locator(".bot-progress"), page.locator(".bot-side")]) {
+      await expect(list.locator('.bot-task-line > span[title^="Running · No updates since"]')).toHaveAttribute("style", /var\(--status-running\)/);
+      await expect(list.locator('.bot-task-line > span[title="Lab is offline"]')).toHaveAttribute("style", /var\(--status-offline\)/);
+      await expect(list.locator('span[style*="--status-approval"]')).toHaveCount(0);
+    }
+    await expect(running.last()).toContainText("Other chat · Lab is offline");
+    await expect(running.last().locator("small")).toHaveAttribute("title", /Other chat · lab\/api · Lab is offline/);
+    await expect(running.last().getByRole("timer")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("hub-bots.png") });
+    const merge = page.getByRole("button", { name: "Merge Add the refund field", exact: true });
+    // Inspect the actual modal. The shared test helper also emulates page dialog events.
+    page.once("dialog", () => {});
+    await merge.click();
+    const confirmation = page.getByRole("alertdialog", { name: "Squash merge into main?" });
+    await expect(confirmation).toContainText("Add the refund field");
+    await expect(confirmation).toContainText("api · bot/refunds → main");
+    await expect(confirmation).toContainText("1 file +1 −0");
+    await expect(confirmation).not.toContainText("No automated check results recorded");
+    await expect(confirmation).toContainText("No push.");
+    await expect(confirmation.getByRole("button", { name: "Squash and merge", exact: true })).toBeVisible();
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirmation).toBeHidden();
+    await expect(merge).toBeEnabled();
+    await page.locator(".bot-chats").getByRole("button", { name: "Manage Old chat" }).click();
+    const delegateItem = page.getByRole("menuitem", { name: "Delegate to a Bot", exact: true });
+    await delegateItem.hover();
+    await expect(page.locator(".control-hint")).toContainText("return the result here");
+    await expect(page.locator(".control-hint")).toBeInViewport();
+    await page.screenshot({ path: testInfo.outputPath("bot-delegation-hint.png") });
+    await delegateItem.click();
+    const delegate = page.getByRole("dialog", { name: "Delegate to a Bot" });
+    await expect(delegate).toContainText("Old chat");
+    await expect(delegate.getByLabel("Send to")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(delegate).toHaveCount(0);
     await report.locator("summary").click();
     await expect(report.getByText("All done")).toBeVisible();
 
@@ -497,4 +1010,68 @@ test("without a Bot the rail and Settings lead to the first one, and Settings li
   await settings.getByRole("button", { name: /New Bot/ }).click();
   await expect(settings).toHaveCount(0);
   await expect(fresh).toBeVisible();
+});
+
+test.describe("Bot chat language", () => {
+  test.use({ locale: "zh-CN" });
+  test("Bot hints and dialogs match the interface unless the user selects another language", async ({ page, isMobile }, testInfo) => {
+    test.skip(isMobile, "Touch descriptions are checked in the Claude test");
+    const reviewer = await makeBot(page,{name:"Reviewer",handle:"reviewer"});
+    const bot = await makeBot(page, { name: "Atlas " + Date.now() });
+    try {
+      const chat = { id: "topic-test", engine: "pi", title: "部署探索", updatedAt: "2026-01-01", state: "idle" };
+      await page.route("**/api/bots/chats?*", r => r.fulfill({ json: { chats: [chat] } }));
+      await page.goto("/");
+      const sidebar = page.locator(".bot-chats");
+      const openBot = async () => {
+        if (!await sidebar.isVisible()) await rail(page, false).getByRole("region", { name: "Bots" }).getByRole("button", { name: new RegExp("^" + bot.name) }).click();
+        await expect(sidebar.getByText(chat.title, { exact: true })).toBeVisible();
+      };
+      const setLanguage = async (lang: string) => {
+        await page.getByRole("button", { name: "Settings", exact: true }).click();
+        const settings = page.getByRole("dialog", { name: "Settings" });
+        await settings.getByRole("combobox", { name: /Bot language|Bot 语言|Bot の言語/ }).selectOption(lang);
+        await settings.getByRole("button", { name: "Close settings" }).click();
+      };
+      const expectEnglish = async () => {
+        await expect(sidebar.getByPlaceholder("Search sessions")).toBeVisible();
+        await expect(sidebar.getByRole("button", { name: "Active", exact: true })).toBeVisible();
+        await expect(sidebar.getByRole("button", { name: "Archived", exact: true })).toBeVisible();
+      };
+      await openBot();
+      await expectEnglish();
+      await setLanguage("browser");
+      await expect(sidebar.getByPlaceholder("搜索会话")).toBeVisible();
+      await sidebar.getByRole("button", { name: "管理会话 部署探索" }).click();
+      const delegate = page.getByRole("menuitem", { name: "委派给其他 Bot" });
+      await delegate.hover();
+      await expect(page.locator(".control-hint")).toContainText("结果回到这段对话");
+      await delegate.click();
+      const dialog = page.getByRole("dialog", { name: "委派给其他 Bot" });
+      await expect(dialog.getByLabel("任务")).toBeVisible();
+      await dialog.getByLabel("发送给").fill("@reviewer");
+      await dialog.getByLabel("任务").fill("Review sample");
+      // Keep the test harness from auto-dismissing the localized buttons.
+      page.once("dialog", () => {});
+      await dialog.getByRole("button", { name: "检查并发送" }).click();
+      const confirm = page.getByRole("alertdialog");
+      await expect(confirm).toContainText("只将以下文字发送给 @reviewer 吗？");
+      await confirm.getByRole("button", { name: "取消" }).click();
+      await dialog.getByLabel("关闭委派窗口").click();
+      await setLanguage("ja");
+      await expect(sidebar.getByText("アーカイブ済み")).toBeVisible();
+      await page.reload();
+      await openBot();
+      await sidebar.getByRole("button", { name: "管理 部署探索" }).click();
+      const split = page.getByRole("menuitem", { name: "トピックを分ける" });
+      await split.hover();
+      await expect(page.locator(".control-hint")).toContainText("下書きにも保存");
+      await page.screenshot({ path: testInfo.outputPath("bot-ja.png") });
+      await split.click();
+      await expect(page.getByRole("dialog", { name: "トピックを分ける" }).getByLabel("トピック名")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await setLanguage("auto");
+      await expectEnglish();
+    } finally { await removeBot(page, bot.id); await removeBot(page,reviewer.id); }
+  });
 });

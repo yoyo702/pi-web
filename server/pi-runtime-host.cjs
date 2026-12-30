@@ -191,6 +191,7 @@ function createHost(now = Date.now) {
       get forcesEmptySystemPrompt() {
         return state.empty;
       },
+      get skillReport() { return state.skillReport; },
       get resourcesChanged() {
         return hooks.fingerprint(state.cwd) !== state.fingerprint;
       },

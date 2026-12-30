@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { runNpx } from "@/lib/npx";
+import { installSkillPackage } from "@/lib/skill-install";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 
 export const dynamic = "force-dynamic";
@@ -22,16 +22,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "Access denied" }, { status: 403 });
       }
     }
-    const args = ["skills", "add", pkg.trim(), "-y", "--agent", "pi"];
-    if (isGlobal) args.push("-g");
-
-    console.log(`[skills/install] running: npx ${args.join(" ")}`);
-    const { stdout, stderr } = await runNpx(args, {
-      timeout: 60000,
-      cwd: !isGlobal && cwd ? cwd : undefined,
-      env: { ...process.env, FORCE_COLOR: "0" },
-    });
-
+    const { stdout, stderr } = await installSkillPackage(pkg.trim(), isGlobal ? { scope: "global" } : { scope: "project", cwd: cwd! });
     const output = (stdout + stderr).replace(ANSI_RE, "");
     const success = /Installation complete|Installed \d+ skill/.test(output);
     if (!success) {

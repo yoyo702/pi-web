@@ -8,7 +8,14 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    return NextResponse.json({ chats: await botChats(searchParams.get("id") ?? "", searchParams.get("archived") === "1") }, { headers: { "Cache-Control": "no-store" } });
+    const id = searchParams.get("id") ?? "", archived = searchParams.get("archived") === "1";
+    const offset = Math.min(100_000, Math.max(0, Number.parseInt(searchParams.get("cursor") ?? "", 10) || 0));
+    const end = offset + 100, query = searchParams.get("q")?.slice(0, 200);
+    const rows = await botChats(id, archived, {query, limit: end + 1});
+    const chats = rows.slice(offset, end);
+    const find = searchParams.get("find");
+    if (!offset && find && !chats.some(c => c.id === find)) chats.push(...await botChats(id, archived, {find}));
+    return NextResponse.json({ chats, nextCursor: rows.length > end ? String(end) : null }, { headers: { "Cache-Control": "no-store" } });
   }
   catch (error) { return errorResponse(error); }
 }

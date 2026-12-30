@@ -246,6 +246,18 @@ test("provider errors offer a copy action for the original error, including resp
   expect(await page.evaluate(() => (window as unknown as { __copiedNotice: string }).__copiedNotice)).toBe(raw);
 });
 
+test("a Pi progress update about later confirmation stays in chat without a reply reminder", async ({ page }) => {
+  const progress = "两个做完后，我分别核对，再请你确认合并。\n\n现在不需要你操作，可以继续试玩。";
+  await mockRunningSession(page, undefined, { busy: false,
+    messages: [{ role: "user", content: "进度怎么样？", timestamp: 1 },
+      { role: "assistant", content: [{ type: "text", text: "Working on it" }], timestamp: 2 },
+      { role: "assistant", content: [{ type: "text", text: progress }], stopReason: "stop", timestamp: 3 }],
+    entryIds: ["user-1", "progress", "tip"],
+  });
+  await expect(page.getByText("现在不需要你操作，可以继续试玩。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status", { name: "Reply requested" })).toHaveCount(0);
+});
+
 for (const pinned of [false, true]) test(`a finished background Pi question is visible after reopening${pinned ? " while a pinned historical view stays until requested" : " with an old automatic leaf"}`, async ({ page }) => {
   const question = "1. **要不要 push 到远程**？\n2. **要不要重新构建一次**，检查 `/version`？";
   await page.addInitScript(({ id, pinned }) => {

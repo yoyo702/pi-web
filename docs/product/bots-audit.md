@@ -1,0 +1,44 @@
+# Bot 对标复核
+
+> 下文记录第二轮动手前的基线。后续实现与实测进度见[实施记录](./bots-roadmap.md)和[技能使用说明](./bots.md#工具记忆和迁移)。
+
+2026-12-30，基线为 TianForge `756467b` 加当前工作区（含未跟踪文件），对照 [Kettu 99d56da](https://github.com/KettuAI/Kettu/tree/99d56daa6ee4b95e3397f98008198e5e4474fcc2)。对应任务和验收顺序见 [实施计划](./bots-roadmap.md)。这里只描述核对到的行为，Kettu 一侧的依据为该版本源码和测试，未运行其桌面应用。
+
+**最先要解决的场景**　同一 Bot 在 Pi 主对话里选中一个带参考文件的技能，派 Codex 在项目工作树里使用，再由 Claude Code 只读复核。三个会话都应拿到指定版本的技能和附件，复核会话仍不能写项目，另一个 Bot 看不到私有技能。今天的实现只覆盖这条路径中的一部分。
+
+## 一次派活经过哪些地方
+
+| 环节 | Kettu 如何处理 | TianForge 当前行为与风险 |
+| --- | --- | --- |
+| 安装与授权 | [Bot 工具清单](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/shared/bot-tools.ts#L238-L268)按库中条目 ID 选用，另有是否接收本机安装项的开关。[变更处理](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/own-tools.ts)通知会话并检查其他引用。 | [安装](../../lib/bot-skills.ts)会把选中的包写进当前 Bot 的 `workspace/.pi/skills`。[设置](../../components/bots/BotSkills.tsx)使用名字作为选择项，`skills` 缺省代表继承，空数组代表不选择。两个 Bot 同名不同内容的技能无法用名字区分来源。 |
+| 计算本次会话可用项 | [SessionToolSets](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/sessions/session-tool-sets.ts#L48-L100)沿会话归属找 Bot，远程会话解析随任务携带的引用。[SessionSkills](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/host/session-skills.ts)合并项目、角色和步骤需要的技能。 | [派活](../../lib/bot-work.ts)记录引擎、项目、会话、规则等。[工作执行](../../lib/bot-engines.ts)区分工作和主对话，缺少统一的技能、MCP 清单与来源。按目录判断会漏掉同目录不同角色、不同目录同一 Bot。 |
+| Pi | [启动连接](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/pi/connection.ts#L1775-L1808)提供技能根目录，由扩展加载或经 `--skill` 传入。 | [Pi 启动](../../lib/rpc-manager.ts)只对 Bot 主对话设置 `skillsOverride`。同工作目录的工作会话仍可能由 SDK 自动发现技能，项目工作会话也不保证能拿到 Bot 技能。关闭 `bot_skill` 只关闭这一工具入口。 |
+| Codex | [连接](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/codex/connection.ts#L1014-L1022)向 app-server 注册目录。[SkillLists](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/codex/skill-lists.ts)处理共享进程下不同线程的排除项和启动时序。 | [Codex 运行时](../../server/agents/codex-app-server.cjs)在新建和恢复时按线程启动运行时，主对话注入指令和 TianForge MCP，创建工作线程时跳过主对话配置。没有注册所选技能根目录。保留现有进程边界即可先解决本项目的场景。 |
+| Claude Code | [按会话生成插件](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/marketplace/skills.ts#L1736-L1776)，[连接](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/claude/connection.ts#L1924-L1930)传入本地插件。 | [Claude 启动](../../server/agents/claude-chat-runtime.cjs)注入提示和 MCP 配置；[Bot 启动](../../lib/bot-agents.ts)排除同目录工作会话。未把所选技能制成本地插件。已有 CLI 自带技能由原生配置决定。 |
+| 兼容读取 | [读取工具](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/marketplace/skill-tools.ts)提供清单、正文和技能目录，供不支持目录加载的引擎使用。 | [skillText](../../lib/bot-capabilities.ts)从 Pi 加载器拿清单，按名称返回最多 32,000 个字符。没有资源基准目录，无法仅凭返回值定位相对路径。能读正文不证明原生发现、自动触发或脚本执行。 |
+| MCP 与撤权 | [服务器选择](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/marketplace/servers.ts#L505-L527)按会话过滤，[连接检查](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/marketplace/mcp-check.ts)另行处理。 | [工具调用](../../lib/bot-tools.ts)与 [连接](../../lib/bot-capabilities.ts)已有批准和授权复查。额外服务来自本机 `mcp.json`，每次启动 stdio。设置页缺少添加、连接诊断、凭据状态和用户自装项范围。需区分内置 `bot_*`、托管服务器和 CLI 自装工具。 |
+
+## 其他路径也会影响结果
+
+| 路径 | 源码依据与保留项 | 缺口及对应计划 |
+| --- | --- | --- |
+| 工作目录与 Git | Kettu [独立工作目录](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/own-workspace.ts)与[临时仓库保留判断](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/temp-repositories.ts)。本项目 [bot-store](../../lib/bot-store.ts) 保留稳定 ID，改名不迁移目录。[侧栏](../../components/SessionSidebar.tsx)已复用 Explorer，Git 按需初始化。 | 新技能库不能混入用户文件或 Git Diff。旧目录和工作树保留，移除、清理、迁移前验证未提交内容与唯一提交。见 A2、D1。 |
+| 普通会话与 Bot 会话 | Kettu [旧记录分页](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/bot-pages.ts)、[复制时清理身份](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/sessions/bot-sessions.ts)。本项目复用 [读取](../../lib/bot-sessions.ts)、[ChatRow](../../components/chat-list/ChatRow.tsx)、现有运行时与会话索引。 | [botChats](../../lib/bot-chats.ts)请求上限 100，[话题](../../lib/bot-topics.ts)也依赖这份列表找来源。验证较早会话的搜索、按 ID 打开及拆分。区分借用、接管和继续，见 D1。 |
+| 工作、审批与交付 | Kettu [工作状态](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/work-state.ts)、[授权](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/work-permissions.ts)、[交付](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/delivery-actions.ts)。本项目 [调度器](../../lib/bot-work.ts) 和 [Diff](../../components/bots/WorkReview.tsx) 已有排队、接管、检查和确认。 | 复核工具授权变更发生在排队、等待审批、继续和接管期间的行为。权限交给用户后旧任务不得继续调用或再次交付。见 C1、D1。 |
+| 话题和委派 | Kettu [交接记录](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/handoff-ledger.ts)、[嵌套交接测试](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/bot-nested-handoff.test.ts)。本项目 [侧栏菜单](../../components/bots/BotChats.tsx)、[草稿与转交](../../components/bots/BotTopics.tsx)、[委派](../../lib/bot-delegation.ts) 已有确认和来源。 | 收件人仍需输标识，[同机委派](../../lib/bot-chats.ts)比较的是名称选择和授权字段。两个都继承时，私有技能集合仍可能不同。须比较实际授权并预览交出去的内容，见 C2。 |
+| 记忆与外部输入 | Kettu [工作记忆测试](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/sessions/bot-work-memory.test.ts)区分项目事实和 Bot 习惯，[管理器](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/manager.ts#L3922-L3947)记录外部会话的记忆提议。本项目 [effectiveNotes](../../lib/bot-memory.ts)同名按项目、Bot、全局取首条。 | [主对话](../../lib/bot-tools.ts)、[工作简报](../../lib/bot-work.ts)与[设置](../../components/bots/BotAccess.tsx)读的范围不同。工作简报创建时复制项目记忆，覆盖关系和旧快照需显式展示。外部任务的长期写入要单独审核。见 C3。 |
+| 远程项目与跨机委派 | Kettu [远程恢复](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/remote-resume.ts)在回执丢失时复用请求 ID，工具按目标机目录解析。本项目 [远程项目](../../lib/bot-guests.ts)用临时身份执行，[跨机委派](../../lib/bot-delegation.ts)由接收方审核。 | 两条路径要分开。项目任务校验所需版本和缺失项，委派按接收 Bot 自身权限运行。断线重发、撤销链接和同名机器要有反向用例。见 D2。 |
+| 计划任务与恢复 | Kettu [定时执行](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/routine-runs.ts)与[发送结果测试](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/routine-results.test.ts)。本项目 [定时派发](../../lib/bots.ts)新建独立聊天，暂停或迟到超过 15 分钟跳过。 | 运行中去重使用进程内集合。补测启动后、写回前退出的重复风险，补足每次运行的会话、原因和人工重试记录。见 D3。 |
+| 外部渠道 | Kettu [渠道路由](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/channel-inbound.ts)、[会话续接](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/webhook-sessions.ts)、[附件审核](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/reply-files.ts)。本项目 [Webhook 与 Hub 收件箱](../../lib/bot-webhook.ts)已有去重、启动与结果批准。 | 目前是审核单条任务。来源身份、会话路由、权限、失败恢复及附件审核仍需设计。先验证现有入口，见 C3、D3。 |
+| 备份和迁移 | Kettu [导出](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/export.ts)和[换机测试](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/agent-host/bots/bot-moves.test.ts)处理不同场景。本项目 [JSON 导入导出](../../lib/bot-bundle.ts)可预览，导入创建暂停副本。 | 隐藏目录被排除，当前私有技能也被跳过。配置未携带技能与 MCP 引用，历史是 Markdown。需要列出缺失项并重新授权，不能把副本当作可续聊的迁移。见 A2、D4。 |
+| 体验和语言 | Kettu [添加入口](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/renderer/src/features/bots/bot-tools-add-dialog.tsx)与[工作记录](https://github.com/KettuAI/Kettu/blob/99d56daa6ee4b95e3397f98008198e5e4474fcc2/src/renderer/src/features/bots/bot-work-record.tsx)。本项目 [技能页](../../components/bots/BotSkills.tsx) 已区分专属与共享，使用公共开关、分组和语言偏好。 | [设置](../../components/bots/BotPage.tsx)与[记忆](../../components/bots/BotAccess.tsx)等仍有硬编码英文。缺按引擎展示的生效状态和降级原因。见 B4、E1。 |
+
+## 本轮验证范围
+
+- 在当前工作区运行下列测试，121 项通过，0 失败，0 跳过。覆盖会话读取、调度、按 Bot 选择、MCP 桥接、技能管理和远程逻辑等。Claude 和 Codex 的应用集成测试使用测试程序，测试总数不能证明真实引擎兼容性。
+- Codex CLI `0.177.3`，独立临时 HOME 和配置目录，未发送模型请求。在工作目录 A 的 `.pi/skills` 放入唯一技能，同一个 app-server 依次使用默认配置、`skills/extraRoots/set` 注册该根目录、设置空列表。每步用 `skills/list` 和 `forceReload: true` 同时查询 A、B。该技能可见性依次为两边均无、两边均有且启用、两边均无。这验证了进程范围的目录注册。尚未验证应用内真实线程加载和调用，也没有证据表明当前两个独立进程已发生串用。
+- Claude Code `2.1.287` 的本机帮助列出 `--plugin-dir`。临时样例运行 `claude plugin validate --json` 返回成功，缺作者信息有警告，`contents` 为空。这里只能证明清单可解析。Pi SDK `0.87.1` 的证据来自仓库加载器和上述测试。三引擎真实模型、实体手机、远程掉线与冷启动均待本轮计划验收。
+
+```sh
+node --require ./server/test-env.cjs --test lib/*bot*.test.mjs lib/skill*.test.mjs server/hub/*bot*.test.cjs
+```

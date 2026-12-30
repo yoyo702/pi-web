@@ -1,5 +1,7 @@
 // Bots: a standing Pi chat with its own role, memory and folder that hands work out to sessions in the
 // user's projects and is woken with their results. Client-safe types and labels.
+import english from "@/server/locales/en.json";
+import { formatMessage } from "@/lib/ui-messages";
 import type { WorkspaceActivity, WorkspaceActivityState } from "./rail-activity";
 
 export type BotAccess = "read" | "write";
@@ -56,6 +58,10 @@ export const DEFAULT_BOT_WORKERS: readonly BotWorker[] = [
 /** When a Bot starts by itself (server/task-schedule-time.cjs). */
 export type BotTiming = { timeZone: string } & (
   | { kind: "once"; at: string } | { kind: "interval"; minutes: number } | { kind: "daily"; time: string } | { kind: "weekly"; time: string; weekday: number });
+export type BotScheduleRun = {
+  revision?:number; key: string; schedule: string; title: string; plannedAt: string; at: number; engine: BotEngine;
+  state: "starting" | "started" | "failed" | "skipped" | "uncertain"; session?: string; error?: string; retryOf?: string;
+};
 export interface BotSchedule { id: string; title: string; prompt: string; timing: BotTiming; enabled: boolean; nextAt: string | null; lastAt?: string; lastError?: string }
 
 export interface BotLimits {
@@ -75,7 +81,20 @@ export const BOT_COLORS = ["#e8703a", "#3b82f6", "#10a37f", "#8b5cf6", "#e11d74"
 /** When the user's devices hear of a Bot: something waits for them, or a job is done. Failures always do. */
 export interface BotNotify { waiting: boolean; done: boolean }
 
+export type BotSkillLink = {name:string; id:string; version:string; description:string; source?:string; previous?:Omit<BotSkillLink,"previous">};
+export type PortableSkill = {id:string; source:string; name:string; version:string};
 export interface Bot {
+  skills?: string[];
+  /** Source bindings for explicit choices. Unbound legacy names require a unique match. */
+  skillRefs?: { name: string; id: string }[];
+  /** Private installations, separate from the allow list and agent-writable files. */
+  skillLinks?: BotSkillLink[];
+  importKey?: string;
+  importedReferences?: string[];
+  remoteSkills?: {machine:string; id:string; version:string}[];
+  skillPackages?: { name: string; id: string; source?: string }[];
+  mcp?: string[];
+  disabledTools?: string[];
   version: 1;
   id: string;
   name: string;
@@ -94,6 +113,7 @@ export interface Bot {
   agent: BotAgent;
   notify: BotNotify;
   schedules: BotSchedule[];
+  scheduleRuns?: BotScheduleRun[];
   createdAt: number;
   updatedAt: number;
   revision: number;
@@ -122,12 +142,21 @@ export interface BotWorktree {
   local?: string[];
 }
 
+export interface BotReview { version: string; change: BotWorkChange; checksCurrent: boolean; stagedOnly: boolean }
 export interface BotWorkChange { files: number; added: number; removed: number }
 /** What a session waits for. Only permissions can be answered from the Bot's card; a question needs its chat. */
-export interface BotAsk { id: string; text: string; answerable: boolean }
+export interface BotAsk { question?: boolean; id: string; text: string; answerable: boolean }
 export interface BotCheck { command: string; ok: boolean; seconds: number; /** End of the output of a failed one. */ output?: string }
 
 export interface BotWork {
+  privateChat?: boolean;
+  takeover?: "waiting" | "user";
+  retryOf?: string;
+  /** On the owning Bot only. A later run of the same session is visible again. */
+  archivedRun?: number;
+  rules?: string;
+  requestedSkills?: PortableSkill[];
+  missingSkills?: string[];
   id: string;
   botId: string;
   /** It runs there, and this entry follows what that machine tells (bot-work.ts). */
@@ -154,6 +183,8 @@ export interface BotWork {
   adopted?: true;
   /** The user allowed this project for this work only. */
   once?: true;
+  /** An independent session in this Bot's own fixed folder. */
+  workspace?: true;
   /** Work to finish first; this one fails when that one does not end done. */
   after?: string;
   /** Read work that looks at the change of this one: it runs in its folder. */
@@ -179,7 +210,9 @@ export interface BotWork {
   checkRounds?: number;
   /** What the change looked like when checks last failed: an unchanged one is not sent back again. */
   checkedState?: string;
-  delivery?: { state: "merged" | "discarded"; at: number; commitSha?: string };
+  /** Fingerprint before checks started, independent of the eventual completion time. */
+  checksAtState?: string;
+  delivery?: { state: "merged" | "discarded"; at: number; commitSha?: string; retained?: true; missing?: true };
   /** Running, but silent since then. */
   quietSince?: number;
   /** Waits for a usage limit to reset. */
@@ -197,19 +230,33 @@ export interface BotWork {
 }
 
 /** What the machine that runs a piece of work tells the one of its Bot, all of it each time. */
-export const BOT_WORK_NEWS = ["status", "cwd", "worktree", "sessionId", "ask", "result", "error", "change", "checks", "delivery", "quietSince", "resumeAt", "startedAt", "endedAt"] as const satisfies readonly (keyof BotWork)[];
+export const BOT_WORK_NEWS = ["status", "missingSkills", "cwd", "worktree", "sessionId", "ask", "result", "error", "change", "checks", "delivery", "quietSince", "resumeAt", "startedAt", "endedAt"] as const satisfies readonly (keyof BotWork)[];
 export type BotWorkNews = Pick<BotWork, "id" | typeof BOT_WORK_NEWS[number]> & { at: number };
 
 export type BotServiceState = "starting" | "ready" | "external" | "failed" | "exited";
 export interface BotServiceView { id: string; botId: string; projectRoot: string; projectLabel: string; name: string; state: BotServiceState; url?: string; /** The work whose folder it runs in. */ workId?: string; startedAt: number }
 
 /** A question of a Bot's Claude or Codex chat to the user; Pi asks in a dialog of its own. */
-export interface BotQuestion { id: string; chatId: string; engine: BotEngine; question: string; detail: string; options: string[]; createdAt: number }
+export interface BotDeliveryRequest {
+  workId: string;
+  action: "merge" | "discard";
+  version: string;
+  summary?: string;
+  verify?: string;
+}
+export interface BotQuestion { delivery?: BotDeliveryRequest; id: string; chatId: string; engine: BotEngine; question: string; detail: string; options: string[]; createdAt: number }
 
 /** Where something was handed to a Bot. */
 export interface BotHandoffSource { engine: BotEngine; sessionId: string; cwd: string; title: string }
 /** Something the user gave a Bot from another chat with `@handle`; the result goes back there. */
+export interface BotTopic {
+  id: string; title: string; summary: string; from: BotHandoffSource;
+  chat?: { id: string; engine: BotEngine };
+}
 export interface BotHandoff {
+  delegatedBy?: string;
+  trail?: string[];
+  remote?: { machine: BotMachine; handle: string; recipient?:string; revision?:number; state?: string };
   id: string;
   botId: string;
   from: BotHandoffSource;
@@ -234,6 +281,7 @@ export interface BotMemory { id: string; title: string; body: string; updatedAt:
 
 /** A Bot as GET /api/bots lists it. */
 export interface BotView extends Bot {
+  topics?: BotTopic[];
   /** Folder of the Bot's chats. */
   workspace: string;
   role: string;
@@ -256,7 +304,7 @@ export const BOT_LIMITS = {
 export const DEFAULT_BOT_LIMITS: BotLimits = { maxConcurrent: 3, maxRounds: 20, maxMinutes: 120, quietMinutes: 15 };
 
 /** Its id is another one when it was removed from the Hub and added again. */
-export const sameMachine = (left?: BotMachine, right?: BotMachine): boolean => left?.id === right?.id || (!!left && left.name === right?.name);
+export const sameMachine = (left?: BotMachine, right?: BotMachine): boolean => left?.id === right?.id;
 export const sameGrant = (left: Pick<BotGrant, "machine" | "projectRoot">, right: Pick<BotGrant, "machine" | "projectRoot">): boolean => left.projectRoot === right.projectRoot && sameMachine(left.machine, right.machine);
 /** What a project is called wherever projects of several machines meet. */
 export const grantName = ({ machine, label }: Pick<BotGrant, "machine" | "label">): string => machine ? `${machine.name}/${label}` : label;
@@ -269,23 +317,43 @@ export function botWorkDeliverable(work: BotWork): boolean {
 /** A change to merge or discard; work that ended without one asks for nothing. */
 export const botWorkToDecide = (work: BotWork): boolean => botWorkDeliverable(work) && !!work.change?.files;
 
+export const botWorkFailed = (work: BotWork) => work.status === "failed" || work.status === "interrupted";
+export const canArchiveWork = (work: BotWork) => botWorkFailed(work) && work.endedAt != null && !botWorkDeliverable(work);
+export const archivedFailure = (work: BotWork) => canArchiveWork(work) && work.archivedRun === work.endedAt;
+
+/** Delivery requests already count as waiting for the user. */
+export function botPendingMerges(bot: Pick<BotView, "works" | "questions">) {
+  const requested = new Set(bot.questions?.map(q => q.delivery?.workId));
+  return bot.works.filter(work => botWorkToDecide(work) && !requested.has(work.id)).length;
+}
+
 /** The folder of a Bot's chats, told by its path alone (bot-store.ts names it). It is never one of the projects. */
 export const isBotWorkspace = (path: string): boolean => /[\\/]bots[\\/][a-z0-9-]+-[0-9a-f]{6}[\\/]workspace$/.test(path);
 
 /** The Bot a folder of chats belongs to, also before the list of Bots is there. */
 export const botIdOfWorkspace = (path: string): string | null => isBotWorkspace(path) ? path.split(/[\\/]/).at(-2)! : null;
 
+/** The same set for the Tasks panel, the Bot count and the inline chat list. */
+export const botWorkRunning = (work: BotWork) => work.status === "running" || work.status === "checking";
+
 /** What a Bot is doing, for lists: what waits for the user comes first. `chats` is the activity of its own chats. */
-export function botStatus(bot: Pick<BotView, "paused" | "works" | "description" | "grants" | "questions">, chats?: Pick<WorkspaceActivity, "working" | "approval" | "failed">): { state: WorkspaceActivityState; text: string; waiting: number; running: number } {
+export function botStatus(bot: Pick<BotView, "paused" | "works" | "description" | "grants" | "questions">, chats?: Pick<WorkspaceActivity, "working" | "approval" | "failed">, labels = english.tasks.summary): { state: WorkspaceActivityState; text: string; waiting: number; running: number; onlyRunning: boolean } {
   const count = (test: (work: BotWork) => boolean) => bot.works.filter(test).length;
   const waiting = count((work) => work.status === "waiting_user") + (bot.questions?.length ?? 0) + (chats?.approval ?? 0);
-  const running = count((work) => work.status === "running" || work.status === "checking"), queued = count((work) => work.status === "queued"), decide = count(botWorkToDecide);
-  const counts = [bot.paused && "Paused", waiting && `${waiting} need${waiting === 1 ? "s" : ""} you`, running && `${running} running`, queued && `${queued} queued`, decide && `${decide} to merge`].filter(Boolean).join(" · ");
+  const running = count(botWorkRunning), queued = count((work) => work.status === "queued"), decide = botPendingMerges(bot);
+  const counts = [
+    bot.paused && labels.paused,
+    waiting && formatMessage(waiting === 1 ? labels.needsYou : labels.needYou, { count: waiting }),
+    running && formatMessage(labels.running, { count: running }),
+    queued && formatMessage(labels.queued, { count: queued }),
+    decide && formatMessage(labels.merge, { count: decide }),
+  ].filter(Boolean).join(" · ");
   return {
     waiting, running: running + (chats?.working ?? 0),
+    onlyRunning: running > 0 && !waiting && !queued && !decide && !bot.paused,
     state: waiting ? "approval" : running || chats?.working ? "working" : chats?.failed ? "failed" : decide ? "completed" : "idle",
-    text: counts || (chats?.working ? "Working" : chats?.failed ? "Last reply failed" : "")
-      || bot.description || (bot.grants.length ? `${bot.grants.length} project${bot.grants.length === 1 ? "" : "s"}` : "No projects yet"),
+    text: counts || (chats?.working ? labels.working : chats?.failed ? labels.failed : "")
+      || bot.description || (bot.grants.length ? formatMessage(bot.grants.length === 1 ? labels.project : labels.projects, { count: bot.grants.length }) : labels.empty),
   };
 }
 

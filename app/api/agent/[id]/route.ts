@@ -1,3 +1,4 @@
+import { sessionIndex } from "@/lib/bot-store";
 import { NextResponse } from "next/server";
 import { getOrStartRpcSession, getRpcSession } from "@/lib/rpc-manager";
 import { errorResponse } from "@/lib/http-error";
@@ -13,6 +14,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if (sessionIndex().hidden(id)) return Response.json({ error: "Open this session from Bot Tasks" }, { status: 404 });
 
   try {
     const body = await req.json() as { type: string; [key: string]: unknown };
@@ -41,6 +43,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if (sessionIndex().hidden(id)) return Response.json({ error: "Open this session from Bot Tasks" }, { status: 404 });
 
   try {
     const session = getRpcSession(id);

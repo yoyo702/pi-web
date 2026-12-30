@@ -2,6 +2,7 @@
 // hear when it is active, asks the user something, or ends its turn. Claude and Codex go through the same
 // runtimes as their chats, so the user can open the session and watch or take over.
 /* eslint-disable @typescript-eslint/no-require-imports */
+import type { WorkOwner } from "./bot-session-skills";
 import { randomUUID } from "node:crypto";
 import { DEV_TASK_WAKE } from "./dev-tasks-wake";
 import { ASKING_TOOLS, type BotAsk, type BotEngine, type BotWork } from "./bot-types";
@@ -19,11 +20,12 @@ export interface WorkerSession {
   stop(): Promise<void>;
   busy(): boolean;
   /** Allows or refuses what the session asked. */
+  reply?(askId: string, value: string): Promise<void>;
   answer(askId: string, allow: boolean): Promise<void>;
   watch(listener: (event: WorkerEvent) => void): () => void;
 }
 /** What decides how a session may work. */
-export type WorkerSetup = Pick<BotWork, "engine" | "access" | "model" | "effort" | "title"> & { cwd: string; approvals: "ask" | "auto"; /** Edit tools stay inside it (Pi). */ root?: string };
+export type WorkerSetup = Pick<BotWork, "engine" | "access" | "model" | "effort" | "title"> & { owner?: WorkOwner; cwd: string; approvals: "ask" | "auto"; /** Edit tools stay inside it (Pi). */ root?: string };
 
 export const BOT_READ_TOOLS = ["read", "grep", "find", "ls"];
 export const BOT_WRITE_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -49,7 +51,7 @@ type PiWrapper = {
 export const piSessions = () => import("./rpc-manager") as unknown as Promise<{
   getRpcSession(id: string): PiWrapper | undefined;
   getOrStartRpcSession(id: string): Promise<PiWrapper>;
-  startRpcSession(id: string, file: string, cwd: string, toolNames?: string[]): Promise<{ session: PiWrapper }>;
+  startRpcSession(id: string, file: string, cwd: string, toolNames?: string[], owner?: WorkerSetup["owner"]): Promise<{ session: PiWrapper }>;
   subscribeRunningSessions(listener: () => void): () => void;
 }>;
 
@@ -58,10 +60,11 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
   let wrapper: PiWrapper;
   if (id) {
     wrapper = await (await piSessions()).getOrStartRpcSession(id);
+    if (wrapper.wakeState() !== "idle") throw new Error("会话正在运行");
     // A session opened again starts with every tool.
     await wrapper.send({ type: "set_tools", toolNames });
   } else {
-    wrapper = (await (await piSessions()).startRpcSession(`__bot__${randomUUID()}`, "", setup.cwd, toolNames)).session;
+    wrapper = (await (await piSessions()).startRpcSession(`__bot_work__${randomUUID()}`, "", setup.cwd, toolNames, setup.owner)).session;
     if (setup.model?.provider) {
       await wrapper.send({ type: "set_model", provider: setup.model.provider, modelId: setup.model.modelId });
       if (setup.model.thinkingLevel) await wrapper.send({ type: "set_thinking_level", level: setup.model.thinkingLevel });
@@ -71,7 +74,7 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
   if (setup.root) await wrapper.confine(setup.root);
   const open = (): BotAsk | null => {
     const [request] = wrapper.getPendingUiRequests();
-    return request ? { id: request.id ?? "", text: clip([request.title, request.message].filter(Boolean).join("\n")) || "Question", answerable: request.method === "confirm" } : null;
+    return request ? { id: request.id ?? "", text: clip([request.title, request.message].filter(Boolean).join("\n")) || "Question", answerable: request.method === "confirm", ...(request.method === "input" ? { question: true } : {}) } : null;
   };
   return {
     id: wrapper.sessionId,
@@ -79,6 +82,10 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
     async send(message) { await wrapper.send({ type: "prompt", message, [DEV_TASK_WAKE]: true }); },
     async stop() { await wrapper.send({ type: "abort" }); },
     busy: () => wrapper.wakeState() !== "idle",
+    async reply(id, value) {
+      if (open()?.id !== id || !open()?.question) throw new Error("问题已结束");
+      await wrapper.send({ type: "extension_ui_response", id, value });
+    },
     async answer(id, allow) { await wrapper.send({ type: "extension_ui_response", id, confirmed: allow }); },
     watch(listener) {
       let messages: unknown;
@@ -104,7 +111,7 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
 
 // Claude
 
-type ClaudeRequest = { tool_name?: string; input?: { command?: unknown; file_path?: unknown; url?: unknown }; description?: string };
+type ClaudeRequest = { tool_name?: string; input?: { command?: unknown; file_path?: unknown; url?: unknown; questions?: { id?: string; question?: string }[] }; description?: string };
 type ClaudeRecord = { type: string; subtype?: string; is_error?: boolean; interrupted?: boolean; result?: string; error?: string; request_id?: string; request?: ClaudeRequest; parentToolUseId?: string; message?: { content?: unknown } };
 type ClaudeState = { sessionId: string; running: boolean; starting?: boolean; quiet?: boolean; nextEventSeq: number; incoming: Map<string, { request?: ClaudeRequest }>; tasks: Map<string, unknown> };
 type ClaudeRuntime = {
@@ -112,7 +119,7 @@ type ClaudeRuntime = {
   get(id: string): ClaudeState | null;
   send(state: ClaudeState, input: { text: string; model: string; permissionMode: string; effort?: string }): Promise<unknown>;
   interrupt(state: ClaudeState): Promise<unknown>;
-  respond(state: ClaudeState, id: string, answer: { decision: "allow" | "deny"; message?: string }): void;
+  respond(state: ClaudeState, id: string, answer: { decision: "allow" | "deny"; updatedInput?: object; message?: string }): void;
   subscribe(state: ClaudeState, listener: (record: ClaudeRecord) => void, after: number): () => void;
 };
 const claude = () => require("../server/agents/claude-chat-runtime.cjs") as ClaudeRuntime;
@@ -130,7 +137,9 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
     const [first] = state.incoming;
     if (!first) return null;
     const { tool_name: tool = "Tool", input, description } = first[1].request ?? {};
-    return { id: first[0], text: `${tool}: ${clip(input?.command ?? input?.file_path ?? input?.url ?? description)}`, answerable: !ASKING_TOOLS.has(tool) };
+    if (tool === "AskUserQuestion" && input?.questions?.length === 1 && input.questions[0].question)
+      return { id: first[0], text: input.questions[0].question, question: true, answerable: false };
+    return { id: first[0], text: `${tool}: ${clip(input?.command ?? input?.file_path ?? input?.url ?? description)}`, answerable: tool !== "AskUserQuestion" };
   };
   // The title of the work instead of the start of its instructions; possible once Claude wrote the session.
   let named = !!id;
@@ -150,6 +159,11 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
       try { await runtime.interrupt(state); } finally { stopping = false; }
     },
     busy: () => !!(state.running || state.starting || state.tasks.size),
+    async reply(id, value) {
+      const ask = open();
+      if (!ask?.question || ask.id !== id) throw new Error("问题已结束");
+      runtime.respond(state, id, { decision: "allow", updatedInput: { ...state.incoming.get(id)?.request?.input, answers: { [ask.text]: value } } });
+    },
     async answer(id, allow) { runtime.respond(state, id, { decision: allow ? "allow" : "deny" }); },
     watch(listener) {
       let reply = "", ended: Extract<WorkerEvent, { type: "end" }> | null = null, timer: ReturnType<typeof setTimeout> | undefined;
@@ -164,7 +178,9 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
         if (record.type === "assistant" && !record.parentToolUseId) reply = text(record.message?.content) || reply;
         else if (record.type === "control_request") {
           const asks = ASKING_TOOLS.has(record.request?.tool_name ?? "");
-          if (asks || setup.access === "read") runtime.respond(state, String(record.request_id), { decision: "deny", message: asks ? NO_USER : READ_ONLY });
+          if (record.request?.tool_name === "AskUserQuestion" && open()?.question) listener({ type: "asking", ask: open() });
+          else if (record.request?.tool_name === "ExitPlanMode") listener({ type: "asking", ask: open() });
+          else if (asks || setup.access === "read") runtime.respond(state, String(record.request_id), { decision: "deny", message: asks ? NO_USER : READ_ONLY });
           else listener({ type: "asking", ask: open() });
         } else if (record.type === "pi/resolved") listener({ type: "asking", ask: open() });
         else if (record.type === "result") {
@@ -188,11 +204,11 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
 // Codex
 
 type CodexMessage = { id?: number | string; method: string; params?: { item?: { id?: string; type?: string; text?: string; changes?: { path?: string }[] }; turn?: { status?: string; error?: { message?: string } }; error?: string | { message?: string } } };
-type CodexRequest = { method: string; params?: { itemId?: string; command?: unknown; reason?: string | null; message?: string; questions?: { question?: string }[] } };
+type CodexRequest = { method: string; params?: { itemId?: string; command?: unknown; reason?: string | null; message?: string; questions?: { id?: string; question?: string }[] } };
 type CodexState = { threadId: string; activeTurnId: string | null; quiet?: boolean; nextEventSeq: number; incoming: Map<string, CodexRequest>; request(method: string, params: object): Promise<unknown> };
 type CodexRuntime = {
   start(input: { threadId: string; cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): CodexState & { ready: Promise<unknown> };
-  create(input: { cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): Promise<CodexState>;
+  create(input: { botWorker: boolean; owner?: WorkOwner; cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): Promise<CodexState>;
   get(id: string): CodexState | null;
   prompt(state: CodexState, text: string, model: string | null, approvalPolicy: string, images: string[], messageId: null, effort: string | null, serviceTier: null, sandbox: string): Promise<unknown>;
   interrupt(state: CodexState): Promise<unknown>;
@@ -215,11 +231,13 @@ async function codexSession(setup: WorkerSetup, id: string | null): Promise<Work
     const started = runtime.start({ threadId: id, cwd: setup.cwd, model, approvalPolicy, sandbox });
     await started.ready;
     state = started;
-  } else state = await runtime.create({ cwd: setup.cwd, model, approvalPolicy, sandbox });
+  } else state = await runtime.create({ botWorker: true, owner: setup.owner, cwd: setup.cwd, model, approvalPolicy, sandbox });
   const open = (): BotAsk | null => {
     const [first] = state.incoming;
     if (!first) return null;
     const [id, { method, params }] = first;
+    if (method === "item/tool/requestUserInput" && params?.questions?.length === 1 && params.questions[0].id && params.questions[0].question)
+      return { id, text: params.questions[0].question, question: true, answerable: false };
     const what = method.includes("commandExecution") ? `Command: ${clip(params?.command)}` : method.includes("fileChange") ? `Edit files: ${files.get(params?.itemId ?? "") || "see its chat"}` : params?.questions?.[0]?.question ?? params?.message ?? method;
     return { id, text: clip([what, params?.reason].filter(Boolean).join("\n")), answerable: /(?:commandExecution|fileChange)\/requestApproval$/.test(method) };
   };
@@ -232,6 +250,11 @@ async function codexSession(setup: WorkerSetup, id: string | null): Promise<Work
     },
     async stop() { if (state.activeTurnId) await runtime.interrupt(state); },
     busy: () => !!state.activeTurnId,
+    async reply(id, value) {
+      const key = state.incoming.get(id)?.params?.questions?.[0]?.id;
+      if (!key || open()?.id !== id || !open()?.question) throw new Error("问题已结束");
+      runtime.respond(state, id, { answers: { [key]: { answers: [value] } } });
+    },
     async answer(id, allow) { runtime.respond(state, id, { decision: allow ? "accept" : "decline" }); },
     watch(listener) {
       let reply = "";
@@ -262,21 +285,29 @@ async function codexSession(setup: WorkerSetup, id: string | null): Promise<Work
 
 const ENGINES: Record<BotEngine, (setup: WorkerSetup, id: string | null) => Promise<WorkerSession>> = { pi: piSession, claude: claudeSession, codex: codexSession };
 /** `id` null starts a new session. */
-export const openWorker = (setup: WorkerSetup, id: string | null): Promise<WorkerSession> => ENGINES[setup.engine](setup, id);
+const opening = new Map<string, Promise<WorkerSession>>();
+export function openWorker(setup: WorkerSetup, id: string | null): Promise<WorkerSession> {
+  if (!id) return ENGINES[setup.engine](setup, null);
+  const key = JSON.stringify([setup.engine, id, setup.cwd, setup.access, setup.approvals, setup.root, setup.model, setup.effort]);
+  const pending = opening.get(key);
+  if (pending) return pending;
+  // The ordinary runtimes own the writer locks. Coalesce Bot setup too, including Pi's tool restore.
+  const start = ENGINES[setup.engine](setup, id).finally(() => opening.delete(key));
+  opening.set(key, start);
+  return start;
+}
 
 /** Whether a session is in the middle of something, whoever started it. Starts nothing. */
-export function sessionState(engine: BotEngine, id: string): "running" | "waiting" | "idle" {
+export function sessionState(engine: BotEngine, id: string, snapshot?: { state: string } | null): "running" | "waiting" | "idle" {
   if (engine === "pi") {
-    const wrapper = (globalThis as unknown as { __piSessions?: Map<string, PiWrapper> }).__piSessions?.get(id);
+    const wrapper = globalThis.__piSessions?.get(id);
     if (!wrapper?.isAlive()) return "idle";
-    return wrapper.getPendingUiRequests().length ? "waiting" : wrapper.wakeState() === "idle" ? "idle" : "running";
+    // Match the project list. A prompt can be accepted while sub-agents still run.
+    return wrapper.getPendingUiRequests().length ? "waiting" : wrapper.isRunning() ? "running" : "idle";
   }
-  const runtime = (engine === "claude" ? claude() : codex()) as unknown as { runtimeForSession(id: string): { state: string } | null };
-  const state = runtime.runtimeForSession(id)?.state;
-  if (state === "approval") return "waiting";
-  if (state === "running") return "running";
-  const terminal = (require("../server/agents/terminal-manager.cjs") as { runtimeForSession(id: string): { state?: string } | null }).runtimeForSession(id);
-  return terminal ? "running" : "idle";
+  const { runtimeForSession } = require("../server/agents/session-reads.cjs");
+  const state = (snapshot === undefined ? runtimeForSession(engine, id) : snapshot)?.state;
+  return state === "approval" ? "waiting" : state === "running" ? "running" : "idle";
 }
 
 const UNITS: Record<string, number> = { d: 86_400_000, 天: 86_400_000, h: 3_600_000, 小: 3_600_000, m: 60_000, 分: 60_000, s: 1000, 秒: 1000 };

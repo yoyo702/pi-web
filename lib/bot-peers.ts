@@ -73,10 +73,9 @@ export function botMachines(): BotMachineView[] {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** By its id; by its name when it was removed from the Hub and added again. */
+/** Grants belong to the linked machine id. A reused name conveys no authority. */
 export function findMachine(ref: BotMachine): BotMachineView | undefined {
-  const all = botMachines(), named = all.filter((machine) => machine.name === ref.name);
-  return all.find((machine) => machine.id === ref.id) ?? (named.length === 1 ? named[0] : undefined);
+  return botMachines().find(machine => machine.id === ref.id);
 }
 export const machineState = (ref: BotMachine): BotMachineState => findMachine(ref)?.state ?? "offline";
 

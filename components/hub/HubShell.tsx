@@ -302,10 +302,10 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
       // Only for the page the user sees, and with its name: the dialog does not show where it comes from.
       case "confirm":
         // One question at a time: what is asked while one is open is refused, so no page can pile them up.
-        void (isShown ? confirmAction(`${name} — ${message.message}`) : Promise.resolve(false)).then((ok) => post(id, { type: "confirm-result", requestId: message.requestId, ok }));
+        void (isShown ? confirmAction(`${name} — ${message.message}`, message.language) : Promise.resolve(false)).then((ok) => post(id, { type: "confirm-result", requestId: message.requestId, ok }));
         break;
       case "prompt":
-        void (isShown ? promptAction(`${name} — ${message.message}`, message.value) : Promise.resolve(null)).then((value) => post(id, { type: "prompt-result", requestId: message.requestId, value }));
+        void (isShown ? promptAction(`${name} — ${message.message}`, message.value, message.language) : Promise.resolve(null)).then((value) => post(id, { type: "prompt-result", requestId: message.requestId, value }));
         break;
       case "unload-state":
         // Also the answer to onLoad's question.

@@ -1,8 +1,13 @@
 import { NextResponse } from "next/server";
 import { readFileSync, writeFileSync } from "fs";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { botWorkspace, requireBot } from "@/lib/bot-store";
+import { liveSkillStatus } from "@/lib/bot-session-skills";
+import { linkCount } from "@/lib/bot-skill-library";
+import { loadBotSkills } from "@/lib/bot-skill-catalog";
 import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+import { isExistingPathWithinRoots, isPathWithinRoots } from "@/lib/path-security";
 import { archiveSkill, skillManagement, toggleSkillContent } from "@/lib/skill-management";
 import { badRequest, conflict, HttpError, errorResponse } from "@/lib/http-error";
 
@@ -10,6 +15,11 @@ import { badRequest, conflict, HttpError, errorResponse } from "@/lib/http-error
 const { isSameOrigin } = require("@/server/auth.cjs") as { isSameOrigin(req: Request): boolean };
 
 export const dynamic = "force-dynamic";
+
+function workspaceLocal(path: string, cwd: string) {
+  const roots = new Set([cwd]);
+  return isPathWithinRoots(path, roots) && isExistingPathWithinRoots(path, roots);
+}
 
 // GET /api/skills?cwd=<path>
 // Uses DefaultResourceLoader (same logic as AgentSession startup) so settings.json
@@ -24,12 +34,17 @@ export async function GET(req: Request) {
     if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
-    const data = await loadSkillsWithInstallInfo(cwd);
+    const id = searchParams.get("bot");
+    if (id && botWorkspace(requireBot(id).id) !== cwd) throw badRequest("Unexpected Bot workspace");
+    const catalog = id ? await loadBotSkills(id) : null;
+    const data = catalog ?? await loadSkillsWithInstallInfo(cwd);
     const skills = data.skills.map(skill => {
-      try { return { ...skill, ...skillManagement(skill, allowedRoots, getAgentDir()) }; }
+      if (skill.linked && skill.skillId && skill.version) return {...skill, references:linkCount(skill.skillId,skill.version), canToggle:false};
+      try { return { ...skill, workspaceLocal: workspaceLocal(skill.filePath, cwd), ...skillManagement(skill, allowedRoots, getAgentDir()) }; }
       catch { return { ...skill, canToggle: false }; }
     });
-    return NextResponse.json({ ...data, skills }, { headers: { "Cache-Control": "no-store" } });
+    const status = catalog && id ? { missing: catalog.missing, sessions: liveSkillStatus(id, catalog.fingerprint) } : {};
+    return NextResponse.json({ diagnostics: data.diagnostics, skills, ...status }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     return errorResponse(e);
   }
@@ -48,9 +63,10 @@ async function mutate(req: Request, remove: boolean) {
     }
     const roots = await getAllowedFileRoots();
     if (!isExistingFilePathAllowed(cwd, roots)) throw new HttpError(403, "Access denied");
-    const { skills } = await loadSkillsWithInstallInfo(cwd);
+    const { skills } = await loadSkillsWithInstallInfo(cwd, !!body.workspaceOnly);
     const skill = skills.find(item => item.filePath === filePath);
     if (!skill) throw conflict("Skill no longer loaded. Refresh the list.");
+    if (body.workspaceOnly && !workspaceLocal(skill.filePath, cwd)) throw new HttpError(403, "Skill outside workspace");
     const { removal, canToggle } = skillManagement(skill, roots, getAgentDir());
     if (remove) {
       if (!removal) throw new HttpError(403, "Only standalone skills can be deleted here.");

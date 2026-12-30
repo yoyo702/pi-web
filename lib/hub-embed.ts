@@ -83,8 +83,8 @@ function createDialogs(send: (message: ToHub) => void, isVisible: () => boolean)
     open = { requestId, type, resolve };
     send(request(requestId));
   });
-  setConfirmHandler(async (message) => await ask("confirm-result", (requestId) => ({ type: "confirm", requestId, message: shorten(message) })) === true);
-  setPromptHandler(async (message, value) => await ask("prompt-result", (requestId) => ({ type: "prompt", requestId, message: shorten(message), value })) as string | null);
+  setConfirmHandler(async (message, language) => await ask("confirm-result", (requestId) => ({ type: "confirm", requestId, ...(language && { language }), message: shorten(message) })) === true);
+  setPromptHandler(async (message, value, language) => await ask("prompt-result", (requestId) => ({ type: "prompt", requestId, ...(language && { language }), message: shorten(message), value })) as string | null);
   return {
     answer(type: "confirm-result" | "prompt-result", requestId: number, answer: boolean | string | null) {
       if (open?.type === type && open.requestId === requestId) settle(answer);

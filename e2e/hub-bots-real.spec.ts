@@ -22,7 +22,10 @@ const shop = () => join(root, "lab", "projects", "shop");
 function answer(messages: { role: string; content: unknown }[], tools: string[]): string | [string, object] {
   const text = ({ content }: { content: unknown }) => typeof content === "string" ? content : (content as { text?: string }[] ?? []).map((part) => part.text ?? "").join("");
   const last = messages.map((message) => ({ role: message.role, text: text(message) })).filter((message) => !message.text.startsWith("<bot-state>")).at(-1)!;
+  if (last.text.includes("review sample")) return "Sample reviewed.";
   if (tools.includes("bot_work")) {
+    const deliver = last.role === "user" && last.text.match(/Request delivery of ([a-z0-9-]+)/i);
+    if (deliver) return ["bot_deliver_work", { id: deliver[1], action: "merge", summary: "Adds the price list", verify: "Check the tea price" }];
     if (last.role === "user" && last.text.includes("【Bot 回报】")) return "The shop has its price list now.";
     return last.role === "user" ? ["bot_start_work", { project: "lab/shop", title: "Add prices", task: "Write prices.txt", access: "write" }] : "Started on the other machine.";
   }
@@ -90,7 +93,7 @@ test("the first Bot is made from the Hub's own bar", async ({ page }) => {
   expect((await page.request.patch(`${url}/api/bots`, { headers: { Origin: url }, data: { action: "delete", id } })).ok()).toBe(true);
 });
 
-test("a Bot is given a project of another machine, works there, and its change is merged from its own panel", async ({ page }, info) => {
+test("a Bot is given a project of another machine, works there, and requests a reviewed merge in chat", async ({ page }, info) => {
   test.setTimeout(240_000);
   const { url } = machines.home, headers = { Origin: url };
   const bots = async (): Promise<BotView[]> => (await (await page.request.get(`${url}/api/bots`)).json()).bots;
@@ -125,12 +128,84 @@ test("a Bot is given a project of another machine, works there, and its change i
   // Nothing of it is a Bot over there.
   expect((await (await page.request.get(`${machines.lab.url}/api/bots`)).json()).bots).toEqual([]);
 
+  // A legacy machine can still show the real Git / Explorer comparison,
+  // but it cannot provide the reviewed version needed for approval.
+  await page.route("**/api/bots?*diff=1", route => route.fulfill({ json: { readOnly: true, result: "## Summary\n\n- **Tea**" } }), { times: 1 });
+  await task.getByRole("button", { name: "Review changes Add prices" }).click();
+  const review = page.getByRole("dialog", { name: "Review changes" });
+  await expect(review.getByRole("heading", { name: "Summary" })).toBeVisible();
+  await expect(review).toContainText("Read-only comparison");
+  await expect(review).toContainText("tea 3", { timeout: 30000 });
+  await expect(review.getByRole("button", { name: "Merge into " + work.worktree!.base })).toBeDisabled();
+  await review.getByRole("button", { name: "Refresh" }).click();
+  await expect(review).toContainText("Wrote prices.txt.");
+  await expect(review).toContainText("tea 3");
+  await expect(review.getByRole("button", { name: "prices.txt" })).toBeVisible();
+  await review.getByRole("button", { name: "Close" }).click();
+  await box.fill("Request delivery of " + work.id);
+  await box.press("Enter");
+  const card = page.locator(".bot-delivery-card").filter({ hasText: "Adds the price list" });
+  await expect(card).toBeVisible({ timeout: 30_000 });
   await task.getByRole("button", { name: "Merge Add prices" }).click();
-  await page.getByRole("button", { name: "Merge", exact: true }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "Review changes Add prices" }).click({ timeout: 30_000 });
+  await expect(review).toContainText("Check the tea price");
+  await expect(review).toContainText("tea 3");
+  await expect(review.getByRole("button", { name: "Decline" })).toBeVisible();
+  await review.getByRole("button", { name: "Merge into " + work.worktree!.base }).click();
   await expect.poll(() => { try { return readFileSync(join(shop(), "prices.txt"), "utf8"); } catch { return null; } }, { timeout: 30_000 }).toBe("tea 3\n");
   await expect(panel.getByRole("group", { name: "Today" })).toContainText("merged");
 
   await panel.getByRole("button", { name: "Open Add prices" }).click();
   await expect(page.getByText("Wrote prices.txt.").first()).toBeVisible({ timeout: 90_000 });
+  const back = page.getByRole("button", { name: "Back to Keeper", exact: true });
+  await expect(back).toBeVisible();
+  await expect(back).toContainText("Add prices");
   await page.screenshot({ path: info.outputPath("session.png") });
+  await back.click();
+  await expect(page.getByText("Request delivery of " + work.id, { exact: true }).first()).toBeVisible();
+  await expect(panel).toBeVisible();
+  await expect(back).toBeHidden();
+});
+
+test("Hub delegation waits for approval and returns only the reviewed result to the original chat", async ({ request }) => {
+  test.setTimeout(180_000);
+  async function call(machine: Name, data: object, manage = false) {
+    const { url } = machines[machine];
+    const endpoint = url + "/api/bots" + (manage ? "/manage" : "");
+    const options = { headers: { Origin: url }, data };
+    const response = manage ? await request.post(endpoint, options) : await request.patch(endpoint, options);
+    expect(response.ok(), await response.text()).toBeTruthy();
+    return response.json();
+  }
+  const { id } = await call("home", { action: "create", bot: { name: "Sender" } });
+  const { id: receiver } = await call("lab", { action: "create", bot: { name: "Reviewer", handle: "reviewer" } });
+  const jobs = async (machine: Name, bot: string) => ((await (await request.get(machines[machine].url + "/api/bots")).json()).bots as BotView[]).find(b => b.id === bot)!.handoffs!;
+  await call("lab", { id: receiver, action: "hub-inbox", enable: true }, true);
+  await call("home", { id, action: "handoff", from: { engine: "pi", cwd: root, sessionId: "", title: "Start" }, text: "review sample privately" });
+  await expect.poll(async () => (await jobs("home",id))[0]?.status, { timeout: 60_000 }).toBe("done");
+  const chat = (await jobs("home",id))[0].chatId;
+  await expect.poll(async () => (await (await request.get(machines.home.url + "/api/bots/machines")).json()).machines, {timeout: 30_000}).toMatchObject([{name:"lab",state:"online"}]);
+  const [lab]=(await (await request.get(machines.home.url + "/api/bots/machines")).json()).machines;
+  const recipients = await call("home",{id,action:"recipients",machine:lab.id},true);
+  expect(recipients).toMatchObject([{id:receiver,handle:"reviewer",revision:expect.any(Number)}]);
+  expect(recipients[0]).not.toHaveProperty("workspace");
+  const recipient={id:receiver,machine:lab.id,revision:recipients[0].revision};
+  const send = (text: string) => call("home", { id, action: "delegate", name: "lab/@reviewer", targetId: chat, recipient, text });
+  const { id: key } = await send("review sample");
+  expect((await send("review sample")).id).toBe(key);
+  const { hub: inbox } = await call("lab", { id: receiver, action: "info" }, true);
+  expect(inbox.receipts).toMatchObject([{ peer: "home", status: "pending", text: "review sample" }]);
+  expect(await jobs("lab",receiver)).toHaveLength(0);
+  const decide = (action: string) => call("lab", { id: receiver, action, hub: true, generation: inbox.generation, messageId: inbox.receipts[0].id }, true);
+  await decide("accept");
+  await expect.poll(async () => (await jobs("lab",receiver))[0]?.status, {timeout: 45_000}).toBe("done");
+  const original = async () => (await jobs("home",id)).find(h => h.id === key);
+  expect((await original())?.result).toBeUndefined();
+  await decide("release");
+  await expect.poll(original, {timeout: 25_000}).toMatchObject({status:"done",result:"Sample reviewed.",from:{sessionId:chat}});
+  const cancelled = await send("review sample again");
+  await call("home", {id, action:"cancel-handoff",handoffId:cancelled.id});
+  expect((await call("lab", {id:receiver,action:"info"},true)).hub.receipts[0].status).toBe("declined");
 });

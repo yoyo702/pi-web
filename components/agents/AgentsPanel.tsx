@@ -7,7 +7,7 @@ import { activityNotificationsFor } from "@/lib/activity-notifications";
 import { ActionMenu, MenuButton } from "@/components/ActionMenu";
 import { BotFolder, botSessionTitle } from "@/components/chat-list/BotFolder";
 import { ChatRow } from "@/components/chat-list/ChatRow";
-import { ChatListTools } from "@/components/chat-list/ChatListTools";
+import { ChatListTools, useChatListFilter } from "@/components/chat-list/ChatListTools";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
@@ -15,6 +15,7 @@ import type { ClaudePermissionMode, CodexPermissionMode, TerminalProvider, Termi
 import { terminalIsBusy } from "@/lib/rail-activity";
 import { useWorkspaceTerminals } from "@/hooks/useWorkspaceTerminals";
 import { useWorkspaceStatus } from "@/hooks/useWorkspaceStatus";
+import { useSessionCatalog } from "@/hooks/useSessionCatalog";
 import { useClaudeSessions, type ClaudeSession } from "@/hooks/useClaudeSessions";
 import { ProductStatusDot } from "@/components/ProductStatus";
 import { newNotifications } from "@/lib/activity-center";
@@ -93,14 +94,10 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
   const [codexOpen, setCodexOpen] = useState(false);
   const [claudeOpen, setClaudeOpen] = useState(false);
   const [treesHydratedCwd, setTreesHydratedCwd] = useState<string | null>(null);
-  const [sessions, setSessions] = useState<CodexSession[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [sessionQuery, setSessionQuery] = useState("");
+  const codexFilter = useChatListFilter(), claudeFilter = useChatListFilter();
+  const { query: sessionQuery, archived: showArchived, reset: resetCodex } = codexFilter;
+  const { query: claudeQuery, archived: claudeShowArchived, reset: resetClaude } = claudeFilter;
   const [debouncedSessionQuery, setDebouncedSessionQuery] = useState("");
-  const [showArchived, setShowArchived] = useState(false);
-  const [claudeShowArchived, setClaudeShowArchived] = useState(false);
-  const [claudeQuery, setClaudeQuery] = useState("");
   const [debouncedClaudeQuery, setDebouncedClaudeQuery] = useState("");
   const [claudeLaunch, setClaudeLaunch] = useState<{ session: ClaudeSession; mode: "resume" | "fork"; permission: ClaudePermissionMode } | null>(null);
   const [claudeError, setClaudeError] = useState<string | null>(null);
@@ -113,8 +110,6 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
   const [projectScriptBusy, setProjectScriptBusy] = useState<string | null>(null);
   const [projectScriptError, setProjectScriptError] = useState<string | null>(null);
   const [taskNotices, setTaskNotices] = useState<TaskNotice[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [launchTarget, setLaunchTarget] = useState<{ session: CodexSession; surface: "chat" | "terminal"; mode: "resume" | "fork" } | null>(null);
@@ -134,7 +129,6 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
   const [templateEditor, setTemplateEditor] = useState<{ template?: TaskTemplate } | null>(null);
   const [templateBatch, setTemplateBatch] = useState<TaskTemplate | null>(null);
   const [scheduleDialog, setScheduleDialog] = useState<{ template?: TaskTemplate } | null>(null);
-  const sessionRequestRef = useRef(0);
   const lastCatalogSignatureRef = useRef<{ terminals: string | null; codexRuntimes: string | null }>({ terminals: null, codexRuntimes: null });
   const seenNotificationsRef = useRef<Set<string> | null>(null);
   const terminalsRef = useRef(terminals);
@@ -162,11 +156,11 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
     if (!reveal) return;
     onRevealHandled?.();
     setOpen(true);
-    if (reveal.provider === "codex") { setCodexOpen(true); if (!reveal.terminalId) { setShowArchived(false); setSessionQuery(""); } }
-    else if (reveal.provider === "claude") { setClaudeOpen(true); if (!reveal.terminalId) { setClaudeShowArchived(false); setClaudeQuery(""); } }
+    if (reveal.provider === "codex") { setCodexOpen(true); if (!reveal.terminalId) resetCodex(); }
+    else if (reveal.provider === "claude") { setClaudeOpen(true); if (!reveal.terminalId) resetClaude(); }
     else setShellOpen(true);
     setRevealing(reveal);
-  }, [onRevealHandled, reveal]);
+  }, [onRevealHandled, reveal, resetCodex, resetClaude]);
   useEffect(() => {
     if (!revealing) return;
     const timer = window.setTimeout(() => setRevealing(null), 5_000);
@@ -241,75 +235,8 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
     return { page: data.sessions ?? [], cursor: data.nextCursor ?? null };
   }, [cwd, debouncedSessionQuery, fetch, showArchived]);
 
-  // A refresh re-reads as many rows as are on screen, page by page, so rows
-  // that moved between pages, were archived or were deleted stay correct.
-  // Only a filter change (a non-quiet load) cancels "Load more"; a refresh
-  // waits for it instead of racing it.
-  const filterGenerationRef = useRef(0);
-  const loadedCountRef = useRef(0);
-  const loadingMoreRef = useRef(false);
-
-  const loadSessions = useCallback(async (quiet = false) => {
-    if (quiet && loadingMoreRef.current) return;
-    const requestId = ++sessionRequestRef.current;
-    if (!quiet) { filterGenerationRef.current += 1; setLoading(true); }
-    try {
-      // A new list is one page; a refresh covers the rows already shown.
-      const target = quiet ? loadedCountRef.current : 0;
-      let loaded: CodexSession[] = [];
-      let cursor: string | null = null;
-      do {
-        const result = await fetchSessionPage(cursor ?? undefined);
-        if (requestId !== sessionRequestRef.current) return;
-        const ids = new Set(loaded.map((session) => session.id));
-        loaded = [...loaded, ...result.page.filter((session) => !ids.has(session.id))];
-        cursor = result.cursor;
-      } while (cursor && loaded.length < target);
-      loadedCountRef.current = loaded.length;
-      setSessions(loaded);
-      setNextCursor(cursor);
-      setError(false);
-    } catch {
-      if (requestId !== sessionRequestRef.current) return;
-      setError(true);
-    } finally {
-      if (!quiet && requestId === sessionRequestRef.current) setLoading(false);
-    }
-  }, [fetchSessionPage]);
-
-  const loadMoreSessions = useCallback(async () => {
-    if (!nextCursor || loadingMoreRef.current) return;
-    const generation = filterGenerationRef.current;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
-    setActionError(null);
-    try {
-      const { page, cursor } = await fetchSessionPage(nextCursor);
-      if (generation !== filterGenerationRef.current) return;
-      // Supersede a refresh that started before this page arrived.
-      sessionRequestRef.current += 1;
-      setSessions((current) => {
-        const ids = new Set(current.map((session) => session.id));
-        const next = [...current, ...page.filter((session) => !ids.has(session.id))];
-        loadedCountRef.current = next.length;
-        return next;
-      });
-      setNextCursor(cursor);
-    } catch (cause) {
-      if (generation === filterGenerationRef.current) setActionError(cause instanceof Error ? cause.message : "Unable to load more sessions");
-    } finally {
-      loadingMoreRef.current = false;
-      setLoadingMore(false);
-    }
-  }, [fetchSessionPage, nextCursor]);
-
-  useEffect(() => {
-    void loadSessions();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void loadSessions(true);
-    }, 30000);
-    return () => window.clearInterval(timer);
-  }, [loadSessions, refreshKey]);
+  const { sessions, loading, loadingMore, error, nextCursor, reload: loadSessions, loadMore: loadMoreSessions, loadMoreError } =
+    useSessionCatalog(fetchSessionPage, { refreshKey, poll: true });
 
   // Terminal/Codex runtime pushes are a strong signal the session catalog
   // (Codex-owned disk state, not covered by the status stream) may also have
@@ -742,7 +669,7 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
       </div>}
       <ProviderRow provider="codex" label="Codex" badge="C" badgeColor="var(--accent)" open={codexOpen} count={codexTerminals.length + codexHistory.length} running={codexTerminals.filter(terminalIsBusy).length + sessions.filter((session) => session.runtime?.state === "running" || session.runtime?.state === "approval").length} onToggle={() => setCodexOpen((value) => !value)} onNewAgent={onNewAgent} onNewChat={onNewCodexChat ? () => onNewCodexChat(cwd) : undefined} />
       {codexOpen && <div style={sessionListStyle}>
-        <div style={{ margin: "3px 0 6px" }}><ChatListTools kind="Codex" query={sessionQuery} archived={showArchived} onQuery={setSessionQuery} onArchived={setShowArchived} /></div>
+        <div style={{ margin: "3px 0 6px" }}><ChatListTools kind="Codex" {...codexFilter} /></div>
         {actionError && <div role="alert" style={errorStyle}>{actionError}</div>}
         {!showArchived && codexTerminals.some((terminal) => terminal.state !== "running") && <button type="button" onClick={() => setPendingAction({ kind: "clear", provider: "codex", count: codexTerminals.filter((terminal) => terminal.state !== "running").length })} style={clearEndedStyle}>Clear ended terminals</button>}
         {!showArchived && codexTerminals.map((terminal) => <TerminalRow key={terminal.id} terminal={terminal} current={active?.terminalId === terminal.id} preferredLabel={sessions.find((session) => session.id === terminal.sourceSessionId)?.name} onOpen={onOpenTerminal} onStop={(item) => setPendingAction({ kind: "terminal", action: "stop", terminal: item })} onRemove={(item) => setPendingAction({ kind: "terminal", action: "remove", terminal: item })} />)}
@@ -752,11 +679,11 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
               : codexHistory.filter((session) => !session.bot).map(codexRow)}
         <BotFolder listKey={`codex:${cwd}`} items={codexHistory.flatMap((session) => session.bot ? [session] : [])} query={sessionQuery} reveal={revealing?.sessionId ? { id: revealing.sessionId, key: revealing.key } : null} render={(items) => items.map(codexRow)}
           activity={(items) => ({ running: items.filter((session) => session.runtime?.state === "running").length, replyPending: items.filter((session) => session.runtime?.state === "approval").length })} />
-        {!loading && !error && nextCursor && <button type="button" disabled={loadingMore} onClick={() => void loadMoreSessions()} style={retryStyle}>{loadingMore ? "Loading…" : "Load more sessions"}</button>}
+        {!loading && !error && nextCursor && <button type="button" disabled={loadingMore} onClick={() => void loadMoreSessions()} style={retryStyle}>{loadingMore ? "Loading…" : loadMoreError ? "Couldn't load more · Retry" : "Load more sessions"}</button>}
       </div>}
       <ProviderRow provider="claude" label="Claude" badge="A" badgeColor="#d97706" open={claudeOpen} count={claudeTerminals.length + claudeHistory.length} running={claudeTerminals.filter(terminalIsBusy).length + claudeHistory.filter((session) => session.runtime?.owner === "chat" && session.runtime.state !== "idle").length} onToggle={() => setClaudeOpen((value) => !value)} onNewAgent={onNewAgent} onNewChat={onNewClaudeChat ? () => onNewClaudeChat(cwd) : undefined} />
       {claudeOpen && <div style={sessionListStyle}>
-        <div style={{ margin: "3px 0 6px" }}><ChatListTools kind="Claude" query={claudeQuery} archived={claudeShowArchived} onQuery={setClaudeQuery} onArchived={setClaudeShowArchived} /></div>
+        <div style={{ margin: "3px 0 6px" }}><ChatListTools kind="Claude" {...claudeFilter} /></div>
         {claudeError && !claudeLaunch && <div role="alert" style={errorStyle}>{claudeError}</div>}
         {!claudeShowArchived && claudeTerminals.some((terminal) => terminal.state !== "running") && <button type="button" onClick={() => setPendingAction({ kind: "clear", provider: "claude", count: claudeTerminals.filter((terminal) => terminal.state !== "running").length })} style={clearEndedStyle}>Clear ended terminals</button>}
         {!claudeShowArchived && claudeTerminals.map((terminal) => <TerminalRow key={terminal.id} terminal={terminal} current={active?.terminalId === terminal.id} preferredLabel={claudeCatalog.sessions.find((session) => session.id === terminal.sourceSessionId && terminal.launchMode === "resume")?.title} onOpen={onOpenTerminal} onStop={(item) => setPendingAction({ kind: "terminal", action: "stop", terminal: item })} onRemove={(item) => setPendingAction({ kind: "terminal", action: "remove", terminal: item })} />)}

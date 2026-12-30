@@ -1529,6 +1529,12 @@ span.linenumber {
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
 }
+.agent-action-hint { display: none; }
+@media (hover: none), (max-width: 719px) {
+  .agent-action-menu:has(.agent-action-hint) { min-width: min(268px, calc(100vw - 16px)); }
+  .agent-action-menu-item:has(.agent-action-hint) { flex-direction: column; align-items: flex-start !important; }
+  .agent-action-hint { display: block; padding-top: 3px; color: var(--text-muted); font-size: 12px; line-height: 1.5; white-space: normal; }
+}
 .agent-terminal {
   position: relative;
   display: flex;

@@ -117,6 +117,8 @@ function handleRequest(req, res) {
     if (req.method !== "POST" || !auth.safeEqual(req.headers["x-pi-web-internal"], global.__piWebInternalTerminalToken)) return writeJson(res, 403, { error: "internal endpoint" });
     return handle(req, res);
   }
+  // The dedicated webhook route requires its own per-Bot bearer key and only queues requests.
+  if (req.method === "POST" && req.url === "/api/bot-webhook") return handle(req, res);
   const publicPath = isPublicAsset(url.pathname) || url.pathname === "/sw.js";
   const session = auth.getSessionFromRequest(req);
 
@@ -142,6 +144,11 @@ function handleRequest(req, res) {
   // Every signed-in response is tracked until it finishes, so signing this device
   // out also ends the long ones (event streams stay open for hours).
   if (session) res.once("close", auth.trackConnection(req, () => res.destroy()));
+  const sessionRoute = /^\/api\/(?:agent|sessions|(?:claude|codex)\/(?:sessions|chat|app|threads))\/([^/]+)/.exec(url.pathname);
+  if (sessionRoute && require("./bot-session-index.cjs").hidden(sessionRoute[1])) {
+    res.writeHead(404, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    return res.end(JSON.stringify({ error: "Open this session from Bot Tasks" }));
+  }
   if (req.method !== "GET" && /^\/api\/(agent|codex|claude|task-schedules|development-tasks)(\/|$)/.test(url.pathname)) restart.track(res);
   if (url.pathname === "/api/follow-ups") {
     if (!auth.isSameOrigin(req)) return writeJson(res, 403, { error: "cross-origin request rejected" });

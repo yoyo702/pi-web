@@ -10,6 +10,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { allowFileRoot } from "./allowed-roots";
 import { GIT_LONG_TIMEOUT_MS, GIT_TIMEOUT_MS, runGit } from "./git-exec";
+import { diffArgs, previewPatch, reviewInfo, snapshot } from "./bot-git-snapshot";
 import { conflict } from "./http-error";
 import type { BotWork, BotWorkChange, BotWorktree } from "./bot-types";
 
@@ -168,10 +169,22 @@ export async function updateBotWork(work: BotWork): Promise<BotWorktree> {
 }
 
 /** One squashed commit of the work on its base branch, then the worktree and branch are removed. */
-export async function mergeBotWork(work: BotWork, botName: string): Promise<{ commitSha?: string }> {
-  const worktree = work.worktree!, { repoRoot, branch, base } = worktree;
-  const there = existsSync(worktree.path), source = there ? await commitRest(worktree, work.title) : await sha(repoRoot, `refs/heads/${branch}`);
-  const target = await sha(repoRoot, `refs/heads/${base}`), added = await raw(repoRoot, ["--diff-filter=A", `${target}...${source}`]);
+export async function mergeBotWork(work: BotWork, botName: string, version: string): Promise<{ commitSha?: string; retained?: true }> {
+  const worktree = work.worktree!, { repoRoot, base } = worktree;
+  const approved = await snapshot(work, "merge");
+  if (approved.version !== version) throw changed();
+  const { target, tree: content, source: tip } = approved;
+  // No add/commit in the live checkout. Even if another process writes there
+  // during the merge, only the reviewed immutable tree can reach the target.
+  if (approved.stagedOnly) throw conflict("The index contains separate changes. Commit or unstage them before merging.");
+  const marked = (worktree.conflicts ?? []).filter(file => {
+    try { return /^(?:<{7}|>{7})(?: |$)/m.test(readFileSync(join(worktree.path, file), "utf8")); } catch { return false; }
+  });
+  if (marked.length) throw conflict(`工作树里还有冲突标记：${listed(marked)}`);
+  const committed = (await raw(repoRoot, ["--diff-filter=A", `${target}...${tip}`])).map(afterTab).filter(isLocal(worktree));
+  if (committed.length) throw conflict(`没有合并：它提交了只为测试带过去的本地文件：${listed(committed)}`);
+  const source = (await git(repoRoot, [...PLAIN, "commit-tree", content, "-p", tip, "-m", work.title])).trim();
+  const added = await raw(repoRoot, ["--diff-filter=A", `${target}...${source}`]);
   refuseNested(nested(added));
   const carried = added.map(afterTab).filter(isLocal(worktree));
   if (carried.length) throw conflict(`没有合并：它提交了只为测试带过去的本地文件：${listed(carried)}。让这个活把它们从提交里去掉，再合并`);
@@ -185,9 +198,11 @@ export async function mergeBotWork(work: BotWork, botName: string): Promise<{ co
   }
   let commitSha: string | undefined;
   if (tree !== (await git(repoRoot, ["rev-parse", `${target}^{tree}`])).trim()) {
-    commitSha = (await git(repoRoot, ["commit-tree", tree, "-p", target, "-m", work.title, "-m", `Bot: ${botName}\nBot-Work: ${work.id}`])).trim();
-    const current = (await git(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+    commitSha = (await git(repoRoot, [...PLAIN, "commit-tree", tree, "-p", target, "-m", work.title, "-m", `Bot: ${botName}\nBot-Work: ${work.id}`])).trim();
+    if ((await snapshot(work)).version !== version) throw changed();
     const listed = await git(repoRoot, ["worktree", "list", "--porcelain"]);
+    const current = (await git(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+    if (await sha(repoRoot, "refs/heads/" + base) !== target) throw changed();
     try {
       if (current === base) await git(repoRoot, ["-c", "merge.autoStash=false", "merge", "--ff-only", "-q", commitSha], GIT_LONG_TIMEOUT_MS);
       else if (listed.split("\n").includes(`branch refs/heads/${base}`)) throw new Error(`${base} 在另一个工作树里打开着`);
@@ -199,16 +214,22 @@ export async function mergeBotWork(work: BotWork, botName: string): Promise<{ co
   }
   try {
     // Something may still have written there: only what was merged is deleted.
-    if (there && (await sha(worktree.path, "HEAD") !== source || lines(await git(worktree.path, ["-c", "core.quotePath=false", "status", "--porcelain"])).some((line) => !isLocal(worktree)(line.slice(3).replace(/\/$/, ""))))) throw new Error("it changed during the merge");
-    await removeWorktree(worktree);
-  } catch (error) { console.warn(`[bots] merged ${work.id}, but its worktree is still there: ${reason(error)}`); }
+    const after = await snapshot(work);
+    if (after.fingerprint !== approved.fingerprint || after.target !== (commitSha ?? target)) throw changed();
+    await removeWorktree(worktree, tip);
+  } catch (error) {
+    console.warn(`[bots] merged ${work.id}, but cleanup was skipped: ${reason(error)}`);
+    return { commitSha, retained: true };
+  }
   return commitSha ? { commitSha } : {};
 }
 
-async function removeWorktree({ repoRoot, path, branch }: BotWorktree): Promise<void> {
+const changed = () => conflict("Worktree or base changed. Review the diff and confirm again.");
+
+async function removeWorktree({ repoRoot, path, branch }: BotWorktree, tip: string): Promise<void> {
   if (existsSync(path)) await git(repoRoot, ["worktree", "remove", "--force", path], GIT_LONG_TIMEOUT_MS);
   else await git(repoRoot, ["worktree", "prune"]);
-  await git(repoRoot, ["branch", "-D", branch]);
+  await git(repoRoot, ["update-ref", "-d", "refs/heads/" + branch, tip]);
 }
 
 /** Clears away a worktree no session has used yet, however far it got. */
@@ -221,4 +242,39 @@ async function dropUnused(repoRoot: string, path: string, branch: string): Promi
 }
 
 /** Deletes the work's worktree and branch with everything in them. */
-export const discardBotWork = (work: BotWork): Promise<void> => removeWorktree(work.worktree!);
+export async function discardBotWork(work: BotWork, version: string) {
+  const current = await snapshot(work);
+  if (version !== current.version) throw changed();
+  await removeWorktree(work.worktree!, current.source);
+}
+
+/** Review the task's own checkout. Never change the index, even for untracked files. */
+export async function botDiff(work: BotWork) {
+  // A project may be a subdirectory. Merge includes the entire task branch.
+  const cwd = work.worktree?.path ?? work.cwd;
+  if (work.delivery || !cwd || !existsSync(cwd)) throw conflict("Checkout removed. The work report is still available.");
+  if (work.worktree && (!work.cwd || !existsSync(work.cwd) ||
+    realpathSync(work.cwd) !== join(realpathSync(cwd), relative(realpathSync(work.worktree.repoRoot), realpathSync(work.projectRoot))) ||
+    (await git(cwd, ["branch", "--show-current"])).trim() !== work.worktree.branch)) throw conflict("The task branch has changed");
+  if (work.worktree) {
+    const view = await snapshot(work, "diff");
+    return { ...reviewInfo(view), base: work.worktree.base, from: view.from, patch: view.patch.slice(0,500_000), truncated: view.patch.length > 500_000 };
+  }
+  let patch = await previewPatch(cwd, [...diffArgs, "HEAD", "--", "."]);
+  const files = (await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."])).split("\0").filter(Boolean);
+  for (const file of files.slice(0, 80)) {
+    if (patch.length > 500_000) break;
+    patch += await previewPatch(cwd, [...diffArgs, "--no-index", "--", "/dev/null", file], undefined, 500_000 - patch.length);
+  }
+  return { version: undefined, base: "HEAD (shared checkout)", from:"HEAD", patch: patch.slice(0, 500_000), truncated: patch.length > 500_000 || files.length > 80 };
+}
+
+export async function unusedCheckout(work: BotWork) {
+  const tree = work.worktree;
+  if (!tree || !existsSync(tree.path)) return false;
+  try {
+    return (await git(tree.path,["branch","--show-current"])).trim() === tree.branch &&
+      await sha(tree.path,"HEAD") === tree.baseSha &&
+      !(await git(tree.path,["status","--porcelain","-z","--untracked-files=all"]));
+  } catch { return false; }
+}

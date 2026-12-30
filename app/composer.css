@@ -90,8 +90,7 @@
 .composer[data-compact] .composer-model > svg { display: none; }
 .composer[data-compact] .composer-model > span { text-align: center; }
 .composer[data-compact] .composer-model > span > * { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
-.composer[data-compact] .is-stop:not(:has(> svg)) { padding: 0 9px; }
-.composer[data-compact] .is-stop:has(> svg) { width: 38px; margin: 0; padding: 0; border: 0; background: none; }
+.composer[data-compact] .is-stop { width: 38px; margin: 0; padding: 0; border: 0; background: none; }
 .composer[data-compact] .is-stop > svg + span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 @media (min-width: 641px) { .composer-frame.is-pi ~ .chat-destination { padding-right: 52px; } }

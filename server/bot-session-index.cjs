@@ -13,7 +13,7 @@ const MAX_SESSIONS = 10_000;
 const file = () => path.join(process.env.TIANFORGE_BOTS_DIR || path.join(os.homedir(), ".tianforge", "bots"), "sessions.json");
 const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-let known = { version: "", names: {}, sessions: {} };
+let known = { version: "", names: {}, sessions: {}, workspace: {}, access: {} };
 function read() {
   const stat = fs.statSync(file(), { throwIfNoEntry: false });
   const version = stat ? `${file()} ${stat.ino} ${stat.mtimeMs} ${stat.size}` : "";
@@ -21,31 +21,45 @@ function read() {
   let value = {};
   try { if (stat) value = JSON.parse(fs.readFileSync(file(), "utf8")); }
   catch (error) { console.warn(`[bots] ${file()} cannot be read: ${error.message}`); }
-  return known = { version, names: isRecord(value.names) ? value.names : {}, sessions: isRecord(value.sessions) ? value.sessions : {} };
+  return known = { version, access: isRecord(value.access) ? value.access : {}, names: isRecord(value.names) ? value.names : {}, sessions: isRecord(value.sessions) ? value.sessions : {}, workspace: isRecord(value.workspace) ? value.workspace : {} };
 }
-function write(names, sessions) {
+// Workspace workers share the main chat's cwd. Keep their role even after the ordinary display index rolls over.
+function write(names, sessions, workspace, access = read().access) {
   const target = file(), temp = `${target}.${crypto.randomUUID()}.tmp`;
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   try {
-    fs.writeFileSync(temp, JSON.stringify({ names, sessions: Object.fromEntries(Object.entries(sessions).slice(-MAX_SESSIONS)) }), { mode: 0o600, flag: "wx" });
+    fs.writeFileSync(temp, JSON.stringify({ names, workspace, access, sessions: Object.fromEntries(Object.entries(sessions).slice(-MAX_SESSIONS)) }), { mode: 0o600, flag: "wx" });
     fs.renameSync(temp, target);
   } finally { fs.rmSync(temp, { force: true }); }
 }
 
 /** `ids` were started for work of this Bot. */
-function noteBotSessions(bot, ids) {
-  const { names, sessions } = read();
+function noteBotSessions(bot, ids, workspaceIds = []) {
+  const { names, sessions, workspace } = read();
   const fresh = ids.filter((id) => sessions[id] !== bot.id);
-  if (fresh.length) write({ ...names, [bot.id]: bot.name }, { ...sessions, ...Object.fromEntries(fresh.map((id) => [id, bot.id])) });
+  const local = workspaceIds.filter((id) => workspace[id] !== bot.id);
+  if (fresh.length || local.length) write({ ...names, [bot.id]: bot.name },
+    { ...sessions, ...Object.fromEntries(fresh.map((id) => [id, bot.id])) },
+    { ...workspace, ...Object.fromEntries(local.map((id) => [id, bot.id])) });
 }
 function renameBot({ id, name }) {
-  const { names, sessions } = read();
-  if (names[id] !== undefined && names[id] !== name) write({ ...names, [id]: name }, sessions);
+  const { names, sessions, workspace } = read();
+  if (names[id] !== undefined && names[id] !== name) write({ ...names, [id]: name }, sessions, workspace);
 }
 /** The session with `bot: { id, name }` when one started it. */
 function withBot(session) {
-  const { names, sessions } = read(), id = sessions[session.id];
+  if (taken(session.id)) return session;
+  const { names, sessions, workspace } = read(), id = workspace[session.id] ?? sessions[session.id];
   return typeof id === "string" ? { ...session, bot: { id, name: String(names[id] ?? "Bot") } } : session;
 }
 
-module.exports = { noteBotSessions, renameBot, withBot };
+const hidden = (id) => read().access[id] === "private";
+const taken = (id) => read().access[id] === "user";
+function visibility(id, mode) {
+  const { names, sessions, workspace, access } = read();
+  const next = { ...access };
+  if (mode === "project") delete next[id];
+  else next[id] = mode;
+  write(names, sessions, workspace, next);
+}
+module.exports = { hidden, taken, visibility, noteBotSessions, renameBot, withBot, isWorkspaceWorker: (id) => typeof read().workspace[id] === "string" };

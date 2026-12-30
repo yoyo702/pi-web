@@ -1,3 +1,4 @@
+import { sessionIndex } from "@/lib/bot-store";
 import { forgetSessionInfo } from "@/lib/session-info-cache";
 import { readSessionLiveState } from "@/lib/session-live-state";
 import { sessionAdvancing } from "@/lib/session-advancing";
@@ -142,6 +143,7 @@ export async function GET(
 ) {
   const start = performance.now();
   const { id } = await params;
+  if (sessionIndex().hidden(id)) return Response.json({ error: "Open this session from Bot Tasks" }, { status: 404 });
   try {
     const filePath = await resolveSessionPath(id);
     if (!filePath) {
@@ -157,7 +159,20 @@ export async function GET(
         return null;
       }) : undefined;
     // An append during parsing must not stamp older messages with a newer revision.
-    const revision = statSync(filePath);
+    const revision = statSync(filePath, { throwIfNoEntry: false });
+    if (!revision) {
+      // Pi registers a new session before the first assistant message flushes
+      // its JSONL. Leave the writer alone and let the live stream fill the view.
+      const live = getRpcSession(id);
+      if (live?.isAlive() && live.sessionFile === filePath) {
+        return sessionJson(req, {
+          agentState, sessionId: id, filePath, size: 0, latestLeafId: null, messagesToTip: 0,
+          info: null, leafId: null, tree: [], context: buildSessionContext([], null),
+        });
+      }
+      invalidateSessionPathCache(id);
+      return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    }
     const sm = openSessionForRead(filePath);
     const entries = sm.getEntries() as Array<{ id: string }> as never;
     const latestLeafId = sm.getLeafId();
@@ -224,6 +239,7 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if (sessionIndex().hidden(id)) return Response.json({ error: "Open this session from Bot Tasks" }, { status: 404 });
   try {
     const { name, archived } = await req.json() as { name?: string; archived?: boolean };
     if (typeof name !== "string" && typeof archived !== "boolean") {
@@ -253,6 +269,7 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if (sessionIndex().hidden(id)) return Response.json({ error: "Open this session from Bot Tasks" }, { status: 404 });
   try {
     const filePath = await resolveSessionPath(id);
     if (!filePath) {

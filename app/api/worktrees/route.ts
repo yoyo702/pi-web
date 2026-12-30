@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { existsSync } from "fs";
+import { existsSync, realpathSync } from "fs";
 import { addWorktree, listWorktrees, removeWorktree, resolveProject } from "@/lib/worktree";
 import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
 import { errorResponse } from "@/lib/http-error";
@@ -38,10 +38,13 @@ export async function GET(req: Request) {
     // file explorer to browse them even before they have any session (the
     // in-memory allowlist from addWorktree does not survive server restarts).
     for (const w of worktrees) allowFileRoot(w.path);
+    // Before the first commit rev-parse HEAD fails and its cached result can outlive that commit.
+    // The fresh checkout list still identifies a repository root.
+    const realCwd = !project.isTopLevel && isGit && existsSync(cwd) ? realpathSync(cwd) : null;
     return NextResponse.json({
       projectRoot: project.projectRoot,
       isGit,
-      isTopLevel: project.isTopLevel,
+      isTopLevel: project.isTopLevel || worktrees.some((tree) => tree.path === realCwd),
       worktrees,
     });
   } catch (error) {

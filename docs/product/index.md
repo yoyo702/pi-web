@@ -4,6 +4,8 @@
 
 [Hub 手机与多机计划及验收进度](./hub-roadmap.md)
 
+[Bot 第二轮实施计划与验收 TODO](./bots-roadmap.md) · [Kettu 源码对照与实测结果](./bots-audit.md)
+
 | 功能 | 入口 | 文档 |
 | --- | --- | --- |
 | 日常开发工作台 | 布局、Git 审查、成果版本、终端输出、Hub 工作流和用量 | [工作台](./workbench.md) |

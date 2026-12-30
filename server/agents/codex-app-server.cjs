@@ -2,6 +2,7 @@
 "use strict"; // Optional Codex app-server process manager.
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
+const { join } = require("node:path");
 const workspaceStatus = require("../workspace-status.cjs");
 const requests = require("./codex-requests.cjs");
 const notifications = require("../notifications.cjs");
@@ -209,6 +210,7 @@ function spawnRuntime(threadId, cwd) {
   // Event sequence numbers restart with each process; runtimeId lets a
   // reconnecting client tell a new process from the one it last saw.
   const state = { child, threadId, cwd, runtimeId: crypto.randomUUID().slice(0, 8), nextId: 1, nextEventSeq: 1, activeTurnId: null, pending: new Map(), incoming: new Map(), listeners: new Set(), buffer: "", stderrTail: "", failure: null, events: [], idleTimer: null, loaded: false };
+  child.once("exit", () => state.skillStage?.done());
   attachProjectRoot(state, cwd);
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => { state.buffer += chunk; let index; while ((index = state.buffer.indexOf("\n")) >= 0) { const line = state.buffer.slice(0, index); state.buffer = state.buffer.slice(index + 1); try { handleProtocolMessage(state, JSON.parse(line)); } catch {} } });
@@ -232,6 +234,41 @@ function botOptions(state) {
     tool_timeout_sec: 86_400, tools: Object.fromEntries(bot.mcp.tools.map((tool) => [tool, { approval_mode: "approve" }])),
   } } } };
 }
+// One app-server per thread. Register before start/resume and recheck the
+// manifest at idle turn boundaries. Never persist paths in the user's config.
+async function syncBotSkills(state, owner) {
+  const hooks = global.__tianforgeBotAgents;
+  const snapshot = await hooks?.sessionSkills?.("codex", state.cwd, state.threadId || "", owner);
+  if (snapshot?.fingerprint === state.skillFingerprint) return;
+  state.skillReport = snapshot ? { botId: snapshot.botId, role: snapshot.role, fingerprint: snapshot.fingerprint,
+    state: "pending" } : null;
+  const old = state.skillStage;
+  const next = snapshot?.enabled.length ? hooks.stageSkills(snapshot, "codex") : null;
+  let verified = true;
+  if (old || next) {
+    try {
+      await state.request("skills/extraRoots/set", { extraRoots: next ? [next.skills] : [] });
+      const listed = await state.request("skills/list", { cwds: [state.cwd], forceReload: true });
+      const paths = new Set(listed.data.flatMap(row => row.skills.filter(s => s.enabled).map(s => s.path)));
+      if (next) verified = snapshot.enabled.every(s => paths.has(join(next.skills, s.name, "SKILL.md")));
+    } catch (error) {
+      next?.done();
+      // Unknown methods on older app-servers leave the compatibility tool available.
+      if (!old && /unknown method|method not found|unsupported method/i.test(error.message)) {
+        state.skillFingerprint = snapshot?.fingerprint;
+        state.skillReport.state = "unavailable";
+        return;
+      }
+      if (state.skillReport) state.skillReport.state = "unavailable";
+      state.skillFingerprint = null;
+      throw error;
+    }
+    old?.done();
+    state.skillStage = next;
+  }
+  state.skillFingerprint = snapshot?.fingerprint;
+  if (state.skillReport) state.skillReport.state = !verified ? "unavailable" : next ? "loaded" : "empty";
+}
 const INITIALIZE = { clientInfo: { name: "pi-web", version: "0.8.1" }, capabilities: {} };
 function start({ threadId, cwd, model, serviceTier, approvalPolicy = "untrusted", sandbox }) {
   if (sessions.has(threadId)) { const existing = sessions.get(threadId); if (existing.loaded) { cancelIdleShutdown(existing); scheduleIdleShutdown(existing); } return existing; }
@@ -241,20 +278,21 @@ function start({ threadId, cwd, model, serviceTier, approvalPolicy = "untrusted"
   state.settings = { model: model || null, reasoningEffort: null, serviceTier: serviceTier || null, approvalPolicy };
   state.sandbox = sandbox;
   sessions.set(threadId, state); workspaceStatus.notify("codex_runtimes");
-  state.ready = state.request("initialize", INITIALIZE).then(() => state.request("thread/resume", { ...botOptions(state), threadId, cwd, model: model || null, serviceTier: serviceTier || null, approvalPolicy, ...(sandbox ? { sandbox } : {}) })).then((result) => { state.title = state.title || result?.thread?.name || result?.thread?.preview || ""; return result; });
+  state.ready = state.request("initialize", INITIALIZE).then(() => syncBotSkills(state)).then(() => state.request("thread/resume", { ...botOptions(state), threadId, cwd, model: model || null, serviceTier: serviceTier || null, approvalPolicy, ...(sandbox ? { sandbox } : {}) })).then((result) => { state.title = state.title || result?.thread?.name || result?.thread?.preview || ""; return result; });
   // A runtime that never resumed is useless; drop it so the next request retries.
   // The idle clock starts once the thread is loaded, not while it is loading.
   state.ready.then(() => { state.loaded = true; if (!state.idleTimer) scheduleIdleShutdown(state); }, () => { if (sessions.get(threadId) === state) stop(threadId); });
   return state;
 }
 /** Starts a new thread in `cwd`; its runtime is registered under the id Codex gives it. */
-async function create({ cwd, model, serviceTier, approvalPolicy = "untrusted", sandbox }) {
+async function create({ cwd, model, serviceTier, approvalPolicy = "untrusted", sandbox, botWorker = false, owner }) {
   const state = spawnRuntime(null, cwd);
   state.settings = { model: model || null, reasoningEffort: null, serviceTier: serviceTier || null, approvalPolicy };
   state.sandbox = sandbox;
   try {
     await state.request("initialize", INITIALIZE);
-    const result = await state.request("thread/start", { ...botOptions(state), cwd, model: model || null, serviceTier: serviceTier || null, approvalPolicy, ...(sandbox ? { sandbox } : {}) });
+    if (!botWorker || owner) await syncBotSkills(state, owner);
+    const result = await state.request("thread/start", { ...(botWorker ? {} : botOptions(state)), cwd, model: model || null, serviceTier: serviceTier || null, approvalPolicy, ...(sandbox ? { sandbox } : {}) });
     if (typeof result?.thread?.id !== "string") throw Object.assign(new Error("Codex did not return a thread id"), { code: "runtime_unavailable" });
     state.threadId = result.thread.id;
   } catch (error) {
@@ -269,7 +307,7 @@ async function create({ cwd, model, serviceTier, approvalPolicy = "untrusted", s
 }
 // `sandbox` also applies to a thread that was loaded with another one.
 const SANDBOX_POLICIES = { "read-only": "readOnly", "workspace-write": "workspaceWrite" };
-async function prompt(state, text, model = null, approvalPolicy = null, images = [], clientUserMessageId = null, effort = null, serviceTier = null, sandbox = null) { await state.ready; if (!state.title && text) state.title = text; const result = await state.request("turn/start", { threadId: state.threadId, cwd: state.cwd, input: [...(text ? [{ type: "text", text }] : []), ...images.map((url) => ({ type: "image", url }))], clientUserMessageId, approvalPolicy, model, effort, serviceTier, summary: "auto", ...(sandbox && sandbox !== state.sandbox ? { sandboxPolicy: { type: SANDBOX_POLICIES[sandbox] } } : {}) }); if (sandbox) state.sandbox = sandbox; if (state.settings) { if (model) state.settings.model = model; if (effort) state.settings.reasoningEffort = effort; if (serviceTier) state.settings.serviceTier = serviceTier; if (approvalPolicy) state.settings.approvalPolicy = approvalPolicy; } state.activeTurnId = result?.turn?.id || result?.id || state.activeTurnId; if (state.activeTurnId) cancelIdleShutdown(state); workspaceStatus.notify("codex_runtimes"); return result; }
+async function prompt(state, text, model = null, approvalPolicy = null, images = [], clientUserMessageId = null, effort = null, serviceTier = null, sandbox = null) { await state.ready; await syncBotSkills(state); if (!state.title && text) state.title = text; const result = await state.request("turn/start", { threadId: state.threadId, cwd: state.cwd, input: [...(text ? [{ type: "text", text }] : []), ...images.map((url) => ({ type: "image", url }))], clientUserMessageId, approvalPolicy, model, effort, serviceTier, summary: "auto", ...(sandbox && sandbox !== state.sandbox ? { sandboxPolicy: { type: SANDBOX_POLICIES[sandbox] } } : {}) }); if (sandbox) state.sandbox = sandbox; if (state.settings) { if (model) state.settings.model = model; if (effort) state.settings.reasoningEffort = effort; if (serviceTier) state.settings.serviceTier = serviceTier; if (approvalPolicy) state.settings.approvalPolicy = approvalPolicy; } state.activeTurnId = result?.turn?.id || result?.id || state.activeTurnId; if (state.activeTurnId) cancelIdleShutdown(state); workspaceStatus.notify("codex_runtimes"); return result; }
 // Adds input to the running turn. Codex refuses it if that turn has already ended.
 async function steer(state, text, images = [], clientUserMessageId = null) {
   await state.ready;
@@ -458,4 +496,4 @@ function inbox(id, authorize, expected) {
 
 module.exports = { get, inbox, position, configure, withRemovalLock, isRemoving, start, create, stop, stopAndWait, shutdownRuntimes, prompt, steer, readThread, command, respond, fork, interrupt, subscribe, isClaimed, isAttached, snapshot, runtimeForSession, listRuntimes, listModels, handleProtocolMessage, failState };
 
-workspaceStatus.registerProvider("codex_runtimes", (options) => ({ runtimes: listRuntimes(options) }));
+workspaceStatus.registerProvider("codex_runtimes", (options) => ({ runtimes: listRuntimes(options).filter(item => !require("../bot-session-index.cjs").hidden(item.threadId)) }));

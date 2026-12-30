@@ -40,7 +40,8 @@ import { createDevTasksExtension } from "./dev-tasks-extension";
 import { isGatedDevTaskTool } from "./dev-tasks-tools";
 import { noteWakeUserAction } from "./dev-tasks-wake";
 import { botDoneMuted, botRunNotice, noteBotUserAction } from "./bots";
-import { botIdOfCwd, botWorkspace, getBot } from "./bot-store";
+import { sessionSkills, type WorkOwner } from "./bot-session-skills";
+import { botIdOfCwd, botWorkspace, getBot, isWorkspaceWorker, sessionIndex } from "./bot-store";
 import { createBotExtension } from "./bot-extension";
 import { installRuntimeCalls } from "./pi-runtime-calls";
 import type { PiSubagentRuntime } from "./pi-subagent-runtime";
@@ -198,6 +199,8 @@ export class AgentSessionWrapper {
   // external edits.
   private lastKnownMtimeMs = 0;
   private resourceConfigFingerprint: string;
+  get skillReport() { return this.botSkillReport?.(); }
+  botSkillReport?: () => { botId: string; role: string; fingerprint: string; state: string } | null;
   private resourceReloadPromise: Promise<void> | null = null;
   private destroyPromise: Promise<void> | null = null;
   private contextRecovery: ReturnType<typeof createContextRecovery>;
@@ -245,7 +248,8 @@ export class AgentSessionWrapper {
 
   get releasedForMemoryPressure(): boolean { return this.memoryPressureReleased; }
 
-  constructor(public readonly inner: AgentSessionLike, public readonly subagents?: PiSubagentRuntime) {
+  constructor(public readonly inner: AgentSessionLike, public readonly subagents?: PiSubagentRuntime,
+    private readonly pendingSkillChange?: () => Promise<(() => void) | undefined>) {
     this.requestDiagnostics = createRequestDiagnostics(inner, getAgentDir());
     this.resourceConfigFingerprint = getResourceConfigFingerprint(inner.sessionManager.getCwd(), getAgentDir());
     this.contextRecovery = createContextRecovery(inner, { onProgress: (progress) => {
@@ -504,10 +508,15 @@ export class AgentSessionWrapper {
     if (this.isRunning()) return;
 
     const nextFingerprint = getResourceConfigFingerprint(this.inner.sessionManager.getCwd(), getAgentDir());
-    if (nextFingerprint === this.resourceConfigFingerprint) return;
+    if (!this.pendingSkillChange && nextFingerprint === this.resourceConfigFingerprint) return;
 
     this.resourceReloadPromise = (async () => {
+      const apply = await this.pendingSkillChange?.();
+      if (!apply && nextFingerprint === this.resourceConfigFingerprint) return;
       await assertMemoryCapacity();
+      apply?.();
+      // A failed reload must be retried before the next prompt.
+      this.resourceConfigFingerprint = "";
       await this.performReload();
     })().finally(() => {
       this.resourceReloadPromise = null;
@@ -1711,7 +1720,7 @@ export async function getOrStartRpcSession(sessionId: string): Promise<AgentSess
 export function getRunningRpcSessionIds(): string[] {
   const ids = new Set<string>();
   for (const [sessionId, session] of getRegistry()) {
-    if (session.isRunning()) ids.add(session.sessionId || sessionId);
+    if (session.isRunning() && !sessionIndex().hidden(session.sessionId || sessionId)) ids.add(session.sessionId || sessionId);
   }
   return [...ids];
 }
@@ -1788,7 +1797,8 @@ export async function startRpcSession(
   sessionId: string,
   sessionFile: string,
   cwd: string,
-  toolNames?: string[]
+  toolNames?: string[],
+  workOwner?: WorkOwner
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   await getStopLocks().get(sessionId);
   const registry = getRegistry();
@@ -1810,7 +1820,8 @@ export async function startRpcSession(
       installRuntimeCalls();
       // JSON IPC encodes undefined array members as null. Omit the optional
       // argument on reopen, keeping [] distinct (all tools disabled).
-      const args = toolNames == null ? [sessionId, sessionFile, cwd] : [sessionId, sessionFile, cwd, toolNames];
+      const args: unknown[] = toolNames == null ? [sessionId, sessionFile, cwd] : [sessionId, sessionFile, cwd, toolNames];
+      if (workOwner) args.push(workOwner);
       const session = await globalThis.__piRuntimeHost.start(args, {
         running: notifyRunningChange,
         event: notifyRpcSessionEvent,
@@ -1850,11 +1861,22 @@ export async function startRpcSession(
     let wrapperRef: AgentSessionWrapper | null = null;
     const folderBot = botIdOfCwd(cwd);
     const botId = folderBot && getBot(folderBot) ? folderBot : null;
+    // New workers have no ledger entry yet. On resume the persisted session id carries their role.
+    const botChat = botId && !sessionId.startsWith("__bot_work__") && !isWorkspaceWorker(sessionManager.getSessionId());
+    const resolveSkills = () => sessionSkills("pi", cwd, sessionManager.getSessionId(), workOwner);
+    let snapshot = await resolveSkills();
     const subagents = createPiSubagentRuntime(sessionManager.getSessionId(), () => wrapperRef?.inner ?? null, assertMemoryCapacity);
     const services = await traceOperation("resources.load", () => createAgentSessionServices({
       cwd,
       agentDir,
       resourceLoaderOptions: {
+        // The parent role belongs to the coordinator. Workers receive only the explicit rule sections.
+        skillsOverride: snapshot ? base => snapshot
+          ? { ...base, skills: snapshot.enabled.map(s => ({ ...s, sourceInfo: { path: s.filePath, scope: s.workspaceLocal ? "project" : "user", origin: "top-level", source: s.sourceInfo.source ?? "bot" } })) }
+          : base : undefined,
+        agentsFilesOverride: botId && !botChat ? ({ agentsFiles }) => ({
+          agentsFiles: agentsFiles.filter((file) => !file.path.endsWith(`/${botId}/AGENTS.md`)),
+        }) : undefined,
         extensionFactories: [
           createBashWatchdogExtension(),
           createQuestionIntegrityExtension(),
@@ -1863,7 +1885,7 @@ export async function startRpcSession(
           createSubAgentConfigExtension(),
           createPiSubagentExtension(subagents, () => wrapperRef?.publishSubagents()),
           createDevTasksExtension(subagents, () => sessionManager.getSessionId()),
-          ...(botId ? [createBotExtension(botId, () => sessionManager.getSessionId())] : []),
+          ...(botChat ? [createBotExtension(botId, () => sessionManager.getSessionId())] : []),
           createEmptySystemPromptExtension(() => wrapperRef?.forcesEmptySystemPrompt ?? toolNames?.length === 0),
         ],
       },
@@ -1887,7 +1909,18 @@ export async function startRpcSession(
       inner.setActiveToolsByName(withExtensionTools(inner, toolNames));
     }
 
-    const wrapper = new AgentSessionWrapper(inner, subagents);
+    const wrapper = new AgentSessionWrapper(inner, subagents, snapshot ? async () => {
+      const next = await resolveSkills();
+      if (snapshot?.fingerprint === next?.fingerprint) return;
+      return () => { snapshot = next; };
+    } : undefined);
+    if (snapshot) wrapper.botSkillReport = () => {
+      if (!snapshot) return null;
+      const installed = new Set(inner.resourceLoader.getSkills().skills.map(s => s.filePath));
+      const { botId, role, fingerprint, enabled } = snapshot;
+      const matches = enabled.length === installed.size && enabled.every(s => installed.has(s.filePath));
+      return { botId, role, fingerprint, state: !matches ? "unavailable" : enabled.length ? "loaded" : "empty" };
+    };
     wrapperRef = wrapper;
     void resolveProject(cwd).then(project => { wrapper.progressProjectRoot = project.projectRoot; }, () => {});
     // When all tools are disabled, send an empty system prompt (see

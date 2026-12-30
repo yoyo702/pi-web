@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 "use strict"; // Optional Claude Code session API.
 
-const { withBot } = require("../bot-session-index.cjs");
+const { publicSession, listSessionPage } = require("./session-reads.cjs");
 const catalog = require("./claude-sessions.cjs");
 const terminalApi = require("./terminal-api.cjs");
 const terminalManager = require("./terminal-manager.cjs");
@@ -10,15 +10,7 @@ const externalClaude = require("./claude-external.cjs");
 const projectRoot = require("./project-root.cjs");
 const { readBody } = require("../http-body.cjs");
 
-// Session file paths stay on the server. The runtime is the terminal resuming
-// the session or the Claude Chat process writing it.
-function runtimeFor(id) { return terminalManager.runtimeForSession(id) ?? claudeChat.runtimeForSession(id); }
-function withRuntime(session) {
-  const result = { ...session, runtime: runtimeFor(session.id) };
-  delete result.path;
-  delete result.modifiedAt;
-  return withBot(result);
-}
+const withRuntime = (session) => publicSession("claude", session);
 
 const STATUS = { invalid_session: 400, invalid_cwd: 400, invalid_body: 400, invalid_name: 400, forbidden_cwd: 403, not_found: 404, session_busy: 409 };
 function json(res, status, body) { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(body)); }
@@ -58,16 +50,16 @@ async function handle(req, res, url) {
         const { sessions } = catalog.listRecentSessions({ limit: url.searchParams.get("limit") || 20 });
         const roots = new Map(await Promise.all([...new Set(sessions.map((session) => session.cwd))]
           .map(async (cwd) => [cwd, await projectRoot.resolveProjectRoot(cwd)])));
-        return json(res, 200, { sessions: sessions.map((session) => ({ ...withRuntime(session), projectRoot: roots.get(session.cwd) })), nextCursor: null });
+        return json(res, 200, { sessions: sessions.filter((s) => !require("../bot-session-index.cjs").hidden(s.id)).map((session) => ({ ...withRuntime(session), projectRoot: roots.get(session.cwd) })), nextCursor: null });
       }
-      const { sessions, nextCursor } = catalog.listSessions({
+      const { sessions, nextCursor } = await listSessionPage("claude", {
         cwd: requireCwd(url.searchParams.get("cwd")),
         query: url.searchParams.get("q") || "",
         archived: url.searchParams.get("archived") === "true",
         cursor: url.searchParams.get("cursor") || undefined,
         limit: url.searchParams.get("limit") || 50,
       });
-      return json(res, 200, { sessions: sessions.map(withRuntime), nextCursor });
+      return json(res, 200, { sessions, nextCursor });
     }
     if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
     const [id, action] = url.pathname.split("/").slice(4);

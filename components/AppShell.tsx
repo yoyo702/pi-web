@@ -29,7 +29,7 @@ import { ProjectBottomBar } from "./ProjectBottomBar";
 import { useBottomBar } from "@/hooks/useBottomBar";
 import { useBotPlaces, useBotView } from "@/hooks/useBotPlaces";
 import { useBots } from "@/hooks/useBots";
-import { isBotWorkspace } from "@/lib/bot-types";
+import { isBotWorkspace, type BotAgent, type BotEngine } from "@/lib/bot-types";
 import { BotPage, NewBotPage } from "./bots/BotPage";
 import { BotPanel } from "./bots/BotPanel";
 import { HubObscured, useHubPresence } from "@/hooks/useHubNotifications";
@@ -1350,10 +1350,28 @@ export function AppShell() {
     dispatchCenter({ type: "open", tab: { id: codexChatTabId(target.sessionId), kind: "codex-chat", sourceSessionId: target.sessionId, ...fields }, mergeExisting: target.sessionName ? fields : settings });
   }, [isMobile]);
 
-  const handleNewCodexChat = useCallback((cwd: string) => {
+  /** Empty chats from the sidebar, a handoff or a Bot all use the same tab and draft keys. */
+  const newWorkspaceChat = useCallback((cwd: string, target: BotEngine | BotAgent, draft?: string) => {
+    const engine = typeof target === "string" ? target : target.engine;
+    const botAgent = typeof target === "string" ? null : target;
+    const id = engine === "pi" ? "pi" : (engine === "codex" ? codexChatTabId : claudeChatTabId)(`new-${randomId()}`);
+    if (draft) {
+      const key = engine === "pi" ? `new:${cwd}` : `${engine}:${id}`;
+      const previous = getDraft(key);
+      setDraft(key, { value: [draft, previous?.value].filter((part) => part?.trim()).join("\n\n"), images: previous?.images ?? [] });
+    }
+    if (engine === "pi") {
+      void handleNewSession("", cwd);
+      return id;
+    }
     if (isMobile) setSidebarOpen(false);
-    dispatchCenter({ type: "open", tab: { id: codexChatTabId(`new-${randomId()}`), label: "New Codex chat", kind: "codex-chat", cwd, newChat: true, approvalPolicy: "untrusted" } });
-  }, [isMobile]);
+    const model = botAgent?.model?.modelId;
+    const common = { id, cwd, newChat: true, ...(model && { model }) };
+    dispatchCenter({ type: "open", tab: engine === "codex"
+      ? { ...common, kind: "codex-chat", label: botAgent ? "New chat" : "New Codex chat", approvalPolicy: botAgent ? "on-request" : "untrusted", ...(botAgent?.effort && { reasoningEffort: botAgent.effort }) }
+      : { ...common, kind: "claude-chat", label: botAgent ? "New chat" : "New Claude chat", permissionMode: "default" } });
+    return id;
+  }, [getDraft, handleNewSession, isMobile, setDraft]);
 
   const handleCodexChatCreated = useCallback((tabId: string, cwd: string, threadId: string, title: string) => {
     const update = (tab: CenterTab): CenterTab => tab.id === tabId && tab.kind === "codex-chat" ? { ...tab, sourceSessionId: threadId, newChat: false, label: title || tab.label } : tab;
@@ -1370,11 +1388,6 @@ export function AppShell() {
     const settings = { sessionName: target.sessionName || undefined, cwd: target.cwd, ...definedOnly({ model: target.model, permissionMode: target.permissionMode }) };
     const fields = { label: target.sessionName || "Claude Chat", ...settings };
     dispatchCenter({ type: "open", tab: { id: claudeChatTabId(target.sessionId), kind: "claude-chat", sourceSessionId: target.sessionId, ...fields }, mergeExisting: target.sessionName ? fields : settings });
-  }, [isMobile]);
-
-  const handleNewClaudeChat = useCallback((cwd: string) => {
-    if (isMobile) setSidebarOpen(false);
-    dispatchCenter({ type: "open", tab: { id: claudeChatTabId(`new-${randomId()}`), label: "New Claude chat", kind: "claude-chat", cwd, newChat: true, permissionMode: "default" } });
   }, [isMobile]);
 
   const handleForkClaudeChat = useCallback((target: ClaudeForkTarget) => {
@@ -1496,11 +1509,13 @@ export function AppShell() {
     });
   }, [activateProjectWorkspace, activeCwd, activeProjectId, fetchFreshSessionInfo, openActivityCenter]);
   const handleOpenActivityItem = useCallback((workspace: ProjectWorkspace, item: ActivityTarget) => afterBotPage(() => openActivityItem(workspace, item)), [afterBotPage, openActivityItem]);
-  const newPiChat = useCallback((cwd: string) => { activateWorkspaceTab("pi"); void handleNewSession("", cwd); }, [activateWorkspaceTab, handleNewSession]);
   const { botHere, withLatestChat, goTo, openWorkspace, openInBot, botPanelTab, closeBotPanel } = useBotPlaces({
     view: botView, bots, workspaces: projectWorkspaces, activeId: activeProjectId, activeCwd, activeFileTabId, centerReady: centerHydratedCwd, sideReady: sideHydratedProject, isMobile,
-    switchToken: projectSwitchTokenRef, activate: activateProjectWorkspace, openItem: openActivityItem, newPiChat, dispatchCenter, setRightPanelOpen,
+    switchToken: projectSwitchTokenRef, activate: activateProjectWorkspace, openItem: openActivityItem, newWorkspaceChat, setRightPanelOpen,
   });
+  // Browsing a checkout changes Explorer and Git Review only. A Bot's chats stay in its workspace.
+  const [botCheckout, setBotCheckout] = useState<{ workspace: string; path: string } | null>(null);
+  const checkout = botCheckout && botCheckout.workspace === botHere?.workspace ? botCheckout.path : null;
   const handleChosenByHub = useCallback(() => setInitialSessionRestored(true), []);
   useHubProjects({
     choice: hubChoice,
@@ -1717,8 +1732,7 @@ export function AppShell() {
     },
     openBot: ({ workspace, name }) => openWorkspace(places.find((item) => item.id === workspace)
       ?? { id: workspace, projectRoot: workspace, cwd: workspace, label: name, sessionId: null, lastActive: Date.now() }),
-    openBotChat: (bot, chat) => { if (isMobile) setSidebarOpen(false); afterBotPage(() => openInBot(bot, chat)); },
-    newBotChat: (bot) => { if (isMobile) setSidebarOpen(false); afterBotPage(() => openInBot(bot, null)); },
+    newBotChat: (bot) => { if (isMobile) setSidebarOpen(false); afterBotPage(() => openInBot(bot)); },
     chatChanged: ({ engine, id }, action, name) => {
       if (engine !== "pi") handleCodexSessionChanged({ id, action, name });
       else if (action === "delete") handleSessionDeleted(id);
@@ -1746,9 +1760,9 @@ export function AppShell() {
     toggleGitReview: handleOpenGitReview,
     openTerminal: handleTerminalCreated,
     openCodexChat: handleOpenCodexSessionChat,
-    newCodexChat: handleNewCodexChat,
+    newCodexChat: (cwd) => newWorkspaceChat(cwd, "codex"),
     openClaudeChat: handleOpenClaudeSessionChat,
-    newClaudeChat: handleNewClaudeChat,
+    newClaudeChat: (cwd) => newWorkspaceChat(cwd, "claude"),
     forkClaudeChat: handleForkClaudeChat,
     closeTab: (tabId) => (fileTabs.some((tab) => tab.id === tabId) ? handleCloseFileTab(tabId) : handleCloseWorkspaceTab(tabId)),
     revealInExplorer: handleRevealFileInExplorer,
@@ -1763,7 +1777,6 @@ export function AppShell() {
     quoteRecordedLine: (draft, text) => workspaceActionsRef.current.quoteRecordedLine!(draft, text),
     openSession: (target) => workspaceActionsRef.current.openSession(target),
     openBot: (bot) => workspaceActionsRef.current.openBot(bot),
-    openBotChat: (bot, chat) => workspaceActionsRef.current.openBotChat(bot, chat),
     newBotChat: (bot) => workspaceActionsRef.current.newBotChat(bot),
     chatChanged: (chat, action, name) => workspaceActionsRef.current.chatChanged(chat, action, name),
     manageBots: (id, page) => workspaceActionsRef.current.manageBots(id, page),
@@ -1813,10 +1826,10 @@ export function AppShell() {
     if (!chatStorage.ready || origin?.draft !== draft || origin.cwd !== cwd || activeWorkspaceTabId !== from)
       return "The source chat changed. Reopen the handoff.";
     let id: string;
-    if (target.startsWith("bot:")) {
+    if (target !== "pi" && target !== "claude" && target !== "codex") {
       const bot = bots.find((item) => item.workspace === target.slice(4));
       if (!bot) return "This Bot no longer exists.";
-      openInBot(bot, null, text);
+      openInBot(bot, text);
       return null;
     }
     if (target === "pi") {
@@ -1826,18 +1839,13 @@ export function AppShell() {
       id = "pi";
       activateWorkspaceTab(id);
     } else {
-      const key = "new-" + randomId();
-      id = target === "codex" ? codexChatTabId(key) : claudeChatTabId(key);
-      setDraft(target + ":" + id, { value: text, images: [] });
-      dispatchCenter({ type: "open", tab: target === "codex"
-        ? { id, label: "New Codex chat", kind: "codex-chat", cwd, newChat: true, approvalPolicy: "untrusted" }
-        : { id, label: "New Claude chat", kind: "claude-chat", cwd, newChat: true, permissionMode: "default" } });
+      id = newWorkspaceChat(cwd, target, text);
     }
     const targetKey = target === "pi" ? ports.get("pi")!.draft : id;
     setSources(old => Object.fromEntries([...Object.entries(old).filter(([k]) => k !== targetKey).slice(-49), [targetKey, { from, draft, entry }]]));
     if (isMobile) { setSidebarOpen(false); setRightPanelOpen(false); }
     return null;
-  }, [ports, chatStorage.ready, activeWorkspaceTabId, activateWorkspaceTab, setDraft, isMobile, setRightPanelOpen, bots, openInBot]);
+  }, [ports, chatStorage.ready, activeWorkspaceTabId, activateWorkspaceTab, newWorkspaceChat, isMobile, setRightPanelOpen, bots, openInBot]);
   const source = sources[activeWorkspaceTabId === "pi" ? selectedSession?.id ?? "new:" + activeCwd : activeWorkspaceTabId];
   const [splitChats, setSplitChats] = useState<{ cwd: string | null; pair: ChatPair } | null>(null);
   const chats = workspaceTabs.filter(tab => tab.kind === "pi" ? showChat : tab.kind !== "terminal");
@@ -1941,6 +1949,9 @@ export function AppShell() {
         requestedModule={isMobile ? mobileSidebarModule : undefined}
         onMobileModule={isMobile ? setMobileSidebarModule : undefined}
         explorerRevealKey={isMobile ? mobileExplorerRevealKey : undefined}
+        activeBot={botHere}
+        botCheckout={checkout}
+        onBotCheckout={setBotCheckout}
         activeChatId={activeWorkspaceTabId === "pi" ? selectedSession?.id ?? null : activeCenterTab && "sourceSessionId" in activeCenterTab ? activeCenterTab.sourceSessionId ?? null : null}
         worktreeRequest={worktreeRequest}
         explorerRevealRequest={explorerRevealRequest}
@@ -2485,7 +2496,7 @@ export function AppShell() {
             ? <FileTabView tab={tab} activeCwd={activeCwd} gitRefreshKey={explorerRefreshKey} onMentionLines={rightPanelOpen ? handleFileLineMention : undefined} onDirtyChange={handleFileTabDirtyChange} />
             : tab.kind === "turn-changes" ? <TurnChangesTabView tab={tab} />
             : tab.kind === "dev-tasks" ? <DevTasksTabView tab={tab} cwd={activeCwd} visible={rightPanelOpen} onNavigate={navigateDevTasks} onInsertPiDraft={insertPiDraft} onDirtyChange={handleDevTasksDirtyChange} />
-            : <GitTabView target={gitTarget} activeCwd={activeCwd} gitRefreshKey={explorerRefreshKey} onRepoChanged={handleExplorerRefresh} />
+            : <GitTabView target={gitTarget} activeCwd={checkout ?? activeCwd} gitRefreshKey={explorerRefreshKey} onRepoChanged={handleExplorerRefresh} />
           } />
         </div>
       </div>

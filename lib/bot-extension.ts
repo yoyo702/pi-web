@@ -16,7 +16,9 @@ export function runPiBotTool({ botId, cwd, chatId, model }: PiChat, name: string
   const caller: BotCaller = { botId, engine: "pi", cwd, chatId: () => chatId, model: () => model,
     confirm: async (question, detail) => await ask({ question, detail }) === true,
     choose: async (question, options) => await ask({ question, options }) as string | undefined };
-  return botTools(caller).find((tool) => tool.name === name)!.run(input, signal);
+  const tool = botTools(caller).find(t => t.name === name);
+  if (!tool) return Promise.reject(new Error("Tool disabled"));
+  return tool.run(input, signal);
 }
 
 export function createBotExtension(botId: string, sessionId: () => string): InlineExtension {

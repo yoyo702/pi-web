@@ -6,12 +6,12 @@
 //   <id>/workspace/   the folder its chats run in, and the only one their edit tools may write to
 // The Bot's own settings lie outside workspace/, so it cannot raise its grants by editing a file.
 // Single process: only this server reads and writes these files.
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { badRequest, conflict, notFound } from "./http-error";
-import { BOT_COLORS, BOT_ENGINES, BOT_HANDLE, BOT_LIMITS, BOT_WORK_ENDED, DEFAULT_BOT_LIMITS, DEFAULT_BOT_WORKERS, sameGrant, type Bot, type BotAgent, type BotAvatar, type BotEngine, type BotHandoff, type BotGrant, type BotMachine, type BotMemory, type BotModel, type BotSchedule, type BotServiceConfig, type BotWorker, type BotTiming, type BotView, type BotWork } from "./bot-types";
+import { BOT_COLORS, BOT_ENGINES, BOT_HANDLE, BOT_LIMITS, BOT_WORK_ENDED, DEFAULT_BOT_LIMITS, DEFAULT_BOT_WORKERS, sameGrant, type Bot, type BotAgent, type BotAvatar, type BotEngine, type BotHandoff, type BotGrant, type BotMachine, type BotMemory, type BotModel, type BotSchedule, type BotScheduleRun, type BotServiceConfig, type BotWorker, type BotTiming, type BotView, type BotWork } from "./bot-types";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scheduleTime = () => require("../server/task-schedule-time.cjs") as { normalizeTiming(input: unknown, now: number): BotTiming; nextTime(timing: BotTiming, after: number, previous?: string | null): string | null };
@@ -21,7 +21,7 @@ const MEMORY_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export const botsRoot = (): string => process.env.TIANFORGE_BOTS_DIR || join(homedir(), ".tianforge", "bots");
 export const botWakesFile = (): string => join(botsRoot(), "wakes.json");
-const botDir = (id: string): string => {
+export const botDir = (id: string): string => {
   if (!BOT_ID.test(id)) throw badRequest("Invalid Bot id");
   return join(botsRoot(), id);
 };
@@ -49,7 +49,7 @@ export function botIdOfCwd(cwd: string | null | undefined): string | null {
   return null;
 }
 
-function writePrivate(target: string, text: string): void {
+export function writePrivate(target: string, text: string): void {
   const temp = `${target}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, text, { mode: 0o600, flag: "wx" });
@@ -184,6 +184,7 @@ function handleOf(value: unknown, own: string, derived = false): string {
 }
 
 export interface BotInput {
+  skills?: unknown; skillRefs?: unknown; mcp?: unknown; disabledTools?: unknown;
   handle?: unknown; avatar?: unknown; agent?: unknown; notify?: unknown;
   name?: unknown; description?: unknown; role?: unknown; grants?: unknown; workers?: unknown; paused?: unknown;
   approvals?: unknown; schedules?: unknown;
@@ -195,9 +196,29 @@ function notifyOf(value: unknown): Bot["notify"] {
   return { waiting: waiting !== false, done: done !== false };
 }
 
+function selection(input: unknown) {
+  if (!Array.isArray(input) || input.length > 500 || input.some(n => typeof n !== "string" || n.length > 200)) throw badRequest("Invalid capability list");
+  return [...new Set<string>(input)];
+}
+
+function skillSelection(bot: Bot, input: BotInput) {
+  if (input.skills === undefined) return {};
+  if (input.skills === null) return { skills: undefined, skillRefs: undefined };
+  const skills = selection(input.skills);
+  // Older clients know only names. Never downgrade an existing binding by accident.
+  const refs = input.skillRefs ?? bot.skillRefs?.filter(ref => skills.includes(ref.name));
+  if (refs !== undefined && (!Array.isArray(refs) || refs.length > skills.length ||
+    refs.some(ref => !ref || !skills.includes(ref.name) || typeof ref.id !== "string" || !/^[a-f0-9]{64}$/.test(ref.id)) ||
+    new Set(refs.map(ref => ref.name)).size !== refs.length)) throw badRequest("Invalid skill references");
+  return { skills, skillRefs: refs?.map(({name, id}) => ({name, id})) };
+}
+
 function applied(bot: Bot, input: BotInput): Bot {
   return {
     ...bot,
+    ...skillSelection(bot, input),
+    ...(input.mcp !== undefined ? { mcp: selection(input.mcp) } : {}),
+    ...(input.disabledTools !== undefined ? { disabledTools: selection(input.disabledTools) } : {}),
     ...(input.name !== undefined ? { name: text(input.name, BOT_LIMITS.name, "Name", true) } : {}),
     ...(input.description !== undefined ? { description: text(input.description, BOT_LIMITS.description, "Description") } : {}),
     ...(input.grants !== undefined ? { grants: grantsOf(input.grants) } : {}),
@@ -221,7 +242,8 @@ function applied(bot: Bot, input: BotInput): Bot {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const sessionIndex = () => require("../server/bot-session-index.cjs") as { noteBotSessions(bot: Pick<Bot, "id" | "name">, ids: string[]): void; renameBot(bot: Pick<Bot, "id" | "name">): void };
+export const sessionIndex = () => require("../server/bot-session-index.cjs") as { withBot(session: { id: string }): { bot?: { id: string } }; hidden(id: string): boolean; taken(id: string): boolean; visibility(id: string, mode: "private" | "project" | "user"): void; isWorkspaceWorker(id: string): boolean; noteBotSessions(bot: Pick<Bot, "id" | "name">, ids: string[], workspaceIds: string[]): void; renameBot(bot: Pick<Bot, "id" | "name">): void };
+export const isWorkspaceWorker = (id: string): boolean => !!id && sessionIndex().isWorkspaceWorker(id);
 function saveBot(bot: Bot): void { writePrivate(join(botDir(bot.id), "bot.json"), `${JSON.stringify(bot, null, 2)}\n`); sessionIndex().renameBot(bot); }
 
 export function getBot(id: string): Bot | null {
@@ -277,7 +299,7 @@ export function readRole(id: string): string {
   try { return readFileSync(join(botDir(id), "AGENTS.md"), "utf8"); } catch { return ""; }
 }
 
-export function createBot(input: BotInput): Bot {
+export function createBot(input: BotInput, prepare?: (bot:Bot, note:(memory:{title:string;body:string})=>void)=>void): Bot {
   const now = Date.now();
   const role = text(input.role, BOT_LIMITS.role, "Role");
   const slug = String(input.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
@@ -286,10 +308,18 @@ export function createBot(input: BotInput): Bot {
   const bot = applied(blank, { ...input, name: input.name ?? "", handle: input.handle || handleOf(slug, blank.id, true) });
   mkdirSync(botsRoot(), { recursive: true, mode: 0o700 });
   mkdirSync(botDir(bot.id), { mode: 0o700 });
-  for (const folder of ["workspace", "memory"]) mkdirSync(join(botDir(bot.id), folder), { mode: 0o700 });
+  mkdirSync(memoryDir(bot.id), { mode: 0o700 });
+  prepareWorkspace(bot.id);
   writePrivate(join(botDir(bot.id), "AGENTS.md"), role ? `${role}\n` : "");
-  saveBot(bot);
-  return bot;
+  // During import publish bot.json last. An interrupted folder without it is invisible.
+  try {
+    prepare?.(bot, memory=>{ writeMemory(bot.id,memory); });
+    saveBot(bot);
+    return bot;
+  } catch (error) {
+    rmSync(botDir(bot.id),{recursive:true,force:true});
+    throw error;
+  }
 }
 
 const guestId = (botId: string) => `guest-${botId}`.slice(0, 64);
@@ -320,27 +350,92 @@ export function updateBot(id: string, revision: number | null, input: BotInput):
   return next;
 }
 
+/** Bind the fresh installation in the same private write as its allow-list entry. */
+export function setSkillLinks(bot: Bot, links: NonNullable<Bot["skillLinks"]>, add?: {name:string; id:string}, remove?: string) {
+  const current = requireBot(bot.id);
+  if (current.revision !== bot.revision || links.length > 200) throw conflict("Skill selection changed");
+  const skills = current.skills?.filter(name=>name !== remove);
+  const next = applied(current,skills ? {skills:add ? [...skills,add.name] : skills,
+    skillRefs:[...(current.skillRefs ?? []).filter(ref=>ref.name !== remove && ref.name !== add?.name),...(add ? [add] : [])]} : {});
+  next.skillLinks = links;
+  saveBot(next);
+}
+
+export function allowRemoteSkill(bot: Bot, machine:string, id:string, version:string, allow:boolean) {
+  if (!/^[a-z0-9_-]{1,100}$/i.test(machine)) throw badRequest("Invalid machine");
+  const current = requireBot(bot.id);
+  if (current.revision !== bot.revision) throw conflict("Skill selection changed");
+  const next = applied(current,{});
+  next.remoteSkills = (current.remoteSkills ?? []).filter(r=>r.machine!==machine || r.id!==id);
+  if (allow) next.remoteSkills.push({machine,id,version});
+  saveBot(next);
+}
+
+export function recordBotSkill(bot: Bot, name: string, source?: string) {
+  const current = requireBot(bot.id);
+  if (bot.revision !== current.revision) throw conflict("Bot settings changed");
+  const ref = { name, id: randomBytes(32).toString("hex") };
+  const next = applied(current, current.skills ? {
+    skills: [...current.skills, name],
+    skillRefs: [...(current.skillRefs ?? []).filter(s => s.name !== name), ref],
+  } : {});
+  next.skillPackages = [...(current.skillPackages ?? []).filter(s => s.name !== name), { ...ref, source }];
+  saveBot(next);
+}
+
 /** Adds a project the user allowed from a dialog, or raises its access; its commands and other settings stay. */
 export function addGrant(id: string, grant: BotGrant): Bot {
   const { grants } = requireBot(id), known = grants.some((item) => sameGrant(item, grant));
   return updateBot(id, null, { grants: known ? grants.map((item) => sameGrant(item, grant) && grant.access === "write" ? { ...item, access: "write" as const } : item) : [...grants, grant] });
 }
 
-/** Notes that a schedule ran (or could not) and when it runs next; leaves the revision alone, so an open editor still saves. */
-export function markSchedule(id: string, scheduleId: string, result: { error?: string; skipped?: boolean }): void {
-  const bot = getBot(id), schedule = bot?.schedules.find((item) => item.id === scheduleId);
-  if (!bot || !schedule) return;
-  const now = Date.now();
-  if (!result.skipped) schedule.lastAt = new Date(now).toISOString();
-  if (result.error) schedule.lastError = result.error.slice(0, 300); else delete schedule.lastError;
-  schedule.nextAt = schedule.enabled ? scheduleTime().nextTime(schedule.timing, now, schedule.nextAt) : null;
-  if (!schedule.nextAt) schedule.enabled = false;
+// Claim and advance the clock in one rename BEFORE any prompt. On restart an
+// uncertain launch is retained for inspection, never automatically replayed.
+export function claimSchedule(id: string, input: BotSchedule, retryOf?: string, skip?: string) {
+  const bot = requireBot(id), schedule = bot.schedules.find(s => s.id === input.id);
+  if (!schedule || !retryOf && (!schedule.enabled || !schedule.nextAt || schedule.nextAt !== input.nextAt)) return null;
+  const runs = bot.scheduleRuns ?? [];
+  const previous = runs.find(run=>run.key === retryOf && run.schedule === input.id);
+  if (retryOf && (!previous || !["failed","skipped"].includes(previous.state) || runs.some(run=>run.retryOf === retryOf) || bot.paused))
+    throw conflict("Schedule run cannot be retried");
+  const run: BotScheduleRun = { revision:bot.revision, key: randomUUID(), schedule: schedule.id, title: schedule.title, at: Date.now(),
+    engine: bot.agent.engine, plannedAt: previous?.plannedAt ?? schedule.nextAt!, state: skip ? "skipped" : "starting", error: skip, retryOf };
+  if (!retryOf) {
+    schedule.nextAt = scheduleTime().nextTime(schedule.timing,run.at,schedule.nextAt);
+    if (!schedule.nextAt) schedule.enabled = false;
+  }
+  schedule.lastError = skip;
+  bot.scheduleRuns = [run,...runs].slice(0,100);
   saveBot(bot);
+  return run;
+}
+
+export function recordSchedule(id: string, key: string, patch: Partial<Pick<BotScheduleRun,"session"|"state"|"error">>) {
+  const bot = requireBot(id), run = bot.scheduleRuns?.find(r => r.key === key);
+  if (!run || run.state !== "starting") throw conflict("Schedule claim expired");
+  const schedule = bot.schedules.find(s=>s.id === run.schedule);
+  if (patch.session && (!schedule || bot.paused || run.revision!==bot.revision)) throw conflict("Schedule cancelled");
+  Object.assign(run,patch);
+  if (schedule && patch.state && bot.scheduleRuns?.find(r=>r.schedule===schedule.id)?.key === key) {
+    schedule.lastAt = new Date(run.at).toISOString();
+    schedule.lastError = patch.error;
+  }
+  saveBot(bot);
+}
+
+export function recoverSchedules() {
+  for (const bot of listBots()) {
+    const pending = bot.scheduleRuns?.filter(run=>run.state==="starting");
+    if (!pending?.length) continue;
+    for (const run of pending) run.state = "uncertain";
+    saveBot(bot);
+  }
 }
 
 export function deleteBot(id: string): void {
   requireBot(id);
   if (readWorks(id).some((work) => !BOT_WORK_ENDED.has(work.status))) throw conflict("Stop this Bot's work before deleting it");
+  for (const work of readWorks(id)) if (work.privateChat && work.sessionId) sessionIndex().visibility(work.sessionId, "project");
   rmSync(botDir(id), { recursive: true, force: true });
 }
 
@@ -356,7 +451,7 @@ function readLedger(id: string): Ledger {
 
 function saveLedger(id: string, ledger: Ledger): void {
   // Open work, unmerged changes and unsent reports always stay; the oldest of the rest go first.
-  const keep = (work: BotWork) => !BOT_WORK_ENDED.has(work.status) || work.reportPending || (!!work.worktree && !work.delivery);
+  const keep = (work: BotWork) => work.privateChat || !BOT_WORK_ENDED.has(work.status) || work.reportPending || (!!work.worktree && !work.delivery);
   let surplus = ledger.works.length - BOT_LIMITS.works;
   const works = surplus > 0 ? ledger.works.filter((work) => keep(work) || surplus-- <= 0) : ledger.works;
   writePrivate(ledgerFile(id), JSON.stringify({ works, rounds: ledger.rounds }));
@@ -384,7 +479,8 @@ export function addWork(work: BotWork): void {
 /** Changes one entry; a field set to undefined is removed. Null when it is gone. */
 /** The sessions its work runs in here and that it started itself. */
 export function noteWorkSessions(bot: Bot, works: BotWork[] = readWorks(bot.id)): void {
-  sessionIndex().noteBotSessions(bot, works.flatMap((work) => work.sessionId && !work.adopted && !work.machine ? [work.sessionId] : []));
+  const local = works.filter((work) => work.sessionId && !work.adopted && !work.machine);
+  sessionIndex().noteBotSessions(bot, local.map((work) => work.sessionId!), local.filter((work) => work.workspace).map((work) => work.sessionId!));
 }
 
 export function patchWork(botId: string, workId: string, patch: Partial<BotWork>): BotWork | null {
@@ -407,10 +503,58 @@ export function readHandoffs(id: string): BotHandoff[] {
   const value = readList(handoffFile(id));
   return Array.isArray(value) ? value as BotHandoff[] : [];
 }
+// Keep the source restriction even after the bounded handoff history rolls over.
+const incomingFile = (bot:string,chat:string) => join(botDir(bot),"incoming",createHash("sha256").update(chat).digest("hex"));
+function accessStamp(bot:Bot) {
+  const {grants, approvals, disabledTools, mcp, skills, skillRefs, skillLinks, skillPackages, paused} = bot;
+  return createHash("sha256").update(JSON.stringify({grants,approvals,disabledTools,mcp,skills,skillRefs,skillLinks,skillPackages,paused})).digest("hex");
+}
+type Incoming = { target:string; owner?:string; source?:string; selection?:string };
+export function incomingAccess(bot:Bot,chat:string): Incoming | null {
+  if (!chat) return null;
+  const saved = readJson(incomingFile(bot.id,chat)) as Incoming | null | 1;
+  if (saved===null || saved===1) return null;
+  const owner = saved.owner && getBot(saved.owner);
+  if (saved.target!==accessStamp(bot) || (saved.owner && (!owner || saved.source!==accessStamp(owner))))
+    throw conflict("Delegation permissions changed. Review and send a new request.");
+  return saved;
+}
+export function markIncoming(bot:string,chat:string,owner?:string,selection?:string) {
+  if (!chat) throw badRequest("Missing incoming session");
+  mkdirSync(join(botDir(bot),"incoming"),{recursive:true,mode:0o700});
+  const record:Incoming = {target:accessStamp(requireBot(bot)), owner, source:owner ? accessStamp(requireBot(owner)) : undefined,selection};
+  writePrivate(incomingFile(bot,chat),JSON.stringify(record));
+}
+/** Incoming requests cannot recursively delegate. Only the user can forward a reviewed result from the original chat. */
+export function isDelegatedChat(botId: string, chatId: string): boolean {
+  return existsSync(incomingFile(botId,chatId)) || readHandoffs(botId).some(h => h.chatId === chatId && (h.delegatedBy || h.from.cwd.startsWith("webhook/")));
+}
+// Receipts outlive the bounded chat history. Save the private result before
+// evicting its only copy, including jobs completed before an upgrade.
+export const inboxFile = (bot: string, hub: boolean) => join(botDir(bot), hub ? "hub-inbox.json" : "webhook.json");
+function retainInboxResult(job: BotHandoff) {
+  if (job.status !== "done" || !job.result || !job.from.cwd.startsWith("webhook/")) return;
+  for (const hub of [false, true]) {
+    const file = inboxFile(job.botId, hub);
+    const data = readJson(file) as import("./bot-webhook").Channel | null;
+    const receipt = data?.receipts.find(row => row.status === "started" && (!row.job || row.job === job.id)
+      && job.from.cwd === `webhook/${data.generation}/${row.id}`);
+    if (!receipt) continue;
+    receipt.job = job.id;
+    receipt.pendingResult = job.result;
+    writePrivate(file, JSON.stringify(data));
+    return;
+  }
+}
 export function saveHandoff(handoff: BotHandoff): void {
   const all = [...readHandoffs(handoff.botId).filter((item) => item.id !== handoff.id), handoff].sort((a, b) => a.createdAt - b.createdAt);
   let surplus = all.length - HANDOFFS;
-  writePrivate(handoffFile(handoff.botId), JSON.stringify(all.filter((item) => item.status === "running" || surplus-- <= 0)));
+  const kept = all.filter(item => {
+    if (item.status === "running" || surplus-- <= 0) return true;
+    retainInboxResult(item);
+    return false;
+  });
+  writePrivate(handoffFile(handoff.botId), JSON.stringify(kept));
 }
 
 export const roundsOf = (botId: string, chatId: string): number => readLedger(botId).rounds[chatId] ?? 0;
@@ -443,6 +587,9 @@ export function listMemories(id: string): BotMemory[] {
 /** Saves a new memory, or replaces `memoryId`. */
 export function saveMemory(id: string, input: { id?: string; title: string; body?: string }): BotMemory {
   requireBot(id);
+  return writeMemory(id,input);
+}
+function writeMemory(id:string,input:{id?:string;title:string;body?:string}) {
   const title = text(input.title, BOT_LIMITS.memoryTitle, "Memory title", true).replace(/\s+/g, " ");
   const body = text(input.body, BOT_LIMITS.memoryBody, "Memory text");
   const known = listMemories(id);
@@ -465,8 +612,18 @@ export function botView(bot: Bot): BotView {
 
 /** Makes sure the folder of a Bot's chats exists with private permissions. */
 export function ensureWorkspace(id: string): string {
-  const folder = botWorkspace(requireBot(id).id);
+  return prepareWorkspace(requireBot(id).id);
+}
+
+function prepareWorkspace(id: string): string {
+  const folder = botWorkspace(id);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
+  if (!lstatSync(folder).isDirectory()) throw badRequest("Bot workspace must be a directory");
   chmodSync(folder, 0o700);
+  for (const name of ["notes", "inbox", "tmp"]) {
+    // Leave existing files, links and directories as the user arranged them.
+    try { mkdirSync(join(folder, name), { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  }
   return folder;
 }

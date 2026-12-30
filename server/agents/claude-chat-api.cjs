@@ -73,6 +73,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 async function forkInput(fork, cwd) {
   if (!fork || typeof fork !== "object" || typeof fork.sessionId !== "string") throw requestError("fork.sessionId is required");
   if (fork.at != null && (typeof fork.at !== "string" || !UUID.test(fork.at))) throw requestError("fork.at must be a message id");
+  if (require("../bot-session-index.cjs").hidden(fork.sessionId)) throw requestError("Session unavailable");
   catalog.requireSession(fork.sessionId, cwd);
   const resumeAt = fork.at ? await catalog.forkPoint(fork.sessionId, cwd, fork.at) : null;
   // A turn in progress would be copied half-finished.
@@ -111,7 +112,7 @@ async function handle(req, res, url) {
     }
     if (url.pathname === "/api/claude/chat/commands") {
       if (req.method !== "GET") return send(res, 405, { error: "method not allowed" });
-      return send(res, 200, await chat.catalogFor(requireCwd(url.searchParams.get("cwd"))));
+      return send(res, 200, await chat.catalogFor(requireCwd(url.searchParams.get("cwd")), url.searchParams.get("sessionId")));
     }
     const [, , , , id, action, toolUseId] = url.pathname.split("/");
     if (req.method === "GET") {

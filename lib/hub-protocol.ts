@@ -27,8 +27,8 @@ export type ToHub =
   | { type: "toggle-bar"; projectRoot: string; cwd: string; label: string }
   /** 0–8 */
   | { type: "shortcut"; index: number }
-  | { type: "confirm"; requestId: number; message: string }
-  | { type: "prompt"; requestId: number; message: string; value: string }
+  | { type: "confirm"; requestId: number; language?: string; message: string }
+  | { type: "prompt"; requestId: number; language?: string; message: string; value: string }
   | { type: "unload-state"; requestId: number; dirty: boolean }
   | { type: "open-switcher" };
 
@@ -62,14 +62,16 @@ const TO_MACHINE: Shapes<ToMachine> = {
   "open-project-menu": {},
 };
 
+const language = optional((value) => typeof value === "string" && /^[a-zA-Z0-9-]{1,80}$/.test(value));
+
 const TO_HUB: Shapes<ToHub> = {
   ready: { version: string },
   active: { projectRoot: orNull(path), cwd: orNull(path), label: orNull(string), dark: boolean },
   "open-result": { requestId, ok: boolean, reason: optional(text) },
   "toggle-bar": { projectRoot: path, cwd: path, label: string },
   shortcut: { index: (value) => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 8 },
-  confirm: { requestId, message: text },
-  prompt: { requestId, message: text, value: string },
+  confirm: { requestId, message: text, language },
+  prompt: { requestId, message: text, value: string, language },
   "unload-state": { requestId, dirty: boolean },
   "open-switcher": {},
 };
