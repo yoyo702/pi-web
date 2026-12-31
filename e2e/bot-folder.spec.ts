@@ -69,3 +69,32 @@ test("a new browser starts in the user's own project, not where a Bot worked las
   await expect(page.locator(`[data-chat="${session.id}"]`)).toBeVisible();
   await expect(page.getByText(session.cwd, { exact: true }).first()).toBeVisible();
 });
+
+test("sessions that only ever ran elsewhere lie folded apart, in Pi's list and in Codex's", async ({ page, isMobile }, testInfo) => {
+  await page.addInitScript(() => sessionStorage.setItem("tianforge-mobile-install-prompt-dismissed-v2", "1"));
+  await mockRunningSession(page, undefined, { busy: false });
+  const outside = { ...session, id: "cli", path: `${session.cwd}/cli.jsonl`, name: "From a terminal", here: false };
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions: [{ ...session, here: true }, outside], runningSessionIds: [] } }));
+  await page.reload();
+  if (isMobile) await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
+  const row = (id: string) => page.locator(`[data-chat="${id}"]`), folder = page.getByRole("region", { name: "Session group: From elsewhere" });
+  await expect(row(session.id)).toBeVisible();
+  await expect(folder).toContainText("1");
+  await expect(row("cli")).toBeHidden();
+  await page.getByRole("searchbox", { name: "Search Pi sessions" }).fill("terminal");
+  await expect(row("cli")).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search Pi sessions" }).fill("");
+  await folder.getByRole("button", { name: "Expand group: From elsewhere" }).click();
+  await expect(row("cli")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("elsewhere.png") });
+  if (isMobile) return;
+
+  const thread = (id: string, name: string, here: boolean) => ({ id, name, cwd: session.cwd, updatedAt: session.modified, archived: false, runtime: null, here });
+  await page.route("**/api/codex/sessions?*", (route) => route.fulfill({ json: { sessions: [thread("x1", "Mine", true), thread("x2", "Codex Desktop", false)], nextCursor: null } }));
+  await page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" }).click();
+  await page.getByRole("button", { name: /Codex/ }).first().click();
+  await expect(page.locator('[data-chat="x1"]')).toBeVisible();
+  await expect(page.locator('[data-chat="x2"]')).toBeHidden();
+  await page.getByRole("button", { name: "Expand group: From elsewhere" }).last().click();
+  await expect(page.locator('[data-chat="x2"]')).toContainText("Codex Desktop");
+});

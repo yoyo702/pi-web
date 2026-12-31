@@ -6,6 +6,7 @@ import { locateRow } from "@/lib/locate-row";
 import { activityNotificationsFor } from "@/lib/activity-notifications";
 import { ActionMenu, MenuButton } from "@/components/ActionMenu";
 import { BotFolder, botSessionTitle } from "@/components/chat-list/BotFolder";
+import { ElsewhereFolder, isFromElsewhere } from "@/components/chat-list/ElsewhereFolder";
 import { ChatRow } from "@/components/chat-list/ChatRow";
 import { ChatListTools, useChatListFilter } from "@/components/chat-list/ChatListTools";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
@@ -49,6 +50,8 @@ interface CodexSession {
   runtime?: { state: "idle" | "running" | "approval" } | null;
   /** The Bot that started it for its work. */
   bot?: { id: string; name: string };
+  /** Started or gone on with in TianForge (server/sessions-here.cjs). */
+  here?: boolean;
 }
 interface CatalogModel { id: string; label: string; description: string; isDefault: boolean; defaultReasoningEffort: string; reasoningEfforts: { id: string; description: string }[]; defaultServiceTier: string; serviceTiers: { id: string; name: string; description: string }[] }
 interface ProjectScript { name: string; command: string }
@@ -676,7 +679,9 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
         {loading ? <InlineMessage>Loading sessions…</InlineMessage>
           : error ? <button type="button" onClick={() => void loadSessions()} style={retryStyle}>Couldn&apos;t load sessions · Retry</button>
             : codexHistory.length === 0 && (showArchived || codexTerminals.length === 0) ? <InlineMessage>{sessionQuery ? "No matching sessions" : `No ${showArchived ? "archived" : "active"} Codex sessions`}</InlineMessage>
-              : codexHistory.filter((session) => !session.bot).map(codexRow)}
+              : codexHistory.filter((session) => !session.bot && !isFromElsewhere(session)).map(codexRow)}
+        <ElsewhereFolder listKey={`codex:${cwd}`} items={codexHistory.filter(isFromElsewhere)} query={sessionQuery} reveal={revealing?.sessionId ? { id: revealing.sessionId, key: revealing.key } : null} render={(items) => items.map(codexRow)}
+          activity={(items) => ({ running: items.filter((session) => session.runtime?.state === "running").length, replyPending: items.filter((session) => session.runtime?.state === "approval").length })} />
         <BotFolder listKey={`codex:${cwd}`} items={codexHistory.flatMap((session) => session.bot ? [session] : [])} query={sessionQuery} reveal={revealing?.sessionId ? { id: revealing.sessionId, key: revealing.key } : null} render={(items) => items.map(codexRow)}
           activity={(items) => ({ running: items.filter((session) => session.runtime?.state === "running").length, replyPending: items.filter((session) => session.runtime?.state === "approval").length })} />
         {!loading && !error && nextCursor && <button type="button" disabled={loadingMore} onClick={() => void loadMoreSessions()} style={retryStyle}>{loadingMore ? "Loading…" : loadMoreError ? "Couldn't load more · Retry" : "Load more sessions"}</button>}
@@ -690,7 +695,9 @@ export function AgentsPanel({ active, reveal, onRevealHandled, cwd, projectRoot,
         {claudeCatalog.loading && claudeCatalog.sessions.length === 0 ? <InlineMessage>Loading sessions…</InlineMessage>
           : claudeCatalog.error ? <button type="button" onClick={() => void claudeCatalog.reload()} style={retryStyle}>Couldn&apos;t load sessions · Retry</button>
             : claudeHistory.length === 0 && (claudeShowArchived || claudeTerminals.length === 0) ? <InlineMessage>{claudeQuery ? "No matching sessions" : `No ${claudeShowArchived ? "archived" : "active"} Claude sessions`}</InlineMessage>
-              : claudeHistory.filter((session) => !session.bot).map(claudeRow)}
+              : claudeHistory.filter((session) => !session.bot && !isFromElsewhere(session)).map(claudeRow)}
+        <ElsewhereFolder listKey={`claude:${cwd}`} items={claudeHistory.filter(isFromElsewhere)} query={claudeQuery} reveal={revealing?.sessionId ? { id: revealing.sessionId, key: revealing.key } : null} render={(items) => items.map(claudeRow)}
+          activity={(items) => ({ running: items.filter((session) => session.runtime?.state === "running").length, replyPending: items.filter((session) => session.runtime?.state === "approval").length })} />
         <BotFolder listKey={`claude:${cwd}`} items={claudeHistory.flatMap((session) => session.bot ? [session] : [])} query={claudeQuery} reveal={revealing?.sessionId ? { id: revealing.sessionId, key: revealing.key } : null} render={(items) => items.map(claudeRow)}
           activity={(items) => ({ running: items.filter((session) => session.runtime?.state === "running").length, replyPending: items.filter((session) => session.runtime?.state === "approval").length })} />
         {!claudeCatalog.loading && !claudeCatalog.error && claudeCatalog.nextCursor && <button type="button" disabled={claudeCatalog.loadingMore} onClick={() => void claudeCatalog.loadMore()} style={retryStyle}>{claudeCatalog.loadingMore ? "Loading…" : claudeCatalog.loadMoreError ? "Couldn't load more · Retry" : "Load more sessions"}</button>}

@@ -41,12 +41,14 @@ export interface RecentConversation {
   terminalRunning?: boolean;
   /** Started by a Bot for its work: found by a search, but not among what the user did last. */
   botWork?: true;
+  /** Neither started nor gone on with in TianForge: the same. */
+  elsewhere?: true;
   target: ActivityTarget;
 }
 
 /** The fields read from `/api/claude/sessions` and `/api/codex/sessions`. */
-export interface ClaudeSessionSummary { id: string; title: string; firstMessage: string | null; cwd: string | null; projectRoot?: string; updatedAt: string; runtime?: { owner: string; state: string } | null; bot?: object }
-export interface CodexSessionSummary { id: string; name: string; cwd: string | null; projectRoot?: string; updatedAt: string; runtime?: { owner?: string; state?: string } | null; bot?: object }
+export interface ClaudeSessionSummary { id: string; title: string; firstMessage: string | null; cwd: string | null; projectRoot?: string; updatedAt: string; runtime?: { owner: string; state: string } | null; bot?: object; here?: boolean }
+export interface CodexSessionSummary { id: string; name: string; cwd: string | null; projectRoot?: string; updatedAt: string; runtime?: { owner?: string; state?: string } | null; bot?: object; here?: boolean }
 
 const time = (value: string | undefined | null) => {
   const parsed = value ? Date.parse(value) : NaN;
@@ -60,7 +62,7 @@ export function piConversation(session: SessionInfo): RecentConversation {
     key: `pi:${session.id}`, kind: "pi", id: session.id,
     title: firstLine(session.name) || firstLine(session.firstMessage) || "Untitled session",
     cwd: session.cwd, ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}),
-    updatedAt: time(session.modified), ...(session.bot ? { botWork: true } : {}),
+    updatedAt: time(session.modified), ...(session.bot ? { botWork: true } : session.here === false ? { elsewhere: true } : {}),
     target: { kind: "pi", id: session.id, session },
   };
 }
@@ -73,7 +75,7 @@ export function claudeConversation(session: ClaudeSessionSummary): RecentConvers
   return {
     key: `claude:${session.id}`, kind: "claude", id: session.id, title, cwd,
     ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}),
-    updatedAt: time(session.updatedAt), ...(session.bot ? { botWork: true } : {}),
+    updatedAt: time(session.updatedAt), ...(session.bot ? { botWork: true } : session.here === false ? { elsewhere: true } : {}),
     ...(session.runtime?.owner === "terminal" && session.runtime.state === "running" ? { terminalRunning: true } : {}),
     target: { kind: "claude", id: session.id, cwd, title },
   };
@@ -86,7 +88,7 @@ export function codexConversation(session: CodexSessionSummary): RecentConversat
     key: `codex:${session.id}`, kind: "codex", id: session.id,
     title: firstLine(session.name) || "Untitled session",
     cwd: session.cwd, ...(session.projectRoot ? { projectRoot: session.projectRoot } : {}),
-    updatedAt: time(session.updatedAt), ...(session.bot ? { botWork: true } : {}),
+    updatedAt: time(session.updatedAt), ...(session.bot ? { botWork: true } : session.here === false ? { elsewhere: true } : {}),
     ...(session.runtime?.owner === "terminal" ? { terminalRunning: true } : {}),
     target: { kind: "codex", id: session.id, cwd: session.cwd },
   };
@@ -122,7 +124,7 @@ export function mergeRecentConversations(lists: RecentConversation[][], limit = 
 export function matchConversations(conversations: RecentConversation[], query: string, active: { cwd: string | null; projectRoot: string | null }, limit = RECENT_CONVERSATION_LIMIT): RecentConversation[] {
   const needle = query.trim().toLowerCase();
   const folderName = (conversation: RecentConversation) => (conversation.projectRoot ?? conversation.cwd).split("/").filter(Boolean).at(-1) ?? "";
-  const own = conversations.filter((conversation) => !conversation.botWork);
+  const own = conversations.filter((conversation) => !conversation.botWork && !conversation.elsewhere);
   const matches = needle
     ? conversations.filter((conversation) => `${conversation.title}\n${folderName(conversation)}`.toLowerCase().includes(needle))
     : active.cwd ? own.filter((conversation) => conversation.cwd === active.cwd || (active.projectRoot !== null && (conversation.projectRoot ?? conversation.cwd) === active.projectRoot)) : own;
@@ -197,7 +199,7 @@ export const recentListFor = workspaceService(scope => {
     const failed = sources.flatMap(([kind], index) => settled[index].status === "rejected" ? [kind] : []);
     const loaded = settled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
     const starred = resolveFavorites(favorites.filter((favorite) => !failed.includes(favorite.kind)), loaded.flat());
-    const lists = loaded.map((list) => list.filter((conversation) => (options.perKind || !conversation.botWork) && !archivedPi.has(conversation.key) && !archivedProjects.has(conversation.projectRoot ?? conversation.cwd)));
+    const lists = loaded.map((list) => list.filter((conversation) => (options.perKind || (!conversation.botWork && !conversation.elsewhere)) && !archivedPi.has(conversation.key) && !archivedProjects.has(conversation.projectRoot ?? conversation.cwd)));
     const conversations = options.perKind
       ? mergeRecentConversations(lists.map((list) => mergeRecentConversations([list], limit, hidden)), Infinity)
       : mergeRecentConversations(lists, limit, hidden);

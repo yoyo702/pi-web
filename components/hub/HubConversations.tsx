@@ -219,6 +219,8 @@ export function HubConversations({ previousLists, projects, initialMachine, init
     if (tasks && selectedNode && selectedNode !== row.machineId) return false;
     if (selectedProject && projectKey(row.machineId, row.projectRoot) !== selectedProject.key) return false;
     if (tasks && filter !== "All" && (!row.state || states[row.state] !== filter)) return false;
+    // Sessions a Bot works in or that only ever ran elsewhere are found by a search, but are not recent ones of the user.
+    if (!tasks && !local && !fullText && !term && ((row as { outside?: true }).outside || (row as { bot?: true }).bot)) return false;
     if (fullText || !term || [machineFor(row)?.name, row.kind, row.title, row.cwd, row.projectRoot, row.snippet, ...(row.editFiles ?? [])].join(" ").toLowerCase().includes(term)) return true;
     return local && (row as SavedChat).messages.some(message => message.text.toLowerCase().includes(term));
   });

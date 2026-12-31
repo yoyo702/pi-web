@@ -6,6 +6,8 @@ import { useSessionCatalog } from "@/hooks/useSessionCatalog";
 
 /** A Claude Code session of one workspace folder, as listed by `/api/claude/sessions`. */
 export interface ClaudeSession {
+  /** Started or gone on with in TianForge (server/sessions-here.cjs). */
+  here?: boolean;
   id: string;
   /** Claude's custom or generated title, else the first prompt. */
   title: string;

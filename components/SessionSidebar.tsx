@@ -27,6 +27,7 @@ import { ChevronDown, Folder, FolderPlus, GitFork, Settings } from "lucide-react
 import { GroupedSessionList, SessionGroupMove, SessionGroupEditor } from "./SessionGroups";
 import { useSessionGroups } from "@/hooks/useSessionGroups";
 import { BotFolder, botSessionTitle } from "./chat-list/BotFolder";
+import { ElsewhereFolder, isFromElsewhere } from "./chat-list/ElsewhereFolder";
 import { sessionGroupActivity, sessionGroupFor, sessionProjectLabel, type SessionGroup } from "@/lib/session-groups";
 import { useSessionListCollapse } from "@/hooks/useSessionListCollapse";
 
@@ -894,14 +895,16 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
 
   // Where a Bot works is apart from the user's own, unless they put it in a group of theirs.
   const isBotWork = useCallback((session: SessionInfo) => Boolean(session.bot) && !sessionGroupFor(session, groups), [groups]);
-  const [ownSessions, botSessions] = useMemo(() => {
-    const own = filteredSessions.filter((session) => !isBotWork(session));
-    return [own, sortSessionsByRecent(filteredSessions.filter(isBotWork))];
-  }, [filteredSessions, isBotWork]);
+  // So are sessions that only ever ran elsewhere; a group the user put one in makes it theirs.
+  const isElsewhere = useCallback((session: SessionInfo) => isFromElsewhere(session) && !sessionGroupFor(session, groups), [groups]);
+  const [ownSessions, botSessions, elsewhereSessions] = useMemo(() => {
+    const own = filteredSessions.filter((session) => !isBotWork(session) && !isElsewhere(session));
+    return [own, sortSessionsByRecent(filteredSessions.filter(isBotWork)), sortSessionsByRecent(filteredSessions.filter(isElsewhere))];
+  }, [filteredSessions, isBotWork, isElsewhere]);
   // Build parent-child tree within the filtered set
   const sessionTree = useMemo(() => buildSessionTree(ownSessions), [ownSessions]);
   const recentSessions = useMemo(() => sortSessionsByRecent(ownSessions), [ownSessions]);
-  const ownActivity = useMemo(() => activitySessions.filter((session) => !isBotWork(session)), [activitySessions, isBotWork]);
+  const ownActivity = useMemo(() => activitySessions.filter((session) => !isBotWork(session) && !isElsewhere(session)), [activitySessions, isBotWork, isElsewhere]);
   const allSessionsById = useMemo(() => new Map(allSessions.map((session) => [session.id, session])), [allSessions]);
   // Lineage labels are derived once per session list rather than on every
   // render, and keep stable object identities for the memoized rows.
@@ -1509,6 +1512,8 @@ export function SessionSidebar({ hydratedCwd, selectedSessionId, onSelectSession
           renderSessions={renderSessions}
         />}
         <BotFolder listKey={`pi:${selectedProject ?? ""}`} items={botSessions} query={sessionSearch} reveal={piRevealRequest} render={renderSessions}
+          activity={(items) => sessionGroupActivity(items, runningSessionIds, replySessionIds)} />
+        <ElsewhereFolder listKey={`pi:${selectedProject ?? ""}`} items={elsewhereSessions} query={sessionSearch} reveal={piRevealRequest} render={renderSessions}
           activity={(items) => sessionGroupActivity(items, runningSessionIds, replySessionIds)} />
       </div>}
       </>}
