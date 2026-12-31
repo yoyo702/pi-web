@@ -68,7 +68,7 @@ test("shows run time and tokens per CLI, project and session, and remembers the 
   // Tapping or focusing a bar shows its numbers under the chart.
   await perHour.last().click();
   await expect(usage.getByTestId("usage-chart-caption")).toHaveText(/ · 1\.2M tokens · 2h 5m · \$0\.40$/);
-  await expect(usage.getByRole("list", { name: "Usage by CLI" }).getByRole("listitem")).toHaveText(["Pi: 5m · 12k tokens · $0.40", "Claude: 2h 0m · 1.2M tokens"]);
+  await expect(usage.getByRole("list", { name: "Usage by CLI" }).getByRole("listitem")).toHaveText(["Pi: 5m · 12k tokens · $0.40", "Claude: 2h 0m · 1.2M tokens · Cost unavailable"]);
   await expect(usage.getByRole("group", { name: "Usage by project" }).getByRole("button")).toHaveText([/^pi-web-e2e-usage-other/, /^pi-web-e2e/]);
   await expect(usage.getByRole("button", { name: "Refactor the parser · Claude · pi-web-e2e-usage-other · 2h 0m · 1.2M tokens" })).toBeVisible();
 

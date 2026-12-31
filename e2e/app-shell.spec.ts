@@ -499,7 +499,7 @@ test("renders a usable mobile shell", async ({ page }, testInfo) => {
   await navigation.getByRole("button", { name: "Agents" }).click();
   await expect(page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" })).toHaveAttribute("aria-pressed", "true");
   await navigation.getByRole("button", { name: "Files" }).click();
-  await expect(page.getByRole("navigation", { name: "Sidebar modules" }).getByRole("button", { name: "Agents" })).toHaveAttribute("aria-pressed", "true");
+  await expect(navigation.getByRole("button", { name: "Files" })).toHaveAttribute("aria-pressed", "true");
   await page.goBack();
   await expect(navigation.getByRole("button", { name: "Workspace" })).toHaveAttribute("aria-pressed", "true");
   await navigation.getByRole("button", { name: "Agents" }).click();

@@ -11,9 +11,11 @@ test("questions are the app's own dialog: Enter agrees, Escape does not, and the
   if (isMobile) await page.getByRole("button", { name: "Switch project" }).click();
   await page.getByRole("button", { name: `Settings of ${name}` }).filter({ visible: true }).click();
   const settings = page.getByRole("main", { name: `${name} settings` }), question = page.getByRole("alertdialog");
-  await settings.getByRole("button", { name: "Pause and delete" }).click();
+  // Phones choose the page from a list.
+  if (isMobile) await settings.getByRole("combobox", { name: "All settings" }).selectOption({ label: "Pause and delete" });
+  else await settings.getByRole("button", { name: "Pause and delete" }).click();
   await settings.getByRole("button", { name: "Delete…" }).click();
-  await expect(question).toHaveAccessibleName(`Delete “${name}” with its role, memory, schedules and folder?`);
+  await expect(question).toHaveAccessibleName(`Delete “${name}” with its role, memory, schedules, workspace and local worktrees?`);
   await expect(question).toContainText("This cannot be undone.");
   await expect(question.getByRole("button", { name: "Delete" })).toBeFocused();
   // Tab stays inside, and Escape closes the question only.

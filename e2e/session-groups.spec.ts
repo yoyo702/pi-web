@@ -182,6 +182,11 @@ test("an accepted group save closes immediately while a background refresh is st
     } else if (holdReads && !released) { stalledReads++; await barrier; }
     await route.fulfill({ json: { groups } });
   });
+  // Phones read every list at once when the tab comes back.
+  await page.route("**/api/archive/snapshot", async (route) => {
+    if (holdReads && !released) { stalledReads++; await barrier; }
+    await route.fulfill({ json: { "/api/session-groups": { groups } } });
+  });
   await mockRunningSession(page, undefined, { busy: false });
   if (isMobile) await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
   await page.getByRole("button", { name: "New session group", exact: true }).click();

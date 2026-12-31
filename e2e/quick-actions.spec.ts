@@ -49,9 +49,10 @@ test("project actions stay unavailable without an open project while global sett
   await page.keyboard.press("ControlOrMeta+k");
   const search = page.getByRole("combobox", { name: "Quick switcher search" });
   await search.fill("new terminal");
-  await expect(page.getByRole("option")).toHaveCount(0);
+  // Layout commands may match the words; none of them opens a terminal.
+  await expect(page.getByRole("option", { name: /terminal/i })).toHaveCount(0);
   await search.fill("settings skills");
-  await expect(page.getByRole("option")).toHaveCount(0);
+  await expect(page.getByRole("option", { name: /skills/i })).toHaveCount(0);
   await search.fill("settings models");
   await expect(page.getByRole("option").filter({ hasText: "Models" })).toHaveCount(1);
 });
