@@ -96,7 +96,8 @@ export function hubHome(hub: HubState, live: boolean, results: HomeResults, now:
       // The Bot's own chat stands for the work it handed out.
       if (ofBots.has(key)) continue;
       if (row.state === "working" || row.state === "approval") latest.set(place, now);
-      if (known && (!chat.title || chat.title === "Untitled session")) chat.title = known.title;
+      // A notice keeps the name the chat had then; the list knows the one it has now.
+      if (known && known.title && known.title !== "Untitled session") chat.title = known.title;
       // A run without a time of its own is going on right now.
       chat.updatedAt = Math.max(chat.updatedAt, known?.updatedAt ?? 0) || now;
       const name = `${names.get(place)} · `, isOfBot = isBotWorkspace(row.projectRoot);

@@ -46,11 +46,23 @@ function renameBot({ id, name }) {
   const { names, sessions, workspace } = read();
   if (names[id] !== undefined && names[id] !== name) write({ ...names, [id]: name }, sessions, workspace);
 }
-/** The session with `bot: { id, name }` when one started it. */
+// Work a Bot handed out, told by its first message (lib/bot-work.ts) or its folder, for sessions this list does not
+// know: of a Bot that was deleted with its list, or started before the list was kept.
+const HANDED_OUT = /^【Bot 派活】\s*([^：:\n]{1,60})[：:]/;
+const WORK_FOLDER = /-worktrees[\\/]bot-w-[0-9a-f]{8}$/;
+function workOf(session) {
+  const first = [session.firstMessage, session.title, session.name].find((text) => typeof text === "string" && HANDED_OUT.test(text.trim()));
+  if (first) return HANDED_OUT.exec(first.trim())[1].trim();
+  return typeof session.cwd === "string" && WORK_FOLDER.test(session.cwd) ? "Bot" : null;
+}
+
+/** The session with `bot: { id, name }` when one started it; `id` is empty when only the session itself tells. */
 function withBot(session) {
   if (taken(session.id)) return session;
   const { names, sessions, workspace } = read(), id = workspace[session.id] ?? sessions[session.id];
-  return typeof id === "string" ? { ...session, bot: { id, name: String(names[id] ?? "Bot") } } : session;
+  if (typeof id === "string") return { ...session, bot: { id, name: String(names[id] ?? "Bot") } };
+  const name = workOf(session);
+  return name ? { ...session, bot: { id: "", name } } : session;
 }
 
 const hidden = (id) => read().access[id] === "private";

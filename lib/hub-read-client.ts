@@ -76,6 +76,8 @@ async function tasks(signal: AbortSignal, id: string, root?: string): Promise<Hu
     return session ? !session.archived : !known || runningSessionIds.includes(n.targetId);
   });
   const running = new Set(runningSessionIds);
+  // A notice keeps the name the chat had then; a Pi session the user renamed is shown by its name now.
+  const named = (kind: string, id: string) => kind === "pi" ? sessionsById.get(id)?.name?.trim() || "" : "";
   const incomplete = runningSessionIds.some(key => !sessionsById.has(key));
   // A previous turn may identify a running session, but cannot supply its
   // current state, question or time. Never guess an unknown project.
@@ -107,7 +109,7 @@ async function tasks(signal: AbortSignal, id: string, root?: string): Promise<Hu
       (item.state === "approval" ? "Waiting for approval" : child?.activity || child?.task || progress?.activity);
     const snippet = background?.count ? [background.mainEnded && "Main turn finished", background.count+" running in background",activity].filter(Boolean).join(" · ") : activity;
     const replyId = snapshot.inboxReplies && item.replyRequested && notifications.find(n => n.kind === "pi" && n.targetId === item.id && n.replyPending)?.id;
-    return { kind: item.kind, id: item.id, ...(!item.replyRequested && progress?.stopToken && { stopToken: progress.stopToken }), ...(replyId && { replyId }), title: (pending?.title || progress?.title || item.label).slice(0, 200), state: item.state,
+    return { kind: item.kind, id: item.id, ...(!item.replyRequested && progress?.stopToken && { stopToken: progress.stopToken }), ...(replyId && { replyId }), title: (named(item.kind, item.id) || pending?.title || progress?.title || item.label).slice(0, 200), state: item.state,
       cwd: record.cwd, projectRoot: record.projectRoot || record.cwd,
       ...(Number.isSafeInteger(elapsed) && elapsed >= 0 && { elapsedMs: elapsed }),
       updatedAt: progress?.updatedAt || (item.kind === "pi" ? Date.parse(item.session.modified) || 0
@@ -118,7 +120,7 @@ async function tasks(signal: AbortSignal, id: string, root?: string): Promise<Hu
   const history = notifications.flatMap((note): HubRow[] => {
     if (!note.id || !note.cwd || note.event === "approval" || (root && (note.projectRoot || note.cwd) !== root)
       || (snapshot.serverNow ?? Date.now()) - note.createdAt >= 7 * 86400000) return [];
-    return [{ kind: note.kind, id: note.targetId, eventId: note.id, state: note.event, title: note.title,
+    return [{ kind: note.kind, id: note.targetId, eventId: note.id, state: note.event, title: named(note.kind, note.targetId) || note.title,
       cwd: note.cwd, projectRoot: note.projectRoot || note.cwd, updatedAt: note.createdAt,
       snippet: note.detail?.slice(0, 280), elapsedMs: note.elapsedMs, editFiles: note.editFiles }];
   }).filter(isHubRow).slice(0, 200);
@@ -128,7 +130,7 @@ async function tasks(signal: AbortSignal, id: string, root?: string): Promise<Hu
     if (note.kind === "pi" && running.has(note.targetId)) continue;
     if (seen.has(key) || !note.cwd || note.event === "approval" || Date.now() - note.createdAt > 86400000) continue;
     seen.add(key);
-    rows.push({ kind: note.kind, id: note.targetId, title: note.title.slice(0, 200), state: note.event,
+    rows.push({ kind: note.kind, id: note.targetId, title: (named(note.kind, note.targetId) || note.title).slice(0, 200), state: note.event,
       cwd: note.cwd, projectRoot: note.projectRoot || note.cwd, updatedAt: note.createdAt,
       ...(note.detail && { snippet: note.detail.slice(0, 280) }) });
   }
