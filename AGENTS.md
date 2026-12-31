@@ -269,7 +269,7 @@ components/
   FileViewer.tsx      file content in a tab
   TabBar.tsx          shared tab strip for center and right-panel tabs (close/lock/context menu)
   HubEmbedProvider.tsx starts lib/hub-embed.ts when the server says that a hub asked for the page
-  hub/                the hub's page: HubShell.tsx (messages, frames), MachineFrame.tsx (one machine's iframe and its offline card), MachineMenu.tsx, HubHome.tsx (the phone's home page: what waits, Bots with their tasks, the latest chats, projects), HubSwitcher.tsx (the panel with everything else), MachineDialog.tsx (add, manage, certificate), HubOverlay.tsx
+  hub/                the hub's page: HubShell.tsx (messages, frames), MachineFrame.tsx (one machine's iframe and its offline card), MachineMenu.tsx, HubHome.tsx (the phone's home page, like Discord: Home, Bots and Projects on the left, their lists on the right; a row unfolds on a tap and opens on two, a project's own chats come from `/api/hub/machines/:id/recent?project=`, its New chat is the `new-chat` rail command sent once the page reports the project open), HubSwitcher.tsx (the panel with everything else), MachineDialog.tsx (add, manage, certificate), HubOverlay.tsx
   agents/
     TaskTemplateDialog.tsx New/Edit task template dialog; shared Claude/Codex terminal permission choices (`permissionOptions`) used by NewAgentDialog and AgentsPanel
     TaskTemplateBatchDialog.tsx "Run in projects…": starts an all-workspaces template in chosen rail projects; task-template-run.ts `runTaskTemplate(template, cwds)` fills variables per folder (branch via POST /api/git/overview, file from recent files) and POSTs /api/terminals one by one

@@ -8,13 +8,20 @@ const sources = {
   claude: "/api/claude/sessions?all=true&limit=40",
 };
 
-const NEWEST = 40, OF_PROJECT = 1, OF_BOT = 5, OF_USER = 20, LIMIT = 200;
+const NEWEST = 40, OF_ONE = 10, OF_PROJECT = 1, OF_BOT = 5, OF_USER = 20, LIMIT = 200;
 
 /** As isBotWorkspace() in lib/bot-types.ts: the chats with a Bot. */
 const BOT_FOLDER = /[\\/]bots[\\/][a-z0-9-]+-[0-9a-f]{6}[\\/]workspace$/;
 
-async function recentSessions(upstream) {
-  const results = await Promise.all(Object.entries(sources).map(async ([kind, path]) => {
+/** Of one project: its latest chats, which the newest of the machine may not hold. */
+const ofProject = (root) => ({
+  pi: "/api/sessions",
+  codex: `/api/codex/sessions?limit=${OF_ONE}&cwd=${encodeURIComponent(root)}`,
+  claude: `/api/claude/sessions?limit=${OF_ONE}&cwd=${encodeURIComponent(root)}`,
+});
+
+async function recentSessions(upstream, project) {
+  const results = await Promise.all(Object.entries(project ? ofProject(project) : sources).map(async ([kind, path]) => {
     try {
       const { status, body } = await upstream.json("GET", path);
       if (status !== 200 || !Array.isArray(body?.sessions)) return { kind, failed: true, rows: [] };
@@ -42,6 +49,10 @@ async function recentSessions(upstream) {
     shown.set(row.projectRoot, count + 1);
     if (BOT_FOLDER.test(row.projectRoot)) return index < NEWEST || count < OF_BOT;
     return (!row.outside && ofUser++ < OF_USER) || index < NEWEST || count < OF_PROJECT;
+  };
+  if (project) return {
+    sessions: results.flatMap((result) => result.rows).filter((row) => row.projectRoot === project && !row.bot).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, OF_ONE),
+    unavailable: results.filter((result) => result.failed).map((result) => result.kind),
   };
   return {
     sessions: results.flatMap(result => result.rows).sort((a, b) => b.updatedAt - a.updatedAt).filter(isShown).slice(0, LIMIT),

@@ -26,6 +26,8 @@ export interface HomeProject {
   state: WorkspaceActivityState;
   /** Of its latest chat, wherever that was; 0 when none is known. */
   updatedAt: number;
+  /** The user's chat there that something goes on in, or else the latest one. */
+  chat?: HomeChat;
 }
 export interface HomeSection { id: string; name: string; projects: HomeProject[] }
 export interface HomeView {
@@ -53,6 +55,27 @@ export function waitingCount(hub: HubState, live: boolean): number {
     // A Bot's chats are in both, so the larger one, never the sum.
     return sum + Math.max(approval, ofBots + projects.reduce((count, project) => count + project.approval, 0));
   }, 0);
+}
+
+/** What the icons on the left show: how much waits, and whether something runs. */
+export function railCounts(hub: HubState, live: boolean) {
+  const online = hub.machines.filter(({ connection }) => live && connection === "online");
+  const bots = online.flatMap(({ bots = [] }) => bots);
+  return {
+    home: waitingCount(hub, live),
+    bots: { waiting: bots.reduce((sum, { state, parts = [] }) => sum + (parts.find(([part]) => part === "needsYou" || part === "needYou")?.[1] ?? (state === "approval" ? 1 : 0)), 0), working: bots.some(({ state }) => state === "working") },
+    projects: { waiting: online.reduce((sum, { projects }) => sum + projects.reduce((count, project) => count + project.approval, 0), 0), working: online.some(({ projects }) => projects.some((project) => project.working > 0)) },
+  };
+}
+
+/** A project's own latest chats: the user's, with what goes on in them now. */
+export function projectChats(rows: HomeRow[], tasks: HomeRow[], machineId: string, limit = 5): HomeChat[] {
+  const states = new Map(tasks.filter((task) => !task.botTask).map((task) => [`${task.kind}:${task.id}`, task]));
+  return rows.flatMap((row): HomeChat[] => {
+    const task = states.get(`${row.kind}:${row.id}`);
+    if (row.bot || (row.outside && !task?.state) || row.kind === "terminal") return [];
+    return [{ ...row, machineId, ...(task?.state && { state: task.state, snippet: task.snippet }), updatedAt: Math.max(row.updatedAt, task?.updatedAt ?? 0) }];
+  }).sort((a, b) => Number(!!b.state) - Number(!!a.state) || b.updatedAt - a.updatedAt).slice(0, limit);
 }
 
 export function hubHome(hub: HubState, live: boolean, results: HomeResults, now: number, activeKey: string | null = null): HomeView {
@@ -96,11 +119,16 @@ export function hubHome(hub: HubState, live: boolean, results: HomeResults, now:
   for (const list of botTasks.values()) list.sort((a, b) => TASK_RANK[a.state ?? "completed"] - TASK_RANK[b.state ?? "completed"] || byTime(a, b));
   for (const [key, list] of botChats) botChats.set(key, list.sort(byTime).slice(0, BOT_CHATS));
 
+  const lastChat = new Map<string, HomeChat>();
+  for (const chat of [...waiting, ...recent]) {
+    const key = projectKey(chat.machineId, chat.projectRoot), known = lastChat.get(key);
+    if (!known || (!known.state && (chat.state || chat.updatedAt > known.updatedAt))) lastChat.set(key, chat);
+  }
   const catalog = new Map(hub.catalog?.projects.map((project) => [project.key, project]));
   const projects = new Map(hubProjectEntries(hub).flatMap((entry): [string, HomeProject][] => {
     const machine = hub.machines.find(({ id }) => id === entry.machineId), online = live && machine?.connection === "online";
     return machine ? [[entry.key, { key: entry.key, entry, machine, online, favorite: catalog.get(entry.key)?.favorite === true, updatedAt: latest.get(entry.key) ?? 0,
-      state: online && machine.projects.find(({ projectRoot }) => projectRoot === entry.projectRoot)?.state || "idle" }]] : [];
+      state: online && machine.projects.find(({ projectRoot }) => projectRoot === entry.projectRoot)?.state || "idle", chat: lastChat.get(entry.key) }]] : [];
   }));
   const isIdle = ({ key, machine, favorite, online, state, updatedAt }: HomeProject) => online && !favorite && state === "idle" && key !== activeKey
     && results[machine.id]?.recent !== undefined && updatedAt < now - IDLE_MS;

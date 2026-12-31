@@ -1133,16 +1133,20 @@ test("in the Hub, Bots are apart from the projects of all machines and open in t
     await page.setViewportSize({ width: 390, height: 812 });
     await page.getByRole("button", { name: "Switch project", exact: true }).click();
     const home = page.getByRole("region", { name: "Home", exact: true }), panel = page.getByRole("dialog", { name: "Projects and machines" });
-    await expect(home.getByRole("heading", { level: 1 })).toHaveText("1 needs you");
+    await expect(home.getByRole("heading", { level: 1 })).toHaveText(/1 needs you/);
     await expect(page.getByRole("navigation", { name: "Mobile navigation" }).getByLabel("1 waiting for you")).toBeVisible();
-    await expect(home.getByRole("list", { name: "Waiting for you" }).getByRole("button")).toHaveText(/Lead.*1 needs you/);
-    for (const [place, name] of [[home, "phone-home"], [panel, "hub-bots-phone"]] as const) {
-      const role = place === home ? "region" : "list";
-      await expect(place.getByRole(role, { name: "Bots" }).getByRole("button", { name: "Lead. 1 needs you" })).toHaveAttribute("aria-current", "page");
-      await expect(place.getByRole(role, { name: "Projects" })).not.toContainText("Lead");
-      await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
-      if (place === home) await home.getByRole("button", { name: "Machines and more" }).click();
-    }
+    await expect(home.getByRole("region", { name: "Waiting for you" }).getByRole("button")).toHaveText(/Lead.*1 needs you/);
+    const sections = home.getByRole("navigation", { name: "Home sections" });
+    await expect(sections.getByRole("button", { name: /^Bots/ })).toHaveAccessibleName("Bots. 1 waiting");
+    await sections.getByRole("button", { name: /^Bots/ }).click();
+    await expect(home.getByRole("button", { name: "Lead. 1 needs you" })).toHaveAttribute("aria-current", "page");
+    await page.screenshot({ path: testInfo.outputPath("phone-home.png") });
+    await sections.getByRole("button", { name: /^Projects/ }).click();
+    await expect(home.locator(".hub-home-body")).not.toContainText("Lead");
+    await home.getByRole("button", { name: "Machines and more" }).click();
+    await expect(panel.getByRole("list", { name: "Bots" }).getByRole("button", { name: "dev1 · Lead. 1 needs you" })).toHaveAttribute("aria-current", "page");
+    await expect(panel.getByRole("list", { name: "Projects" })).not.toContainText("Lead");
+    await page.screenshot({ path: testInfo.outputPath("hub-bots-phone.png") });
   } finally {
     await hub.stop();
     await machine.close();

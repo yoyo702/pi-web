@@ -8,7 +8,7 @@
 //   PATCH  /api/hub/machines/:id               — { name?, link?, fingerprint?, acceptPlainHttp? }: { machine }
 //   DELETE /api/hub/machines/:id               — { revoked }: false when the user has to revoke the hub on the machine
 //   POST   /api/hub/machines/:id/retry         — { machine }
-//   GET    /api/hub/machines/:id/recent        — on demand only: { sessions, unavailable }
+//   GET    /api/hub/machines/:id/recent        — on demand only: { sessions, unavailable }; ?project= those of one project
 //   GET    /api/hub/machines/:id/certificate   — { saved, presented }: fingerprints or null
 //   POST   /api/hub/machines/order             — { id, targetId, position: "before" | "after" }
 //   POST   /api/hub/bar                        — { action: "add", machineId, projectRoot, cwd, label } | { action: "update", key, cwd }: { entry }
@@ -333,9 +333,14 @@ function createHubApi({ store, status, ports, workflows }) {
     if (pathname === "/api/hub/bar") return { POST: async (req) => changeBar(await readFields(req)) };
     if (!machine) return null;
     const [, id, action] = machine;
-    if (action === "recent") return { GET: async () => {
+    if (action === "recent") return { GET: async (req) => {
       const upstream = ports.upstream(id);
       if (!upstream) throw notFound();
+      const project = new URL(req.url, "http://hub").searchParams.get("project");
+      if (project) {
+        if (project.length > 4096) throw notFound();
+        return recentSessions(upstream, project);
+      }
       // Coalesce simultaneous opens, but let a later refresh fetch fresh data.
       if (!pendingRecent.has(upstream)) {
         pendingRecent.set(upstream, recentSessions(upstream).finally(() => pendingRecent.delete(upstream)));

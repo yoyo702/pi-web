@@ -168,6 +168,13 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
     update(next);
   };
   const openEntry = (entry: HubBarEntry | undefined) => { if (entry) go(selectTab(shellRef.current, entry)); };
+  /** Where a new chat is to begin once its page says that the project is open. */
+  const newChatIn = useRef<string | null>(null);
+  const newChat = (entry: HubBarEntry) => {
+    if (activeKey(shellRef.current) === entry.key) { setHomeOpen(false); runtime.current?.client.railCommand("new-chat", entry.projectRoot); return; }
+    newChatIn.current = entry.key;
+    openEntry(entry);
+  };
   const openMachine = (machineId: string) => go(selectMachine(shellRef.current, machineId));
 
   const dismissProblem = (id: string) => {
@@ -292,6 +299,10 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
         const { projectRoot, cwd, dark } = message;
         // A click in a frame counts as one in this window too. Browsers that cannot tell (Safari before 16.4) go back to the last project.
         update(applyActive(shellRef.current, id, message, navigator.userActivation?.isActive));
+        if (newChatIn.current && projectRoot !== null && newChatIn.current === projectKey(id, projectRoot)) {
+          newChatIn.current = null;
+          runtime.current?.client.railCommand("new-chat", projectRoot);
+        }
         if (isShown && trail.current) {
           const chat = message.conversation && projectRoot && cwd ? { ...message.conversation, machineId: id, projectRoot, cwd, updatedAt: Date.now() } : null;
           trail.current = visitChat(trail.current, chat, Date.now());
@@ -417,9 +428,10 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
   /** Without a page that works there is no navigation to lead back. */
   const isAlone = isCovered || !currentId || pages[currentId] !== "ready";
   const homePage = homeOpen && hasHome && <HubHome hub={hub} live={live} activeKey={activeKey(shell)} cache={homeCache} menu={homeMenu} setMenu={setHomeMenu}
-    onOpen={openEntry} onChat={openChat} onSearch={() => { setInbox("recent"); setIsSwitcherOpen(true); }} onInbox={() => { setInbox(true); setIsSwitcherOpen(true); }}
+    onOpen={openEntry} onChat={openChat} onNewChat={newChat} onSearch={() => { setInbox("recent"); setIsSwitcherOpen(true); }} onInbox={() => { setInbox(true); setIsSwitcherOpen(true); }}
     onTasks={(project) => { setInbox({ project }); setIsSwitcherOpen(true); }} onMore={openSwitcher} onManage={() => { setHomeOpen(false); setManaging(true); }}
-    {...(isAlone ? { onClose: () => setHomeOpen(false) } : { onNewBot: () => { setHomeOpen(false); runtime.current?.client.railCommand("bots", "new"); } })} />;
+    {...(isAlone ? { onClose: () => setHomeOpen(false) } : { onNewBot: () => { setHomeOpen(false); runtime.current?.client.railCommand("bots", "new"); },
+      onAddProject: () => { setHomeOpen(false); runtime.current?.client.railCommand("add"); } })} />;
   const phoneHome: PhoneHome | null = hasHome ? {
     open: homeOpen && !isAlone, content: homePage, setOpen: setHomeOpen,
     waiting: waitingCount(hub, live),

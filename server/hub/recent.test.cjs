@@ -42,6 +42,18 @@ test("every Bot has its latest chats, which do not count as the user's in projec
   assert.deepEqual(sessions.filter((item) => item.projectRoot === lead).map((item) => item.id), ["lead-7", "lead-6", "lead-5", "lead-4", "lead-3"]);
 });
 
+test("one project's chats are read from it alone, without those a Bot started", async () => {
+  const asked = [];
+  const { sessions } = await recentSessions({ async json(method, path) {
+    asked.push(path);
+    if (path.includes("claude")) return { status: 200, body: { sessions: [] } };
+    if (path !== "/api/sessions") return { status: 200, body: { sessions: [{ id: "c", cwd: "/repo", updatedAt: "2026-01-03", name: "Codex" }] } };
+    return { status: 200, body: { sessions: [{ id: "a", cwd: "/repo", modified: "2026-01-02", name: "Mine" }, { id: "b", cwd: "/repo", modified: "2026-01-04", name: "Work", bot: { id: "x", name: "X" } }, { id: "o", cwd: "/other", modified: "2026-01-05", name: "Other" }] } };
+  } }, "/repo");
+  assert.deepEqual(sessions.map((row) => row.id), ["c", "a"]);
+  assert.ok(asked.includes("/api/codex/sessions?limit=10&cwd=%2Frepo"));
+});
+
 test("many sessions from outside TianForge do not crowd out those of the user here", async () => {
   const row = (id, day, here) => ({ id, cwd: "/repo", modified: new Date(Date.UTC(2026, 0, day)).toISOString(), name: id, here });
   const { sessions } = await recentSessions({ async json(method, path) {

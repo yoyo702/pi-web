@@ -75,43 +75,66 @@ test("on a phone the Hub has a home page, and its chats are a swipe apart", asyn
     await expect(nav.getByRole("button")).toHaveCount(4, { timeout: 60_000 });
     await expect(nav.getByLabel("1 waiting for you")).toBeVisible();
     await button("Home").tap();
-    await expect(home.getByRole("heading", { level: 1 })).toHaveText("1 needs you");
+    const rail = home.getByRole("navigation", { name: "Home sections" }), tab = (name: string) => rail.getByRole("button", { name: new RegExp(`^${name}`) });
+    await expect(home.getByRole("heading", { level: 1 })).toHaveText(/Home\s*1 needs you/);
     await expect(button("Home")).toHaveAttribute("aria-pressed", "true");
-    const waiting = home.getByRole("list", { name: "Waiting for you" }).getByRole("button");
+    await expect(rail.getByRole("button")).toHaveText(["1Home", "Bots", "1Projects", ""]);
+    await expect(tab("Projects")).toHaveAccessibleName("Projects. 1 waiting");
+    const waiting = home.getByRole("region", { name: "Waiting for you" }).locator(".hub-home-chat");
     await expect(waiting).toHaveCount(1);
     await expect(waiting).toContainText("Write the guide");
-    // What the Bot does, under it: what runs first.
-    const bots = home.getByRole("region", { name: "Bots" });
-    const lead = bots.getByRole("button", { name: /Lead\. 1 running/ }), ofBot = bots.locator(".hub-home-of-bot button");
-    await expect(ofBot).toHaveCount(0);
-    await page.screenshot({ path: info.outputPath("top.png"), animations: "disabled" });
+    // The user's chats of all machines by time: none of a Bot, none from outside, and what waits only on top.
+    const recent = home.getByRole("region", { name: "Recent chats" });
+    await expect(recent.locator(".hub-home-chat .hub-home-title > span")).toHaveText(["Slow query", "Refund button", "Checkout copy", "Cart icons", "Old idea"]);
+    await expect(recent.getByRole("button", { name: "All sessions" })).toBeVisible();
+    expect(await home.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await expect.poll(async () => { const box = (await home.boundingBox())!; return box.y + box.height; }).toBeLessThanOrEqual((await nav.boundingBox())!.y + 1);
+    await page.screenshot({ path: info.outputPath("home.png"), animations: "disabled" });
+
+    // A Bot unfolds what it does, what runs first; two taps at once lead to the Bot itself.
+    await tab("Bots").tap();
+    const lead = home.getByRole("button", { name: /Lead\. 1 running/ }), inside = home.locator(".hub-home-inside button");
+    await expect(inside).toHaveCount(0);
     await lead.tap();
-    await expect(ofBot).toHaveText([/Fix the login timeout.*Running/, /Update the changelog.*To review/, /Talk to Lead/, /Open Lead/]);
-    await expect(home).toBeVisible();
+    await expect(inside).toHaveText([/Back to the last chat with Lead/, /Fix the login timeout.*Running/, /Update the changelog.*To review/, /Talk to Lead/]);
     await page.screenshot({ path: info.outputPath("bot.png"), animations: "disabled" });
-    // Two taps at once lead to the Bot itself.
     await page.waitForTimeout(400);
     await lead.tap();
-    await expect(ofBot).toHaveCount(0);
+    await expect(inside).toHaveCount(0);
     await page.waitForTimeout(400);
     await lead.dblclick();
     await expect(home).toHaveCount(0);
     await expect(answer("Talk to Lead")).toBeVisible({ timeout: 30_000 });
     await button("Home").tap();
-    // The user's chats of all machines by time: none of a Bot, none from outside, and what waits only on top.
-    const recent = home.getByRole("region", { name: "Recent chats" });
-    await expect(recent.locator(".hub-home-chat .hub-home-title > span")).toHaveText(["Slow query", "Refund button", "Checkout copy", "Cart icons", "Old idea"]);
-    await expect(recent.getByRole("button", { name: "All sessions" })).toBeVisible();
-    // Projects stay where the user put them, whatever happened last.
+    await expect(tab("Bots")).toHaveAttribute("aria-pressed", "true");
+
+    // Projects stay where the user put them, in their groups, whatever happened last.
+    await tab("Projects").tap();
     const group = (name: string) => home.getByRole("group", { name });
+    await expect(group("Website").locator(".hub-home-row strong")).toHaveText(["shop", "docs"]);
+    await expect(group("Ungrouped").locator(".hub-home-row strong")).toHaveText(["tools", "api"]);
+    await expect(group("Not used for a week").locator(".hub-home-row")).toHaveCount(0);
+    await group("Website").getByRole("button", { name: "Website" }).tap();
     await expect(group("Website")).toHaveText(/Website\s*2\s*1 waiting/);
-    for (const name of ["Website", "Ungrouped", "Not used for a week"]) await group(name).getByRole("button", { name }).tap();
-    await expect(group("Website").locator(".hub-home-project strong")).toHaveText(["shop", "docs"]);
-    await expect(group("Ungrouped").locator(".hub-home-project strong")).toHaveText(["tools", "api"]);
-    await expect(group("Not used for a week").locator(".hub-home-project strong")).toHaveText(["attic"]);
-    expect(await home.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-    await expect.poll(async () => { const box = (await home.boundingBox())!; return box.y + box.height; }).toBeLessThanOrEqual((await nav.boundingBox())!.y + 1);
-    await page.screenshot({ path: info.outputPath("home.png"), animations: "disabled" });
+    await group("Website").getByRole("button", { name: "Website" }).tap();
+    await group("Not used for a week").getByRole("button", { name: "Not used for a week" }).tap();
+    await expect(group("Not used for a week").locator(".hub-home-row strong")).toHaveText(["attic"]);
+    // A project unfolds its own chats, read from its machine.
+    await home.getByRole("button", { name: "studio · shop" }).tap();
+    await expect(home.locator(".hub-home-inside button")).toHaveText([/Back to where you were/, /Refund button/, /Checkout copy/, /Cart icons/, /New chat/]);
+    await page.screenshot({ path: info.outputPath("projects.png"), animations: "disabled" });
+    // Search finds a project, a Bot or a chat wherever it is.
+    await home.getByRole("searchbox").fill("slow");
+    await expect(home.locator(".hub-home-body .hub-home-chat .hub-home-title > span")).toHaveText(["Slow query"]);
+    await home.getByRole("searchbox").fill("");
+    // A new chat in a project of the other machine.
+    await home.getByRole("button", { name: "server · api" }).tap();
+    await home.locator(".hub-home-item", { has: page.getByRole("button", { name: "server · api" }) }).getByRole("button", { name: "New chat" }).tap();
+    await expect(home).toHaveCount(0);
+    await expect(page.locator(".project-mobile-trigger")).toHaveAttribute("title", "server · api", { timeout: 30_000 });
+    await expect(page.getByText(/^Answer for/)).toHaveCount(0);
+    await button("Home").tap();
+    await tab("Home").tap();
 
     // One tap to a chat, on whichever machine.
     await recent.getByRole("button", { name: "Refund button" }).tap();
@@ -168,6 +191,7 @@ test("on a phone the Hub has a home page, and its chats are a swipe apart", asyn
 
     // The project's name on top leads there too; holding a project shows what else can be done with it.
     await page.getByRole("button", { name: "Switch project", exact: true }).tap();
+    await tab("Projects").tap();
     await home.getByRole("button", { name: "studio · shop" }).scrollIntoViewIfNeeded();
     const shop = (await home.getByRole("button", { name: "studio · shop" }).boundingBox())!, client = await page.context().newCDPSession(page);
     await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: shop.x + 40, y: shop.y + 20 }] });
@@ -176,7 +200,7 @@ test("on a phone the Hub has a home page, and its chats are a swipe apart", asyn
     await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await page.screenshot({ path: info.outputPath("sheet.png"), animations: "disabled" });
     await sheet.getByRole("button", { name: "Add to favorites" }).tap();
-    await expect(group("Favorites").locator(".hub-home-project strong")).toHaveText(["shop"]);
+    await expect(group("Favorites").locator(".hub-home-row strong")).toHaveText(["shop"]);
 
     await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: shop.x + 40, y: shop.y + 20 }] });
     await expect(sheet).toBeVisible();

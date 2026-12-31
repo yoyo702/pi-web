@@ -59,6 +59,8 @@ interface Props {
   onRestore: (workspace: ProjectWorkspace) => void;
   onReorder: (sourceId: string, targetId: string) => void;
   onOpenTerminal: (workspace: ProjectWorkspace) => void;
+  /** A new chat there; the Hub's home page asks for it. */
+  onNewChat?: (workspace: ProjectWorkspace) => void;
   onRename: (workspace: ProjectWorkspace, label: string) => void;
   onTogglePinned: (workspace: ProjectWorkspace) => void;
   onOpenSettings: () => void;
@@ -96,7 +98,7 @@ function initials(label: string): string {
 
 const contextMenuButtonStyle: CSSProperties = { minHeight: 32, display: "flex", alignItems: "center", gap: 9, padding: "0 9px", border: 0, borderRadius: 5, background: "transparent", color: "var(--text)", cursor: "pointer", font: "12px/1.2 inherit", textAlign: "left" };
 
-export function ProjectRail({ workspaces, bots, gitRefreshKey, statusById, bottomBarIds, bottomBarFull, onToggleBottomBar, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false, mobileStartControl, mobileEndControls }: Props) {
+export function ProjectRail({ workspaces, bots, gitRefreshKey, statusById, bottomBarIds, bottomBarFull, onToggleBottomBar, activeId, onSelect, onAdd, onClose, onArchive, onRestore, onReorder, onOpenTerminal, onNewChat, onRename, onTogglePinned, onOpenSettings, activityById, closedProjects, runningByCwd, onActivityListOpen, onOpenActivityCenter, onOpenActivityItem, hideMobileSwitcher = false, mobileStartControl, mobileEndControls }: Props) {
   const scope = useWorkspaceScope();
   const { workspaceMachine, workspaceStorage } = scope;
   const { onRailCommand } = railCommandFor(scope);
@@ -154,6 +156,7 @@ export function ProjectRail({ workspaces, bots, gitRefreshKey, statusById, botto
       if (!project) return;
       if (action === "rename") { setRenameTarget(project); setRenameValue(project.label); }
       if (action === "terminal") onOpenTerminal(project);
+      if (action === "new-chat") onNewChat?.(project);
       if (action === "archive") archiveWorkspace(project);
       if (action === "close") closeWorkspace(project);
     });

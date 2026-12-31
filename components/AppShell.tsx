@@ -2124,6 +2124,7 @@ export function AppShell() {
         onOpenTerminal={(workspace) => {
           void goTo(workspace).then(({ ok }) => { if (ok) setNewTerminalProvider("shell"); });
         }}
+        onNewChat={(workspace) => { void goTo(workspace).then(({ ok }) => { if (ok) void handleNewSession("", workspace.cwd); }); }}
         hideMobileSwitcher={isMobile && sidebarOpen}
         mobileStartControl={<button type="button" className="project-mobile-control" aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"} onClick={handleSidebarToggle}><PanelLeftOpen size={18} /></button>}
         mobileEndControls={<>{topRightControls}{!rightPanelOpen && <button type="button" className="project-mobile-control" aria-label="Show file panel" onClick={() => setRightPanelOpen(true)}><PanelRightOpen size={18} /></button>}</>}
