@@ -92,7 +92,8 @@ test("archives a Pi session into the Archived filter and restores it", async ({ 
 
   await filter.getByRole("button", { name: "Archived" }).click();
   await expect(filter.getByRole("button", { name: "Archived" })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByText("Keep this one")).toHaveCount(0);
+  // The line under the message box still names the chat on screen; the list does not.
+  await expect(page.locator('[data-chat="keep-session"]')).toHaveCount(0);
   await chatAction(page, "Put this away", "Restore");
   await expect(page.getByText("No archived Pi sessions")).toBeVisible();
 
