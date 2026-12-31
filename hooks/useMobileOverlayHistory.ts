@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useRef } from "react";
 
+/** Set on the Back that closed an overlay, or that an overlay sent when it was closed: for the Hub around the page
+ * it is not a Back of its own. */
+export const CLOSED_OVERLAY = "piWebClosedOverlay";
+
 /**
  * On mobile, give open overlays (sidebar drawer, right panel) a history entry
  * so the system back gesture closes them instead of leaving the page.
@@ -16,6 +20,7 @@ export function useMobileOverlayHistory({ isMobile, ready, overlayOpen, onBack }
 }) {
   const overlayHistoryRef = useRef(false);
   const overlayHistoryReadyRef = useRef(false);
+  const closingRef = useRef(false);
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
 
@@ -25,7 +30,10 @@ export function useMobileOverlayHistory({ isMobile, ready, overlayOpen, onBack }
       overlayHistoryReadyRef.current = false;
       return;
     }
-    const handlePopState = () => {
+    const handlePopState = (event: PopStateEvent) => {
+      const isOwn = closingRef.current;
+      closingRef.current = false;
+      if (isOwn || overlayHistoryRef.current) Object.assign(event, { [CLOSED_OVERLAY]: true });
       if (!overlayHistoryRef.current) return;
       overlayHistoryRef.current = false;
       onBackRef.current();
@@ -47,7 +55,7 @@ export function useMobileOverlayHistory({ isMobile, ready, overlayOpen, onBack }
       overlayHistoryRef.current = true;
     } else if (!overlayOpen && overlayHistoryRef.current) {
       overlayHistoryRef.current = false;
-      if (window.history.state?.piWebMobileOverlay) window.history.back();
+      if (window.history.state?.piWebMobileOverlay) { closingRef.current = true; window.history.back(); }
     }
   }, [isMobile, ready, overlayOpen]);
 

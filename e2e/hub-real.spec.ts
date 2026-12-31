@@ -201,7 +201,7 @@ test("single-origin workspace opens real projects from both nodes without frames
     const origins = new Set<string>();
     page.on("request", req => { if (req.url().startsWith("http")) origins.add(new URL(req.url()).origin); });
     await page.goto(native.url + "/hub");
-    const rail = page.locator(".project-rail-tab");
+    const rail = page.locator(".project-rail-tab:not(.bot-section *)");
     await expect(rail).toHaveCount(5, { timeout: 60000 });
     const order = (await native.api(request,"GET","state")).machines.map(m => m.id);
     // WebKit bypasses Playwright route mocks for controlled pages. Exercise
@@ -278,6 +278,7 @@ test("single-origin workspace opens real projects from both nodes without frames
     await page.setViewportSize({ width: 390, height: 812 });
     await page.getByRole("navigation", { name: "Mobile navigation" }).getByLabel("Files").click();
     await page.getByRole("button", { name: "Switch project or machine", exact: true }).click();
+    await page.getByRole("button", { name: "Machines and more" }).click();
     await panel.getByRole("button", { name: "Manage projects", exact: true }).click();
     await expect(backend.locator(".project-rail-tab")).toHaveCount(2);
     await page.getByRole("button", { name: "dev2 · docs actions" }).click();
@@ -286,6 +287,7 @@ test("single-origin workspace opens real projects from both nodes without frames
     await page.getByRole("button", { name: "Done", exact: true }).click();
     await page.getByRole("navigation", { name: "Mobile navigation" }).getByLabel("Files").click();
     await page.getByRole("button", { name: "Switch project or machine", exact: true }).click();
+    await page.getByRole("button", { name: "Machines and more" }).click();
     await expect(panel.getByRole("heading", { name: "Backend" })).toBeVisible();
     await panel.getByRole("button", { name: "Recent sessions" }).click();
     await expect(panel.locator(".hub-conversation-row").first()).toBeVisible({ timeout: 30000 });
@@ -339,7 +341,7 @@ test("two machines are connected with their links, and any project is one step a
   await remote.getByRole("button", { name: "Approve pairing" }).click();
   await expect(remote.getByText("Hub authorized.")).toBeVisible();
   await issuer.close();
-  await expect(machinePage(page, "dev1").locator(".project-rail-tab")).toHaveCount(3, { timeout: 60_000 });
+  await expect(machinePage(page, "dev1").locator(".project-rail-tab:not(.bot-section *)")).toHaveCount(3, { timeout: 60_000 });
 
   // The other one gives itself no password, and still needs a link.
   const link = await createLink(page.context(), "dev2");
@@ -347,7 +349,7 @@ test("two machines are connected with their links, and any project is one step a
   await page.getByRole("menuitem", { name: "Add machine…" }).click();
   await page.getByLabel("Hub link").fill(link);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(machinePage(page, "dev2").locator(".project-rail-tab")).toHaveCount(2, { timeout: 60_000 });
+  await expect(machinePage(page, "dev2").locator(".project-rail-tab:not(.bot-section *)")).toHaveCount(2, { timeout: 60_000 });
   // It worked once.
   await page.getByRole("button", { name: "Machine: dev2" }).click();
   await page.getByRole("menuitem", { name: "Add machine…" }).click();

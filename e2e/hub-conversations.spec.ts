@@ -140,6 +140,7 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await button("Close").click();
     await page.setViewportSize({ width: 390, height: 812 });
     await page.getByRole("button", { name: "Switch project", exact: true }).click({ timeout: 10000 });
+    await page.getByRole("button", { name: "Machines and more" }).click();
     await checkTabStability(390, 812);
     await button("Close").click();
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -312,6 +313,7 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await rail.getByTitle("Expand project bar").click();
     await page.setViewportSize({ width: 390, height: 812 });
     await page.getByRole("button", { name: "Switch project", exact: true }).click({ timeout: 5000 });
+    await page.getByRole("button", { name: "Machines and more" }).click();
     await button("Manage projects").click({ timeout: 5000 });
     await expect(nodeRow.locator('[data-project-state="approval"]')).toHaveAttribute("title", "2 Waiting");
     await checkProjectRow();
@@ -887,6 +889,7 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     await expect(button("Inbox")).toHaveAttribute("aria-pressed", "true");
     await button("Close").click();
     await page.getByRole("button", { name: "Switch project", exact: true }).click();
+    await page.getByRole("button", { name: "Machines and more" }).click();
     await button("View tasks for node1 · game-hall").click();
     await expect(machines).toHaveValue("node1");
     await expect(panel.locator(".hub-conversation-row")).toHaveCount(1);
@@ -1054,7 +1057,7 @@ test("Hub combines machines, searches message text, opens tasks and reads saved 
     });
     await page.screenshot({ path: info.outputPath("native-mobile.png") });
     await page.setViewportSize({ width: 320, height: 640 });
-    await page.locator(".mobile-main-nav").getByLabel("Agents").click();
+    await page.locator(".mobile-main-nav").getByLabel("Chats").click();
     await checkBottom(true);
     await page.locator(".hub-shell").evaluate(el => { el.style.paddingBottom = "34px"; });
     await checkBottom(true);

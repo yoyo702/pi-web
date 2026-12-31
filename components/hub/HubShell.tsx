@@ -29,6 +29,10 @@ import {
   selectConversation, selectMachine, selectTab, syncMachines, unsentRequest, type HubBarEntry, type HubRecent, type HubMachine, type HubState, type ShellState,
 } from "@/lib/hub-shell";
 import { forgetSaved } from "@/lib/hub-saved";
+import { PhoneHomeContext, type PhoneHome } from "@/components/MobileNav";
+import { readTrail, saveTrail, stepTrail, TRAIL_KEY, visitChat } from "@/lib/hub-trail";
+import { waitingCount } from "@/lib/hub-home";
+import { HubHome, type HomeCache } from "./HubHome";
 import { HubSwitcher } from "./HubSwitcher";
 import { MachineDialog, MachineLinkForm, type MachineDialogView } from "./MachineDialog";
 import { MachinePage, machineProblem, type PageProps, type PageStatus } from "./MachinePage";
@@ -58,6 +62,8 @@ export interface PageContext {
   setPage: (id: string, page: PageStatus | null) => void;
   update: (shell: ShellState) => void;
   blocked: boolean;
+  /** Covered for the user, but in use: what is in it does not count as seen. */
+  obscured: boolean;
 }
 export interface PageDriver {
   ids: string[];
@@ -68,7 +74,7 @@ export interface PageDriver {
   render: (props: PageProps) => React.ReactNode;
 }
 
-function useWorkspacePages({ currentId, runtime, hubRef, receiver, told, setPage, blocked }: PageContext): PageDriver {
+function useWorkspacePages({ currentId, runtime, hubRef, receiver, told, setPage, blocked, obscured }: PageContext): PageDriver {
   const bound = useHubWorkspace(currentId, runtime, hubRef, receiver, told, setPage);
   const post = useCallback((id: string, message: ToMachine) => {
     if (runtime.current?.id === id) runtime.current.client.deliverWorkspace(message);
@@ -78,7 +84,7 @@ function useWorkspacePages({ currentId, runtime, hubRef, receiver, told, setPage
     isUnsaved: async id => runtime.current?.id === id && runtime.current.client.hasUnsavedContent(),
     render: props => <MachinePage key={props.machine.id} {...props}>
       {bound?.id === props.machine.id && <div className={`hub-workspace ${styles.workspace}`} inert={blocked} data-machine={bound.id}>
-        <WorkspaceContext.Provider value={bound.scope}><HubObscured.Provider value={blocked}><Workspace /></HubObscured.Provider></WorkspaceContext.Provider>
+        <WorkspaceContext.Provider value={bound.scope}><HubObscured.Provider value={blocked || obscured}><Workspace /></HubObscured.Provider></WorkspaceContext.Provider>
       </div>}
     </MachinePage>,
   };
@@ -100,6 +106,10 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
   const [pages, setPages] = useState<Record<string, PageStatus>>({});
   const [darkPages, setDarkPages] = useState<Record<string, boolean>>({});
   const [dialog, setDialog] = useState<MachineDialogView | null>(null);
+  const [homeOpen, setHomeOpen] = useState(false);
+  const [homeMenu, setHomeMenu] = useState<string | null>(null);
+  const homeCache: HomeCache = useRef({});
+  const [trail] = useState(() => ({ current: typeof window === "undefined" ? null : readTrail() }));
   const [managing, setManaging] = useState(false);
   const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
   // Keep dismissals above the frames so evicting a phone page cannot reopen an alert.
@@ -147,11 +157,12 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
   const isCovered = !currentMachine || machineProblem(currentMachine, pages[currentMachine.id]) !== null;
   const receiver = useRef<PageContext["receiver"]["current"]>(() => {});
   const driver = usePages({ currentId, runtime, hubRef, shellRef, receiver, told, wantsFocus, pages, setPage, update,
-    blocked: isCovered || managing || isSwitcherOpen || !!dialog });
+    blocked: isCovered || managing || isSwitcherOpen || !!dialog, obscured: homeOpen });
   const { post, isUnsaved, giveFocus } = driver;
   const backToPage = () => { wantsFocus.current = true; giveFocus?.(); };
   const go = (next: ShellState) => {
     setNotice(null);
+    setHomeOpen(false);
     if (next === shellRef.current) { backToPage(); return; }
     wantsFocus.current = true;
     update(next);
@@ -171,6 +182,9 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
   const [inbox, setInbox] = useState<boolean | "recent" | TaskFilter | { project: string } | { machine: string }>(false);
   const openSwitcher = useCallback(() => { setInbox(false); setIsSwitcherOpen(true); }, []);
   const closeSwitcher = useCallback(() => { wantsFocus.current = true; setIsSwitcherOpen(false); }, []);
+  /** Phones have a page for it; elsewhere the panel does. */
+  const hasHome = unified && isMobile && !!hub?.machines.length;
+  const showPlaces = () => { if (hasHome) setHomeOpen(true); else openSwitcher(); };
   const alertSequence = useRef(0);
   const navigateAlert = async (id: string) => {
     if (!/^[a-f0-9-]{36}$/.test(id)) return;
@@ -208,7 +222,7 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
   const layout = useRef(isMobile);
   const hasPanel = hub?.machines.length !== 0;
   useEffect(() => {
-    if (!hasPanel || layout.current !== isMobile) closeSwitcher();
+    if (!hasPanel || layout.current !== isMobile) { closeSwitcher(); setHomeOpen(false); }
     layout.current = isMobile;
   }, [closeSwitcher, hasPanel, isMobile]);
   /** For a choice in the panel, which closes it. */
@@ -252,7 +266,9 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
   }, [dark]);
 
   const closeDialog = useCallback(() => { wantsFocus.current = true; setDialog(null); }, []);
-  const { onPageStart } = useHubBack({ isPhone: isMobile, machineId: currentId, isOpen: managing || isSwitcherOpen || dialog !== null, onBack: dialog ? closeDialog : managing ? () => setManaging(false) : closeSwitcher });
+  const { onPageStart } = useHubBack({ isPhone: isMobile, machineId: currentId, isOpen: managing || isSwitcherOpen || dialog !== null || homeOpen,
+    onBack: dialog ? closeDialog : managing ? () => setManaging(false) : isSwitcherOpen ? closeSwitcher : homeMenu ? () => setHomeMenu(null) : () => setHomeOpen(false),
+    ...(hasHome && { onIdle: () => setHomeOpen(true) }) });
 
   // What the pages say
 
@@ -276,6 +292,11 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
         const { projectRoot, cwd, dark } = message;
         // A click in a frame counts as one in this window too. Browsers that cannot tell (Safari before 16.4) go back to the last project.
         update(applyActive(shellRef.current, id, message, navigator.userActivation?.isActive));
+        if (isShown && trail.current) {
+          const chat = message.conversation && projectRoot && cwd ? { ...message.conversation, machineId: id, projectRoot, cwd, updatedAt: Date.now() } : null;
+          trail.current = visitChat(trail.current, chat, Date.now());
+          saveTrail(trail.current);
+        }
         setDarkPages((current) => current[id] === dark ? current : { ...current, [id]: dark });
         const entry = projectRoot === null ? undefined : state.bar.find(({ key }) => key === projectKey(id, projectRoot));
         // The tab opens the worktree the user left. If saving fails, the page's next `active` tries again.
@@ -316,7 +337,7 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
         break;
       // From phones, where there is no bottom bar.
       case "open-switcher":
-        if (isShown && !dialog) openSwitcher();
+        if (isShown && !dialog) showPlaces();
         break;
     }
   };
@@ -378,6 +399,7 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
       const { response } = await fetchJsonWithTimeout("/api/auth/logout", { method: "POST" });
       if (!response.ok) throw new Error();
       forgetSaved();
+      try { localStorage.removeItem(TRAIL_KEY); } catch { /* storage can be unavailable */ }
       setIsSignedOut(true);
     } catch { setNotice("The hub could not sign you out. Try again."); }
   };
@@ -389,6 +411,31 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
   const { machines, bar } = hub;
   const projects = isSwitcherOpen ? hubProjectEntries(hub) : [];
   const bots = isSwitcherOpen && unified ? hubBots(hub, botLabels) : [];
+  const openChat = (recent: HubRecent) => go(selectConversation(shellRef.current, recent));
+  const isUp = ({ machineId }: HubRecent) => machines.some((machine) => machine.id === machineId && machine.connection === "online");
+  const stepTo = (direction: Parameters<PhoneHome["step"]>[0]) => trail.current && stepTrail(trail.current, direction, isUp, Date.now());
+  /** Without a page that works there is no navigation to lead back. */
+  const isAlone = isCovered || !currentId || pages[currentId] !== "ready";
+  const homePage = homeOpen && hasHome && <HubHome hub={hub} live={live} activeKey={activeKey(shell)} cache={homeCache} menu={homeMenu} setMenu={setHomeMenu}
+    onOpen={openEntry} onChat={openChat} onSearch={() => { setInbox("recent"); setIsSwitcherOpen(true); }} onInbox={() => { setInbox(true); setIsSwitcherOpen(true); }}
+    onTasks={(project) => { setInbox({ project }); setIsSwitcherOpen(true); }} onMore={openSwitcher} onManage={() => { setHomeOpen(false); setManaging(true); }}
+    {...(isAlone ? { onClose: () => setHomeOpen(false) } : { onNewBot: () => { setHomeOpen(false); runtime.current?.client.railCommand("bots", "new"); } })} />;
+  const phoneHome: PhoneHome | null = hasHome ? {
+    open: homeOpen && !isAlone, content: homePage, setOpen: setHomeOpen,
+    waiting: waitingCount(hub, live),
+    peek: (direction) => {
+      const chat = stepTo(direction)?.chat;
+      if (!chat) return null;
+      const key = projectKey(chat.machineId, chat.projectRoot), place = [...hubProjectEntries(hub), ...hubBots(hub)].find((entry) => entry.key === key)?.label;
+      return [place, chat.title].filter(Boolean).join(" · ");
+    },
+    step: (direction) => {
+      const next = stepTo(direction);
+      if (!next) return;
+      trail.current = next.trail;
+      openChat(next.chat);
+    },
+  } : null;
   return <main className="hub-shell">
     {unified && <HubNotices open={navigateAlert} />}
     <div className={styles.body}>
@@ -407,7 +454,8 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
         <div className="hub-card-footer"><button type="button" onClick={() => setDialog({ view: "devices" })}>Hub devices & pairing</button><button type="button" onClick={() => void signOut()}>Sign out of the hub</button></div>
       </section></div>}
       <HandoffNotice.Provider value={(message,chat)=>setHandoff({message,chat})}>
-      <OpenHubChat.Provider value={recent=>go(selectConversation(shellRef.current,recent))}>
+      <OpenHubChat.Provider value={openChat}>
+      <PhoneHomeContext.Provider value={phoneHome}>
       <HubNotificationMachines.Provider value={unified ? machines : null}>
       <HubStatusHost.Provider value={statusHost}>
       {driver.ids.map(id => {
@@ -416,14 +464,16 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
           ? <MobileLatency machine={machine} live={live} open={() => setDialog({ view: "health", machineId: id })} />
           : null}>
           {driver.render({ machine, visible: id === currentId, page: pages[id], onRetry: retry,
-          onOpenDialog: setDialog, onSwitch: openSwitcher, mobile: isMobile, compact: dismissed.includes(id),
+          onOpenDialog: setDialog, onSwitch: showPlaces, mobile: isMobile, compact: dismissed.includes(id),
           onDismiss: () => dismissProblem(id), onDetails: () => setDismissed(previous => previous.filter(other => other !== id)) })}
         </MobileHubConnection.Provider>;
       })}
       </HubStatusHost.Provider>
       </HubNotificationMachines.Provider>
+      </PhoneHomeContext.Provider>
       </OpenHubChat.Provider>
       </HandoffNotice.Provider>
+      {isAlone && homePage && <div className="phone-home is-alone">{homePage}</div>}
     </div>
     </div>
     {retained && <p className="hub-notice" role="alert">{retained.name} was removed. Copy your edits before leaving.

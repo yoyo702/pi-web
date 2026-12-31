@@ -383,6 +383,43 @@ test("a Bot is created on a page of its own and set up page by page", async ({ p
   await removeBot(page, id);
 });
 
+test("on a phone the bottom buttons of a Bot open its chats, files and tasks", async ({ page, isMobile }, testInfo) => {
+  test.skip(!isMobile, "The phone's bottom navigation");
+  const name = `Pocket ${Date.now()}`, bot = await makeBot(page, { name });
+  let works = [work("ask", "Install the client", { status: "waiting_user", ask: { id: "7", text: "Command: npm install left-pad", answerable: true } })];
+  await page.route("**/api/bots", (route) => route.fulfill({ json: { bots: [{ ...bot, works }] } }));
+  try {
+    await page.goto("/");
+    await openRail(page, true);
+    await rail(page, true).getByRole("region", { name: "Bots" }).getByRole("button", { name: new RegExp(`^${name}\\.`) }).click();
+    const nav = page.getByRole("navigation", { name: "Mobile navigation" }), button = (label: string) => nav.getByRole("button", { name: label });
+    await expect(nav.getByRole("button")).toHaveCount(4);
+    await expect(button("Workspace")).toHaveAttribute("aria-pressed", "true");
+    await expect(nav.getByLabel("Something waits for you")).toBeVisible();
+    // It stands below the message box, not over it.
+    const box = (await page.locator(".composer-box:visible").boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual((await nav.boundingBox())!.y);
+    await page.screenshot({ path: testInfo.outputPath("bot-nav.png") });
+
+    await button("Tasks").tap();
+    await expect(page.locator(".bot-side")).toContainText("Install the client");
+    await expect(button("Tasks")).toHaveAttribute("aria-pressed", "true");
+    await page.screenshot({ path: testInfo.outputPath("bot-nav-tasks.png") });
+    await button("Tasks").tap();
+    await expect(page.locator(".bot-side")).not.toBeInViewport();
+
+    const column = page.locator(".sidebar-container");
+    await button("Chats").tap();
+    await expect(column.locator(".bot-chats-who")).toBeInViewport();
+    await expect(button("Chats")).toHaveAttribute("aria-pressed", "true");
+    await button("Files").tap();
+    await expect(column.getByText("inbox", { exact: true })).toBeInViewport();
+    await button("Workspace").tap();
+    await expect(page.locator(".composer-box:visible")).toBeInViewport();
+    works = [];
+  } finally { await removeBot(page, bot.id); }
+});
+
 test("a Bot can opt into Git and browse a worktree without moving its chats", async ({ page, isMobile }) => {
   test.skip(isMobile, "Desktop worktree picker");
   test.setTimeout(90_000);
@@ -1095,10 +1132,16 @@ test("in the Hub, Bots are apart from the projects of all machines and open in t
 
     await page.setViewportSize({ width: 390, height: 812 });
     await page.getByRole("button", { name: "Switch project", exact: true }).click();
-    const panel = page.getByRole("dialog", { name: "Projects and machines" });
-    await expect(panel.getByRole("list", { name: "Bots" }).getByRole("button", { name: "dev1 · Lead. 1 needs you" })).toHaveAttribute("aria-current", "page");
-    await expect(panel.getByRole("list", { name: "Projects" })).not.toContainText("Lead");
-    await page.screenshot({ path: testInfo.outputPath("hub-bots-phone.png") });
+    const home = page.getByRole("region", { name: "Home", exact: true }), panel = page.getByRole("dialog", { name: "Projects and machines" });
+    await expect(home.getByRole("heading", { level: 1 })).toHaveText("1 needs you");
+    await expect(page.getByRole("navigation", { name: "Mobile navigation" }).getByLabel("1 waiting for you")).toBeVisible();
+    await expect(home.getByRole("list", { name: "Waiting for you" }).getByRole("button")).toHaveText(/Lead.*1 needs you/);
+    for (const [place, name] of [[home, "phone-home"], [panel, "hub-bots-phone"]] as const) {
+      await expect(place.getByRole("list", { name: "Bots" }).getByRole("button", { name: "Lead. 1 needs you" })).toHaveAttribute("aria-current", "page");
+      await expect(place.getByRole("list", { name: "Projects" })).not.toContainText("Lead");
+      await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
+      if (place === home) await home.getByRole("button", { name: "Machines and more" }).click();
+    }
   } finally {
     await hub.stop();
     await machine.close();

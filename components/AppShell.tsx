@@ -29,9 +29,11 @@ import { ProjectBottomBar } from "./ProjectBottomBar";
 import { useBottomBar } from "@/hooks/useBottomBar";
 import { useBotPlaces, useBotView } from "@/hooks/useBotPlaces";
 import { useBots } from "@/hooks/useBots";
-import { isBotWorkspace, type BotAgent, type BotEngine } from "@/lib/bot-types";
+import { botPendingMerges, botStatus, isBotWorkspace, type BotAgent, type BotEngine } from "@/lib/bot-types";
 import { BotPage, NewBotPage } from "./bots/BotPage";
 import { BotPanel } from "./bots/BotPanel";
+import { MobileNav } from "./MobileNav";
+import type { HubConversation } from "@/lib/hub-protocol";
 import { HubObscured, useHubPresence } from "@/hooks/useHubNotifications";
 import { useHubEmbed } from "@/hooks/useHubEmbed";
 import { useHubChoice, useHubProjects } from "@/hooks/useHubProjects";
@@ -90,7 +92,7 @@ import { busyChatForTab, type BusyChat } from "@/lib/chat-tab-close";
 import { claudeReopenSettings, codexReopenSettings } from "@/lib/chat-reopen";
 import { activityTotals } from "@/lib/activity-center";
 import { notificationOpenWorkspace, notificationTarget, unreadNotificationsForTab } from "@/lib/activity-notifications";
-import { Activity, ArrowLeft, Bot, CheckSquare, ChevronDown, Files, GitBranch, Maximize2, Minimize2, PanelLeftOpen, PanelRightClose, PanelRightOpen, PanelsTopLeft, Plus, TerminalSquare, X } from "lucide-react";
+import { Activity, ArrowLeft, Bot, CheckSquare, ChevronDown, Files, GitBranch, ListChecks, Maximize2, MessagesSquare, Minimize2, PanelLeftOpen, PanelRightClose, PanelRightOpen, PanelsTopLeft, Plus, TerminalSquare, X } from "lucide-react";
 import { projectLabel, upsertProjectWorkspace, type ActivationResult, type ProjectWorkspace } from "@/lib/project-workspaces";
 import { getProductStatus } from "@/lib/product-status";
 import { windowTitle } from "@/lib/window-title";
@@ -1477,7 +1479,7 @@ export function AppShell() {
   // the item is clicked (in parallel with any project activation) and open with
   // that, falling back to the cached record.
   const activityFreshSessionRef = useRef<{ seq: number; session: Promise<SessionInfo> } | null>(null);
-  const openHubConversation = useCallback(({ kind, id, title }: import("@/lib/hub-protocol").HubConversation, projectRoot: string, { token, cwd }: { token: number; cwd: string }) => {
+  const openHubConversation = useCallback(({ kind, id, title }: HubConversation, projectRoot: string, { token, cwd }: { token: number; cwd: string }) => {
     const item = notificationTarget({ kind, targetId: id, title, projectRoot, cwd });
     const seq = ++activityOpenSeqRef.current;
     activityFreshSessionRef.current = item.kind === "pi" ? { seq, session: fetchFreshSessionInfo(item.session) } : null;
@@ -1516,13 +1518,36 @@ export function AppShell() {
   // Browsing a checkout changes Explorer and Git Review only. A Bot's chats stay in its workspace.
   const [botCheckout, setBotCheckout] = useState<{ workspace: string; path: string } | null>(null);
   const checkout = botCheckout && botCheckout.workspace === botHere?.workspace ? botCheckout.path : null;
+  const onBot = isBotWorkspace(activeCwd ?? "");
+  const botWaits = !!botHere && (botStatus(botHere).waiting > 0 || botPendingMerges(botHere) > 0);
+  const gitShown = rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID;
+  /** Which list of chats the drawer had last. */
+  const mobileListRef = useRef<"sessions" | "agents">("sessions");
+  if (mobileSidebarModule !== "explorer") mobileListRef.current = mobileSidebarModule;
+  const toggleDrawer = (module: typeof mobileSidebarModule) => {
+    if (sidebarOpen && (module === "explorer") === (mobileSidebarModule === "explorer") && (module !== "agents" || mobileSidebarModule === "agents")) { setSidebarOpen(false); return; }
+    prepareMobileOverlayHistory();
+    setMobileSidebarModule(module);
+    if (module === "explorer") setMobileExplorerRevealKey((key) => key + 1);
+    setRightPanelOpen(false);
+    setSidebarOpen(true);
+  };
   const handleChosenByHub = useCallback(() => setInitialSessionRestored(true), []);
+  const chatForHub = (): HubConversation | null => {
+    // While another project opens, the chat is still that of the one before.
+    if (activeWorkspaceTabId === "pi") return selectedSession && (selectedSession.projectRoot ?? selectedSession.cwd) === activeProjectId
+      ? { kind: "pi", id: selectedSession.id, title: selectedSession.name || selectedSession.firstMessage || "" } : null;
+    const tab = workspaceTabs.find(({ id }) => id === activeWorkspaceTabId);
+    return tab && (tab.kind === "codex-chat" || tab.kind === "claude-chat") && tab.sourceSessionId && tab.cwd === activeCwd
+      ? { kind: tab.kind === "codex-chat" ? "codex" : "claude", id: tab.sourceSessionId, title: tab.label } : null;
+  };
   useHubProjects({
     choice: hubChoice,
     workspaces: projectWorkspacesHydrated ? places : null,
     // The rail's entry changes project and folder together. Nothing is open before there is a folder.
     shown: (activeCwd && places.find((workspace) => workspace.id === activeProjectId)) || null,
     isDark,
+    chat: chatForHub(),
     activate: goTo,
     resume: withLatestChat,
     onConversation: openHubConversation,
@@ -2506,12 +2531,18 @@ export function AppShell() {
     </div>
     {!isMobile && inHub && activeCwd && <WorkspaceGitStatus cwd={activeCwd} refresh={explorerRefreshKey} open={openGitReview} />}
     {!isMobile && !inHub && <ProjectBottomBar entries={bottomBar.entries} workspaces={projects} activeId={activeProjectId} statusById={projectGitStatus} activityById={workspaceActivity.activityById} onSelect={async (workspace) => { await goTo(workspace); }} onRemove={removeFromBottomBar} onMove={bottomBar.move} />}
-    {isMobile && !rightPanelFullscreen && !botPage && !isBotWorkspace(activeCwd ?? "") && <nav className="mobile-main-nav" aria-label="Mobile navigation">
-      <button type="button" aria-label="Workspace" title="Workspace" data-hint="Workspace · Return to the current chat" aria-pressed={!sidebarOpen && !rightPanelOpen} onClick={() => { setSidebarOpen(false); setRightPanelOpen(false); }}><PanelsTopLeft size={20} aria-hidden="true" /></button>
-      <button type="button" aria-label="Agents" title="Agents" data-hint="Agents · Open the agent list" aria-pressed={sidebarOpen && mobileSidebarModule === "agents"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("agents"); setRightPanelOpen(false); setSidebarOpen(true); }}><Bot size={20} aria-hidden="true" /></button>
-      <button type="button" aria-label="Files" title="Files" data-hint="Files · Browse project files" aria-pressed={sidebarOpen && mobileSidebarModule === "explorer"} onClick={() => { prepareMobileOverlayHistory(); setMobileSidebarModule("explorer"); setMobileExplorerRevealKey((key) => key + 1); setRightPanelOpen(false); setSidebarOpen(true); }}><Files size={20} aria-hidden="true" /></button>
-      <button type="button" aria-label="Git" title="Git" data-hint="Git · Review project changes" disabled={!activeCwd} aria-pressed={rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID} onClick={() => { setSidebarOpen(false); if (!(rightPanelOpen && activeFileTabId === GIT_REVIEW_TAB_ID)) { prepareMobileOverlayHistory(); handleOpenGitReview(); } else setRightPanelOpen(false); }}><GitBranch size={20} aria-hidden="true" /></button>
-    </nav>}
+    {isMobile && <MobileNav hidden={rightPanelFullscreen || !!botPage} onHome={closeMobileOverlays}
+      workspace={{ label: "Workspace", hint: "Workspace · Return to the current chat", icon: PanelsTopLeft, pressed: !sidebarOpen && !rightPanelOpen, onPress: closeMobileOverlays }}
+      items={[
+        // A Bot has one list for its chats on every agent. In the Hub a project's is where the user left it, Pi or Agents.
+        onBot || inHub ? { label: "Chats", hint: "Chats · Open the list of chats", icon: MessagesSquare, pressed: sidebarOpen && mobileSidebarModule !== "explorer", onPress: () => toggleDrawer(onBot ? "sessions" : mobileListRef.current) }
+          : { label: "Agents", hint: "Agents · Open the agent list", icon: Bot, pressed: sidebarOpen && mobileSidebarModule === "agents", onPress: () => toggleDrawer("agents") },
+        { label: "Files", hint: "Files · Browse project files", icon: Files, pressed: sidebarOpen && mobileSidebarModule === "explorer", onPress: () => toggleDrawer("explorer") },
+        onBot ? { label: "Tasks", hint: "Tasks · What this Bot handed out, and what waits for you", icon: ListChecks, disabled: !botHere, pressed: rightPanelOpen && !!botPanelTab, ...(botWaits && { dot: "Something waits for you" }),
+          onPress: () => { setSidebarOpen(false); if (rightPanelOpen && botPanelTab) closeBotPanel(); else workspaceActions.showBotPanel("tasks"); } }
+          : { label: "Git", hint: "Git · Review project changes", icon: GitBranch, disabled: !activeCwd, pressed: gitShown,
+            onPress: () => { setSidebarOpen(false); if (gitShown) setRightPanelOpen(false); else { prepareMobileOverlayHistory(); handleOpenGitReview(); } } },
+      ]} />}
     {!isMobile && !rightPanelOpen && !botPage && <button
       onClick={() => setRightPanelOpen(true)}
       title="Show file panel"

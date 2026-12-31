@@ -22,7 +22,7 @@ export type ToMachine =
 
 export type ToHub =
   | { type: "ready"; version: string }
-  | { type: "active"; projectRoot: string | null; cwd: string | null; label: string | null; dark: boolean }
+  | { type: "active"; projectRoot: string | null; cwd: string | null; label: string | null; dark: boolean; /** The one on screen, once it has an id. */ conversation?: HubConversation }
   | { type: "open-result"; requestId: number; ok: boolean; reason?: string }
   | { type: "toggle-bar"; projectRoot: string; cwd: string; label: string }
   /** 0–8 */
@@ -66,7 +66,7 @@ const language = optional((value) => typeof value === "string" && /^[a-zA-Z0-9-]
 
 const TO_HUB: Shapes<ToHub> = {
   ready: { version: string },
-  active: { projectRoot: orNull(path), cwd: orNull(path), label: orNull(string), dark: boolean },
+  active: { projectRoot: orNull(path), cwd: orNull(path), label: orNull(string), dark: boolean, conversation: optional(conversation) },
   "open-result": { requestId, ok: boolean, reason: optional(text) },
   "toggle-bar": { projectRoot: path, cwd: path, label: string },
   shortcut: { index: (value) => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 8 },

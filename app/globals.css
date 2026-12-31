@@ -1675,6 +1675,7 @@ html.dark .agent-terminal { background: #11151d; }
   }
   .mobile-main-nav button:disabled { opacity: .35; }
   .mobile-main-nav svg { position: relative; }
+  .mobile-nav-dot { position: absolute; top: 8px; left: calc(50% + 8px); width: 8px; height: 8px; border: 1.5px solid var(--bg-panel); border-radius: 50%; background: var(--status-approval); }
   .agent-terminal > header {
     min-height: 34px !important;
     gap: 5px !important;

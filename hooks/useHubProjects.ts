@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState, type RefObject } from "react";
 import { useHubEmbed, useHubShortcuts } from "@/hooks/useHubEmbed";
 import { bottomBarWorkspace } from "@/lib/bottom-bar";
 import { type OpenProjectMessage } from "@/lib/hub-embed";
+import type { HubConversation } from "@/lib/hub-protocol";
 import type { ActivationResult, ProjectWorkspace } from "@/lib/project-workspaces";
 
 /** What the hub has asked this page to open. Apart from `useHubProjects`, as it also decides what the page restores by itself, before anything can be opened. */
@@ -25,6 +26,8 @@ interface Options {
   /** Null while nothing is open. */
   shown: ProjectWorkspace | null;
   isDark: boolean;
+  /** The conversation on screen; null while it has no id, or is of another project. */
+  chat: HubConversation | null;
   activate: (workspace: ProjectWorkspace, onActivated: (activation: { token: number; cwd: string }) => void) => Promise<ActivationResult>;
   /** The same workspace with the chat it opens in, or null when another one was chosen meanwhile. */
   resume: (workspace: ProjectWorkspace) => Promise<ProjectWorkspace | null>;
@@ -36,7 +39,7 @@ interface Options {
 }
 
 /** The project side of a page in the hub's frame: opens what the hub asks for and tells it what is open. Does nothing outside the hub. */
-export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDark, activate, resume, onChosen, onConversation, unsavedFiles }: Options) {
+export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDark, chat, activate, resume, onChosen, onConversation, unsavedFiles }: Options) {
   const scope = useWorkspaceScope();
   const { sendToHub, onOpenProject } = hubEmbedFor(scope);
 
@@ -68,9 +71,10 @@ export function useHubProjects({ choice: { begin, end }, workspaces, shown, isDa
   useHubShortcuts(embedded);
 
   const { projectRoot = null, cwd = null, label = null } = shown ?? {};
+  const { kind, id, title = "" } = chat ?? {};
   useEffect(() => {
-    if (embedded) sendToHub({ type: "active", projectRoot, cwd, label, dark: isDark });
-  }, [cwd, embedded, isDark, label, projectRoot, sendToHub]);
+    if (embedded) sendToHub({ type: "active", projectRoot, cwd, label, dark: isDark, ...(kind && id && { conversation: { kind, id, title: title.slice(0, 200) } }) });
+  }, [cwd, embedded, id, isDark, kind, label, projectRoot, sendToHub, title]);
 
   useEffect(() => {
     if (!embedded) return;

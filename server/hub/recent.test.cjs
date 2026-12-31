@@ -16,3 +16,19 @@ test("recent sessions only return display and routing data, with partial failure
   assert.deepEqual(sessions.map(row => row.kind), ["codex", "pi"]);
   assert.deepEqual(sessions[1], { kind: "pi", title: "Title", cwd: "/repo", projectRoot: "/repo", id: "s", updatedAt: Date.parse("2026-01-01") });
 });
+
+test("a project whose chats are older than those of a busy one still has its latest", async () => {
+  const row = (id, day, more) => ({ id, cwd: "/busy", modified: new Date(Date.UTC(2026, 0, day)).toISOString(), name: id, ...more });
+  const { sessions } = await recentSessions({ async json(method, path) {
+    if (path !== "/api/sessions") return { status: 200, body: { sessions: [] } };
+    return { status: 200, body: { sessions: [
+      ...Array.from({ length: 60 }, (_, index) => row("busy-" + index, 100 + index)),
+      ...Array.from({ length: 5 }, (_, index) => row("quiet-" + index, 1 + index, { cwd: "/quiet/tree", projectRoot: "/quiet" })),
+      row("work", 1, { cwd: "/idle", bot: { id: "b", name: "B" } }), row("bot", 200, { bot: { id: "b", name: "B" } }),
+    ] } };
+  } });
+  assert.equal(sessions.filter(item => item.projectRoot === "/busy").length, 40);
+  assert.deepEqual(sessions.filter(item => item.projectRoot === "/quiet").map(item => item.id), ["quiet-4", "quiet-3", "quiet-2"]);
+  assert.equal(sessions[0].bot, true);
+  assert.ok(!sessions.some(item => item.id === "work"));
+});
