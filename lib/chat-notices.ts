@@ -26,6 +26,15 @@ export function noticeReducer(state: NoticeItem[], action: NoticeAction): Notice
 
 export const NOTICE_LABELS: Record<NoticeType, string> = { error: "Error", warning: "Warning", success: "Success", info: "Info" };
 
+/** Errors and warnings are read in full; the rest is only good to know. */
+export const isLoudNotice = ({ type }: NoticeItem): boolean => type === "error" || type === "warning";
+
+/** The first line with text, without its Markdown marks. */
+export function noticeSummary(message: string): string {
+  const line = message.split("\n").map((text) => text.replace(/^[#>*\-\s]+|[*`]/g, "").trim()).find(Boolean);
+  return (line ?? message.trim()).slice(0, 300);
+}
+
 export function noticesText(notices: NoticeItem[]): string {
   return notices.map((notice) => `[${NOTICE_LABELS[notice.type]}${(notice.count ?? 1) > 1 ? ` ×${notice.count}` : ""}]\n${notice.message}`).join("\n\n");
 }

@@ -42,7 +42,8 @@ import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { useWorkspaceActions } from "./workspace/WorkspaceActions";
 import { useAgentSession, type ActiveToolProgress, type AgentPhase, type AttachedImage } from "@/hooks/useAgentSession";
-import { NoticeShelf } from "./NoticeShelf";
+import { NoticeLine, NoticeShelf } from "./NoticeShelf";
+import { isLoudNotice } from "@/lib/chat-notices";
 import { CopyTextButton } from "./CopyTextButton";
 import { PiReplyNotice } from "./ReplyReminder";
 import { CompactionFailure } from "./CompactionFailure";
@@ -323,7 +324,7 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, recoveryProgress, compactError, compactResult, displayModel: displayModelValue, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, dismissNotice, clearNotices, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, subAgents, setSubAgents, respondToExtensionUi, sendExtensionCustomInput,
+    notices, dismissNotice, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, subAgents, setSubAgents, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection,
     agentPhase,
     isNew,
@@ -401,6 +402,8 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
   // id forks the tree there (dropping the assistant reply that followed),
   // then resending its content produces a fresh reply — the same in-session
   // branch mechanism "Edit from here" uses, without the input-box round trip.
+  const loudNotices = useMemo(() => notices.filter(isLoudNotice), [notices]);
+  const quietNotices = useMemo(() => notices.filter((notice) => !isLoudNotice(notice)), [notices]);
   const lastUserTurn = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i];
@@ -1013,7 +1016,8 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
               </div>
             </div>
             <CompactionFailure error={compactError} progress={recoveryProgress} />
-            <NoticeShelf notices={notices} onDismiss={dismissNotice} onClear={clearNotices} />
+            <NoticeShelf notices={loudNotices} onDismiss={dismissNotice} />
+            <NoticeLine notices={quietNotices} onDismiss={dismissNotice} />
             {/* As wide as the message box, which has the same margins. */}
             <div style={{ padding: `0 ${isMobile ? CHAT_COLUMN_PADDING : CHAT_INPUT_RIGHT_PADDING}px 0 ${CHAT_COLUMN_PADDING}px` }}>
               <DevTaskCard cwd={session?.cwd ?? newSessionCwd ?? ""} sessionId={sessionIdRef.current} active={active} models={modelList} thinkingLevels={modelThinkingLevels} mainModel={devTaskMainModel} />
@@ -1027,13 +1031,14 @@ export function ChatWindow({ syncHost, active = true, session, newSessionCwd, on
       ) : (
       <>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {(notices.length > 0 || compactError || recoveryProgress?.status === "failed") && <div style={{ flexShrink: 0, padding: `8px ${CHAT_COLUMN_PADDING}px 0`, paddingRight: isMobile ? CHAT_COLUMN_PADDING : CHAT_INPUT_RIGHT_PADDING }}>
+        {(loudNotices.length > 0 || compactError || recoveryProgress?.status === "failed") && <div style={{ flexShrink: 0, padding: `8px ${CHAT_COLUMN_PADDING}px 0`, paddingRight: isMobile ? CHAT_COLUMN_PADDING : CHAT_INPUT_RIGHT_PADDING }}>
           <div style={{ maxWidth: 820, margin: "0 auto" }}>
             <CompactionFailure error={compactError} progress={recoveryProgress} />
-            <NoticeShelf notices={notices} onDismiss={dismissNotice} onClear={clearNotices} />
+            <NoticeShelf notices={loudNotices} onDismiss={dismissNotice} />
           </div>
         </div>}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <NoticeLine floating notices={quietNotices} onDismiss={dismissNotice} />
         <div ref={scrollContainerRef} data-reading-viewport="" className="flex-1 overflow-y-auto pt-4 [scrollbar-width:none]">
           <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
             <div style={{ maxWidth: 820, margin: "0 auto" }}>

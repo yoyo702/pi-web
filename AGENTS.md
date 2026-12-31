@@ -239,7 +239,7 @@ components/
   SessionGroups.tsx   feature group view, grouped new session, activity counts, bulk membership editor, single/tree move action
   ProjectChats.tsx    visible chat plus up to two recent projects' chats kept hidden with React `<Activity>` (desktop only)
   ChatWindow.tsx      chat composition + completion sound wrapper
-  NoticeShelf.tsx     multiline selectable chat notices, scrollable recent list, copy/dismiss per item or all
+  NoticeShelf.tsx     chat notices: errors and warnings in full with a place in the layout, information as one floating line that opens (NoticeLine)
   CopyTextButton.tsx  shared clipboard helper button with success/failure feedback
   ActionMenu.tsx      the "…" menu of a row in any list
   chat-list/          ChatRow.tsx (one chat in any list: Pi sessions, Agents, Bots; renaming, deleting, archiving and starring in place) and ChatListTools.tsx (search field, Active/Archived)

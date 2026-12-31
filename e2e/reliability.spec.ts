@@ -211,6 +211,39 @@ test("Pi notices pause for hovering and selected text until reading ends", async
   await expect(shelf).toHaveCount(0);
 });
 
+test("Pi information is one line over the chat that opens to the full text", async ({ page }) => {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await capturePiStreams(page);
+  await mockRunningSession(page);
+  await captureCopiedText(page);
+  const chat = page.locator("[data-reading-viewport]"), before = await chat.boundingBox();
+  const rewrite = `RTK rewrite: ssh server '${"cd ~/projects; grep -n admin README.md | ".repeat(8)}'`;
+  for (const [id, message] of [["one", "## Historian recovery\n\nHistorian failed before, retrying"], ["two", rewrite]])
+    await emitPiEvent(page, { type: "extension_ui_request", id, method: "notify", notifyType: "info", message });
+  const line = page.getByRole("region", { name: "Conversation information" });
+  await expect(line).toContainText("RTK rewrite");
+  await expect(line.getByLabel("1 more")).toBeVisible();
+  expect((await line.boundingBox())!.height).toBeLessThan(36);
+  expect(await chat.boundingBox()).toEqual(before);
+  await expect(page.getByRole("region", { name: "Conversation notices" })).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath("line.png") });
+
+  await line.getByRole("button", { name: /RTK rewrite/ }).click();
+  await expect(line.locator(".notice-shelf-message").first()).toHaveText(rewrite);
+  await page.clock.fastForward(6000);
+  await expect(line.locator("article")).toHaveCount(2);
+  await line.getByRole("button", { name: "Copy notice" }).first().click();
+  expect(await page.evaluate(() => (window as unknown as { __copiedNotice: string }).__copiedNotice)).toBe(rewrite);
+  await emitPiEvent(page, { type: "prompt_error", errorMessage: "A failure keeps its own place" });
+  await expect(page.getByRole("region", { name: "Conversation notices" })).toContainText("A failure keeps its own place");
+  await page.screenshot({ path: test.info().outputPath("open.png") });
+  await line.getByRole("button", { name: /Information/ }).click();
+  await page.mouse.move(0, 0);
+  await page.clock.fastForward(5100);
+  await expect(line).toHaveCount(0);
+});
+
 test("many Pi notices scroll, repeated errors merge, and all text can be copied before dismissal", async ({ page }) => {
   await page.clock.install();
   await page.clock.pauseAt(new Date(Date.now() + 1000));
