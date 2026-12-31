@@ -12,7 +12,9 @@ import { HttpError } from "./http-error";
 const refused = () => new HttpError(403, "Model forwarding is not enabled for this task");
 const invalid = () => new HttpError(400, "Invalid model stream");
 const MAX_BYTES = 8 * 1024 * 1024;
-const MAX_STREAMS = 8;
+const MAX_STREAMS = 16;
+/** The session, its two sub-agents and a summary. */
+const MAX_TASK_STREAMS = 4;
 const PAGE = 384_000;
 type Scope = { grantId: string; machine: string; botId: string; workId: string };
 
@@ -60,7 +62,7 @@ function encodeEvent(event: AssistantMessageEvent) {
 }
 
 type Stream = {
-  id: string; controller: AbortController; expires?: ReturnType<typeof setTimeout>;
+  task: string; controller: AbortController; expires?: ReturnType<typeof setTimeout>;
   parts: Buffer[]; size: number; running: boolean; done: boolean; failed: boolean;
   output: Buffer[]; buffered: number; wake?: () => void; reading?: boolean;
 };
@@ -122,10 +124,11 @@ export async function handleModelRelay(grantId: string, from: unknown, input: Re
   const machine = (from as { id?: unknown })?.id;
   if (typeof machine !== "string" || typeof botId !== "string" || typeof workId !== "string") throw invalid();
   const scope = { grantId, machine, botId, workId };
-  const key = JSON.stringify([grantId, machine, botId, workId]);
+  // A session and its sub-agents ask at the same time, each with a stream of its own.
+  const task = JSON.stringify([grantId, machine, botId, workId]), key = JSON.stringify([task, id]);
   let stream = streams.get(key);
   if (action === "cancel") {
-    if (stream && stream.id === id) close(key, stream);
+    if (stream) close(key, stream);
     return {};
   }
   const check = () => {
@@ -144,12 +147,13 @@ export async function handleModelRelay(grantId: string, from: unknown, input: Re
   if (action === "write") {
     if (typeof input.data !== "string" || !input.data.length || input.data.length > 550_000) throw invalid();
     if (!stream) {
-      if (input.offset !== 0 || streams.size >= MAX_STREAMS) throw new HttpError(429, "Model relay busy");
-      stream = { id, controller: new AbortController(), parts: [], size: 0, running: false,
+      if (input.offset !== 0) throw invalid();
+      if (streams.size >= MAX_STREAMS || [...streams.values()].filter(item => item.task === task).length >= MAX_TASK_STREAMS) throw new HttpError(429, "Model relay busy");
+      stream = { task, controller: new AbortController(), parts: [], size: 0, running: false,
         done: false, failed: false, output: [], buffered: 0 };
       streams.set(key, stream);
     }
-    if (id !== stream.id || stream.running || input.offset !== stream.size) throw invalid();
+    if (stream.running || input.offset !== stream.size) throw invalid();
     renew(key, stream);
     const part = Buffer.from(input.data, "base64");
     if (!part.length || (stream.size += part.length) > MAX_BYTES || stream.parts.length >= 32) {
@@ -164,7 +168,7 @@ export async function handleModelRelay(grantId: string, from: unknown, input: Re
     }
     return {};
   }
-  if (action !== "read" || !stream || stream.id !== id || !stream.running || stream.reading) throw invalid();
+  if (action !== "read" || !stream || !stream.running || stream.reading) throw invalid();
   const active = stream;
   renew(key, active);
   active.reading = true;

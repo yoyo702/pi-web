@@ -160,7 +160,7 @@ export interface BotWorktree {
   local?: string[];
 }
 
-export interface BotReview { version: string; change: BotWorkChange; checksCurrent: boolean; stagedOnly: boolean }
+export interface BotReview { version: string; change: BotWorkChange; checksCurrent: boolean; stagedOnly: boolean; /** Why it cannot be merged as it is; it can still be discarded. */ blocked?: string }
 export interface BotWorkChange { files: number; added: number; removed: number }
 /** What a session waits for. Only permissions can be answered from the Bot's card; a question needs its chat. */
 export interface BotAsk { question?: boolean; id: string; text: string; answerable: boolean }

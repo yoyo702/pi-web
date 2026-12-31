@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { gitEnvironment, GIT_TIMEOUT_MS, runGit } from "./git-exec";
-import { conflict } from "./http-error";
-import type { BotWork, BotWorkChange } from "./bot-types";
+import { conflict, HttpError } from "./http-error";
+import type { BotReview, BotWork, BotWorkChange } from "./bot-types";
 
 const exec = promisify(execFile);
 const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -37,6 +37,19 @@ export async function previewPatch(cwd: string, args: string[], env = gitEnviron
 
 export const diffArgs = ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
 
+/** Stages everything but `left`. Git refuses to be told of one that is ignored already. */
+async function addAll(run: (...args: string[]) => Promise<string>, left: string[]) {
+  const excluded: string[] = [];
+  for (const name of left) {
+    try { await run("check-ignore", "-q", "--", name); }
+    catch (error) {
+      if ((error as {code?:number}).code !== 1) throw error;
+      excluded.push(":(exclude,literal)" + name);
+    }
+  }
+  await run("add", "-A", "--", ".", ...excluded);
+}
+
 /** Git hashes the complete file contents, including untracked and binary files.
  * Use a private index so an editor's staged changes are never overwritten.
  * Inspections also use a temporary object database. Merging and explicit feedback need to
@@ -45,7 +58,10 @@ export async function snapshot(work: BotWork, mode: "review" | "diff" | "merge" 
   if (!work.worktree) throw conflict("Missing worktree");
   const { repoRoot, path, branch, base, baseSha, local = [] } = work.worktree;
   const [target, source] = await Promise.all([base, branch].map(ref =>
-    git(repoRoot, ["rev-parse", "--verify", "refs/heads/" + ref + "^{commit}"])));
+    git(repoRoot, ["rev-parse", "--verify", "refs/heads/" + ref + "^{commit}"]).catch(error => {
+      if (/Needed a single revision/.test(String(error?.stderr))) throw conflict(`没有合并：分支 ${ref} 已经不在了`);
+      throw error;
+    })));
   const there = existsSync(path);
   const cwd = there ? path : repoRoot;
   const dir = await mkdtemp(join(tmpdir(), "bot-review-"));
@@ -76,15 +92,7 @@ export async function snapshot(work: BotWork, mode: "review" | "diff" | "merge" 
       // made within the original index's timestamp resolution.
       await rm(env.GIT_INDEX_FILE);
       await isolated("read-tree", staged);
-      const excluded: string[] = [];
-      for (const name of local) {
-        try { await isolated("check-ignore", "-q", "--", name); }
-        catch (error) {
-          if ((error as {code?:number}).code !== 1) throw error;
-          excluded.push(":(exclude,literal)" + name);
-        }
-      }
-      await isolated("add", "-A", "--", ".", ...excluded);
+      await addAll(isolated, local);
       if (local.length) await isolated("--literal-pathspecs", "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", ...local);
       tree = await isolated("write-tree");
       const nested = await isolated("diff", "--cached", "--raw", "--no-renames", "--diff-filter=AT", source);
@@ -101,9 +109,7 @@ export async function snapshot(work: BotWork, mode: "review" | "diff" | "merge" 
       stagedOnly = (await names(staged, tree)).some(name => stagedPaths.has(name));
     }
     const from = await git(repoRoot, ["merge-base", baseSha, source]);
-    const summary = await isolated("diff","--shortstat",from,tree);
-    const count = (pattern: RegExp) => Number(summary.match(pattern)?.[1] ?? 0);
-    const change: BotWorkChange = {files:count(/(\d+) files? changed/), added:count(/(\d+) insertion/), removed:count(/(\d+) deletion/)};
+    const change = changeOf(await isolated("diff","--shortstat",from,tree));
     const fingerprint = digest(work.id, baseSha, branch, base, there, source, staged, tree);
     const state = digest(fingerprint, target);
     const version = reviewVersion(state, work.endedAt);
@@ -119,6 +125,73 @@ export async function snapshot(work: BotWork, mode: "review" | "diff" | "merge" 
   }
 }
 
-export function reviewInfo({version, change, checksCurrent, stagedOnly}: Awaited<ReturnType<typeof snapshot>>) {
+function changeOf(summary: string): BotWorkChange {
+  const count = (pattern: RegExp) => Number(summary.match(pattern)?.[1] ?? 0);
+  return {files:count(/(\d+) files? changed/), added:count(/(\d+) insertion/), removed:count(/(\d+) deletion/)};
+}
+
+/** The files of a checkout whatever state it is in: any branch, open conflicts, other repositories inside
+ * (each looked at by itself). Never touches its index or objects; `env` works while `dir` is there. */
+async function looseContent(path: string, dir: string, local: string[] = []) {
+  await mkdir(join(dir, "objects"), {recursive: true});
+  const objects = resolve(path, await git(path, ["rev-parse", "--git-path", "objects"]));
+  const env = gitEnvironment();
+  env.GIT_INDEX_FILE = join(dir, "index");
+  env.GIT_OBJECT_DIRECTORY = join(dir, "objects");
+  env.GIT_ALTERNATE_OBJECT_DIRECTORIES = [JSON.stringify(objects), env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(":");
+  const run = async (...args: string[]) => (await exec("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+    cwd: path, env, timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
+  })).stdout.trimEnd();
+  const head = await git(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).catch(error => {
+    if (error?.code !== 1) throw error;
+    return ""; // Nothing committed there yet.
+  });
+  const on = await git(path, ["branch", "--show-current"]);
+  await run("read-tree", head || "--empty");
+  const inner = (await run("ls-files", "--others", "--exclude-standard", "-z")).split("\0").filter(name => name.endsWith("/"));
+  const linked = (await run("ls-files", "-s", "-z")).split("\0").filter(line => line.startsWith("160000 "))
+    .map(line => line.slice(line.indexOf("\t") + 1)).filter(name => existsSync(join(path, name, ".git")));
+  const nested = [...inner.map(name => name.slice(0, -1)), ...linked];
+  await addAll(run, [...local, ...nested]);
+  const tree = await run("write-tree"), inside: string[] = [];
+  for (const [index, name] of nested.entries())
+    inside.push(name, (await looseContent(join(path, name), join(dir, String(index)))).state);
+  return { env, run, head, tree, state: digest(head, on, tree, inside) };
+}
+
+/** What discarding would delete, for work that cannot be merged as it is. Bound to the files like a review. */
+async function removalView(work: BotWork, withPatch: boolean) {
+  const { repoRoot, path, branch, baseSha, local } = work.worktree!;
+  const source = await git(repoRoot, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch + "^{commit}"]).catch(error => {
+    if (error?.code !== 1) throw error;
+    return "";
+  });
+  const dir = await mkdtemp(join(tmpdir(), "bot-discard-"));
+  try {
+    const there = existsSync(path) ? await looseContent(path, dir, local) : undefined;
+    const cwd = there ? path : repoRoot, head = there?.head || source, tree = there?.tree ?? source;
+    const from = head && await git(cwd, ["merge-base", baseSha, head]).catch(() => baseSha);
+    const range = from && tree ? [from, tree] : undefined;
+    return { source, from, version: digest("discard", work.id, work.endedAt, baseSha, source, there?.state),
+      change: changeOf(range ? await (there ? there.run("diff", "--shortstat", ...range) : git(cwd, ["diff", "--shortstat", ...range])) : ""),
+      patch: range && withPatch ? await previewPatch(cwd, [...diffArgs, ...range], there?.env) : "" };
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+}
+
+/** The review of work, also where it can only be discarded: `blocked` says why it cannot be merged. */
+export async function workView(work: BotWork, withPatch = false) {
+  try {
+    const view = await snapshot(work, withPatch ? "diff" : "review");
+    return { ...reviewInfo(view), source: view.source, from: view.from, patch: view.patch };
+  } catch (error) {
+    if (!work.worktree) throw error;
+    const blocked = error instanceof HttpError ? error.message : String((error as { stderr?: string })?.stderr || error).trim();
+    return { ...await removalView(work, withPatch), checksCurrent: false, stagedOnly: false, blocked };
+  }
+}
+
+export function reviewInfo({version, change, checksCurrent, stagedOnly}: Awaited<ReturnType<typeof snapshot>>): BotReview {
   return {version, change, checksCurrent, stagedOnly};
 }

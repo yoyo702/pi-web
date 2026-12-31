@@ -599,6 +599,13 @@ export function markIncoming(bot:string,chat:string,owner?:string,selection?:str
   const record:Incoming = {target:accessStamp(requireBot(bot)), owner, source:owner ? accessStamp(requireBot(owner)) : undefined,selection,parentChat};
   writePrivate(incomingFile(bot,chat),JSON.stringify(record));
 }
+/** Applies what the user allowed in this chat. The chat keeps its access under the new settings; one whose
+ * permissions had changed before stays refused, and the change is not made. */
+export function allowedInChat<T>(botId: string, chat: string, change: () => T): T {
+  const receipt = incomingAccess(requireBot(botId), chat), result = change();
+  if (receipt) writePrivate(incomingFile(botId, chat), JSON.stringify({ ...receipt, target: accessStamp(requireBot(botId)) }));
+  return result;
+}
 /** Incoming restrictions survive rotation of the handoff history. */
 export function isDelegatedChat(botId: string, chatId: string): boolean {
   return existsSync(incomingFile(botId,chatId)) || readHandoffs(botId).some(h => h.chatId === chatId && (h.delegatedBy || h.from.cwd.startsWith("webhook/")));

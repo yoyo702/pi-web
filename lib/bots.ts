@@ -8,13 +8,14 @@
 import { consolidation, nextConsolidation } from "./bot-learning";
 import { outcomeOf, trackBotReports, visibleWork } from "./bot-triage";
 import { botHubRows } from "./bot-activity";
-import { botWorkspace, allBots, botIdOfCwd, botWakesFile, clearLaunchFiles, ensureWorkspace, getBot, isWorkspaceWorker, listBots, claimSchedule, recordSchedule, recoverSchedules, noteWorkSessions, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
+import { botWorkspace, botsRoot, allBots, botIdOfCwd, botWakesFile, clearLaunchFiles, ensureWorkspace, getBot, isWorkspaceWorker, listBots, claimSchedule, recordSchedule, recoverSchedules, noteWorkSessions, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
 import { BOT_REPORT_PREFIX, botReport } from "./bot-context";
 import { listServices, startService, stopServices } from "./bot-commands";
 import { botQuestions, installBotAgents } from "./bot-agents";
 import { incoming, resumeDelegations } from "./bot-delegation";
 import { chatOwner, cliWakeSession, failHandoffs, handOver, recoverHandoffs, settleHandoffs, startBotChat } from "./bot-chats";
 import { preflightWorker } from "./bot-preflight";
+import { lockBots } from "./bot-lock";
 import { openWorker, piSessions, sessionState } from "./bot-engines";
 import { createBotGuests, readGuestDiff, type BotGuests } from "./bot-guests";
 import { answerCall, callMachine, machineState, onPeersChanged, setDirectory } from "./bot-peers";
@@ -221,6 +222,7 @@ function shared(): Shared {
   if (!globalThis.__tianforgeBots) {
     // A second manager would run the same work once more.
     if (webProcess()) throw new Error("Bots live in the web process");
+    lockBots(botsRoot());
     const created = globalThis.__tianforgeBots = create();
     clearLaunchFiles();
     // Work from before there was a list of its sessions.
@@ -249,7 +251,7 @@ function shared(): Shared {
 }
 
 export const botWork = (): BotWorkManager => shared().manager;
-/** Called after listen when Bots have work, reports or schedules. */
+/** Called after listen when Bots have work, reports or schedules, and before a page changes them. Throws when another process runs them. */
 export function startBots(): void { shared(); }
 
 /** What the Hub brings (server/hub/bot-relay.cjs): which other machines there are, an answer, or a call from one of them. */

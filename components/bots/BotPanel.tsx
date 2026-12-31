@@ -61,6 +61,7 @@ export function useBotChange(bot: BotView | undefined) {
           if (review.code === "remote_review_unavailable" || /Unknown operation|还不支持「review」/.test(review.error ?? "") || response.ok) throw new Error(l.updateRemote);
           throw new Error(review.error || messages.tasks.reviewError);
         }
+        if (review.blocked && body.action !== "discard-work") throw new Error(review.blocked);
         if (body.version && body.version !== review.version) throw new Error(l.changedWork);
         if (review.stagedOnly && body.action !== "discard-work") throw new Error(l.separateIndex);
         question = question(review as BotReview);

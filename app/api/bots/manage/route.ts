@@ -4,7 +4,7 @@ import { exportBundle, importBundle } from "@/lib/bot-bundle";
 import { memoryLayers, reviewQueue, revisions, undoRevision, reviewMemory, setNote } from "@/lib/bot-memory";
 import { decide, enableHubInbox, inbox, rotateHook } from "@/lib/bot-webhook";
 import { botWorkspace, requireBot } from "@/lib/bot-store";
-import { botsChanged } from "@/lib/bots";
+import { botsChanged, startBots } from "@/lib/bots";
 import { allowFileRoot } from "@/lib/allowed-roots";
 import { badRequest, errorResponse, HttpError } from "@/lib/http-error";
 
@@ -14,6 +14,7 @@ export async function POST(req: Request) {
     if ((origin && new URL(origin).host !== (req.headers.get("host") ?? new URL(req.url).host)) ||
       req.headers.get("sec-fetch-site") === "cross-site" || !req.headers.get("content-type")?.startsWith("application/json")) throw new HttpError(403, "Expected same-origin JSON");
     const body = await req.json();
+    startBots();
     const { id } = requireBot(String(body.id));
     const answer = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
     switch (body.action) {

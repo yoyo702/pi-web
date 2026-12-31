@@ -34,7 +34,8 @@ export function piReplyRequest(messages: unknown): string | null {
     // Only an unqualified withdrawal cancels a request about a different item.
     const prose = paragraph.replace(/`[^`\n]*`/g, " ").replace(/[*_]/g, "");
     let pending = false;
-    for (const sentence of prose.split(/(?<=[。！？!?；;])|(?<=\.)(?=\s|$)|\n/)) {
+    // No lookbehind: Safari before 16.4 cannot even load a script that has one.
+    for (const sentence of prose.replace(/[。！？!?；;]|\.(?=\s|$)/g, "$&\n").split("\n")) {
       if (noReplyNeeded.test(sentence)) {
         if (withdrawal.test(sentence.trim())) {
           questions.length = 0;

@@ -14,7 +14,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, normalize } from "node:path";
 import { activeReports, outcomeOf } from "./bot-triage";
 import { goalGroups } from "./bot-goals";
-import { delegationParent, listBots, patchWork, readHandoffs, isDelegatedChat, addGrant, botIdOfCwd, botWorkspace, listMemories, memoryCheckVersion, recordMemoryCheck, trackBotRequest, readRole, readWorks, requireBot, updateBot } from "./bot-store";
+import { delegationParent, listBots, patchWork, readHandoffs, isDelegatedChat, addGrant, allowedInChat, botIdOfCwd, botWorkspace, listMemories, memoryCheckVersion, recordMemoryCheck, trackBotRequest, readRole, readWorks, requireBot, updateBot } from "./bot-store";
 import { serviceLog, stopService } from "./bot-commands";
 import { requestDelivery } from "./bot-agents";
 import { rankMemories, botStateNote, changeText, checksText } from "./bot-context";
@@ -142,7 +142,7 @@ export function botTools(caller: BotCaller): BotTool[] {
     if (answer !== ONCE && answer !== ALWAYS) throw new Error("用户没有同意使用这个项目：不要再次请求，先问用户想怎么做");
     const grant: BotGrant = { worktree: true, ...own, ...(machine ? { machine } : {}), projectRoot: root, label: (own ?? away)?.label ?? basename(root), access };
     if (answer === ONCE) return { once: grant, project: grant };
-    addGrant(botId, grant);
+    allowedInChat(botId, caller.chatId(), () => addGrant(botId, grant));
     botsChanged();
     return { project: grant };
   }
@@ -365,7 +365,7 @@ export function botTools(caller: BotCaller): BotTool[] {
         if (work?.takeover) throw new Error("已接管的任务只能由用户交付");
         if (!work?.worktree) throw new Error("这个活没有独立工作树，没有可以合并或丢弃的分支");
         if (!botWorkDeliverable(work)) throw new Error(work.delivery ? "它的改动已经合并或丢弃了" : "它还没有结束：等它做完再合并或丢弃");
-        const version = await botWork().review(botId,id);
+        const version = await botWork().review(botId,id,action);
         asking(work.title);
         const ok = await requestDelivery(caller, { workId:id, action, version, summary:overview?.trim(), verify:verify?.trim() }, work.title, signal);
         if (!ok) throw new Error("用户没有同意：改动保持原样");
@@ -416,7 +416,7 @@ export function botTools(caller: BotCaller): BotTool[] {
         if (!ok) throw new Error("用户没有同意这些命令：问用户应该用什么");
         // Read again: the user may have changed the Bot while the dialog was open.
         const { grants } = requireBot(botId);
-        updateBot(botId, null, { grants: grants.map((item) => sameGrant(item, grant) ? { ...item, ...(checks ? { checks } : {}), ...(services ? { services } : {}) } : item) });
+        allowedInChat(botId, caller.chatId(), () => updateBot(botId, null, { grants: grants.map((item) => sameGrant(item, grant) ? { ...item, ...(checks ? { checks } : {}), ...(services ? { services } : {}) } : item) }));
         botsChanged();
         return { saved: grantName(grant) };
       },

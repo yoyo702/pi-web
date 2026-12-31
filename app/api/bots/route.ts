@@ -14,7 +14,7 @@ import { allowFileRoot } from "@/lib/allowed-roots";
 import { stopService, stopServices } from "@/lib/bot-commands";
 import { answerBotQuestion, botQuestions, withdrawBotQuestions } from "@/lib/bot-agents";
 import { findMachine } from "@/lib/bot-peers";
-import { botServices, botWork, botsChanged, handToBot, heldReports, retryBotReports, startBotService } from "@/lib/bots";
+import { botServices, botWork, botsChanged, handToBot, heldReports, retryBotReports, startBotService, startBots } from "@/lib/bots";
 import { botView, dismissInterruptedRequest, listMemories, patchWork, readWorks, createBot, deleteBot, deleteMemory, ensureWorkspace, listBots, readHandoffs, moveBot, requireBot, saveHandoff, saveMemory, updateBot, type BotInput } from "@/lib/bot-store";
 import { BOT_ENGINES, BOT_WORK_ENDED, workDependencies, botWorkDeliverable, canArchiveWork, sameGrant, type BotGrant, type BotHandoffSource, type BotMachine, type BotWork } from "@/lib/bot-types";
 import { badRequest, errorResponse, HttpError } from "@/lib/http-error";
@@ -92,6 +92,7 @@ export async function PATCH(request: Request) {
     if ((origin && new URL(origin).host !== host) || request.headers.get("sec-fetch-site") === "cross-site") throw new HttpError(403, "Cross-origin Bot changes are not allowed");
     if (!request.headers.get("content-type")?.startsWith("application/json")) throw new HttpError(415, "Expected application/json");
     const body = await request.json().catch(() => { throw badRequest("Invalid JSON request"); }) as Body;
+    startBots();
     if (body.action === "create") {
       assertFolders(body.bot);
       const bot = createBot(body.bot ?? {});

@@ -160,7 +160,7 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
   }
 
   async function decide(reject = false) {
-    if (busy || (!reject && (previewActive || !data?.version || stale || (!discard && (!(since ? data.change?.files : files.length) || data.stagedOnly))))) return;
+    if (busy || (!reject && (previewActive || !data?.version || stale || (!discard && (!(since ? data.change?.files : files.length) || data.stagedOnly || data.blocked))))) return;
     setBusy(true);
     try {
       await botsFor(scope).changeBots(question && request
@@ -205,16 +205,17 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
         : file ? <div className="bot-delivery-files">
         <nav aria-label={l.files}>{files.map(({ path }, i) => <button key={i} type="button" title={path} aria-current={i === index} disabled={editing && !!feedback.trim()} onClick={() => {select(i);setAttach(false);setLine("");markRemoved(false);}}>{path}{data?.changes?.[i] && <small className="bot-revised">{a.revised}</small>}</button>)}</nav>
         <div key={index} className="bot-delivery-patch">{file.hunks && file.part.length < 100_000 ? <DiffView patch={file.part} quoteLabel={desk.add} quoteReady={!busy && !feedback.trim() && !stale && !previewActive && !error}
-          quote={discard || work.takeover || work.adopted || work.once || !work.sessionId || !data?.version || bot?.paused ? undefined : row=>{
+          quote={discard || work.takeover || work.adopted || work.once || !work.sessionId || !data?.version || data.blocked || bot?.paused ? undefined : row=>{
             setAttach(true); edit(true); setLine(String(row.newLineNo ?? row.oldLineNo)); markRemoved(row.newLineNo===null);
           }} /> : <pre>{file.part}</pre>}</div>
       </div> : !error && <p role="status">{data ? l.empty : l.loading}</p>}
     </div>
     <div className="bot-delivery-footer">
       {(error || stale || data?.truncated) && <strong role="alert">{error || (stale ? l.stale : l.partial)}</strong>}
+      {data?.blocked && !discard && <strong role="alert">{data.blocked}</strong>}
       {data?.stagedOnly && <strong role="alert">{discard ? access.discardIndex : access.separateIndex}</strong>}
       {data?.readOnly && <span role="status">{l.legacy}</span>}
-      {!editing && data?.version && !stale && !error && <span>{failed && !discard && <strong>{l.failed} · </strong>}{previewActive ? l.running : discard ? l.loss : l.effect}</span>}
+      {!editing && data?.version && !stale && !error && (discard || !data.blocked) && <span>{failed && !discard && <strong>{l.failed} · </strong>}{previewActive ? l.running : discard ? l.loss : l.effect}</span>}
       {editing ? <form className="bot-feedback" onSubmit={event => { event.preventDefault(); void requestChanges(); }}>
         {comments.map((note,i)=><div className="bot-note" key={i}><span>{note}</span><button type="button" className="bot-button" onClick={()=>annotate(comments.filter((_,n)=>n!==i))}>{desk.remove}</button></div>)}
         {file?.path && <label><input type="checkbox" checked={attach} onChange={e => setAttach(e.target.checked)} /> {a.file} · {file.path}</label>}
@@ -228,13 +229,13 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
           <button type="submit" className="bot-button is-primary" disabled={busy || !notes || stale || previewActive || !!error || bot?.paused}>{a.send}</button>
         </div>
       </form> : <>
-      {!discard && !work.takeover && !work.adopted && !work.once && work.sessionId && data?.version &&
+      {!discard && !work.takeover && !work.adopted && !work.once && work.sessionId && data?.version && !data.blocked &&
         <button type="button" className="bot-button" disabled={busy || previewActive || stale || !!error || bot?.paused}
           onClick={() => { markRemoved(false); setLine(""); setAttach(false); edit(true); }}>{a.fix}</button>}
       <button type="button" className="bot-button" disabled={busy} onClick={refresh}>{l.refresh}</button>
       {request && <button className="bot-button" type="button" disabled={busy} onClick={() => void decide(true)}>{l.reject}</button>}
       <button type="button" className={"bot-button " + (discard || failed ? "is-danger" : "is-primary")}
-        disabled={busy || previewActive || !!error || !data?.version || stale || (!discard && (!(since ? data.change?.files : files.length) || data.stagedOnly))} onClick={() => void decide()}>
+        disabled={busy || previewActive || !!error || !data?.version || stale || (!discard && (!(since ? data.change?.files : files.length) || data.stagedOnly || !!data.blocked))} onClick={() => void decide()}>
         {discard ? l.remove : l.merge + " " + work.worktree?.base}
       </button>
       </>}

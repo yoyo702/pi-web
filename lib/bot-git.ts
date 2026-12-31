@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { allowFileRoot } from "./allowed-roots";
 import { GIT_LONG_TIMEOUT_MS, GIT_TIMEOUT_MS, runGit } from "./git-exec";
-import { diffArgs, previewPatch, reviewInfo, snapshot } from "./bot-git-snapshot";
+import { diffArgs, previewPatch, snapshot, workView } from "./bot-git-snapshot";
 import { conflict } from "./http-error";
 import { workConflict } from "./bot-work-access";
 import type { BotWork, BotWorkChange, BotWorktree } from "./bot-types";
@@ -236,7 +236,8 @@ const changed = () => conflict("Worktree or base changed. Review the diff and co
 async function removeWorktree({ repoRoot, path, branch }: BotWorktree, tip: string): Promise<void> {
   if (existsSync(path)) await git(repoRoot, ["worktree", "remove", "--force", path], GIT_LONG_TIMEOUT_MS);
   else await git(repoRoot, ["worktree", "prune"]);
-  await git(repoRoot, ["update-ref", "-d", "refs/heads/" + branch, tip]);
+  // Without a tip the branch was gone already.
+  if (tip) await git(repoRoot, ["update-ref", "-d", "refs/heads/" + branch, tip]);
 }
 
 /** Clears away a worktree no session has used yet, however far it got. */
@@ -248,9 +249,9 @@ async function dropUnused(repoRoot: string, path: string, branch: string): Promi
   await quietly(["branch", "-q", "-D", branch]);
 }
 
-/** Deletes the work's worktree and branch with everything in them. */
+/** Deletes the work's worktree and branch with everything in them, also when they could not be merged. */
 export async function discardBotWork(work: BotWork, version: string) {
-  const current = await snapshot(work);
+  const current = await workView(work);
   if (version !== current.version) throw changed();
   await removeWorktree(work.worktree!, current.source);
 }
@@ -263,7 +264,6 @@ export function reviewedFiles(patch: string) {
   return parts.map(part => createHash("sha256").update(part).digest("hex"));
 }
 
-/** Review the task's own checkout. Never change the index, even for untracked files. */
 /** Require the same repository-relative project directory in the task checkout. */
 export function validCheckoutDirectory(work: BotWork): boolean {
   if (!work.worktree || !work.cwd) return false;
@@ -274,17 +274,18 @@ export function validCheckoutDirectory(work: BotWork): boolean {
   } catch { return false; }
 }
 
+/** Review the task's own checkout. Never change the index, even for untracked files. */
 export async function botDiff(work: BotWork, since = false) {
   // A project may be a subdirectory. Merge includes the entire task branch.
   const cwd = work.worktree?.path ?? work.cwd;
   if (work.delivery || !cwd || !existsSync(cwd)) throw conflict("Checkout removed. The work report is still available.");
-  if (work.worktree && (!validCheckoutDirectory(work) ||
-    (await git(cwd, ["branch", "--show-current"])).trim() !== work.worktree.branch)) throw conflict("The task branch has changed");
   if (work.worktree) {
-    const view = await snapshot(work, since ? "since" : "diff");
+    if (!validCheckoutDirectory(work)) throw conflict("The task branch has changed");
+    const view = since ? { ...await snapshot(work, "since"), blocked: undefined } : { blocked: undefined, ...await workView(work, true) };
     const previous = !since && work.reviewedFiles && new Set(work.reviewedFiles);
     const changes = previous ? reviewedFiles(view.patch)?.map(hash => !previous.has(hash)) : undefined;
-    return { ...reviewInfo(view), changes, hasPrior: !!work.reviewedTree, since, base: work.worktree.base, from: view.from, patch: view.patch.slice(0,500_000), truncated: view.patch.length > 500_000 };
+    const { version, change, checksCurrent, stagedOnly, blocked } = view;
+    return { version, change, checksCurrent, stagedOnly, blocked, changes, hasPrior: !!work.reviewedTree, since, base: work.worktree.base, from: view.from, patch: view.patch.slice(0,500_000), truncated: view.patch.length > 500_000 };
   }
   let patch = await previewPatch(cwd, [...diffArgs, "HEAD", "--", "."]);
   const files = (await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."])).split("\0").filter(Boolean);
