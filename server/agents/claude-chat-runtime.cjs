@@ -9,6 +9,7 @@ const catalog = require("./claude-sessions.cjs");
 const { attachProjectRoot } = require("./project-root.cjs");
 const { isValidModel } = require("./launch-options.cjs");
 const { appendEvent, filterEvents } = require("./event-replay.cjs");
+const { noteHere } = require("../sessions-here.cjs");
 
 // One entry per session with a Claude Chat open or a Claude process running.
 // The process starts on the first message, not when the chat opens: reading
@@ -492,6 +493,7 @@ async function send(state, { text = "", images = [], uuid, model = "", permissio
     if (sessions.get(state.sessionId) !== state) throw fail("runtime_unavailable", "Claude chat was closed");
     if (!state.child) spawnChild(state, { model, permissionMode, effort }, snapshot);
   } finally { state.starting = false; scheduleIdleShutdown(state); }
+  noteHere(state.sessionId);
   if (!state.title) state.title = text.replace(/\s+/g, " ").trim().slice(0, 120) || "Image";
   cancelIdleShutdown(state);
   state.running = true;

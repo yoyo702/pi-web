@@ -594,7 +594,10 @@ export function wakeAfterJob(input: WakeInput, status: string, last = ""): void 
 export function noteWakeUserAction(sessionId: string, kind: "abort" | "prompt"): void {
   const web = webProcess();
   if (web) return web.tell("noteWakeUserAction", sessionId, kind);
-  try { globalThis.__piDevTaskWakes?.userAction?.(sessionId, kind); } catch { /* Never disturbs the chat. */ }
+  try {
+    if (kind === "prompt") (require("../server/sessions-here.cjs") as { noteHere(id: string): void }).noteHere(sessionId);
+    globalThis.__piDevTaskWakes?.userAction?.(sessionId, kind);
+  } catch { /* Never disturbs the chat. */ }
 }
 /**
  * Each task's wake status (see wakeStatusOf), keyed by task id: one read of the wakes file and the

@@ -10,6 +10,7 @@ const { attachProjectRoot } = require("./project-root.cjs");
 const { createSubAgents } = require("./codex-subagents.cjs");
 const { appendEvent } = require("./event-replay.cjs");
 const { chatPosition } = require("./chat-position.cjs");
+const { noteHere } = require("../sessions-here.cjs");
 // On global: Next's bundle (lib/bot-engines.ts) loads a copy of this module.
 const sessions = global.__piWebCodexChatSessions || new Map();
 global.__piWebCodexChatSessions = sessions;
@@ -309,7 +310,7 @@ async function create({ cwd, model, serviceTier, approvalPolicy = "untrusted", s
 }
 // `sandbox` also applies to a thread that was loaded with another one.
 const SANDBOX_POLICIES = { "read-only": "readOnly", "workspace-write": "workspaceWrite" };
-async function prompt(state, text, model = null, approvalPolicy = null, images = [], clientUserMessageId = null, effort = null, serviceTier = null, sandbox = null) { await state.ready; await syncBotSkills(state); if (!state.title && text) state.title = text; const result = await state.request("turn/start", { threadId: state.threadId, cwd: state.cwd, input: [...(text ? [{ type: "text", text }] : []), ...images.map((url) => ({ type: "image", url }))], clientUserMessageId, approvalPolicy, model, effort, serviceTier, summary: "auto", ...(sandbox && sandbox !== state.sandbox ? { sandboxPolicy: { type: SANDBOX_POLICIES[sandbox] } } : {}) }); if (sandbox) state.sandbox = sandbox; if (state.settings) { if (model) state.settings.model = model; if (effort) state.settings.reasoningEffort = effort; if (serviceTier) state.settings.serviceTier = serviceTier; if (approvalPolicy) state.settings.approvalPolicy = approvalPolicy; } state.activeTurnId = result?.turn?.id || result?.id || state.activeTurnId; if (state.activeTurnId) cancelIdleShutdown(state); workspaceStatus.notify("codex_runtimes"); return result; }
+async function prompt(state, text, model = null, approvalPolicy = null, images = [], clientUserMessageId = null, effort = null, serviceTier = null, sandbox = null) { await state.ready; noteHere(state.threadId); await syncBotSkills(state); if (!state.title && text) state.title = text; const result = await state.request("turn/start", { threadId: state.threadId, cwd: state.cwd, input: [...(text ? [{ type: "text", text }] : []), ...images.map((url) => ({ type: "image", url }))], clientUserMessageId, approvalPolicy, model, effort, serviceTier, summary: "auto", ...(sandbox && sandbox !== state.sandbox ? { sandboxPolicy: { type: SANDBOX_POLICIES[sandbox] } } : {}) }); if (sandbox) state.sandbox = sandbox; if (state.settings) { if (model) state.settings.model = model; if (effort) state.settings.reasoningEffort = effort; if (serviceTier) state.settings.serviceTier = serviceTier; if (approvalPolicy) state.settings.approvalPolicy = approvalPolicy; } state.activeTurnId = result?.turn?.id || result?.id || state.activeTurnId; if (state.activeTurnId) cancelIdleShutdown(state); workspaceStatus.notify("codex_runtimes"); return result; }
 // Adds input to the running turn. Codex refuses it if that turn has already ended.
 async function steer(state, text, images = [], clientUserMessageId = null) {
   await state.ready;

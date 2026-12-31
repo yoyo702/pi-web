@@ -28,7 +28,18 @@ test("a project whose chats are older than those of a busy one still has its lat
     ] } };
   } });
   assert.equal(sessions.filter(item => item.projectRoot === "/busy").length, 40);
-  assert.deepEqual(sessions.filter(item => item.projectRoot === "/quiet").map(item => item.id), ["quiet-4", "quiet-3", "quiet-2"]);
+  assert.deepEqual(sessions.filter(item => item.projectRoot === "/quiet").map(item => item.id), ["quiet-4"]);
   assert.equal(sessions[0].bot, true);
   assert.ok(!sessions.some(item => item.id === "work"));
+});
+
+test("many sessions from outside TianForge do not crowd out those of the user here", async () => {
+  const row = (id, day, here) => ({ id, cwd: "/repo", modified: new Date(Date.UTC(2026, 0, day)).toISOString(), name: id, here });
+  const { sessions } = await recentSessions({ async json(method, path) {
+    return { status: 200, body: { sessions: path === "/api/sessions" ? [...Array.from({ length: 60 }, (_, index) => row("cli-" + index, 100 + index, false)), row("mine", 1, true)] : [] } };
+  } });
+  assert.equal(sessions.length, 41);
+  assert.equal(sessions[0].outside, true);
+  assert.equal(sessions.at(-1).id, "mine");
+  assert.ok(!("outside" in sessions.at(-1)));
 });

@@ -16,8 +16,10 @@ export async function GET(request: Request) {
     }
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { withBot, hidden } = require("@/server/bot-session-index.cjs") as { hidden(id: string): boolean; withBot(session: SessionInfo): SessionInfo };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { isHere } = require("@/server/sessions-here.cjs") as { isHere(engine: "pi", session: SessionInfo): boolean };
     const all = await listPiSessions();
-    const sessions = all.filter((s) => !hidden(s.id)).map(withBot);
+    const sessions = all.filter((s) => !hidden(s.id)).map((session) => ({ ...withBot(session), here: isHere("pi", session) }));
     const runningSessionIds = getRunningRpcSessionIds();
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     require("@/server/notifications.cjs").pruneMissingPi(join(getAgentDir(), "sessions"), new Set([...runningSessionIds, ...all.map(session => session.id)]));

@@ -66,7 +66,7 @@ function titleOf(record, titles) {
 }
 
 function readHead(target) {
-  const head = { cwd: null, gitBranch: null, createdAt: null, firstMessage: null, titles: {} };
+  const head = { cwd: null, gitBranch: null, createdAt: null, entrypoint: null, firstMessage: null, titles: {} };
   const handle = fs.openSync(target, "r");
   try {
     let position = 0;
@@ -97,6 +97,7 @@ function visitHeadLine(head, line) {
   if (!head.cwd && typeof record.cwd === "string") head.cwd = record.cwd;
   if (!head.gitBranch && typeof record.gitBranch === "string" && record.gitBranch) head.gitBranch = record.gitBranch;
   if (!head.createdAt && typeof record.timestamp === "string") head.createdAt = record.timestamp;
+  if (!head.entrypoint && typeof record.entrypoint === "string") head.entrypoint = record.entrypoint;
   titleOf(record, head.titles);
   head.firstMessage = promptOf(record) || null;
 }
@@ -159,6 +160,7 @@ function sessionAt(target, id, stat, overrides) {
     cwd: head.cwd,
     gitBranch: head.gitBranch,
     createdAt: head.createdAt,
+    entrypoint: head.entrypoint,
     updatedAt: tail.lastActivityAt || stat.mtime.toISOString(),
     // The file's last write, for the busy check; not sent to the browser.
     modifiedAt: stat.mtime.toISOString(),

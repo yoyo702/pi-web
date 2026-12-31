@@ -121,6 +121,7 @@ server/
   task-schedules-api.cjs GET/POST /api/task-schedules?cwd= · PUT/DELETE /:id · POST /:id/run and /:runId/stop; same-origin writes and authorized workspaces only
   web-push-api.cjs     POST /api/push {endpoint?} → {publicKey, subscribed, events}; /api/push/subscribe {subscription, events?}; /api/push/events {endpoint, events}; /api/push/unsubscribe {endpoint}; JSON only, cross-origin rejected even without a password
   auth-http.cjs        sign-in pages, /api/auth/session|login|logout|pair and /api/client-error, shared by pi-web and the hub; allowed-host.cjs is the shared Host check
+  sessions-here.cjs    which Pi, Claude and Codex sessions were started or gone on with in TianForge (~/.pi-web/sessions-here.json, PI_WEB_SESSIONS_HERE_FILE; web process only); the lists carry it as `here`, and only the phone's home page leaves the others out
   hub-grants.cjs       a machine's side of a hub: one-time links (5 min), long-lived grants (~/.pi-web/hub-grants.json, 0600, PI_WEB_HUB_GRANTS_FILE, HMACs only) and 24 h `h1.` sessions kept in memory; a damaged file is never written over
   hub-link-api.cjs     /api/hub-link/create (page, never a hub), /redeem and /session (hub server, before the login check), /grant DELETE
   hub/hub-server.cjs   `pi-web hub`: a process of its own; the main port passes only the shell page, /_next/static, sign-in and /api/hub, everything else is a 404 before Next
@@ -268,7 +269,7 @@ components/
   FileViewer.tsx      file content in a tab
   TabBar.tsx          shared tab strip for center and right-panel tabs (close/lock/context menu)
   HubEmbedProvider.tsx starts lib/hub-embed.ts when the server says that a hub asked for the page
-  hub/                the hub's page: HubShell.tsx (messages, frames), MachineFrame.tsx (one machine's iframe and its offline card), MachineMenu.tsx, HubHome.tsx (the phone's home page: what waits, Bots, projects with their latest chats), HubSwitcher.tsx (the panel with everything else), MachineDialog.tsx (add, manage, certificate), HubOverlay.tsx
+  hub/                the hub's page: HubShell.tsx (messages, frames), MachineFrame.tsx (one machine's iframe and its offline card), MachineMenu.tsx, HubHome.tsx (the phone's home page: what waits, Bots with their tasks, the latest chats, projects), HubSwitcher.tsx (the panel with everything else), MachineDialog.tsx (add, manage, certificate), HubOverlay.tsx
   agents/
     TaskTemplateDialog.tsx New/Edit task template dialog; shared Claude/Codex terminal permission choices (`permissionOptions`) used by NewAgentDialog and AgentsPanel
     TaskTemplateBatchDialog.tsx "Run in projects…": starts an all-workspaces template in chosen rail projects; task-template-run.ts `runTaskTemplate(template, cwds)` fills variables per folder (branch via POST /api/git/overview, file from recent files) and POSTs /api/terminals one by one

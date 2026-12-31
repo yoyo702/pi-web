@@ -11,6 +11,7 @@ const workspaceStatus = require("../workspace-status.cjs");
 const notifications = require("../notifications.cjs");
 const { attachProjectRoot } = require("./project-root.cjs");
 const { localUrl } = require("../local-url.cjs");
+const { noteHere } = require("../sessions-here.cjs");
 
 const MAX_BUFFER_BYTES = 1024 * 1024;
 const MAX_RUNNING_TERMINALS = 20;
@@ -157,7 +158,7 @@ function trackCodexTitle(session, chunk) {
 // Claude has no such title, but reports its turns through hooks added at
 // launch (claudeHookSettings); they run server/terminal-hook.cjs, which posts
 // here with the terminal's own token.
-function reportHookActivity({ token, activity, detail } = {}) {
+function reportHookActivity({ token, activity, detail, sessionId } = {}) {
   if (typeof token !== "string" || !token || !(ACTIVITIES.has(activity) || activity === "idle")) return false;
   const given = Buffer.from(token);
   const session = [...state.sessions.values()].find((candidate) => {
@@ -166,6 +167,7 @@ function reportHookActivity({ token, activity, detail } = {}) {
     return expected.length === given.length && crypto.timingSafeEqual(expected, given);
   });
   if (!session) return false;
+  if (typeof sessionId === "string" && CLAUDE_SESSION_ID.test(sessionId)) noteHere(sessionId);
   // "idle": Claude has sat at its prompt for a while, e.g. after a rejected
   // approval or a local command that never reaches Stop. Settle quietly.
   if (activity === "idle") setActivity(session, "waiting", { quiet: true });
@@ -362,6 +364,7 @@ function createTerminal({ provider, cwd, title, cols = 100, rows = 30, permissio
     activity: hookToken ? (typeof initialPrompt === "string" && initialPrompt.trim() ? "working" : "waiting") : null, hookToken, titleTail: "",
   };
   state.sessions.set(session.id, session);
+  if (launchMode === "resume") noteHere(sourceSessionId);
   attachProjectRoot(session, cwd);
   workspaceStatus.notify("terminals");
   terminal.onData((data) => appendOutput(session, data));
@@ -540,6 +543,11 @@ function isUnknownCodexWriter(session, cwd) {
 function unknownCodexTerminals(cwd) {
   return [...state.sessions.values()].filter((session) => isUnknownCodexWriter(session, cwd)).map(publicSession);
 }
+/** Whether a Codex ran in a terminal of this folder at that time; which session it wrote, it does not say. */
+function codexTerminalAt(cwd, time) {
+  return [...state.sessions.values()].some((session) => session.provider === "codex" && session.cwd === cwd
+    && Date.parse(session.createdAt) <= time && (!session.endedAt || time <= Date.parse(session.endedAt)));
+}
 async function interruptAndStopTerminalsForSession(sourceSessionId, { cwd } = {}) {
   const matching = [...state.sessions.values()].filter((session) => writesSession(session, sourceSessionId) || (cwd && isUnknownCodexWriter(session, cwd)));
   if (!matching.length) return false;
@@ -613,6 +621,6 @@ function shutdownTerminals() {
   return Promise.all(pending).then(() => {});
 }
 
-module.exports = { TerminalError, terminalEnvironment, createTerminal, listTerminals, terminalStats, getTerminal, renameTerminal, getBuffer, runtimeForSession, inputTerminal, resizeTerminal, stopTerminal, removeTerminal, clearEndedTerminals, stopTerminalsForSession, interruptAndStopTerminalsForSession, unknownCodexTerminals, reportHookActivity, subscribeTerminal, snapshotAndSubscribeTerminal, shutdownTerminals, STOP_SIGKILL_DELAY_MS };
+module.exports = { TerminalError, terminalEnvironment, createTerminal, listTerminals, terminalStats, getTerminal, renameTerminal, getBuffer, runtimeForSession, inputTerminal, resizeTerminal, stopTerminal, removeTerminal, clearEndedTerminals, stopTerminalsForSession, interruptAndStopTerminalsForSession, unknownCodexTerminals, codexTerminalAt, reportHookActivity, subscribeTerminal, snapshotAndSubscribeTerminal, shutdownTerminals, STOP_SIGKILL_DELAY_MS };
 
 workspaceStatus.registerProvider("terminals", () => ({ terminals: listTerminals(), limits: terminalStats().limits }));

@@ -1,11 +1,19 @@
 // What the phone's home page of the Hub shows, from the Hub's state and what each machine answered: what waits
-// for the user, and every project with its latest chats. Pure; components/hub/HubHome.tsx reads and shows it.
+// for the user, what the Bots do, the chats the user had last, and the projects. Pure; components/hub/HubHome.tsx
+// reads and shows it. Only the chats are sorted by time: Bots and projects keep their places, to be found again.
 import { isBotWorkspace } from "@/lib/bot-types";
 import type { HubRow } from "@/lib/hub-reader";
 import { chatKey } from "@/lib/hub-saved";
-import { hubProjectEntries, projectKey, type HubBarEntry, type HubMachine, type HubRecent, type HubState } from "@/lib/hub-shell";
+import { catalogSections, hubBots, hubProjectEntries, projectKey, type HubBarEntry, type HubMachine, type HubRecent, type HubState } from "@/lib/hub-shell";
+import { UNGROUPED_PROJECTS } from "@/lib/project-groups";
+import type { WorkspaceActivityState } from "@/lib/rail-activity";
 
-export type HomeRow = HubRow & { /** Started by a Bot for its work. */ bot?: true };
+export type HomeRow = HubRow & {
+  /** Started by a Bot for its work. */
+  bot?: true;
+  /** Neither started nor gone on with in TianForge. */
+  outside?: true;
+};
 /** By machine; a part is missing until it was read once. */
 export type HomeResults = Record<string, { tasks?: HomeRow[]; recent?: HomeRow[] }>;
 export type HomeChat = HubRecent & HomeRow;
@@ -15,16 +23,24 @@ export interface HomeProject {
   machine: HubMachine;
   online: boolean;
   favorite: boolean;
-  /** Of its latest chat; 0 without one. */
+  state: WorkspaceActivityState;
+  /** Of its latest chat, wherever that was; 0 when none is known. */
   updatedAt: number;
-  chats: HomeChat[];
 }
-export interface HomeView { waiting: HomeChat[]; running: number; projects: HomeProject[] }
+export interface HomeSection { id: string; name: string; projects: HomeProject[] }
+export interface HomeView {
+  waiting: HomeChat[];
+  /** What each Bot does, without what waits; by the Bot's key. */
+  botTasks: Map<string, HomeChat[]>;
+  recent: HomeChat[];
+  sections: HomeSection[];
+  /** Not used for a while. */
+  idle: HomeProject[];
+}
 
-/** Chats of a project that are shown without being asked for; those that run or wait always are. */
-const CHATS = 2;
-const RANK = { approval: 0, working: 1 } as const;
-const rank = ({ state }: HomeRow) => state === "approval" || state === "working" ? RANK[state] : 2;
+const RECENT = 10;
+const IDLE_MS = 7 * 24 * 60 * 60_000;
+const TASK_RANK = { approval: 0, failed: 1, working: 2, completed: 3 } as const;
 
 /** How much waits for the user on all machines. A machine counts chats, also those of Bots, but not what Bots ask about their work. */
 export function waitingCount(hub: HubState, live: boolean): number {
@@ -36,44 +52,56 @@ export function waitingCount(hub: HubState, live: boolean): number {
   }, 0);
 }
 
-export function hubHome(hub: HubState, live: boolean, results: HomeResults): HomeView {
-  const waiting: HomeChat[] = [], byProject = new Map<string, HomeChat[]>();
-  let running = 0;
+export function hubHome(hub: HubState, live: boolean, results: HomeResults, now: number, activeKey: string | null = null): HomeView {
+  const waiting: HomeChat[] = [], recent: HomeChat[] = [], botTasks = new Map<string, HomeChat[]>(), latest = new Map<string, number>();
+  const names = new Map(hubBots(hub).map(({ key, label }) => [key, label]));
   for (const machine of hub.machines) {
-    const online = live && machine.connection === "online", { tasks = [], recent = [] } = results[machine.id] ?? {};
-    const ofBots = new Set(recent.filter((row) => row.bot).map((row) => chatKey({ ...row, machineId: machine.id })));
+    const online = live && machine.connection === "online", { tasks = [], recent: read = [] } = results[machine.id] ?? {};
+    const ofBots = new Set(read.filter((row) => row.bot).map((row) => chatKey({ ...row, machineId: machine.id })));
     const chats = new Map<string, HomeChat>();
-    for (const row of recent) if (!row.bot) { const chat = { ...row, machineId: machine.id }; chats.set(chatKey(chat), chat); }
-    for (const row of tasks) {
-      const chat = { ...row, machineId: machine.id }, key = chatKey(chat), known = chats.get(key);
+    for (const row of read) {
+      const chat = { ...row, machineId: machine.id }, key = projectKey(machine.id, row.projectRoot);
+      latest.set(key, Math.max(latest.get(key) ?? 0, row.updatedAt));
+      if (!row.bot && !isBotWorkspace(row.projectRoot)) chats.set(chatKey(chat), chat);
+    }
+    // What a machine that is away does now, nobody knows.
+    for (const row of online ? tasks : []) {
+      const chat: HomeChat = { ...row, machineId: machine.id }, key = chatKey(chat), place = projectKey(machine.id, row.projectRoot), known = chats.get(key);
       // The Bot's own chat stands for the work it handed out.
       if (ofBots.has(key)) continue;
-      const isUntitled = !chat.title || chat.title === "Untitled session";
-      const merged = { ...chat, ...(known && { title: isUntitled ? known.title : chat.title, updatedAt: Math.max(chat.updatedAt, known.updatedAt) }) };
-      // What a machine that is away did last is known, not what it does now.
-      if (!online && rank(merged) < 2) delete merged.state;
-      chats.set(key, merged);
-      if (merged.state === "approval") waiting.push(merged);
-      if (merged.state === "working") running++;
+      if (row.state === "working" || row.state === "approval") latest.set(place, now);
+      if (known && (!chat.title || chat.title === "Untitled session")) chat.title = known.title;
+      // A run without a time of its own is going on right now.
+      chat.updatedAt = Math.max(chat.updatedAt, known?.updatedAt ?? 0) || now;
+      if (row.state === "approval") { waiting.push(chat); chats.delete(key); }
+      else if (!isBotWorkspace(row.projectRoot)) chats.set(key, chat);
+      // That a chat with a Bot has ended is no task of it.
+      else if (row.botTask || row.state !== "completed") {
+        const name = `${names.get(place)} · `;
+        botTasks.set(place, [...botTasks.get(place) ?? [], { ...chat, title: chat.title.startsWith(name) ? chat.title.slice(name.length) : chat.title }]);
+      }
     }
-    for (const chat of chats.values()) {
-      if (isBotWorkspace(chat.projectRoot)) continue;
-      const key = projectKey(machine.id, chat.projectRoot);
-      byProject.set(key, [...byProject.get(key) ?? [], chat]);
-    }
+    for (const chat of chats.values()) if (!chat.outside && chat.kind !== "terminal") recent.push(chat);
   }
-  const favorites = new Set(hub.catalog?.projects.filter((project) => project.favorite).map((project) => project.key));
-  const projects = hubProjectEntries(hub).flatMap((entry): HomeProject[] => {
-    const machine = hub.machines.find(({ id }) => id === entry.machineId);
-    if (!machine) return [];
-    const all = (byProject.get(entry.key) ?? []).sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
-    // A run without a time of its own is going on right now.
-    const updatedAt = Math.max(0, ...all.map((chat) => rank(chat) < 2 && !chat.updatedAt ? Number.MAX_SAFE_INTEGER : chat.updatedAt));
-    return [{ key: entry.key, entry, machine, online: live && machine.connection === "online", favorite: favorites.has(entry.key), updatedAt,
-      chats: all.filter((chat, index) => index < CHATS || rank(chat) < 2) }];
-  });
-  // Stable: projects without a chat keep the order the user gave them.
-  projects.sort((a, b) => Number(b.online) - Number(a.online) || b.updatedAt - a.updatedAt);
-  waiting.sort((a, b) => b.updatedAt - a.updatedAt);
-  return { waiting, running, projects };
+  const byTime = (a: HomeChat, b: HomeChat) => b.updatedAt - a.updatedAt;
+  for (const list of botTasks.values()) list.sort((a, b) => TASK_RANK[a.state ?? "completed"] - TASK_RANK[b.state ?? "completed"] || byTime(a, b));
+
+  const catalog = new Map(hub.catalog?.projects.map((project) => [project.key, project]));
+  const projects = new Map(hubProjectEntries(hub).flatMap((entry): [string, HomeProject][] => {
+    const machine = hub.machines.find(({ id }) => id === entry.machineId), online = live && machine?.connection === "online";
+    return machine ? [[entry.key, { key: entry.key, entry, machine, online, favorite: catalog.get(entry.key)?.favorite === true, updatedAt: latest.get(entry.key) ?? 0,
+      state: online && machine.projects.find(({ projectRoot }) => projectRoot === entry.projectRoot)?.state || "idle" }]] : [];
+  }));
+  const isIdle = ({ key, machine, favorite, online, state, updatedAt }: HomeProject) => online && !favorite && state === "idle" && key !== activeKey
+    && results[machine.id]?.recent !== undefined && updatedAt < now - IDLE_MS;
+  const idle = [...projects.values()].filter(isIdle);
+  const take = (test: (project: HomeProject) => boolean) => [...projects.values()].filter((project) => test(project) && projects.delete(project.key));
+  take(isIdle);
+  const sections: HomeSection[] = [{ id: "favorites", name: "Favorites", projects: take(({ favorite }) => favorite) }];
+  if (hub.catalog) for (const { id, name, projects: members } of catalogSections(hub.catalog)) {
+    const keys = new Set(members.map(({ project }) => project.key));
+    if (id !== UNGROUPED_PROJECTS) sections.push({ id, name, projects: take(({ key }) => keys.has(key)) });
+  }
+  sections.push({ id: UNGROUPED_PROJECTS, name: "Ungrouped", projects: take(() => true) });
+  return { waiting: waiting.sort(byTime), botTasks, recent: recent.sort(byTime).slice(0, RECENT), sections: sections.filter((section) => section.projects.length), idle };
 }

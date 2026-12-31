@@ -190,6 +190,18 @@ function fromThread(thread) {
     path: thread.path || null,
   };
 }
+// Who started it and when; the first line of a file never changes.
+const originCache = new Map();
+function originOf(file) {
+  if (!file) return {};
+  if (!originCache.has(file)) {
+    let payload;
+    try { payload = sessionMeta(file); } catch { return {}; }
+    if (originCache.size > 2000) originCache.clear();
+    originCache.set(file, { originator: payload?.originator ?? null, createdAt: payload?.timestamp ?? null });
+  }
+  return originCache.get(file);
+}
 function withSummary(session) {
   // Stale entries are pruned by sessionFiles(), which now runs only in
   // fallback mode; bound the cache instead.
@@ -197,7 +209,7 @@ function withSummary(session) {
   let detail = null;
   if (session.path) try { const stat = fs.statSync(session.path); detail = { path: session.path, size: stat.size, updatedAtMs: stat.mtimeMs }; } catch { /* file moved or removed */ }
   const { lastActivityAt, ...summary } = detail ? sessionSummary(detail) : { model: null, lastUserMessage: null, lastAssistantMessage: null };
-  return { ...session, ...summary, model: session.model || summary.model, updatedAt: lastActivityAt || session.updatedAt };
+  return { ...session, ...originOf(session.path), ...summary, model: session.model || summary.model, updatedAt: lastActivityAt || session.updatedAt };
 }
 
 // Used only while the app-server is unavailable: every interactive session

@@ -310,6 +310,8 @@ export interface SessionInfo {
   archived?: boolean;
   /** The Bot that started it for its work (server/bot-session-index.cjs). */
   bot?: { id: string; name: string };
+  /** Started or gone on with in TianForge, not only elsewhere (server/sessions-here.cjs). */
+  here?: boolean;
 }
 
 export interface SessionContext {

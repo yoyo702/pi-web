@@ -28,9 +28,12 @@ function readInput() {
   });
 }
 
-function detailOf(input) {
+function eventOf(input) {
+  try { return JSON.parse(input) ?? {}; } catch { return {}; }
+}
+
+function detailOf(event) {
   try {
-    const event = JSON.parse(input);
     const text = activity === "waiting" ? event.last_assistant_message : activity === "approval" ? event.message : "";
     return typeof text === "string" ? text.replace(/\s+/g, " ").trim().slice(0, 300) : "";
   } catch {
@@ -54,7 +57,8 @@ function post(body) {
 async function main() {
   const input = await readInput();
   if (!url || !token || !["working", "waiting", "approval", "idle"].includes(activity)) return;
-  await post({ token, activity, detail: detailOf(input) });
+  const event = eventOf(input);
+  await post({ token, activity, detail: detailOf(event), ...(typeof event.session_id === "string" && { sessionId: event.session_id }) });
 }
 
 main().catch(() => undefined).finally(() => process.exit(0));

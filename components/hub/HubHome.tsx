@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Ellipsis, Plus, Search, Star, WifiOff, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Ellipsis, Plus, Search, WifiOff, X } from "lucide-react";
 import { MachineMark } from "@/components/ChatSync";
 import { EngineIcon } from "@/components/EngineIcon";
 import { ProductStatusDot } from "@/components/ProductStatus";
@@ -17,9 +17,11 @@ import { watchTasks } from "@/lib/hub-task-store";
 import { relativeTime } from "@/lib/relative-time";
 import "@/app/hub-home.css";
 
-const WAITING = 4;
+const WAITING = 4, TASKS = 5, CHATS = 3;
 const DOTS = { approval: "approval", working: "running", failed: "failed", completed: "completed" } as const;
-const WORDS = { approval: "Needs you", working: "Running", failed: "Failed", completed: "Done" };
+const WORDS = { approval: "Needs you", working: "Running", failed: "Failed", completed: "Done", idle: "" };
+
+const STATES = { approval: "waiting", failed: "failed", working: "running" };
 
 /** What the machines answered, kept by the shell so that the page is filled at once when it opens again. */
 export type HomeCache = { current: HomeResults };
@@ -46,6 +48,28 @@ function useHomeResults(machineIds: string, cache: HomeCache): HomeResults {
   return results;
 }
 
+const OPEN_KEY = "pi-web-hub:home-open:v1";
+/** What is unfolded. Little is by default, and this browser remembers what the user opened. */
+function useOpen() {
+  const [open, setOpen] = useState<Record<string, boolean>>(() => {
+    try { return JSON.parse(localStorage.getItem(OPEN_KEY) ?? "{}") ?? {}; } catch { return {}; }
+  });
+  return {
+    isOpen: (id: string, byDefault = false) => open[id] ?? byDefault,
+    toggle: (id: string, value: boolean) => {
+      const next = { ...open, [id]: value };
+      setOpen(next);
+      try { localStorage.setItem(OPEN_KEY, JSON.stringify(next)); } catch { /* for this visit only */ }
+    },
+  };
+}
+
+/** At the end of a row: what goes on, or when something did. */
+function Mark({ state = "idle", time }: { state?: HomeProject["state"]; time: number }) {
+  if (state !== "idle" && state !== "completed") return <small className="hub-home-mark" data-state={state}><ProductStatusDot status={DOTS[state]} size={7} />{WORDS[state]}</small>;
+  return time ? <time className="hub-home-mark">{relativeTime(new Date(time).toISOString())}</time> : null;
+}
+
 interface Props {
   hub: HubState;
   live: boolean;
@@ -67,11 +91,13 @@ interface Props {
   onClose?(): void;
 }
 
-/** The phone's home page in the Hub: what waits for the user, the Bots, and every project with its latest chats. */
+/** The phone's home page in the Hub: what waits for the user, what the Bots do, the latest chats, and the projects. */
 export function HubHome({ hub, live, activeKey, cache, menu, setMenu, onOpen, onChat, onSearch, onInbox, onTasks, onMore, onManage, onNewBot, onClose }: Props) {
   const { messages } = useUiLanguage(), press = useProjectPress();
   const results = useHomeResults(JSON.stringify(hub.machines.filter(({ connection }) => live && connection === "online").map(({ id }) => id)), cache);
-  const { waiting, projects } = useMemo(() => hubHome(hub, live, results), [hub, live, results]);
+  const [now] = useState(() => Date.now()), { isOpen, toggle } = useOpen();
+  const { waiting, botTasks, recent, sections, idle } = useMemo(() => hubHome(hub, live, results, now, activeKey), [hub, live, results, now, activeKey]);
+  const projects = [...sections.flatMap((section) => section.projects), ...idle];
   const bots = hubBots(hub, messages), several = hub.machines.length > 1;
   // One whose chat waits is there with that chat.
   const waitingBots = bots.filter((bot) => bot.state === "approval" && !waiting.some((chat) => projectKey(chat.machineId, chat.projectRoot) === bot.key));
@@ -91,6 +117,15 @@ export function HubHome({ hub, live, activeKey, cache, menu, setMenu, onOpen, on
     try { await hubRequest("POST", "catalog", { action: "favorite", projectRoot: key, value: !favorite, base: hub.catalog?.revision }); }
     catch (error) { setProblem((error as Error).message); }
   };
+
+  const projectRow = ({ key, entry, machine, online: isUp, state, updatedAt }: HomeProject) => <li key={key}>
+    <button type="button" className="hub-home-project" data-offline={!isUp || undefined} aria-current={key === activeKey ? "page" : undefined} aria-label={`${several ? `${machine.name} · ` : ""}${entry.label}${isUp ? "" : ". Offline"}`}
+      {...press(() => { touched.current = false; setMenu(key); })} onClick={() => onOpen(entry)}>
+      <strong>{entry.label}</strong>
+      {several && <small><MachineMark id={machine.id} name={machine.name} />{machine.name}</small>}
+      {isUp ? <Mark state={state} time={updatedAt} /> : <WifiOff size={14} aria-hidden="true" />}
+    </button>
+  </li>;
 
   return <section className="hub-home" aria-label="Home">
     <header>
@@ -115,38 +150,57 @@ export function HubHome({ hub, live, activeKey, cache, menu, setMenu, onOpen, on
         {more > 0 && <li><button type="button" className="is-more" onClick={onInbox}>{more} more in the inbox</button></li>}
       </ul>}
 
-      {(bots.length > 0 || onNewBot) && <ul className="hub-home-bots" aria-label="Bots">
-        {bots.map((bot) => <li key={bot.key}><button type="button" aria-current={bot.key === activeKey ? "page" : undefined} aria-label={`${several ? `${bot.machine} · ` : ""}${bot.label}. ${bot.text}`} onClick={() => onOpen(bot)}>
-          <BotAvatar bot={{ ...bot, name: bot.label }} size={44} state={bot.state} />
-          <span>{bot.label}</span>{several && <small>{bot.machine}</small>}
-        </button></li>)}
-        {onNewBot && <li><button type="button" aria-label={messages.botSettings.newBot} onClick={onNewBot}><i><Plus size={18} aria-hidden="true" /></i><span>{messages.botSettings.newBot}</span></button></li>}
-      </ul>}
+      {(bots.length > 0 || onNewBot) && <section className="hub-home-card" aria-label="Bots">
+        <header><h2>Bots</h2>{onNewBot && <button type="button" aria-label={messages.botSettings.newBot} onClick={onNewBot}><Plus size={17} aria-hidden="true" /></button>}</header>
+        <ul>{bots.map((bot) => {
+          const tasks = botTasks.get(bot.key) ?? [], more = tasks.length - TASKS, id = `bot:${bot.key}`, open = tasks.length > 0 && isOpen(id);
+          return <li key={bot.key}>
+            <div className="hub-home-bot">
+              <button type="button" aria-current={bot.key === activeKey ? "page" : undefined} aria-label={`${several ? `${bot.machine} · ` : ""}${bot.label}. ${bot.text}`} onClick={() => onOpen(bot)}>
+                <BotAvatar bot={{ ...bot, name: bot.label }} size={30} state={bot.state} />
+                <span className="hub-home-title"><strong>{bot.label}</strong><small>{[several && bot.machine, bot.text].filter(Boolean).join(" · ")}</small></span>
+              </button>
+              {tasks.length > 0 && <button type="button" className="hub-home-unfold" aria-expanded={open} aria-label={`Tasks of ${bot.label}`} onClick={() => toggle(id, !open)}>{tasks.length}<ChevronDown size={15} aria-hidden="true" /></button>}
+            </div>
+            {open && tasks.slice(0, TASKS).map((task) => <button key={chatKey(task)} type="button" className="hub-home-task" data-state={task.state} onClick={() => onChat(task)}>
+              <ProductStatusDot status={DOTS[task.state!]} size={7} />
+              <span className="hub-home-title">{task.title}</span>
+              <small>{task.state === "completed" ? "To review" : WORDS[task.state!]}</small>
+            </button>)}
+            {open && more > 0 && <button type="button" className="hub-home-task" onClick={() => onTasks(bot.key)}><i aria-hidden="true" /><span className="hub-home-title">{more} more</span></button>}
+          </li>;
+        })}</ul>
+      </section>}
 
-      <ul className="hub-home-projects" aria-label="Projects">{projects.map((project) => {
-        const { key, entry, machine, online, updatedAt, chats } = project;
-        const age = updatedAt === Number.MAX_SAFE_INTEGER ? "now" : updatedAt ? relativeTime(new Date(updatedAt).toISOString()) : "";
-        return <li key={key} data-offline={!online || undefined}>
-          <button type="button" className="hub-home-project" aria-current={key === activeKey ? "page" : undefined} aria-label={`${several ? `${machine.name} · ` : ""}${entry.label}${online ? "" : ". Offline"}`}
-            {...press(() => { touched.current = false; setMenu(key); })} onClick={() => onOpen(entry)}>
-            <strong>{entry.label}</strong>
-            {project.favorite && <Star size={12} fill="currentColor" aria-label="Favorite" />}
-            {several && <small><MachineMark id={machine.id} name={machine.name} />{machine.name}</small>}
-            {online ? <time>{age}</time> : <WifiOff size={14} aria-hidden="true" />}
-          </button>
-          {chats.map((chat) => <button key={chatKey(chat)} type="button" className="hub-home-chat" data-state={chat.state} disabled={!online} onClick={() => onChat(chat)}>
-            {chat.state ? <ProductStatusDot status={DOTS[chat.state]} size={7} /> : <i aria-hidden="true" />}
-            {chat.kind === "terminal" ? null : <EngineIcon engine={chat.kind} size={12} />}
-            <span className="hub-home-title">{chat.title}</span>
-            {chat.state && <small>{WORDS[chat.state]}</small>}
-          </button>)}
-        </li>;
-      })}</ul>
+      {recent.length > 0 && <section className="hub-home-card" aria-label="Recent chats">
+        <header><h2>Recent chats</h2>{recent.length > CHATS && <button type="button" className="hub-home-unfold" aria-expanded={isOpen("recent")} aria-label="More recent chats" onClick={() => toggle("recent", !isOpen("recent"))}><ChevronDown size={15} aria-hidden="true" /></button>}</header>
+        <ul>{recent.slice(0, isOpen("recent") ? undefined : CHATS).map((chat) => <li key={chatKey(chat)}><button type="button" className="hub-home-chat" data-state={chat.state} disabled={!online.some(({ id }) => id === chat.machineId)} onClick={() => onChat(chat)}>
+          {chat.kind !== "terminal" && <EngineIcon engine={chat.kind} size={14} />}
+          <span className="hub-home-title"><span>{chat.title}</span><small>{placeOf(chat)}</small></span>
+          <Mark state={chat.state} time={chat.updatedAt} />
+        </button></li>)}</ul>
+      </section>}
+
+      {projects.length > 0 && <section className="hub-home-card" aria-label="Projects">
+        <header><h2>Projects</h2></header>
+        {[...sections, ...(idle.length ? [{ id: "idle", name: "Not used for a week", projects: idle }] : [])].map((section, _, all) => {
+          // Favourites are there to be at hand, and a single list has nothing to be told apart from.
+          const id = `group:${section.id}`, open = isOpen(id, section.id === "favorites" || all.length === 1), count = (state: HomeProject["state"]) => section.projects.filter((project) => project.state === state).length;
+          return <div key={section.id} role="group" aria-label={section.name} className="hub-home-group">
+            {all.length > 1 && <button type="button" className="hub-home-fold" aria-expanded={open} onClick={() => toggle(id, !open)}>
+              <ChevronRight size={15} aria-hidden="true" /><strong>{section.name}</strong><small>{section.projects.length}</small>
+              {!open && (["approval", "failed", "working"] as const).map((state) => count(state) > 0 && <small key={state} className="hub-home-mark" data-state={state}><ProductStatusDot status={DOTS[state]} size={7} />{count(state)} {STATES[state]}</small>)}
+            </button>}
+            {open && <ul>{section.projects.map(projectRow)}</ul>}
+          </div>;
+        })}
+      </section>}
       {!projects.length && <p>No projects yet. Open one from “Machines and more”.</p>}
     </div>
     {chosen && <div className="hub-home-sheet" role="dialog" aria-modal="true" aria-label={`${chosen.entry.label} actions`} 
-      // The finger that held the project is lifted over this, which is not a press beside the sheet.
-      onPointerDown={() => { touched.current = true; }} onClick={(event) => { if (touched.current && event.target === event.currentTarget) setMenu(null); }}>
+      // The finger that held the project is lifted over this, also over its buttons, which is not a press of them.
+      onPointerDown={() => { touched.current = true; }} onClickCapture={(event) => { if (!touched.current && event.detail) event.stopPropagation(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) setMenu(null); }}>
       <div>
         <strong>{chosen.entry.label}</strong>
         {hub.catalog && <button type="button" onClick={() => void favorite(chosen)}>{chosen.favorite ? "Remove from favorites" : "Add to favorites"}</button>}

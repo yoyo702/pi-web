@@ -208,7 +208,7 @@ test("the API lists without file paths and requires an authorized folder", async
   write(IDS[0], [user("Hello")]);
   const response = await request("GET", "/api/claude/sessions?cwd=/work/app&limit=1");
   assert.equal(response.status, 200);
-  assert.deepEqual(Object.keys(response.body.sessions[0]).sort(), ["archived", "createdAt", "cwd", "firstMessage", "gitBranch", "id", "runtime", "size", "title", "updatedAt"]);
+  assert.deepEqual(Object.keys(response.body.sessions[0]).sort(), ["archived", "createdAt", "cwd", "firstMessage", "gitBranch", "here", "id", "runtime", "size", "title", "updatedAt"]);
   assert.equal((await request("GET", "/api/claude/sessions")).status, 400);
   stub(t, projectRoot, "resolveProjectRoot", async (cwd) => `${cwd}-root`);
   const all = await request("GET", "/api/claude/sessions?all=true");

@@ -125,6 +125,13 @@ if (!process.env.PI_WEB_CLAUDE_SESSION_META_FILE) {
   process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
 }
 
+if (inherited) delete process.env.PI_WEB_SESSIONS_HERE_FILE;
+if (!process.env.PI_WEB_SESSIONS_HERE_FILE) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-here-"));
+  process.env.PI_WEB_SESSIONS_HERE_FILE = path.join(dir, "sessions-here.json");
+  process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+}
+
 if (!process.env.PI_WEB_ARCHIVE_FILE) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-archive-"));
   process.env.PI_WEB_ARCHIVE_FILE = path.join(dir, "archive.json");

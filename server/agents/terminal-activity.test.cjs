@@ -195,6 +195,32 @@ function runHook(activity, env, input) {
   });
 }
 
+test("sessions of terminals here are remembered as such", (t) => {
+  const { isHere } = require("../sessions-here.cjs");
+  const { manager, spawned } = useManager(t);
+  const claude = { id: "22222222-2222-4222-8222-222222222222", createdAt: new Date().toISOString(), entrypoint: "cli" };
+  manager.createTerminal({ provider: "claude", cwd: "/tmp", permissionMode: "confirm", launchMode: "new" });
+  assert.equal(isHere("claude", claude), false);
+  manager.reportHookActivity({ token: spawned[0].options.env.PI_WEB_TERMINAL_HOOK_TOKEN, activity: "working", sessionId: claude.id });
+  assert.equal(isHere("claude", claude), true);
+
+  const old = { id: "33333333-3333-4333-8333-333333333333", createdAt: "2020-01-01T00:00:00Z", entrypoint: "cli" };
+  manager.createTerminal({ provider: "claude", cwd: "/tmp", permissionMode: "confirm", launchMode: "resume", sourceSessionId: old.id });
+  assert.equal(isHere("claude", old), true);
+
+  // Codex does not say which session it writes: one that began in the terminal's folder while it ran.
+  const codex = (id, more) => ({ id, cwd: "/tmp", createdAt: new Date(Date.now() + 5).toISOString(), originator: "codex-tui", ...more });
+  assert.equal(isHere("codex", codex("before")), false);
+  manager.createTerminal({ provider: "codex", cwd: "/tmp", permissionMode: "on-request", launchMode: "new" });
+  const later = new Date(Date.now() + 5).toISOString();
+  assert.equal(isHere("codex", codex("elsewhere", { createdAt: later, cwd: "/var" })), false);
+  assert.equal(isHere("codex", codex("desktop", { createdAt: later, originator: "Codex Desktop" })), false);
+  assert.equal(isHere("codex", codex("mine", { createdAt: later })), true);
+  spawned[2].exit({ exitCode: 0, signal: 0 });
+  assert.equal(isHere("codex", codex("after", { createdAt: new Date(Date.now() + 60_000).toISOString() })), false);
+  assert.equal(isHere("codex", codex("mine", { createdAt: later })), true, "also when the terminal is gone");
+});
+
 test("the hook script posts the state with Claude's reply, and never fails the hook", async (t) => {
   const received = [];
   const server = http.createServer((req, res) => {
@@ -206,11 +232,11 @@ test("the hook script posts the state with Claude's reply, and never fails the h
   t.after(() => server.close());
   const env = { PI_WEB_TERMINAL_HOOK_URL: `http://127.0.0.1:${server.address().port}/api/terminal-hook`, PI_WEB_TERMINAL_HOOK_TOKEN: "token-1" };
 
-  assert.deepEqual(await runHook("waiting", env, JSON.stringify({ hook_event_name: "Stop", last_assistant_message: "All\n\ndone." })), { code: 0, output: "" });
+  assert.deepEqual(await runHook("waiting", env, JSON.stringify({ hook_event_name: "Stop", last_assistant_message: "All\n\ndone.", session_id: "s-1" })), { code: 0, output: "" });
   assert.deepEqual(await runHook("approval", env, JSON.stringify({ notification_type: "permission_prompt", message: "Claude needs your permission" })), { code: 0, output: "" });
   assert.deepEqual(await runHook("working", env, "not json"), { code: 0, output: "" });
   assert.deepEqual(received, [
-    { url: "/api/terminal-hook", type: "application/json", body: { token: "token-1", activity: "waiting", detail: "All done." } },
+    { url: "/api/terminal-hook", type: "application/json", body: { token: "token-1", activity: "waiting", detail: "All done.", sessionId: "s-1" } },
     { url: "/api/terminal-hook", type: "application/json", body: { token: "token-1", activity: "approval", detail: "Claude needs your permission" } },
     { url: "/api/terminal-hook", type: "application/json", body: { token: "token-1", activity: "working", detail: "" } },
   ]);

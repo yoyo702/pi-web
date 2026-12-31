@@ -1137,8 +1137,9 @@ test("in the Hub, Bots are apart from the projects of all machines and open in t
     await expect(page.getByRole("navigation", { name: "Mobile navigation" }).getByLabel("1 waiting for you")).toBeVisible();
     await expect(home.getByRole("list", { name: "Waiting for you" }).getByRole("button")).toHaveText(/Lead.*1 needs you/);
     for (const [place, name] of [[home, "phone-home"], [panel, "hub-bots-phone"]] as const) {
-      await expect(place.getByRole("list", { name: "Bots" }).getByRole("button", { name: "Lead. 1 needs you" })).toHaveAttribute("aria-current", "page");
-      await expect(place.getByRole("list", { name: "Projects" })).not.toContainText("Lead");
+      const role = place === home ? "region" : "list";
+      await expect(place.getByRole(role, { name: "Bots" }).getByRole("button", { name: "Lead. 1 needs you" })).toHaveAttribute("aria-current", "page");
+      await expect(place.getByRole(role, { name: "Projects" })).not.toContainText("Lead");
       await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
       if (place === home) await home.getByRole("button", { name: "Machines and more" }).click();
     }
