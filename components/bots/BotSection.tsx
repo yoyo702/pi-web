@@ -10,7 +10,7 @@ import { ProductStatusDot } from "../ProductStatus";
 import { BotAvatar } from "./BotAvatar";
 
 export interface BotRow {
-  pinned?:boolean; group?:string;
+  pinned?:boolean; archived?:boolean; group?:string;
   key: string;
   name: string;
   avatar: Avatar;
@@ -23,6 +23,8 @@ export interface BotRow {
 }
 
 /** Bots have a place of their own above the projects: they are neither projects nor members of project groups. */
+/** Archived Bots are folded away at the end, like archived chats. */
+const ARCHIVED = "\u0001archived";
 export function BotSection({ rows, ready, folded, onFold, onOpen, onNew, onSettings, onMove }: {
   rows: BotRow[];
   /** Whether `rows` is known: then none at all is an invitation to make one. */
@@ -48,14 +50,15 @@ export function BotSection({ rows, ready, folded, onFold, onOpen, onNew, onSetti
     onDrop: (event: DragEvent<HTMLElement>) => { if (!dragged) return; event.preventDefault(); event.stopPropagation(); if (dragged !== key) onMove(dragged, key, half(event)); end(); },
   };
   const d=useUiLanguage().messages.botDesk;
-  const [hidden,collapse]=useState<string[]>([]);
+  const [hidden,collapse]=useState<string[]>([ARCHIVED]);
   const groups=new Map<string,BotRow[]>();
   for(const row of rows) {
-    const key=row.pinned?"":row.group||" ";
+    const key=row.archived?ARCHIVED:row.pinned?"":row.group||" ";
     if(!groups.has(key))groups.set(key,[]);
     groups.get(key)!.push(row);
   }
-  const grouped=[...groups].sort(([a],[b])=>a===""?-1:b===""?1:a===" "?1:b===" "?-1:0);
+  // Pinned first, then the groups and the ungrouped ones, and archived ones last.
+  const grouped=[...groups].sort(([a],[b])=>a===ARCHIVED?1:b===ARCHIVED?-1:a===""?-1:b===""?1:a===" "?1:b===" "?-1:0);
   if (!rows.length && !ready) return null;
   return <section className="project-rail-group bot-section" aria-label="Bots">
     <div className={`project-group-heading${rows.some((row) => row.active) ? " has-active-project" : ""}`}>
@@ -74,7 +77,7 @@ export function BotSection({ rows, ready, folded, onFold, onOpen, onNew, onSetti
     {!folded && grouped.map(([group,list])=><Fragment key={group}>
       {(group!==" " || grouped.length>1) && <button className="bot-rail-fold" type="button" aria-expanded={!hidden.includes(group)}
         onClick={()=>collapse(hidden.includes(group)?hidden.filter(x=>x!==group):[...hidden,group])}>
-        {group===""?<Pin size={12}/>:<ChevronDown size={12}/>} {group===""?d.pinned:group===" "?d.others:group} · {list.length}
+        {group===""?<Pin size={12}/>:<ChevronDown size={12}/>} {group===""?d.pinned:group===" "?d.others:group===ARCHIVED?d.archivedBots:group} · {list.length}
       </button>}
       {!hidden.includes(group) && list.map((row) => <div key={row.key} className={`project-rail-tab${row.active ? " is-active" : ""}${dragged === row.key ? " is-dragging" : ""}${drop?.key === row.key ? ` is-drop-${drop.position}` : ""}`} data-state={row.state} {...drag(row.key)}>
       <button type="button" className="project-rail-select" aria-current={row.active ? "page" : undefined} aria-label={`${row.machine ? `${row.machine} · ` : ""}${row.name}. ${row.text}`} title={`${row.name}\n${row.text}`} onClick={() => onOpen(row.key)}>

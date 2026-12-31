@@ -21,6 +21,7 @@ test("on a phone the Hub has a home page, and its chats are a swipe apart", asyn
     server: [{ id: "api-1", cwd: "/api", name: "Slow query", modified: minutesAgo(1) }],
   };
   const botTask = (state: string, title: string, minutes: number) => ({ kind: "pi", id: `lead-${state}`, cwd: LEAD, projectRoot: LEAD, title: `Lead · ${title}`, state, updatedAt: Date.now() - minutes * 60_000, botTask: true });
+  const botChanges: unknown[] = [];
   const nodes = await Promise.all([startMachine({}), startMachine({})]);
   const hub = createHub(port, port + 2, nodes.map((node, index) => ({ name: ["studio", "server"][index], address: node.address })), ".next-hub-conversations-e2e", "hub");
   try {
@@ -39,7 +40,15 @@ test("on a phone the Hub has a home page, and its chats are a swipe apart", asyn
       });
       route("/api/project-groups", { groups: index ? [] : [{ id: "web", name: "Website", projectRoots: ["/shop", "/docs"], createdAt: 1, updatedAt: 1, revision: 1 }] });
       route("/api/favorites", { favorites: [] });
-      route("/api/bots", { bots: index ? [] : [{ id: "lead-0a1b2c", name: "Lead", workspace: LEAD, description: "", paused: false, handle: "lead", avatar: { text: "L", color: "#c2410c" }, agent: { engine: "pi", model: null, effort: "" }, notify: { waiting: true, done: true }, workers: [], grants: [], works: [], memories: [], schedules: [], limits: {} }] });
+      if (!index) node.route("/api/bots", (request, res) => {
+        let body = "";
+        request.on("data", (chunk) => { body += chunk; }).on("end", () => {
+          if (request.method === "PATCH") botChanges.push(JSON.parse(body));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ bots: botList }));
+        });
+      });
+      const botList = index ? [] : [{ id: "lead-0a1b2c", name: "Lead", workspace: LEAD, description: "", paused: false, handle: "lead", avatar: { text: "L", color: "#c2410c" }, agent: { engine: "pi", model: null, effort: "" }, notify: { waiting: true, done: true }, workers: [], grants: [], works: [], memories: [], schedules: [], limits: {} }];
       route("/api/bots/chats", { chats: [{ engine: "pi", id: "lead-1", title: "Talk to Lead", updatedAt: minutesAgo(3), state: "idle" }] });
       route("/api/favorites/projects", { projects: [] });
       route("/api/projects", { id: "catalog", revision: 1, projects: roots.map((projectRoot) => ({ projectRoot, label: projectRoot.slice(1) })) });
@@ -78,7 +87,7 @@ test("on a phone the Hub has a home page, and its chats are a swipe apart", asyn
     const rail = home.getByRole("navigation", { name: "Home sections" }), tab = (name: string) => rail.getByRole("button", { name: new RegExp(`^${name}`) });
     await expect(home.getByRole("heading", { level: 1 })).toHaveText(/Home\s*1 needs you/);
     await expect(button("Home")).toHaveAttribute("aria-pressed", "true");
-    await expect(rail.getByRole("button")).toHaveText(["1Home", "Bots", "1Projects", ""]);
+    await expect(rail.getByRole("button")).toHaveText(["1Home", "1Projects", "LLead", "", ""]);
     await expect(tab("Projects")).toHaveAccessibleName("Projects. 1 waiting");
     const waiting = home.getByRole("region", { name: "Waiting for you" }).locator(".hub-home-chat");
     await expect(waiting).toHaveCount(1);
@@ -91,22 +100,37 @@ test("on a phone the Hub has a home page, and its chats are a swipe apart", asyn
     await expect.poll(async () => { const box = (await home.boundingBox())!; return box.y + box.height; }).toBeLessThanOrEqual((await nav.boundingBox())!.y + 1);
     await page.screenshot({ path: info.outputPath("home.png"), animations: "disabled" });
 
-    // A Bot unfolds what it does, what runs first; two taps at once lead to the Bot itself.
-    await tab("Bots").tap();
-    const lead = home.getByRole("button", { name: /Lead\. 1 running/ }), inside = home.locator(".hub-home-inside button");
-    await expect(inside).toHaveCount(0);
+    // A Bot is out on the left like a person: its page shows what it does, what runs first, and the chats with it.
+    const lead = rail.getByRole("button", { name: /Lead\. 1 running/ });
     await lead.tap();
-    await expect(inside).toHaveText([/Back to the last chat with Lead/, /Fix the login timeout.*Running/, /Update the changelog.*To review/, /Talk to Lead/]);
+    await expect(home.getByRole("heading", { level: 1 })).toHaveText(/Lead.*1 running · 1 to merge/);
+    await expect(home.locator(".hub-home-body .hub-home-chat")).toHaveText([/Back to the last chat with Lead/, /Fix the login timeout.*Running/, /Update the changelog.*To review/, /Talk to Lead/]);
     await page.screenshot({ path: info.outputPath("bot.png"), animations: "disabled" });
-    await page.waitForTimeout(400);
-    await lead.tap();
-    await expect(inside).toHaveCount(0);
-    await page.waitForTimeout(400);
-    await lead.dblclick();
+    await home.getByRole("button", { name: "Back to the last chat with Lead" }).tap();
     await expect(home).toHaveCount(0);
     await expect(answer("Talk to Lead")).toBeVisible({ timeout: 30_000 });
     await button("Home").tap();
-    await expect(tab("Bots")).toHaveAttribute("aria-pressed", "true");
+    await expect(lead).toHaveAttribute("aria-pressed", "true");
+    // Held, it can be archived like a chat; then it waits in the archive.
+    const hold = async (target: typeof lead) => {
+      const box = (await target.boundingBox())!, touch = await page.context().newCDPSession(page);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + 20 }] });
+      await expect(page.getByRole("dialog", { name: "Lead actions" })).toBeVisible();
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await touch.detach();
+    };
+    await hold(lead);
+    await page.getByRole("dialog", { name: "Lead actions" }).getByRole("button", { name: "Archive" }).tap();
+    await expect(lead).toHaveCount(0);
+    await expect.poll(() => botChanges).toEqual([{ action: "update", id: "lead-0a1b2c", bot: { archived: true } }]);
+    await tab("Archived").tap();
+    await expect(home.getByRole("list", { name: "Archived Bots" }).getByRole("button", { name: /Lead\./ })).toBeVisible();
+    await page.screenshot({ path: info.outputPath("archive.png"), animations: "disabled" });
+    await hold(home.getByRole("list", { name: "Archived Bots" }).getByRole("button", { name: /Lead\./ }));
+    await page.getByRole("dialog", { name: "Lead actions" }).getByRole("button", { name: "Move out of the archive" }).tap();
+    await expect(rail.getByRole("button", { name: /Lead\. 1 running/ })).toBeVisible();
+    await expect(tab("Archived")).toHaveCount(0);
+    expect(botChanges.at(-1)).toEqual({ action: "update", id: "lead-0a1b2c", bot: { archived: false } });
 
     // Projects stay where the user put them, in their groups, whatever happened last.
     await tab("Projects").tap();

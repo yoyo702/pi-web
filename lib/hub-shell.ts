@@ -74,9 +74,9 @@ export function catalogSections(catalog: HubCatalog) {
 }
 
 /** The Bots of every machine, listed apart from the projects. Of a machine that is away only the last known state is there. */
-export function hubBots({ machines }: HubState, messages?: UiMessages): (HubBarEntry & Pick<HubBotStatus, "state" | "text" | "pinned" | "group"> & { machine: string; avatar: BotAvatar })[] {
-  return machines.flatMap(({ id: machineId, name, connection, bots = [] }) => bots.map(({ projectRoot, label, avatar, state, text, pinned, group, parts }) => ({
-    ...(pinned && {pinned}), ...(group && {group}),
+export function hubBots({ machines }: HubState, messages?: UiMessages): (HubBarEntry & Pick<HubBotStatus, "state" | "text" | "pinned" | "archived" | "group" | "parts"> & { machine: string; avatar: BotAvatar })[] {
+  return machines.flatMap(({ id: machineId, name, connection, bots = [] }) => bots.map(({ projectRoot, label, avatar, state, text, pinned, archived, group, parts }) => ({
+    ...(pinned && {pinned}), ...(archived && {archived}), ...(group && {group}), ...(parts && {parts}),
     key: projectKey(machineId, projectRoot), machineId, machine: name, projectRoot, cwd: projectRoot, label, changedFiles: 0, avatar: avatar ?? { text: "", color: BOT_COLORS[0] },
     ...(connection === "online" ? { state, text: parts && messages ? botSummaryText(parts,messages.tasks.summary) || text : text }
       : { state: "idle" as const, text: connection === "offline" ? messages?.botDesk.offlineMachine ?? "Offline" : messages?.botDesk.connecting ?? "Connecting" }),

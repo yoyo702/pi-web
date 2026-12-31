@@ -399,7 +399,7 @@ export function ProjectRail({ workspaces, bots, gitRefreshKey, statusById, botto
     </div>
   </Fragment>;
   const botSection = (mobile = false) => <BotSection ready={botsLoaded()} folded={collapsedGroups.has("bots")} onFold={(folded) => setGroupCollapsed("bots", folded)}
-    rows={bots.map((bot) => ({ key: bot.id, name: bot.name, avatar: bot.avatar, pinned:bot.pinned, group:bot.group, active: bot.workspace === activeId, ...botStatus(bot, activityById[bot.workspace], summary) }))}
+    rows={bots.map((bot) => ({ key: bot.id, name: bot.name, avatar: bot.avatar, pinned:bot.pinned, archived:bot.archived, group:bot.group, active: bot.workspace === activeId, ...botStatus(bot, activityById[bot.workspace], summary) }))}
     onOpen={(id) => { if (mobile) setMobileOpen(false); openBot(bots.find((bot) => bot.id === id)!); }}
     onNew={() => { if (mobile) setMobileOpen(false); manageBots("new"); }}
     onSettings={(id) => { if (mobile) setMobileOpen(false); manageBots(id); }}

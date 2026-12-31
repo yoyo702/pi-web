@@ -716,6 +716,7 @@
     "others": "未分组",
     "pin": "置顶 Bot",
     "pinned": "置顶",
+    "archivedBots": "已归档",
     "unpin": "取消置顶",
     "bridge": "用独立的渠道桥接服务配置 Webhook 密钥。每位发送者和每个会话分别续聊，只回传审核过的回复。",
     "setup": "账号和发送者白名单配置见 scripts/bot-channels/README.md。",

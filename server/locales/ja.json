@@ -716,6 +716,7 @@
     "others": "未分類",
     "pin": "固定する",
     "pinned": "固定済み",
+    "archivedBots": "アーカイブ済み",
     "unpin": "固定解除",
     "bridge": "専用の Webhook キーでブリッジを接続します。送信者と会話ごとに履歴を分け、承認済みの返信だけを返します。",
     "setup": "アカウントと送信者リストの設定は scripts/bot-channels/README.md を参照してください。",

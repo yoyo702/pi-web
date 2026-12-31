@@ -8,7 +8,7 @@
 import { consolidation, nextConsolidation } from "./bot-learning";
 import { outcomeOf, trackBotReports, visibleWork } from "./bot-triage";
 import { botHubRows } from "./bot-activity";
-import { botWorkspace, botsRoot, allBots, botIdOfCwd, botWakesFile, clearLaunchFiles, ensureWorkspace, getBot, isWorkspaceWorker, listBots, claimSchedule, recordSchedule, recoverSchedules, noteWorkSessions, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
+import { botWorkspace, botsRoot, allBots, botIdOfCwd, updateBot, botWakesFile, clearLaunchFiles, ensureWorkspace, getBot, isWorkspaceWorker, listBots, claimSchedule, recordSchedule, recoverSchedules, noteWorkSessions, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
 import { BOT_REPORT_PREFIX, botReport } from "./bot-context";
 import { listServices, startService, stopServices } from "./bot-commands";
 import { botQuestions, installBotAgents } from "./bot-agents";
@@ -289,8 +289,9 @@ export function noteBotUserAction(chatId: string, cwd: string, kind: "abort" | "
   try {
     const botId = botIdOfCwd(cwd);
     if (!botId || !getBot(botId) || isWorkspaceWorker(chatId)) return;
-    // A message of the user starts a new count of unattended reports.
+    // A message of the user starts a new count of unattended reports, and brings an archived Bot back out.
     if (kind === "prompt") setRounds(botId, chatId, 0);
+    if (kind === "prompt" && getBot(botId)?.archived) updateBot(botId, null, { archived: false });
     const { wakes } = shared();
     wakes.userAction(chatId, kind);
     // Also what was given up meanwhile.

@@ -101,6 +101,8 @@ export type BotSkillLink = {name:string; id:string; version:string; description:
 export type PortableSkill = {id:string; source:string; name:string; version:string};
 export interface Bot {
   group?: string; pinned?: boolean;
+  /** Kept out of sight, like an archived chat, until the user talks to it again. Never pinned at the same time. */
+  archived?: boolean;
   skills?: string[];
   /** Source bindings for explicit choices. Unbound legacy names require a unique match. */
   skillRefs?: { name: string; id: string }[];

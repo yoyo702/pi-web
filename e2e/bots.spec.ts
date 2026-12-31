@@ -1137,9 +1137,12 @@ test("in the Hub, Bots are apart from the projects of all machines and open in t
     await expect(page.getByRole("navigation", { name: "Mobile navigation" }).getByLabel("1 waiting for you")).toBeVisible();
     await expect(home.getByRole("region", { name: "Waiting for you" }).getByRole("button")).toHaveText(/Lead.*1 needs you/);
     const sections = home.getByRole("navigation", { name: "Home sections" });
-    await expect(sections.getByRole("button", { name: /^Bots/ })).toHaveAccessibleName("Bots. 1 waiting");
-    await sections.getByRole("button", { name: /^Bots/ }).click();
-    await expect(home.getByRole("button", { name: "Lead. 1 needs you" })).toHaveAttribute("aria-current", "page");
+    // A Bot is out on the left like a person, with what waits for the user.
+    const lead = sections.getByRole("button", { name: "Lead. 1 needs you" });
+    await expect(lead).toHaveAttribute("aria-current", "page");
+    await expect(lead).toContainText("1");
+    await lead.click();
+    await expect(home.getByRole("heading", { level: 1 })).toContainText("Lead");
     await page.screenshot({ path: testInfo.outputPath("phone-home.png") });
     await sections.getByRole("button", { name: /^Projects/ }).click();
     await expect(home.locator(".hub-home-body")).not.toContainText("Lead");

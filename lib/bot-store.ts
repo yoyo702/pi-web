@@ -193,7 +193,7 @@ function handleOf(value: unknown, own: string, derived = false): string {
 }
 
 export interface BotInput {
-  group?:string; pinned?:boolean;
+  group?:string; pinned?:boolean; archived?:boolean;
   skills?: unknown; skillRefs?: unknown; mcp?: unknown; disabledTools?: unknown;
   handle?: unknown; avatar?: unknown; agent?: unknown; notify?: unknown;
   name?: unknown; description?: unknown; role?: unknown; grants?: unknown; workers?: unknown; paused?: unknown;
@@ -232,6 +232,9 @@ function applied(bot: Bot, input: BotInput): Bot {
     ...skillSelection(bot, input),
     ...(input.group!==undefined && {group:text(input.group,48,"Group").replace(/\s+/g," ") || undefined}),
     ...(input.pinned!==undefined && {pinned:input.pinned===true}),
+    ...(input.archived!==undefined && {archived:input.archived===true}),
+    // Pinned on top or archived away, never both: the latest choice wins.
+    ...(input.pinned===true && {archived:false}), ...(input.archived===true && {pinned:false}),
     ...(input.mcp !== undefined ? { mcp: selection(input.mcp) } : {}),
     ...(input.disabledTools !== undefined ? { disabledTools: selection(input.disabledTools) } : {}),
     ...(input.name !== undefined ? { name: text(input.name, BOT_LIMITS.name, "Name", true) } : {}),

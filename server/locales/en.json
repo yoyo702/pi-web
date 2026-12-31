@@ -716,6 +716,7 @@
     "others": "Ungrouped",
     "pin": "Pin Bot",
     "pinned": "Pinned",
+    "archivedBots": "Archived",
     "unpin": "Unpin Bot",
     "bridge": "Use the channel bridge with a private webhook key. Only reviewed replies are returned. Each sender and conversation has separate context.",
     "setup": "Set the account and sender allowlist as described in scripts/bot-channels/README.md.",
