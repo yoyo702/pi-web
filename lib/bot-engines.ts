@@ -80,6 +80,17 @@ const text = (content: unknown): string => typeof content === "string" ? content
 
 // Pi
 
+type PiReply = { content?: unknown; stopReason?: string; errorMessage?: string };
+/**
+ * How a Pi turn ended. A tool that is cancelled ends the turn with an error rather than as aborted, so a
+ * turn the Bot itself stopped (to send a correction) counts as stopped whatever it says.
+ */
+export function piEnd(last: PiReply | undefined, stopping: boolean): Extract<WorkerEvent, { type: "end" }> {
+  if (last?.stopReason === "aborted" || (stopping && (!last || last.stopReason === "error"))) return { type: "end", status: "stopped", text: text(last?.content) };
+  if (!last || last.stopReason === "error") return { type: "end", status: "failed", text: text(last?.content), ...modelFailure(last?.errorMessage) };
+  return { type: "end", status: "done", text: text(last.content) };
+}
+
 type PiWrapper = {
   subagents?: { list(): {status:string}[] };
   sessionId: string; confine(root: string): Promise<void>; isAlive(): boolean; wakeState(): "idle" | "streaming" | "busy";
@@ -141,12 +152,14 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
     const [request] = wrapper.getPendingUiRequests();
     return request ? { id: request.id ?? "", text: clip([request.title, request.message].filter(Boolean).join("\n")) || "Question", answerable: request.method === "confirm", ...(request.method === "input" ? { question: true } : {}) } : null;
   };
+  // Until the turn that was stopped has ended.
+  let stopping = false;
   return {
     id: wrapper.sessionId, model,
     // The symbol keeps it from counting as the user: no reminder is resolved, a plain end is not notified.
-    async send(message) { await wrapper.send({ type: "prompt", message, [DEV_TASK_WAKE]: true }); },
+    async send(message) { stopping = false; await wrapper.send({ type: "prompt", message, [DEV_TASK_WAKE]: true }); },
     async steer(message) { await wrapper.send({ type: "steer", message, [DEV_TASK_WAKE]: true }); },
-    async stop() { await wrapper.send({ type: "abort" }); },
+    async stop() { stopping = true; await wrapper.send({ type: "abort" }); },
     background: () => wrapper.subagents?.list().filter(a=>a.status==="running").length ?? 0,
     busy: () => wrapper.wakeState() !== "idle",
     async reply(id, value) {
@@ -157,16 +170,15 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
     watch(listener) {
       let messages: unknown;
       const end = () => {
-        const last = Array.isArray(messages) ? messages.findLast((message) => message?.role === "assistant") as { content?: unknown; stopReason?: string; errorMessage?: string } | undefined : undefined;
+        const last = Array.isArray(messages) ? messages.findLast((message) => message?.role === "assistant") as PiReply | undefined : undefined;
         messages = undefined;
-        if (last?.stopReason === "aborted") listener({ type: "end", status: "stopped", text: text(last.content) });
-        else if (!last || last.stopReason === "error") listener({ type: "end", status: "failed", text: text(last?.content), ...modelFailure(last?.errorMessage) });
-        else listener({ type: "end", status: "done", text: text(last.content) });
+        listener(piEnd(last, stopping));
+        stopping = false;
       };
       const offEvent = wrapper.onEvent((event) => {
         if (event.type === "agent_end") messages = event.messages;
         if (event.type === "extension_ui_request" || event.type === "extension_ui_closed") listener({ type: "asking", ask: open() });
-        else if (event.type === "prompt_error") { messages = undefined; listener({ type: "end", status: "failed", ...modelFailure(event.errorMessage) }); }
+        else if (event.type === "prompt_error") { messages = undefined; listener(stopping ? { type: "end", status: "stopped" } : { type: "end", status: "failed", ...modelFailure(event.errorMessage) }); stopping = false; }
         else if ((event.type === "agent_settled" || event.type === "prompt_done") && messages !== undefined && wrapper.wakeState() !== "streaming") end();
         else listener({ type: "activity", tools: toolSignals("pi", event) });
       });

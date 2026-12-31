@@ -41,7 +41,7 @@ export interface HomeView {
   unknown: string[];
 }
 
-const RECENT = 20, BOT_CHATS = 5;
+const RECENT = 20, BOT_CHATS = 5, FAILED_MS = 24 * 60 * 60_000;
 const IDLE_MS = 7 * 24 * 60 * 60_000;
 const TASK_RANK = { approval: 0, failed: 1, working: 2, completed: 3 } as const;
 
@@ -78,7 +78,8 @@ export function hubHome(hub: HubState, live: boolean, results: HomeResults, now:
       chat.updatedAt = Math.max(chat.updatedAt, known?.updatedAt ?? 0) || now;
       const name = `${names.get(place)} · `, isOfBot = isBotWorkspace(row.projectRoot);
       if (row.state === "approval") waiting.push(chat);
-      else if (row.botTask) botTasks.set(place, [...botTasks.get(place) ?? [], { ...chat, title: chat.title.startsWith(name) ? chat.title.slice(name.length) : chat.title }]);
+      // An old failure is in the Bot's own list of tasks, no longer on the home page.
+      else if (row.botTask && (row.state !== "failed" || row.updatedAt > now - FAILED_MS)) botTasks.set(place, [...botTasks.get(place) ?? [], { ...chat, title: chat.title.startsWith(name) ? chat.title.slice(name.length) : chat.title }]);
       // A task is not the state of the chat it was handed out from.
       if (row.botTask) continue;
       if (known || isOfBot) chats.set(key, { ...chat, ...(known?.outside && { outside: true }) });
