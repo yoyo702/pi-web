@@ -29,25 +29,26 @@
 .hub-home-card { overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--bg); }
 .hub-home-card > header { display: flex; align-items: center; min-height: 40px; padding: 0 2px 0 12px; }
 .hub-home-card > header h2 { flex: 1; margin: 0; font-size: 13px; font-weight: 650; color: var(--text-muted); }
-.hub-home-card > header button:not(.hub-home-unfold) { width: 44px; height: 40px; display: grid; place-items: center; padding: 0; color: var(--text-dim); }
-.hub-home-card li, .hub-home-group { border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
-.hub-home-unfold { min-width: 44px; min-height: 40px; display: flex; align-items: center; justify-content: flex-end; gap: 3px; padding: 0 10px; color: var(--text-dim) !important; font-size: 12px !important; }
-.hub-home-unfold[aria-expanded="true"] svg { transform: rotate(180deg); }
+.hub-home-card > header button { width: 44px; height: 40px; display: grid; place-items: center; padding: 0; color: var(--text-dim); }
 
+.hub-home-card li, .hub-home-group { border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
 .hub-home-title { flex: 1; min-width: 0; }
 .hub-home li button { width: 100%; display: flex; align-items: center; }
 .hub-home li button > svg, .hub-home li button > small, .hub-home li button > time { flex-shrink: 0; }
 .hub-home-title, .hub-home-title > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.hub-home-bot { display: flex; }
-.hub-home-bot > button:first-child { flex: 1; min-width: 0; min-height: 52px; gap: 10px; padding: 6px 12px; }
-.hub-home-bot > .hub-home-unfold { width: auto; }
+.hub-home-bot { min-height: 52px; gap: 10px; padding: 6px 12px; touch-action: manipulation; }
+.hub-home-bot > svg { color: var(--text-dim); transition: transform .12s; }
+.hub-home-bot[aria-expanded="true"] > svg { transform: rotate(180deg); }
 .hub-home-bot .hub-home-title, .hub-home-chat .hub-home-title { display: grid; gap: 1px; }
 .hub-home-bot strong { font-size: 14.5px; font-weight: 600; }
-.hub-home-bot [aria-current] strong, .hub-home-project[aria-current] strong { color: var(--accent); }
-.hub-home-task { min-height: 38px; gap: 9px; padding: 4px 12px 4px 23px; color: var(--text-muted) !important; font-size: 13.5px !important; }
-.hub-home-task > i { width: 7px; }
-.hub-home-task:last-child { margin-bottom: 6px; }
+.hub-home-bot[aria-current] strong, .hub-home-project[aria-current] strong { color: var(--accent); }
+.hub-home-of-bot { padding: 0 0 6px; }
+.hub-home-of-bot button { min-height: 40px; gap: 9px; padding: 4px 12px 4px 22px; font-size: 13.5px !important; }
+.hub-home-of-bot button > :first-child { width: 13px; flex: 0 0 13px; display: grid; place-items: center; }
+.hub-home-of-bot button > svg { color: var(--text-dim); }
+.hub-home-of-bot .is-more, .hub-home-more { color: var(--text-dim) !important; }
+.hub-home-more { width: 100%; min-height: 42px; border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent) !important; text-align: center !important; font-size: 13px !important; }
 .hub-home-fold { width: 100%; min-height: 44px; display: flex; align-items: center; gap: 7px; padding: 0 12px 0 9px; }
 .hub-home-fold > svg { flex-shrink: 0; color: var(--text-dim); transition: transform .12s; }
 .hub-home-fold[aria-expanded="true"] > svg { transform: rotate(90deg); }
@@ -66,7 +67,7 @@
 
 .hub-home-mark { display: inline-flex; align-items: center; gap: 5px; }
 .hub-home-mark[data-state="approval"] { color: color-mix(in srgb, var(--status-approval) 75%, var(--text)) !important; }
-.hub-home-mark[data-state="failed"], .hub-home-task[data-state="failed"] > small { color: var(--status-failed) !important; }
+.hub-home-mark[data-state="failed"], .hub-home-of-bot [data-state="failed"] > small { color: var(--status-failed) !important; }
 
 .hub-home-sheet { position: absolute; inset: 0; z-index: 2; display: flex; align-items: flex-end; background: rgb(0 0 0 / .3); }
 .hub-home-sheet > div { flex: 1; display: grid; padding: 12px 10px; border-radius: 18px 18px 0 0; background: var(--bg-panel); }

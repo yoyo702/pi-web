@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Ellipsis, Plus, Search, WifiOff, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Ellipsis, MessageSquare, Plus, Search, WifiOff, X } from "lucide-react";
 import { MachineMark } from "@/components/ChatSync";
 import { EngineIcon } from "@/components/EngineIcon";
 import { ProductStatusDot } from "@/components/ProductStatus";
@@ -17,7 +17,9 @@ import { watchTasks } from "@/lib/hub-task-store";
 import { relativeTime } from "@/lib/relative-time";
 import "@/app/hub-home.css";
 
-const WAITING = 4, TASKS = 5, CHATS = 3;
+const WAITING = 4, TASKS = 5, CHATS = 5;
+/** Two taps within this are one double tap. */
+const DOUBLE_MS = 350;
 const DOTS = { approval: "approval", working: "running", failed: "failed", completed: "completed" } as const;
 const WORDS = { approval: "Needs you", working: "Running", failed: "Failed", completed: "Done", idle: "" };
 
@@ -27,8 +29,8 @@ const STATES = { approval: "waiting", failed: "failed", working: "running" };
 export type HomeCache = { current: HomeResults };
 
 /** The latest chats of each machine once, and what goes on there while the page is open. */
-function useHomeResults(machineIds: string, cache: HomeCache): HomeResults {
-  const [results, setResults] = useState<HomeResults>(() => cache.current);
+function useHomeResults(machineIds: string, cache: HomeCache): [HomeResults, (machineId: string) => void] {
+  const [results, setResults] = useState<HomeResults>(() => cache.current), again = useRef<(machineId: string) => void>(() => {});
   useEffect(() => {
     let gone = false;
     const receive = (id: string, part: HomeResults[string]) => {
@@ -38,14 +40,16 @@ function useHomeResults(machineIds: string, cache: HomeCache): HomeResults {
     };
     const ids = JSON.parse(machineIds) as string[];
     // One that does not answer keeps what it said last.
-    const read = () => { if (!document.hidden) for (const id of ids) hubRequest<{ sessions: HomeRow[] }>("GET", `machines/${encodeURIComponent(id)}/recent`)
+    const readOf = (id: string) => { hubRequest<{ sessions: HomeRow[] }>("GET", `machines/${encodeURIComponent(id)}/recent`)
       .then(({ sessions }) => receive(id, { recent: sessions.filter(isHubRow) }), () => {}); };
+    const read = () => { if (!document.hidden) ids.forEach(readOf); };
+    again.current = readOf;
     const stops = ids.map((id) => watchTasks(id, (tasks) => { if (tasks) receive(id, { tasks: tasks.rows }); }));
     read();
     document.addEventListener("visibilitychange", read);
     return () => { gone = true; for (const stop of stops) stop(); document.removeEventListener("visibilitychange", read); };
   }, [cache, machineIds]);
-  return results;
+  return [results, useCallback((machineId) => again.current(machineId), [])];
 }
 
 const OPEN_KEY = "pi-web-hub:home-open:v1";
@@ -94,9 +98,24 @@ interface Props {
 /** The phone's home page in the Hub: what waits for the user, what the Bots do, the latest chats, and the projects. */
 export function HubHome({ hub, live, activeKey, cache, menu, setMenu, onOpen, onChat, onSearch, onInbox, onTasks, onMore, onManage, onNewBot, onClose }: Props) {
   const { messages } = useUiLanguage(), press = useProjectPress();
-  const results = useHomeResults(JSON.stringify(hub.machines.filter(({ connection }) => live && connection === "online").map(({ id }) => id)), cache);
+  const [results, readAgain] = useHomeResults(JSON.stringify(hub.machines.filter(({ connection }) => live && connection === "online").map(({ id }) => id)), cache);
   const [now] = useState(() => Date.now()), { isOpen, toggle } = useOpen();
-  const { waiting, botTasks, recent, sections, idle } = useMemo(() => hubHome(hub, live, results, now, activeKey), [hub, live, results, now, activeKey]);
+  const { waiting, botTasks, botChats, recent, sections, idle, unknown } = useMemo(() => hubHome(hub, live, results, now, activeKey), [hub, live, results, now, activeKey]);
+  // Once for each: one that stays unknown is not asked for again and again.
+  const asked = useRef(new Set<string>()), unknownKeys = JSON.stringify(unknown);
+  useEffect(() => {
+    const fresh = (JSON.parse(unknownKeys) as string[]).filter((key) => !asked.current.has(key));
+    for (const key of fresh) asked.current.add(key);
+    for (const id of new Set(fresh.map((key) => (JSON.parse(key) as string[])[0]))) readAgain(id);
+  }, [readAgain, unknownKeys]);
+  const [shown, setShown] = useState(CHATS), tapped = useRef({ key: "", at: 0, wasOpen: false });
+  /** The first tap unfolds, a second one right after it leads to where the user was with the Bot. */
+  const tapBot = (bot: HubBarEntry, id: string, now: number) => {
+    const { key, at, wasOpen } = tapped.current, isDouble = key === bot.key && now - at < DOUBLE_MS;
+    tapped.current = { key: isDouble ? "" : bot.key, at: now, wasOpen: isOpen(id) };
+    toggle(id, isDouble ? wasOpen : !isOpen(id));
+    if (isDouble) onOpen(bot);
+  };
   const projects = [...sections.flatMap((section) => section.projects), ...idle];
   const bots = hubBots(hub, messages), several = hub.machines.length > 1;
   // One whose chat waits is there with that chat.
@@ -153,32 +172,39 @@ export function HubHome({ hub, live, activeKey, cache, menu, setMenu, onOpen, on
       {(bots.length > 0 || onNewBot) && <section className="hub-home-card" aria-label="Bots">
         <header><h2>Bots</h2>{onNewBot && <button type="button" aria-label={messages.botSettings.newBot} onClick={onNewBot}><Plus size={17} aria-hidden="true" /></button>}</header>
         <ul>{bots.map((bot) => {
-          const tasks = botTasks.get(bot.key) ?? [], more = tasks.length - TASKS, id = `bot:${bot.key}`, open = tasks.length > 0 && isOpen(id);
+          const tasks = botTasks.get(bot.key) ?? [], chats = botChats.get(bot.key) ?? [], more = tasks.length - TASKS, id = `bot:${bot.key}`, open = isOpen(id);
           return <li key={bot.key}>
-            <div className="hub-home-bot">
-              <button type="button" aria-current={bot.key === activeKey ? "page" : undefined} aria-label={`${several ? `${bot.machine} · ` : ""}${bot.label}. ${bot.text}`} onClick={() => onOpen(bot)}>
-                <BotAvatar bot={{ ...bot, name: bot.label }} size={30} state={bot.state} />
-                <span className="hub-home-title"><strong>{bot.label}</strong><small>{[several && bot.machine, bot.text].filter(Boolean).join(" · ")}</small></span>
-              </button>
-              {tasks.length > 0 && <button type="button" className="hub-home-unfold" aria-expanded={open} aria-label={`Tasks of ${bot.label}`} onClick={() => toggle(id, !open)}>{tasks.length}<ChevronDown size={15} aria-hidden="true" /></button>}
-            </div>
-            {open && tasks.slice(0, TASKS).map((task) => <button key={chatKey(task)} type="button" className="hub-home-task" data-state={task.state} onClick={() => onChat(task)}>
-              <ProductStatusDot status={DOTS[task.state!]} size={7} />
-              <span className="hub-home-title">{task.title}</span>
-              <small>{task.state === "completed" ? "To review" : WORDS[task.state!]}</small>
-            </button>)}
-            {open && more > 0 && <button type="button" className="hub-home-task" onClick={() => onTasks(bot.key)}><i aria-hidden="true" /><span className="hub-home-title">{more} more</span></button>}
+            <button type="button" className="hub-home-bot" aria-expanded={open} aria-current={bot.key === activeKey ? "page" : undefined} aria-label={`${several ? `${bot.machine} · ` : ""}${bot.label}. ${bot.text}`} onClick={(event) => tapBot(bot, id, event.timeStamp)}>
+              <BotAvatar bot={{ ...bot, name: bot.label }} size={30} state={bot.state} />
+              <span className="hub-home-title"><strong>{bot.label}</strong><small>{[several && bot.machine, bot.text].filter(Boolean).join(" · ")}</small></span>
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>
+            {open && <div className="hub-home-of-bot">
+              {tasks.slice(0, TASKS).map((task) => <button key={`task:${chatKey(task)}`} type="button" data-state={task.state} onClick={() => onChat(task)}>
+                <i><ProductStatusDot status={DOTS[task.state!]} size={7} /></i>
+                <span className="hub-home-title">{task.title}</span>
+                <small>{task.state === "completed" ? "To review" : WORDS[task.state!]}</small>
+              </button>)}
+              {more > 0 && <button type="button" onClick={() => onTasks(bot.key)}><i aria-hidden="true" /><span className="hub-home-title">{more} more tasks</span></button>}
+              {chats.map((chat) => <button key={chatKey(chat)} type="button" data-state={chat.state} onClick={() => onChat(chat)}>
+                <MessageSquare size={13} aria-hidden="true" />
+                <span className="hub-home-title">{chat.title}</span>
+                <Mark state={chat.state} time={chat.updatedAt} />
+              </button>)}
+              <button type="button" className="is-more" onClick={() => onOpen(bot)}><i aria-hidden="true" /><span className="hub-home-title">Open {bot.label}</span><ChevronRight size={14} aria-hidden="true" /></button>
+            </div>}
           </li>;
         })}</ul>
       </section>}
 
       {recent.length > 0 && <section className="hub-home-card" aria-label="Recent chats">
-        <header><h2>Recent chats</h2>{recent.length > CHATS && <button type="button" className="hub-home-unfold" aria-expanded={isOpen("recent")} aria-label="More recent chats" onClick={() => toggle("recent", !isOpen("recent"))}><ChevronDown size={15} aria-hidden="true" /></button>}</header>
-        <ul>{recent.slice(0, isOpen("recent") ? undefined : CHATS).map((chat) => <li key={chatKey(chat)}><button type="button" className="hub-home-chat" data-state={chat.state} disabled={!online.some(({ id }) => id === chat.machineId)} onClick={() => onChat(chat)}>
+        <header><h2>Recent chats</h2></header>
+        <ul>{recent.slice(0, shown).map((chat) => <li key={chatKey(chat)}><button type="button" className="hub-home-chat" data-state={chat.state} disabled={!online.some(({ id }) => id === chat.machineId)} onClick={() => onChat(chat)}>
           {chat.kind !== "terminal" && <EngineIcon engine={chat.kind} size={14} />}
           <span className="hub-home-title"><span>{chat.title}</span><small>{placeOf(chat)}</small></span>
           <Mark state={chat.state} time={chat.updatedAt} />
         </button></li>)}</ul>
+        <button type="button" className="hub-home-more" onClick={() => { if (recent.length > shown) setShown(shown + CHATS); else onSearch(); }}>{recent.length > shown ? "More" : "All sessions"}</button>
       </section>}
 
       {projects.length > 0 && <section className="hub-home-card" aria-label="Projects">

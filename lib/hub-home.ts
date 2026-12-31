@@ -30,15 +30,18 @@ export interface HomeProject {
 export interface HomeSection { id: string; name: string; projects: HomeProject[] }
 export interface HomeView {
   waiting: HomeChat[];
-  /** What each Bot does, without what waits; by the Bot's key. */
+  /** What each Bot does, without what waits, and the latest chats with it; by the Bot's key. */
   botTasks: Map<string, HomeChat[]>;
+  botChats: Map<string, HomeChat[]>;
   recent: HomeChat[];
   sections: HomeSection[];
   /** Not used for a while. */
   idle: HomeProject[];
+  /** Chats that something goes on in and whose origin is not known yet: a machine's latest chats have to be read again. */
+  unknown: string[];
 }
 
-const RECENT = 10;
+const RECENT = 20, BOT_CHATS = 5;
 const IDLE_MS = 7 * 24 * 60 * 60_000;
 const TASK_RANK = { approval: 0, failed: 1, working: 2, completed: 3 } as const;
 
@@ -53,7 +56,7 @@ export function waitingCount(hub: HubState, live: boolean): number {
 }
 
 export function hubHome(hub: HubState, live: boolean, results: HomeResults, now: number, activeKey: string | null = null): HomeView {
-  const waiting: HomeChat[] = [], recent: HomeChat[] = [], botTasks = new Map<string, HomeChat[]>(), latest = new Map<string, number>();
+  const waiting: HomeChat[] = [], recent: HomeChat[] = [], unknown: string[] = [], botTasks = new Map<string, HomeChat[]>(), botChats = new Map<string, HomeChat[]>(), latest = new Map<string, number>();
   const names = new Map(hubBots(hub).map(({ key, label }) => [key, label]));
   for (const machine of hub.machines) {
     const online = live && machine.connection === "online", { tasks = [], recent: read = [] } = results[machine.id] ?? {};
@@ -62,7 +65,7 @@ export function hubHome(hub: HubState, live: boolean, results: HomeResults, now:
     for (const row of read) {
       const chat = { ...row, machineId: machine.id }, key = projectKey(machine.id, row.projectRoot);
       latest.set(key, Math.max(latest.get(key) ?? 0, row.updatedAt));
-      if (!row.bot && !isBotWorkspace(row.projectRoot)) chats.set(chatKey(chat), chat);
+      if (!row.bot) chats.set(chatKey(chat), chat);
     }
     // What a machine that is away does now, nobody knows.
     for (const row of online ? tasks : []) {
@@ -73,18 +76,24 @@ export function hubHome(hub: HubState, live: boolean, results: HomeResults, now:
       if (known && (!chat.title || chat.title === "Untitled session")) chat.title = known.title;
       // A run without a time of its own is going on right now.
       chat.updatedAt = Math.max(chat.updatedAt, known?.updatedAt ?? 0) || now;
-      if (row.state === "approval") { waiting.push(chat); chats.delete(key); }
-      else if (!isBotWorkspace(row.projectRoot)) chats.set(key, chat);
-      // That a chat with a Bot has ended is no task of it.
-      else if (row.botTask || row.state !== "completed") {
-        const name = `${names.get(place)} · `;
-        botTasks.set(place, [...botTasks.get(place) ?? [], { ...chat, title: chat.title.startsWith(name) ? chat.title.slice(name.length) : chat.title }]);
-      }
+      const name = `${names.get(place)} · `, isOfBot = isBotWorkspace(row.projectRoot);
+      if (row.state === "approval") waiting.push(chat);
+      else if (row.botTask) botTasks.set(place, [...botTasks.get(place) ?? [], { ...chat, title: chat.title.startsWith(name) ? chat.title.slice(name.length) : chat.title }]);
+      // A task is not the state of the chat it was handed out from.
+      if (row.botTask) continue;
+      if (known || isOfBot) chats.set(key, { ...chat, ...(known?.outside && { outside: true }) });
+      // It may be work that a Bot has just begun.
+      else if (row.kind !== "terminal" && row.state !== "completed") unknown.push(key);
     }
-    for (const chat of chats.values()) if (!chat.outside && chat.kind !== "terminal") recent.push(chat);
+    for (const [key, chat] of chats) {
+      const place = projectKey(machine.id, chat.projectRoot);
+      if (isBotWorkspace(chat.projectRoot)) botChats.set(place, [...botChats.get(place) ?? [], chat]);
+      else if ((!chat.outside || chat.state) && chat.kind !== "terminal" && !waiting.some((item) => chatKey(item) === key)) recent.push(chat);
+    }
   }
   const byTime = (a: HomeChat, b: HomeChat) => b.updatedAt - a.updatedAt;
   for (const list of botTasks.values()) list.sort((a, b) => TASK_RANK[a.state ?? "completed"] - TASK_RANK[b.state ?? "completed"] || byTime(a, b));
+  for (const [key, list] of botChats) botChats.set(key, list.sort(byTime).slice(0, BOT_CHATS));
 
   const catalog = new Map(hub.catalog?.projects.map((project) => [project.key, project]));
   const projects = new Map(hubProjectEntries(hub).flatMap((entry): [string, HomeProject][] => {
@@ -103,5 +112,5 @@ export function hubHome(hub: HubState, live: boolean, results: HomeResults, now:
     if (id !== UNGROUPED_PROJECTS) sections.push({ id, name, projects: take(({ key }) => keys.has(key)) });
   }
   sections.push({ id: UNGROUPED_PROJECTS, name: "Ungrouped", projects: take(() => true) });
-  return { waiting: waiting.sort(byTime), botTasks, recent: recent.sort(byTime).slice(0, RECENT), sections: sections.filter((section) => section.projects.length), idle };
+  return { unknown, waiting: waiting.sort(byTime), botTasks, botChats, recent: recent.sort(byTime).slice(0, RECENT), sections: sections.filter((section) => section.projects.length), idle };
 }

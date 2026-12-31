@@ -8,7 +8,10 @@ const sources = {
   claude: "/api/claude/sessions?all=true&limit=40",
 };
 
-const NEWEST = 40, OF_PROJECT = 1, OF_USER = 10, LIMIT = 200;
+const NEWEST = 40, OF_PROJECT = 1, OF_BOT = 5, OF_USER = 20, LIMIT = 200;
+
+/** As isBotWorkspace() in lib/bot-types.ts: the chats with a Bot. */
+const BOT_FOLDER = /[\\/]bots[\\/][a-z0-9-]+-[0-9a-f]{6}[\\/]workspace$/;
 
 async function recentSessions(upstream) {
   const results = await Promise.all(Object.entries(sources).map(async ([kind, path]) => {
@@ -37,6 +40,7 @@ async function recentSessions(upstream) {
     if (row.bot) return index < NEWEST;
     const count = shown.get(row.projectRoot) ?? 0;
     shown.set(row.projectRoot, count + 1);
+    if (BOT_FOLDER.test(row.projectRoot)) return index < NEWEST || count < OF_BOT;
     return (!row.outside && ofUser++ < OF_USER) || index < NEWEST || count < OF_PROJECT;
   };
   return {

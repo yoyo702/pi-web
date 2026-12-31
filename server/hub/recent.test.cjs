@@ -33,6 +33,15 @@ test("a project whose chats are older than those of a busy one still has its lat
   assert.ok(!sessions.some(item => item.id === "work"));
 });
 
+test("every Bot has its latest chats, which do not count as the user's in projects", async () => {
+  const lead = "/data/bots/lead-0a1b2c/workspace";
+  const row = (id, day, cwd) => ({ id, cwd, modified: new Date(Date.UTC(2026, 0, day)).toISOString(), name: id, here: true });
+  const { sessions } = await recentSessions({ async json(method, path) {
+    return { status: 200, body: { sessions: path === "/api/sessions" ? [...Array.from({ length: 50 }, (_, index) => row("mine-" + index, 100 + index, "/repo")), ...Array.from({ length: 8 }, (_, index) => row("lead-" + index, 1 + index, lead))] : [] } };
+  } });
+  assert.deepEqual(sessions.filter((item) => item.projectRoot === lead).map((item) => item.id), ["lead-7", "lead-6", "lead-5", "lead-4", "lead-3"]);
+});
+
 test("many sessions from outside TianForge do not crowd out those of the user here", async () => {
   const row = (id, day, here) => ({ id, cwd: "/repo", modified: new Date(Date.UTC(2026, 0, day)).toISOString(), name: id, here });
   const { sessions } = await recentSessions({ async json(method, path) {

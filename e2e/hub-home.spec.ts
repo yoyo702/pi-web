@@ -39,6 +39,8 @@ test("on a phone the Hub has a home page, and its chats are a swipe apart", asyn
       });
       route("/api/project-groups", { groups: index ? [] : [{ id: "web", name: "Website", projectRoots: ["/shop", "/docs"], createdAt: 1, updatedAt: 1, revision: 1 }] });
       route("/api/favorites", { favorites: [] });
+      route("/api/bots", { bots: index ? [] : [{ id: "lead-0a1b2c", name: "Lead", workspace: LEAD, description: "", paused: false, handle: "lead", avatar: { text: "L", color: "#c2410c" }, agent: { engine: "pi", model: null, effort: "" }, notify: { waiting: true, done: true }, workers: [], grants: [], works: [], memories: [], schedules: [], limits: {} }] });
+      route("/api/bots/chats", { chats: [{ engine: "pi", id: "lead-1", title: "Talk to Lead", updatedAt: minutesAgo(3), state: "idle" }] });
       route("/api/favorites/projects", { projects: [] });
       route("/api/projects", { id: "catalog", revision: 1, projects: roots.map((projectRoot) => ({ projectRoot, label: projectRoot.slice(1) })) });
       route("/api/sessions", { sessions, runningSessionIds: [] });
@@ -80,15 +82,26 @@ test("on a phone the Hub has a home page, and its chats are a swipe apart", asyn
     await expect(waiting).toContainText("Write the guide");
     // What the Bot does, under it: what runs first.
     const bots = home.getByRole("region", { name: "Bots" });
-    await expect(bots.locator(".hub-home-task")).toHaveCount(0);
+    const lead = bots.getByRole("button", { name: /Lead\. 1 running/ }), ofBot = bots.locator(".hub-home-of-bot button");
+    await expect(ofBot).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("top.png"), animations: "disabled" });
-    await bots.getByRole("button", { name: "Tasks of Lead" }).tap();
-    await expect(bots.locator(".hub-home-task")).toHaveText([/Fix the login timeout.*Running/, /Update the changelog.*To review/]);
+    await lead.tap();
+    await expect(ofBot).toHaveText([/Fix the login timeout.*Running/, /Update the changelog.*To review/, /Talk to Lead/, /Open Lead/]);
+    await expect(home).toBeVisible();
+    await page.screenshot({ path: info.outputPath("bot.png"), animations: "disabled" });
+    // Two taps at once lead to the Bot itself.
+    await page.waitForTimeout(400);
+    await lead.tap();
+    await expect(ofBot).toHaveCount(0);
+    await page.waitForTimeout(400);
+    await lead.dblclick();
+    await expect(home).toHaveCount(0);
+    await expect(answer("Talk to Lead")).toBeVisible({ timeout: 30_000 });
+    await button("Home").tap();
     // The user's chats of all machines by time: none of a Bot, none from outside, and what waits only on top.
     const recent = home.getByRole("region", { name: "Recent chats" });
-    await expect(recent.locator(".hub-home-chat")).toHaveCount(3);
-    await recent.getByRole("button", { name: "More recent chats" }).tap();
     await expect(recent.locator(".hub-home-chat .hub-home-title > span")).toHaveText(["Slow query", "Refund button", "Checkout copy", "Cart icons", "Old idea"]);
+    await expect(recent.getByRole("button", { name: "All sessions" })).toBeVisible();
     // Projects stay where the user put them, whatever happened last.
     const group = (name: string) => home.getByRole("group", { name });
     await expect(group("Website")).toHaveText(/Website\s*2\s*1 waiting/);
