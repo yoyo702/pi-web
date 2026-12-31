@@ -270,6 +270,14 @@
 .bot-examples button { min-height: 26px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: none; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; }
 .bot-examples button:hover { border-color: var(--accent); color: var(--accent); }
 
+.bot-machine-models > button { width: 100%; display: flex; align-items: center; gap: 9px; padding: 13px 15px; background: none; border: 0; color: var(--text); font: inherit; cursor: pointer; border-radius: 10px; }
+.bot-machine-models > button:hover { background: var(--bg-hover); }
+.bot-machine-models > button strong, .bot-machine-models > button span { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.bot-machine-models > button span { margin-left: auto; }
+.bot-machine-models > button span, .bot-machine-models > p { font-size: 12px; color: var(--text-muted); }
+.bot-machine-models > p { margin: 0 16px 6px; }
+.bot-machine-models > .bot-set-row { border-top: 1px solid var(--border); }
+.bot-machine-models > .bot-set-row > select { flex-basis: min(68%, 360px); }
 .bot-kind { display: grid; gap: 1px; padding: 10px 10px 9px 16px; }
 .bot-kind-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .bot-kind-line > .bot-input { flex: 1; }
@@ -550,3 +558,28 @@
 .bot-memory-change button:last-child { margin-left: auto; font-size: 16px; }
 .bot-note-history > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-muted); }
 .bot-note-history[open] > summary { margin-bottom: 10px; }
+
+.bot-mappings { padding: 12px 15px; border-top: 1px solid var(--border); }
+.bot-mappings header { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.bot-mappings header strong { font-weight:550; }
+.bot-mappings small { display:block; color: var(--text-muted); font-size:12px; margin:4px 0; }
+.bot-mappings small[role="alert"] { color:var(--status-failed); }
+.bot-map-row { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto; gap:10px; align-items:center; margin-top:10px; }
+.bot-map-row span { overflow-wrap:anywhere; font-size:12px; }
+.bot-map-row > svg { color:var(--text-muted); }
+.bot-map-row select { min-width:0; width:100%; }
+@media (max-width: 680px) {
+  .bot-map-row { grid-template-columns:minmax(0,1fr) auto; gap:5px 10px; }
+  .bot-map-row > svg { display:none; }
+  .bot-map-row > :nth-child(3) { grid-column:1; }
+  .bot-map-row > span:nth-child(3)::before { content:"→ "; color:var(--text-muted); }
+  .bot-map-row > button { grid-area:1/2/3; }
+}
+.bot-task-mapping { min-width:0; }
+.bot-task-mapping .bot-mappings { margin-top:8px; padding:8px 0 1px; }
+.bot-task-mapping .bot-map-row { grid-template-columns:minmax(0, 1fr) auto; gap:5px; }
+.bot-task-mapping .bot-map-row > svg { display:none; }
+.bot-task-mapping .bot-map-row > :nth-child(3) { grid-column:1; }
+.bot-task-mapping .bot-map-row > span:nth-child(3)::before { content:"→ "; color:var(--text-muted); }
+.bot-task-mapping .bot-map-row > button { grid-area:1/2/3; }
+.bot-task-mapping select { min-height:32px; font:inherit; color:inherit; background:var(--bg-panel); border:1px solid var(--border); border-radius:6px; }

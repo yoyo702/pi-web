@@ -24,10 +24,11 @@ export function runPiBotTool({ botId, cwd, chatId, model }: PiChat, name: string
 export function createBotExtension(botId: string, sessionId: () => string): InlineExtension {
   return { name: "tianforge-bot", hidden: true, factory(pi) {
     let sent: { text: string; prompts: number } | null = null;
-    pi.on("before_agent_start", async () => {
+    pi.on("before_agent_start", async ({ prompt }) => {
+      const question = prompt.slice(0, 2000);
       const web = webProcess();
       let text: string;
-      try { text = web ? await web.call("botNote", [botId]) as string : botNote(botId); } catch { return; }
+      try { text = web ? await web.call("botNote", [botId, question]) as string : botNote(botId, question); } catch { return; }
       if (sent?.text === text && sent.prompts < RESEND_EVERY) { sent.prompts++; return; }
       sent = { text, prompts: 1 };
       return { message: { customType: "bot-state", display: false, content: text } };

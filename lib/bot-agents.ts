@@ -58,7 +58,7 @@ function launch(engine: CliEngine, state: CliState): BotLaunch | null {
   const prompt = [
       ...BOT_GUIDELINES.map((rule) => `- ${rule}`),
       `- 上面这些 bot_ 开头的工具来自 MCP 服务器 ${BOT_MCP_NAME}。它们需要用户决定时会自己问用户，可能要等很久。项目里的文件只读，不要直接修改。`,
-      "- 下面的职责和状态是这个进程启动时的，之后可能变了：派活、汇报或回答进展前用 bot_state 重新读，以它为准。",
+      "- 下面的职责和状态是这个进程启动时的，之后可能变了：派活、汇报或回答进展前用 bot_state 重新读，以它为准。回答约定或偏好前调用 bot_state，query 传问题关键词，以便优先读取相关记忆。",
       ...(role ? ["", "# 你的职责（只有用户能改）", role] : []),
       "", botNote(bot.id),
     ].join("\n");

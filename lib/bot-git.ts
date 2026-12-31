@@ -12,6 +12,7 @@ import { allowFileRoot } from "./allowed-roots";
 import { GIT_LONG_TIMEOUT_MS, GIT_TIMEOUT_MS, runGit } from "./git-exec";
 import { diffArgs, previewPatch, reviewInfo, snapshot } from "./bot-git-snapshot";
 import { conflict } from "./http-error";
+import { workConflict } from "./bot-work-access";
 import type { BotWork, BotWorkChange, BotWorktree } from "./bot-types";
 
 const git = (cwd: string, args: string[], timeout = GIT_TIMEOUT_MS) => runGit(args, { cwd, timeout, maxBuffer: 16 * 1024 * 1024 });
@@ -63,8 +64,14 @@ async function bringLocalFiles(from: string, to: string, repoRoot: string): Prom
  * its work then runs in the project folder. `uncommitted` counts the user's changes it does not contain.
  */
 export async function createBotWorktree(projectRoot: string, workId: string): Promise<{ worktree: BotWorktree; cwd: string; uncommitted: number } | null> {
-  const repoRoot = await repositoryOf(projectRoot);
-  if (!repoRoot) return null;
+  // A failed Git command is not permission to write directly in the user's checkout.
+  let repoRoot: string;
+  try { repoRoot = (await git(projectRoot, ["rev-parse", "--show-toplevel"])).trim(); }
+  catch (error) {
+    if (/^fatal: not a git repository(?: |$)/i.test(reason(error))) return null;
+    throw workConflict("Git could not inspect the project directory", { code: "preflightGit" });
+  }
+  if (!repoRoot) throw workConflict("Missing Git root", { code: "preflightGit" });
   let baseSha: string;
   try { baseSha = await sha(repoRoot, "HEAD"); }
   catch { throw conflict("这个 Git 项目还没有提交，不能创建工作树：先提交一次，或在 Bot 设置里改成直接在项目目录里改"); }

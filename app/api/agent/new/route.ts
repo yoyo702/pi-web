@@ -39,7 +39,7 @@ export async function POST(req: Request) {
 
     // Apply pre-selected model before sending the prompt
     const agent = botPiAgent(cwd), model = provider && modelId ? { provider, modelId } : agent?.model;
-    if (model) await session.send({ type: "set_model", ...model });
+    if (model) await session.send({ type: "set_model", ...model, ...(agent ? { persist: false } : {}) });
 
     // Apply pre-selected thinking level before sending the prompt
     if (thinkingLevel || agent?.effort) {

@@ -22,7 +22,7 @@ export async function exportBundle(id: string, parts: string[]) {
   const bot = botView(requireBot(id)), bundle: Bundle = { version: 1, transfer:randomUUID(), name: bot.name, files: [] };
   if (parts.includes("config")) {
     const { description, agent, workers, limits, notify } = bot;
-    bundle.config = { description, agent, workers, limits, notify };
+    bundle.config = { description, agent, workers: workers.map(worker => ({ ...worker, machineModels: undefined })), limits, notify };
   }
   if (parts.includes("role")) bundle.role = scrub(bot.role);
   if (parts.includes("memory")) bundle.memories = bot.memories.filter(usableMemory).map(n => ({ title: scrub(n.title), body: scrub(n.body), ...(n.summary && {summary:scrub(n.summary)}) }));

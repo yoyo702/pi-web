@@ -4,9 +4,9 @@ import { incomingSkills } from "./bot-skill-library";
 import type { BotSkillStatus } from "./api-types";
 import { botIdOfCwd, botWorkspace, getBot, readWorks, sessionIndex } from "./bot-store";
 import { checkIncomingSkills, loadBotSkills, type BotSkill } from "./bot-skill-catalog";
-import type { BotEngine } from "./bot-types";
+import type { BotEngine, BotModel } from "./bot-types";
 
-export type WorkOwner = { botId: string; workId: string };
+export type WorkOwner = { botId: string; workId: string; piModel?: BotModel };
 export type SessionSkills = { botId: string; role: "chat" | "worker"; enabled: BotSkill[]; fingerprint: string };
 
 // An internal work reference covers the interval before the engine has assigned

@@ -641,6 +641,10 @@ function describe(state) {
   return { lastEventSeq: state.nextEventSeq - 1, runtimeId: state.runtimeId, running: state.running, compacting: state.compacting, model: state.model, launchModel: state.launchModel, permissionMode: state.permissionMode, process: Boolean(state.child), requests: pendingRequests(state), agents: [...state.tasks.values()] };
 }
 
-module.exports = { configure, catalogFor, open, get, send, setPermissionMode, interrupt, respond, stopAndWait, shutdownRuntimes, subscribe, runtimeForSession, isBusySession, listRuntimes, describe, handleRecord };
+function launchCommand() {
+  return { command: runtimeOptions.command, path: (runtimeOptions.env ?? process.env).PATH ?? "/usr/bin:/bin" };
+}
+
+module.exports = { launchCommand, configure, catalogFor, open, get, send, setPermissionMode, interrupt, respond, stopAndWait, shutdownRuntimes, subscribe, runtimeForSession, isBusySession, listRuntimes, describe, handleRecord };
 
 workspaceStatus.registerProvider("claude_runtimes", (options) => ({ runtimes: listRuntimes(options).filter(item => !require("../bot-session-index.cjs").hidden(item.sessionId)) }));

@@ -69,7 +69,7 @@ export async function startBotChat(botId: string, title: string, message: string
     return { engine: "codex", id: state.threadId! };
   }
   const { session } = await (await piSessions()).startRpcSession(`__bot__${randomUUID()}`, "", cwd);
-  if (agent.model) await session.send({ type: "set_model", ...agent.model });
+  if (agent.model) await session.send({ type: "set_model", ...agent.model, persist: false });
   if (agent.effort) await session.send({ type: "set_thinking_level", level: agent.effort });
   await session.send({ type: "set_session_name", name: title });
   beforeSend?.(session.sessionId);

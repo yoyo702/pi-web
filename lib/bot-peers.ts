@@ -73,6 +73,11 @@ export function botMachines(): BotMachineView[] {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** A forwarded request must come over the Hub that owns this peer. */
+export function ownsPeer(grantId: string, id: string): boolean {
+  return peers().links.has(grantId) && !!peers().directories.get(grantId)?.some(m => m.id === id && m.state === "online");
+}
+
 /** Grants belong to the linked machine id. A reused name conveys no authority. */
 export function findMachine(ref: BotMachine): BotMachineView | undefined {
   return botMachines().find(machine => machine.id === ref.id);

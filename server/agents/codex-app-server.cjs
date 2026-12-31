@@ -496,6 +496,10 @@ function inbox(id, authorize, expected) {
   return state;
 }
 
-module.exports = { get, inbox, position, configure, withRemovalLock, isRemoving, start, create, stop, stopAndWait, shutdownRuntimes, prompt, steer, readThread, command, respond, fork, interrupt, subscribe, isClaimed, isAttached, snapshot, runtimeForSession, listRuntimes, listModels, handleProtocolMessage, failState };
+function launchCommand() {
+  return { command: runtimeOptions.command, path: (runtimeOptions.env ?? process.env).PATH ?? "/usr/bin:/bin" };
+}
+
+module.exports = { launchCommand, get, inbox, position, configure, withRemovalLock, isRemoving, start, create, stop, stopAndWait, shutdownRuntimes, prompt, steer, readThread, command, respond, fork, interrupt, subscribe, isClaimed, isAttached, snapshot, runtimeForSession, listRuntimes, listModels, handleProtocolMessage, failState };
 
 workspaceStatus.registerProvider("codex_runtimes", (options) => ({ runtimes: listRuntimes(options).filter(item => !require("../bot-session-index.cjs").hidden(item.threadId)) }));

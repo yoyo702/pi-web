@@ -200,7 +200,9 @@ export async function PATCH(request: Request) {
         } else {
           if (readWorks(id).some((w) => w.retryOf === workId && !BOT_WORK_ENDED.has(w.status))) throw badRequest("A retry is still running");
           botWork().start({ botId: id, retryOf: work.id, expectedMinutes: work.expectedMinutes, goal: work.goal, chatId: work.chatId, chatEngine: work.chatEngine, title: work.title, prompt: work.prompt,
-            project: work.workspace ? null : work, of: work.of, access: work.access, engine: work.engine, effort: work.effort, worker: work.worker, model: work.model });
+            project: work.workspace ? null : work, of: work.of, access: work.access, engine: work.engine, effort: work.effort, worker: work.worker,
+            model: work.mappedFrom ? { ...work.model, ...work.mappedFrom } : work.model,
+            modelSource: work.mappedFrom ? "worker" : work.modelSource, relayWorkerId: work.relayWorkerId });
           if (canArchiveWork(work)) patchWork(id, workId, { archivedRun: seen });
         }
         break;

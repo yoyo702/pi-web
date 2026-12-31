@@ -5,10 +5,13 @@ import { realpathSync } from "node:fs";
 import { sessionState } from "./bot-engines";
 import { listPiSessions, readActiveConversation, resolveSessionPath } from "./session-reader";
 import type { SessionInfo } from "./types";
-import type { BotEngine, BotGrant } from "./bot-types";
+import type { BotEngine, BotGrant, BotToolStep, BotWork } from "./bot-types";
 import { listWorktrees } from "./worktree";
 
-export interface ProjectSession { engine: BotEngine; id: string; title: string; project: string; cwd: string; updatedAt: string; state: "running" | "waiting" | "idle" }
+export interface ProjectSession { engine: BotEngine; id: string; title: string; project: string; cwd: string; updatedAt: string; state: "running" | "waiting" | "idle";
+  /** The worker is live but has no readable transcript yet. Never used to adopt a session. */
+  transcript?: "pending"; recentTools?: BotToolStep[]; quietSince?: number;
+}
 export interface SessionMessage { role: "user" | "assistant"; text: string }
 
 const PER_ENGINE = 15;
@@ -154,7 +157,8 @@ export async function readLastReply(engine: BotEngine, id: string, cwd: string, 
 }
 
 /** Finds a session in the granted projects by id; throws when it is somewhere else. */
-export async function findProjectSession(grants: BotGrant[], engine: BotEngine, id: string): Promise<ProjectSession & { grant: BotGrant }> {
+export async function findProjectSession(grants: BotGrant[], engine: BotEngine, id: string,
+  live?: () => BotWork | undefined): Promise<ProjectSession & { grant: BotGrant }> {
   if (hidden(id)) throw new Error("会话仅在所属 Bot 的 Tasks 中可见");
   const places = await grantedPlaces(grants);
   if (engine === "claude") {
@@ -174,6 +178,22 @@ export async function findProjectSession(grants: BotGrant[], engine: BotEngine, 
       const session = await codex().requireSession(id).catch(() => undefined);
       const grant = locate(session?.cwd);
       if (grant && session) return { ...projectSession(engine, grant, codex().withSummary(session)), grant };
+    }
+  }
+  // Pi may not create a file until the first response. Resolve the task again
+  // after asynchronous discovery, using the same project/worktree boundary.
+  const work = live?.();
+  if (work && work.sessionId === id && work.engine === engine && work.cwd && !work.machine &&
+      !work.adopted && !work.takeover && !work.privateChat && !work.stopWanted && !work.once &&
+      (work.status === "running" || work.status === "waiting_user") && !hidden(id)) {
+    const cwd = work.cwd;
+    const place = places.find(({ grant, folders }) => grant.projectRoot === work.projectRoot && folders.has(cwd));
+    if (place) {
+      const recentTools = work.recentTools;
+      const last = Math.max(work.runAt ?? work.createdAt, work.askedAt ?? 0, recentTools?.at(-1)?.at ?? 0);
+      return { engine, id, cwd, grant: place.grant, project: place.grant.label, title: work.title,
+        state: work.status === "waiting_user" ? "waiting" : "running", updatedAt: new Date(last).toISOString(),
+        transcript: "pending", recentTools, quietSince: work.quietSince };
     }
   }
   throw new Error(`授权的项目里没有编号为 ${id} 的 ${engine} 会话`);

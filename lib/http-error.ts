@@ -6,7 +6,7 @@ import { NextResponse } from "next/server";
  * them as server failures.
  */
 export class HttpError extends Error {
-  constructor(readonly status: number, message: string, readonly details?: { code: string; memory?: Record<string, unknown> }) {
+  constructor(readonly status: number, message: string, readonly details?: { code: string; model?: string; memory?: Record<string, unknown> }) {
     super(message);
     this.name = "HttpError";
   }

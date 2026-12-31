@@ -10,6 +10,8 @@
 // Work in a project of another machine runs there, under a stand-in for the Bot (bot-guests.ts) and by the same
 // rules. Its entry here waits for its turn and for that machine, is handed over once, and then only follows
 // what the machine tells: whatever changes the work is asked of that machine, never done here.
+import { readModelMappings } from "./bot-model-mappings";
+import { mappedBotModel } from "./bot-types";
 import { checkIncomingSkills, loadBotSkills, portableSkill } from "./bot-skill-catalog";
 import { consolidation, collectLearning, learningInstruction } from "./bot-learning";
 import { sharedNotes } from "./bot-memory";
@@ -29,7 +31,7 @@ import { botDiff, reviewedFiles, unusedCheckout, createBotWorktree, discardBotWo
 import { callMachine, PeerUnreachable } from "./bot-peers";
 import { addWork, allBots, botDir, readRole, sessionIndex, ensureWorkspace, getBot, patchWork, readWorks, requireBot } from "./bot-store";
 import { nextInspection, updateWatch, keepsInspection } from "./bot-work-progress";
-import { memoryProject, usableMemory, type BotToolStep, botWorkRunning, controlStamp, BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_LABELS, BOT_WORK_NEWS, workDependencies, botWorkDeliverable, grantName, sameGrant, type Bot, type BotCheck, type BotEngine, type BotGrant, type BotMachine, type BotMachineState, type BotReview, type BotWork, type BotWorkNews } from "./bot-types";
+import { progressSchedule, memoryProject, usableMemory, type BotToolStep, botWorkRunning, controlStamp, BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_LABELS, BOT_WORK_NEWS, workDependencies, botWorkDeliverable, grantName, sameGrant, type Bot, type BotCheck, type BotEngine, type BotGrant, type BotMachine, type BotMachineState, type BotReview, type BotWork, type BotWorkNews } from "./bot-types";
 
 const RESTARTED = "服务重启时它还在运行，已中断；会话还在，可以用 bot_send_work 让它继续";
 /** How often failed checks go back to the session, and how often one piece of work waits for a limit. */
@@ -69,6 +71,7 @@ const validVersion = (value: unknown) => typeof value === "string" && /^[a-f0-9]
 
 export interface BotWorkDeps {
   /** `id` null starts a new session. */
+  preflight?: typeof import("./bot-preflight").preflightWorker;
   open(setup: WorkerSetup, id: string | null): Promise<WorkerSession>;
   /** Its session asks the user something, which only they can answer. */
   asking(work: BotWork): void;
@@ -85,6 +88,8 @@ export interface BotWorkDeps {
 export interface StartWork {
   expectedMinutes?: number;
   retryOf?: string;
+  modelSource?: BotWork["modelSource"];
+  relayWorkerId?: string;
   botId: string; chatId: string; chatEngine?: BotEngine; effort?: string; title: string; prompt: string;
   /** Name or grant of a project. An omitted or null project runs in the Bot workspace. */
   project?: string | null | Pick<BotGrant, "machine" | "projectRoot">;
@@ -153,6 +158,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     if ("error" in patch && !("issue" in patch)) patch.issue = undefined;
     if (patch.status) updateWatch(current(work), patch, now());
     const next = patchWork(work.botId, work.id, patch);
+    if (next) arm(next);
     deps.changed();
     return next;
   }
@@ -224,8 +230,8 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       update(work, { status: "queued", inbox: [message] });
       return void pump();
     }
-    update(work, { status: "running", inbox: undefined, runAt: now(), quietSince: undefined });
     if (follow) follow.lastAt = now();
+    update(work, { status: "running", inbox: undefined, runAt: now(), quietSince: undefined });
     await send(work, session, message);
   }
 
@@ -372,9 +378,18 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       if (work.sessionId) {
         message = waiting.length ? waiting.join("\n\n") : work.adopted ? workBrief(work, bot.name, { checks: grant?.checks }) : "请继续。";
       } else {
+        if (deps.preflight) work = update(work, { preflight: "checking" }) ?? work;
         if (!existsSync(work.projectRoot)) throw workConflict(`项目目录不存在：${work.projectRoot}`, {code:"projectMissing"});
         const reviewed = work.of ? readWorks(work.botId).find((item) => item.id === work.of) : undefined;
         if (work.of && (!reviewed?.cwd || reviewed.delivery || !existsSync(reviewed.cwd))) throw workConflict(`${work.of} 的改动已经不在了：它合并或丢弃了，或者没有开始过`, {code:"reviewMissing"});
+        if (deps.preflight) {
+          const target = reviewed?.cwd ?? work.cwd ?? work.projectRoot;
+          const checked = await deps.preflight(bot, work, requireExecution(bot, work), target);
+          if (stopped()) return void following.delete(work.id);
+          const currentGrant = requireExecution(requireBot(bot.id), work);
+          if (currentGrant.worktree !== grant?.worktree) throw workConflict("Project permissions changed", {code:"taskPermissions"});
+          work = update(work, { ...(checked && !work.model ? { model: checked, modelSource: "machine" as const } : {}) }) ?? work;
+        }
         const cut = work.access === "write" && grant?.worktree !== false && !work.worktree ? await createBotWorktree(work.projectRoot, work.id) : null;
         // Saved before the session starts: a failure from here on still knows its worktree.
         // The real folder: agents record their sessions under it, also when the project is reached through a link.
@@ -386,9 +401,14 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       }
       if (stopped()) return void following.delete(work.id);
       if (!bot.guest && work.chatId) await checkIncomingSkills(bot.id,work.chatId);
-      const session = await deps.open({ ...(!work.adopted ? { owner: { botId: bot.id, workId: work.id } } : {}), engine: work.engine, access: work.access, model: work.model, effort: work.effort, title: `[${bot.name}] ${work.title}`, cwd: work.cwd!, approvals: bot.approvals, root: work.worktree?.path }, work.sessionId);
+      const session = await deps.open({ ...(!work.adopted ? { owner: { botId: bot.id, workId: work.id } } : {}), engine: work.engine, access: work.access, model: work.model, modelSource: work.modelSource, effort: work.effort, title: `[${bot.name}] ${work.title}`, cwd: work.cwd!, approvals: bot.approvals, root: work.worktree?.path }, work.sessionId);
+      if (deps.preflight && !work.sessionId && work.engine === "pi" && work.model &&
+          (session.model?.provider !== work.model.provider || session.model?.modelId !== work.model.modelId))
+        throw workConflict("Worker model does not match the planned model", { code: "preflightMismatch" });
+      if (work.preflight === "checking") work = update(work, { preflight: "passed" }) ?? work;
       if (session.busy()) throw workConflict("这个会话正在运行别的内容，没有打断它：等它结束再派", {code:"sessionBusy"});
-      work = update(work, { sessionId: session.id }) ?? work;
+      work = update(work, { sessionId: session.id,
+        ...(session.model && !work.model && !work.adopted ? { model: session.model, modelSource: "machine" as const } : {}) }) ?? work;
       if (stopped()) return void following.delete(work.id);
       const latest = requireBot(work.botId);
       requireExecution(latest, work);
@@ -407,7 +427,10 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       await send(work, session, message);
     } catch (error) {
       if (stopped()) release(work.id);
-      else await fail(work, error);
+      else {
+        if (work.preflight === "checking") update(work, { preflight: "failed" });
+        await fail(work, error);
+      }
     }
   }
 
@@ -469,6 +492,9 @@ export function createBotWorkManager(deps: BotWorkDeps) {
         return [{id:s.id,workId:known.id,botId:work.botId,name:s.name.slice(0,60),state:s.state,startedAt:s.startedAt,
           projectLabel:known.projectLabel,projectRoot:known.projectRoot,url:config?.url===s.url ? config?.url : undefined}];
       }) : undefined,
+      ...(!known.model && news.model && !known.adopted && news.engine === "pi" ? { modelSource: "machine" as const } : {}),
+      ...(known.modelSource === "relay" ? { model: known.model } : {}),
+      ...(news.engine && news.engine !== known.engine ? { modelSource: undefined, mappedFrom: undefined, relayWorkerId: undefined, model: news.model } : {}),
       result:remoteResult, dispatched: true, syncedAt: news.at,
       ...(outcome && !silent ? { reportPending: true as const } : withdraw ? { reportPending: undefined } : {}) }) ?? known;
     if (quiet && !silent && !pendingReview) requestInspection(requireBot(work.botId), saved, "silent");
@@ -490,12 +516,19 @@ export function createBotWorkManager(deps: BotWorkDeps) {
         sharedNotes(work.botId,memoryProject(work)).filter(usableMemory);
       const instructions = [rules, learningInstruction(work),
         ...notes.map(n => "项目记忆（需核实） · " + n.title + " · " + n.body)].filter(Boolean).join("\n").slice(0,12000);
-      const news = await ask(work, "start", { work: { ...(work.once ? {once:true} : {}), ...(requestedSkills.length ? {requestedSkills} : {}), id: work.id, title, prompt, engine, worker, model, effort, access, projectRoot, adopted, of, cwd, sessionId, inbox, createdAt, rules: instructions || undefined } });
+      const checked = deps.preflight && !work.sessionId && !adopted;
+      const relay = work.modelSource === "relay";
+      const news = await ask(work, checked ? "start-checked" : relay ? "start-relay" : "start", { ...(checked && relay && { viaBot: true }), work: { ...(work.once ? {once:true} : {}), ...(requestedSkills.length ? {requestedSkills} : {}), id: work.id, title, prompt, engine, worker, model, effort, access, projectRoot, adopted, of, cwd, sessionId, inbox, createdAt, rules: instructions || undefined } });
       unanswered.delete(work.id);
       if (current(work)?.status === "stopped") await stopThere(update(work, { dispatched: true }) ?? work);
       else { update(work, { inbox: undefined }); apply(work, news); }
     } catch (error) {
-      if (error instanceof PeerUnreachable) { if (error.sent) unanswered.set(work.id, now() + HAND_OVER_AGAIN); }
+      if (deps.preflight && error instanceof HttpError && [400, 409].includes(error.status) &&
+          /Unknown operation|还不支持「start-checked」/.test(error.message)) {
+        update(work, { preflight: "failed" });
+        await fail(work, workConflict("Update the Hub and the execution machine before dispatch", {code:"preflightUpdate"}));
+      }
+      else if (error instanceof PeerUnreachable) { if (error.sent) unanswered.set(work.id, now() + HAND_OVER_AGAIN); }
       else { unanswered.delete(work.id); if (current(work)?.status !== "stopped") await fail(work, error); }
     } finally { sending.delete(work.id); void pump(); }
   }
@@ -533,6 +566,8 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       return workConflict(`「${work.projectLabel}」的${work.access === "write" ? "写" : "读"}授权已被收回`, {code:work.access==="write"?"writeRevoked":"readRevoked",params:{project:work.projectLabel}});
     }
     if (works.filter(occupies).length >= bot.limits.maxConcurrent) return "wait";
+    if (work.machine && deps.remote?.state(work.machine) === "too_old")
+      return workConflict("Update the execution machine", { code: "preflightUpdate" });
     if (work.machine) return sending.has(work.id) || (unanswered.get(work.id) ?? 0) > now() || deps.remote?.state(work.machine) !== "online" ? "wait" : "ready";
     if (inPlace(work) && everywhere.some((other) => other.id !== work.id && active(other) && other.projectRoot === work.projectRoot && inPlace(other))) return "wait";
     return "ready";
@@ -546,8 +581,9 @@ export function createBotWorkManager(deps: BotWorkDeps) {
           const bot = getBot(id);
           if (!bot || closed) break;
           settle(bot);
-          if (bot.paused) break;
           const works = readWorks(id);
+          for (const work of works) arm(work, bot);
+          if (bot.paused) break;
           const everywhere = allBots().flatMap((other) => readWorks(other.id));
           const ready = works.filter((work) => work.status === "queued" && !work.dispatched).map((work) => ({ work, gate: gate(bot, work, works, everywhere) })).find((item) => item.gate !== "wait");
           if (!ready) break;
@@ -581,59 +617,110 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     if (saved) deps.report(saved);
   }
 
-  /** Every half minute: work that went silent, runs too long, or whose usage limit has reset. */
+  // One replaceable timer per task. The owner times progress on its own clock;
+  // only the machine running a session can enforce silence and runtime limits.
+  const deadlines = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>();
+  function arm(work: BotWork, bot = getBot(work.botId)) {
+    const key = lockOf(work);
+    const previous = deadlines.get(key);
+    let at = Infinity;
+    if (!closed && bot && !work.takeover && !work.stopWanted) {
+      if (botWorkRunning(work)) {
+        const state = !work.machine && work.status === "running" ? following.get(work.id) : undefined;
+        if (!bot.guest && !state?.stopping && !delivering.has(key)) {
+          const review = progressSchedule(work, bot.limits).due;
+          // A review may still be in flight when the next deadline arrives.
+          // Never spin on an overdue wake, or duplicate an unacknowledged one.
+          if (review != null && (review > now() || !work.reportPending || work.inspection?.reason === "silent")) at = review;
+        }
+        if (state?.session && !state.stopping && !delivering.has(key)) {
+          if (work.runAt != null) at = Math.min(at, work.runAt + bot.limits.maxMinutes * MINUTE);
+          if (!work.quietSince) at = Math.min(at, state.lastAt + bot.limits.quietMinutes * MINUTE);
+        }
+      } else if (!work.machine && work.status === "queued" && work.resumeAt && work.resumeAt > now()) {
+        at = work.resumeAt;
+      }
+    }
+    if (previous?.at === at) return;
+    if (previous) { clearTimeout(previous.timer); deadlines.delete(key); }
+    if (!Number.isFinite(at)) return;
+    const { id, botId } = work;
+    const timer = setTimeout(() => {
+      if (closed || deadlines.get(key)?.timer !== timer) return;
+      deadlines.delete(key);
+      try {
+        const owner = getBot(botId), latest = owner && readWorks(botId).find(item => item.id === id);
+        if (!owner || !latest) return;
+        if (checkWork(owner, latest)) void pump();
+        // Activity can postpone silence without writing the ledger. Re-read after
+        // checking so an old timer never reinstates a finished or suspended turn.
+        if (!deadlines.has(key)) {
+          const saved = current(latest);
+          if (saved) arm(saved, owner);
+        }
+      } catch (error) { console.error("[bots] task deadline failed:", error); }
+    }, Math.max(1, Math.min(at - now(), 2_147_483_647)));
+    timer.unref?.();
+    deadlines.set(key, { at, timer });
+  }
+
+  /** The slower maintenance sweep also recovers missed deadlines after sleep. */
   function tick(): void {
     let due = false;
-    for (const bot of allBots()) for (let work of worksOf(bot)) {
-      if (work.memoryRetry && !work.reportPending && work.memoryRetry.at<=now() && !bot.paused) {
-        if (consolidation(work)?.key===work.memoryRetry.key) {
-          const pending=update(work,{reportPending:true});
-          if (pending) deps.report(pending);
-        } else update(work,{memoryRetry:undefined});
-      }
-      // A running child is context, not evidence of forward progress. Keep both deadlines.
-      if (!work.machine && work.status==="running") {
-        const backgroundAgents = following.get(work.id)?.session?.background?.() || undefined;
-        if (backgroundAgents !== work.backgroundAgents) work = update(work,{backgroundAgents}) ?? work;
-      }
-      if (bot.guest && botWorkRunning(work)) {
-        // Coalesce remote progress on the existing tick, never one write per event.
-        const steps = stepsOf(work);
-        if (steps && JSON.stringify(steps) !== JSON.stringify(work.recentTools)) update(work, { recentTools: steps });
-      }
-      if (work.machine) {
-        requestInspection(bot, work, "late");
-        due ||= !BOT_WORK_ENDED.has(work.status) || !!work.stopWanted;
-        continue;
-      }
-      if (work.takeover === "waiting") {
-        if (!following.get(work.id)?.session?.busy()) take(work);
-        continue;
-      }
-      if (work.takeover) continue;
-      if (botWorkDeliverable(work) && work.change?.files === 0 && now() - (work.endedAt ?? now()) > UNCHANGED_KEPT) void tidy(work);
-      if (work.status === "queued" && work.resumeAt && work.resumeAt <= now()) due = true;
-      const session = following.get(work.id)?.session;
-      if (following.get(work.id)?.stopping || delivering.has(lockOf(work))) continue;
-      if (work.status === "checking" || (work.status === "running" && !session)) requestInspection(bot, work, "late");
-      if (work.status !== "running" || !session) continue;
-      const state = following.get(work.id)!;
-      if (state.waitingForChildren && !work.backgroundAgents && !session.busy()) {
-        childrenIdle(work, state);
-        continue;
-      }
-      if (now() - (work.runAt ?? now()) >= bot.limits.maxMinutes * MINUTE) {
-        const recentTools = stepsOf(work);
-        void halt(work).then(() => finish(work, { status: "failed", recentTools, issue: {code:"timeoutError",params:{minutes:bot.limits.maxMinutes}}, error: `运行超过 ${bot.limits.maxMinutes} 分钟的上限，已停止；会话还在，可以用 bot_send_work 让它继续` })).catch(() => {
-          const saved = current(work);
-          if (saved) requestInspection(bot, saved, "late");
-        });
-      } else if (!work.quietSince && now() - following.get(work.id)!.lastAt >= bot.limits.quietMinutes * MINUTE) {
-        const saved = update(work, { quietSince: following.get(work.id)!.lastAt });
-        if (saved && !bot.guest) requestInspection(bot, saved, "silent");
-      } else requestInspection(bot, work, "late");
+    for (const bot of allBots()) for (const work of worksOf(bot)) {
+      if (checkWork(bot, work)) due = true;
     }
     if (due) void pump();
+  }
+
+  function checkWork(bot: Bot, work: BotWork): boolean {
+    if (work.memoryRetry && !work.reportPending && work.memoryRetry.at<=now() && !bot.paused) {
+      if (consolidation(work)?.key===work.memoryRetry.key) {
+        const pending=update(work,{reportPending:true});
+        if (pending) deps.report(pending);
+      } else update(work,{memoryRetry:undefined});
+    }
+    // A running child is context, not evidence of forward progress. Keep both deadlines.
+    if (!work.machine && work.status==="running") {
+      const backgroundAgents = following.get(work.id)?.session?.background?.() || undefined;
+      if (backgroundAgents !== work.backgroundAgents) work = update(work,{backgroundAgents}) ?? work;
+    }
+    if (bot.guest && botWorkRunning(work)) {
+      // Coalesce remote progress on the existing tick, never one write per event.
+      const steps = stepsOf(work);
+      if (steps && JSON.stringify(steps) !== JSON.stringify(work.recentTools)) update(work, { recentTools: steps });
+    }
+    if (work.machine) {
+      requestInspection(bot, work, "late");
+      return !BOT_WORK_ENDED.has(work.status) || !!work.stopWanted;
+    }
+    if (work.takeover === "waiting") {
+      if (!following.get(work.id)?.session?.busy()) take(work);
+      return false;
+    }
+    if (work.takeover) return false;
+    if (botWorkDeliverable(work) && work.change?.files === 0 && now() - (work.endedAt ?? now()) > UNCHANGED_KEPT) void tidy(work);
+    if (work.status === "queued" && work.resumeAt && work.resumeAt <= now()) return true;
+    const session = following.get(work.id)?.session;
+    if (following.get(work.id)?.stopping || delivering.has(lockOf(work))) return false;
+    if (work.status === "checking" || (work.status === "running" && !session)) requestInspection(bot, work, "late");
+    if (work.status !== "running" || !session) return false;
+    const state = following.get(work.id)!;
+    if (state.waitingForChildren && !work.backgroundAgents && !session.busy()) {
+      childrenIdle(work, state);
+      return false;
+    }
+    if (now() - (work.runAt ?? now()) >= bot.limits.maxMinutes * MINUTE) {
+      const recentTools = stepsOf(work);
+      void halt(work).then(() => finish(work, { status: "failed", recentTools, issue: {code:"timeoutError",params:{minutes:bot.limits.maxMinutes}}, error: `运行超过 ${bot.limits.maxMinutes} 分钟的上限，已停止；会话还在，可以用 bot_send_work 让它继续` })).catch(() => {
+        const saved = current(work);
+        if (saved) requestInspection(bot, saved, "late");
+      });
+    } else if (!work.quietSince && now() - following.get(work.id)!.lastAt >= bot.limits.quietMinutes * MINUTE) {
+      const saved = update(work, { quietSince: following.get(work.id)!.lastAt });
+      if (saved && !bot.guest) requestInspection(bot, saved, "silent");
+    } else requestInspection(bot, work, "late");
+    return false;
   }
 
   /** One Bot whose files cannot be read never holds up the others. */
@@ -694,8 +781,14 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     pump,
     tick,
     stepsOf,
+    refreshDeadline: arm,
     /** The server is stopping: queued work stays queued. */
-    close() { closed = true; for (const { checks } of following.values()) checks?.abort(); },
+    close() {
+      closed = true;
+      for (const { timer } of deadlines.values()) clearTimeout(timer);
+      deadlines.clear();
+      for (const { checks } of following.values()) checks?.abort();
+    },
     /** Resolves when no start is in progress (tests). */
     idle: () => pumping,
 
@@ -735,10 +828,21 @@ export function createBotWorkManager(deps: BotWorkDeps) {
         id: `w-${randomBytes(4).toString("hex")}`, botId: bot.id, chatId: input.chatId, goal:input.goal?.trim().slice(0,120)||undefined, title, prompt, engine: input.engine ?? bot.workers[0].engine,
         ...(input.chatEngine && input.chatEngine !== "pi" ? { chatEngine: input.chatEngine } : {}), ...(input.worker ? { worker: input.worker } : {}), ...(input.effort ? { effort: input.effort } : {}),
         ...(grant.machine ? { machine: grant.machine } : {}), projectRoot: grant.projectRoot, projectLabel: grantName(grant), access: input.access,
-        ...(project == null ? { workspace: true as const } : {}), ...(input.once ? { once: true as const, onceWorktree: grant.worktree } : {}), ...(after ? { after } : {}), ...(reviewed ? { of: reviewed.id } : {}), ...(input.model ? { model: input.model } : {}),
+        ...(project == null ? { workspace: true as const } : {}), ...(input.once ? { once: true as const, onceWorktree: grant.worktree } : {}), ...(after ? { after } : {}), ...(reviewed ? { of: reviewed.id } : {}), ...(input.model ? { model: input.model, modelSource: input.modelSource ?? "worker", ...(input.relayWorkerId && { relayWorkerId: input.relayWorkerId }) } : {}),
         ...(input.session ? { adopted: true as const } : {}),
         status: "queued", cwd: input.session?.cwd ?? null, sessionId: input.session?.id ?? null, createdAt: now(), startedAt: null, endedAt: null,
       };
+      // Map only inherited or work-type selections. Explicit destination choices
+      // (including relay) are already resolved and must not be redirected.
+      if (work.machine && work.engine === "pi" && work.model && !work.adopted && !work.once &&
+          (work.modelSource === "chat" || work.modelSource === "worker")) {
+        const target = mappedBotModel(readModelMappings(work.machine.id).rules, work.model);
+        if (target) {
+          work.mappedFrom = { provider: work.model.provider, modelId: work.model.modelId };
+          work.model = { ...work.model, ...target };
+          work.modelSource = "mapping";
+        }
+      }
       if (input.retryOf) work.retryOf = input.retryOf;
       if (input.expectedMinutes !== undefined) {
         if (!Number.isInteger(input.expectedMinutes) || input.expectedMinutes < 1 || input.expectedMinutes > BOT_LIMITS.minutesMax)
@@ -825,7 +929,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
           : "Resume the interrupted task in this checkout. Check progress before repeating any work. Ask again for any permission still required."] : [];
         const next=update(work,{status:"queued",pausedAt:undefined,endedAt:null,ask:undefined,error:undefined,
           reportPending:undefined,memoryRetry:undefined,checks:undefined,skippedChecks:undefined,checksAtState:undefined,checkRounds:undefined,checkedState:undefined,
-          inbox:[...instructions,...(work.inbox??[])], ...(switching?{engine,model:undefined,effort:undefined,sessionId:null,
+          inbox:[...instructions,...(work.inbox??[])], ...(switching?{engine,model:undefined,modelSource:undefined,mappedFrom:undefined,preflight:undefined,relayWorkerId:undefined,effort:undefined,sessionId:null,
             previousSessions:[...(work.previousSessions??[]),{engine:work.engine,id:work.sessionId!}].slice(-20)}:{})});
         if(!next)throw conflict("Task removed");
         return next;

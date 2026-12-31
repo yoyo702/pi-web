@@ -14,6 +14,7 @@ import { listServices, startService, stopServices } from "./bot-commands";
 import { botQuestions, installBotAgents } from "./bot-agents";
 import { incoming, resumeDelegations } from "./bot-delegation";
 import { chatOwner, cliWakeSession, failHandoffs, handOver, recoverHandoffs, settleHandoffs, startBotChat } from "./bot-chats";
+import { preflightWorker } from "./bot-preflight";
 import { openWorker, piSessions, sessionState } from "./bot-engines";
 import { createBotGuests, readGuestDiff, type BotGuests } from "./bot-guests";
 import { answerCall, callMachine, machineState, onPeersChanged, setDirectory } from "./bot-peers";
@@ -153,7 +154,10 @@ function create(): Shared {
         if (!work) continue;
         botId = work.botId;
         // The Bot may have sent it on already and it may have ended again: that outcome is still to come.
-        if (entry.reasons.includes(outcomeOf(work))) patchWork(work.botId, work.id, { reportPending: undefined, memoryRetry:nextConsolidation(work,Date.now()) });
+        if (entry.reasons.includes(outcomeOf(work))) {
+          const saved = patchWork(work.botId, work.id, { reportPending: undefined, memoryRetry:nextConsolidation(work,Date.now()) });
+          if (saved) manager.refreshDeadline(saved);
+        }
       }
       if (botId) setRounds(botId, chatId, roundsOf(botId, chatId) + 1);
       botsChanged();
@@ -179,7 +183,7 @@ function create(): Shared {
     warn: (message) => console.warn(`[bots] ${message}`),
   });
   const manager = createBotWorkManager({
-    open: openWorker,
+    open: openWorker, preflight: preflightWorker,
     asking(work) {
       // Claude and Codex notify of their own approvals.
       if (work.engine === "pi") notifyAsking({ botId: work.botId, targetId: work.sessionId!, cwd: work.cwd ?? work.projectRoot, projectRoot: work.projectRoot, title: work.title, detail: work.ask?.text ?? "Waiting for your answer in its session" });
@@ -252,6 +256,7 @@ export function startBots(): void { shared(); }
 export async function hubBotCall(grantId: string, op: unknown, body: Record<string, unknown>): Promise<unknown> {
   if (op === "directory") setDirectory(grantId, body.machines);
   else if (op === "answer") answerCall(body);
+  else if (op === "pi-relay") return (await import("./bot-model-relay")).handleModelRelay(grantId, body.from, (body.input ?? {}) as Record<string, unknown>);
   else if (op === "diff") return readGuestDiff(body.from, (body.input ?? {}) as Record<string, unknown>);
   else if (op === "delegate") { shared(); return incoming(grantId, body); }
   else return shared().guests.handle(body.from, String(op), (body.input ?? {}) as Record<string, unknown>);

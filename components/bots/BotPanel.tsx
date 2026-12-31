@@ -1,5 +1,6 @@
 "use client";
 
+import { TaskMapping } from "./BotModelMappings";
 import { workErrorText } from "@/lib/bot-work-error";
 import { rememberWorkOrigin } from "@/lib/bot-work-origin";
 import { formatMessage as fmt } from "@/lib/ui-messages";
@@ -207,6 +208,7 @@ function Task({ bot, work, busy, change }: { bot: BotView; work: BotWork; busy: 
   const waiting = work.status === "queued" ? dependencies.filter(id => related(id)?.status !== "done") : [];
   const names = (ids: string[]) => ids.map(id => related(id)?.title ?? id).join(" · ");
   const activity = messages.botActivity, desk=messages.botDesk;
+  const modelSource = work.modelSource && { chat: desk.modelFromChat, worker: desk.modelFromWorker, machine: desk.modelFromMachine, override: desk.modelOverride, relay: desk.modelRelay, mapping: work.mappedFrom ? fmt(desk.modelMappedFrom, { model: work.mappedFrom.provider + "/" + work.mappedFrom.modelId }) : "" }[work.modelSource];
   const canControl=!work.takeover && !work.once && !work.adopted && !work.delivery && !question;
   const resumable=!!work.pausedAt || work.status==="interrupted";
   const control=(verb:"pause"|"resume"|"switch",engine?:typeof work.engine)=>{
@@ -229,6 +231,7 @@ function Task({ bot, work, busy, change }: { bot: BotView; work: BotWork; busy: 
   return <li data-state={work.status}>
     <button type="button" className="bot-task-open" aria-expanded={open} onClick={() => setOpen(!open)}>
       <TaskSummary bot={bot} work={work} />
+      {work.preflight === "checking" && work.status === "running" && <small>{desk.preflightChecking}</small>}
       {work.of && <small>{fmt(activity.reviewOf, { title: names([work.of]) })}</small>}
       {waiting.length > 0 ? <small>{dependencies.length > 1 && fmt(activity.progress, { done: dependencies.length - waiting.length, total: dependencies.length }) + " · "}{fmt(activity.waitingFor, { title: names(waiting) })}</small>
         : dependencies.length > 0 && <small>{fmt(activity.after, { title: names(dependencies) })}</small>}
@@ -239,6 +242,10 @@ function Task({ bot, work, busy, change }: { bot: BotView; work: BotWork; busy: 
     {!!work.checks?.length && <div className="bot-checks">{work.checks.map((check) => check.ok ? <span key={check.command} data-ok="true">✓ {check.command}</span> : <details key={check.command} data-ok="false"><summary>✕ {check.command}</summary><pre>{check.output || t.noOutput}</pre></details>)}</div>}
     {!!work.missingSkills?.length && <p>{l.missingRemote} {work.missingSkills.join(", ")}</p>}
     {work.error && !failed && <p>{authError ?? workErrorText(work,desk)}</p>}
+    {work.status === "failed" && machine && work.engine === "pi" && work.model && !work.once && !work.adopted &&
+      !archived && !work.takeover && !["override", "relay", "machine"].includes(work.modelSource ?? "") &&
+      (work.issue?.code === "modelUnavailable" || work.error?.startsWith("Model not found:")) &&
+      <TaskMapping bot={bot} machine={machine} model={work.mappedFrom ?? work.model}/>}
     {open && <div className="bot-task-detail">
       {!work.once && !work.takeover && <BotEvidence botId={bot.id} work={work.id}
         revision={JSON.stringify([work.endedAt, work.assessment, work.retrospective, work.inspection?.correctionRequested, work.reportPending])} />}
@@ -266,7 +273,9 @@ function Task({ bot, work, busy, change }: { bot: BotView; work: BotWork; busy: 
         </>}
       </div>
       {work.result && <MarkdownBody className="bot-delivery-report">{work.result}</MarkdownBody>}
-      <dl><dt>{access.sections.agent}</dt><dd>{BOT_ENGINE_LABELS[work.engine]}{work.model?.modelId ? ` · ${work.model.modelId}` : ""}{work.effort || work.model?.thinkingLevel ? ` · ${work.effort || work.model?.thinkingLevel}` : ""}</dd><dt>{t.access}</dt><dd>{work.access === "read" ? chat.read : work.worktree ? fmt(t.writeBranch, { branch: work.worktree.branch }) : t.writeFolder}</dd>{work.startedAt && <><dt>{t.took}</dt><dd>{took(work.startedAt, work.endedAt ?? now(), language)}</dd></>}</dl>
+      <dl>{work.preflight && work.preflight !== "checking" && <><dt>{desk.preflight}</dt>
+        <dd>{work.preflight === "passed" ? desk.preflightPassed : desk.preflightFailed}</dd></>}
+        <dt>{access.sections.agent}</dt><dd>{BOT_ENGINE_LABELS[work.engine]}{work.model?.modelId && <> · {work.model.provider && work.model.provider + "/"}{work.model.modelId}{modelSource && ` (${modelSource})`}</>}{work.effort || work.model?.thinkingLevel ? ` · ${work.effort || work.model?.thinkingLevel}` : ""}{work.relayUsage && <> · {fmt(desk.relayUsage, work.relayUsage)}</>}</dd><dt>{t.access}</dt><dd>{work.access === "read" ? chat.read : work.worktree ? fmt(t.writeBranch, { branch: work.worktree.branch }) : t.writeFolder}</dd>{work.startedAt && <><dt>{t.took}</dt><dd>{took(work.startedAt, work.endedAt ?? now(), language)}</dd></>}</dl>
     </div>}
     <span className="bot-actions">
       {canControl && (!ended || resumable) && <button type="button" className="bot-button" disabled={locked || (resumable && bot.paused)}

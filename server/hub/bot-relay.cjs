@@ -18,7 +18,7 @@ const PATH = "/api/hub-link/bots";
 const CALL_MS = 60_000;
 const MERGE_MS = 360_000;
 const OPERATIONS = new Map([["start", CALL_MS], ["message", CALL_MS], ["correct", CALL_MS], ["control", CALL_MS], ["rework", CALL_MS], ["stop", CALL_MS], ["permit", CALL_MS], ["reply", CALL_MS], ["delegate", CALL_MS], ["settings", CALL_MS], ["diff", CALL_MS], ["review", CALL_MS], ["merge", MERGE_MS], ["discard", MERGE_MS],
-  ["service", MERGE_MS], ["news", CALL_MS], ["sessions", CALL_MS], ["session", CALL_MS]]);
+  ["service", MERGE_MS], ["news", CALL_MS], ["sessions", CALL_MS], ["pi-models", CALL_MS], ["start-relay", CALL_MS], ["start-checked", CALL_MS], ["pi-relay", CALL_MS], ["session", CALL_MS]]);
 /** Calls of one machine at once. */
 const MAX_CALLS = 32;
 const RETRY_MS = 30_000;

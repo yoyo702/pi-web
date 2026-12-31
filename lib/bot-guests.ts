@@ -102,9 +102,10 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
   const projects = (roots: unknown): BotGrant[] => getProjectCatalog().projects.filter((item) => Array.isArray(roots) && roots.includes(item.projectRoot))
     .map(({ projectRoot, label }) => ({ projectRoot, label, access: "read", worktree: true }));
 
-  async function start(botId: string, input: Input): Promise<BotWork> {
+  async function start(botId: string, input: Input, relay: boolean): Promise<BotWork> {
     const { id, title, prompt, engine, access, projectRoot, worker, model, effort, adopted, of, sessionId, inbox, createdAt, rules } = (input.work ?? {}) as Partial<BotWork>;
     if (typeof id !== "string" || !/^w-[0-9a-f]{8}$/.test(id) || !title || !prompt || prompt.length > BOT_LIMITS.prompt || !BOT_ENGINES.includes(engine!) || (access !== "read" && access !== "write")) throw badRequest("看不懂派来的活：两边的 TianForge 版本可能不一样");
+    if (relay && (engine !== "pi" || !model?.provider || !model.modelId || adopted || sessionId || (input.work as BotWork).once)) throw refused();
     const [guestGrant] = grantsOf([input.grant]);
     if (guestGrant.machine || guestGrant.projectRoot !== projectRoot || guestGrant.access !== access) throw refused();
     const [project] = projects([projectRoot]);
@@ -117,7 +118,7 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
     const skills = !adopted && machine ? await incomingSkills(machine.id,project.projectRoot,refs) : [];
     const missingSkills = refs.filter(r=>!skills.some(s=>s.name===r.name && s.version===r.version && s.skillPackage===r.source)).map(r=>r.source);
     return manager.accept({ guestGrant, ...((input.work as BotWork).once === true ? {once:true} : {}), ...(refs.length ? {requestedSkills:refs,missingSkills} : {}), id, botId, chatId: "", title: title.slice(0, BOT_LIMITS.workTitle), prompt, engine: engine!, access, projectRoot: project.projectRoot, projectLabel: project.label,
-      ...(typeof rules === "string" ? { rules: rules.slice(0, 12000) } : {}), ...(worker ? { worker } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(adopted ? { adopted } : {}), ...(of && access === "read" ? { of } : {}), ...(inbox?.length ? { inbox } : {}),
+      ...(typeof rules === "string" ? { rules: rules.slice(0, 12000) } : {}), ...(worker ? { worker } : {}), ...(relay ? {modelSource: "relay" as const} : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(adopted ? { adopted } : {}), ...(of && access === "read" ? { of } : {}), ...(inbox?.length ? { inbox } : {}),
       status: "queued", cwd: own?.cwd ?? null, sessionId: own?.id ?? null, createdAt: createdAt ?? Date.now(), startedAt: null, endedAt: null });
   }
 
@@ -135,10 +136,26 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
       if (getBot(input.botId) && isOthers(readWorks(input.botId).find((work) => work.id === news.id)?.machine, machine)) throw refused();
       return manager.follow(input.botId, news.id, news);
     }
+    if (op === "pi-models") {
+      if (!projects(input.roots).length) throw refused();
+      // Local snapshot only. No project extensions, credentials, URLs, or model configuration cross the Hub.
+      const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
+      const { installAccountModelDiscovery } = await import("./account-model-discovery");
+      const runtime = await ModelRuntime.create({ refreshOnCreate: false });
+      await runtime.refresh({ allowNetwork: false });
+      await installAccountModelDiscovery(runtime);
+      return { models: runtime.getAvailableSnapshot().slice(0, 500).map(({ provider, id }) => ({ provider, modelId: id })) };
+    }
     if (op === "sessions") return { sessions: await listProjectSessions(projects(input.roots), { engine: input.engine as BotEngine | undefined, query: typeof input.query === "string" ? input.query : undefined }) };
     if (op === "session") {
-      const { grant, ...session } = await findProjectSession(projects(input.roots), input.engine as BotEngine, String(input.id));
-      return { session: { ...session, projectRoot: grant.projectRoot }, messages: input.messages === 0 ? [] : await readProjectSession(session.engine, session.id, session.cwd, typeof input.messages === "number" ? input.messages : undefined) };
+      const { grant, ...session } = await findProjectSession(projects(input.roots), input.engine as BotEngine, String(input.id), () => {
+        if (typeof input.botId !== "string" || typeof input.workId !== "string" || input.messages === 0) return;
+        const guest = getGuest(input.botId);
+        if (!guest?.guest || guest.guest.botId !== input.botId || isOthers(guest.guest.machine, machine)) return;
+        const work = readWorks(guest.id).find(w => w.id === input.workId);
+        if (work && grantOf(guest, work)) return { ...work, recentTools: manager.stepsOf(work) };
+      });
+      return { session: { ...session, projectRoot: grant.projectRoot }, messages: input.messages === 0 || session.transcript === "pending" ? [] : await readProjectSession(session.engine, session.id, session.cwd, typeof input.messages === "number" ? input.messages : undefined) };
     }
     const { id: botId, ...settings } = (input.bot ?? {}) as { id?: string } & Pick<BotInput, "name" | "approvals" | "limits" | "notify" | "paused">;
     const workId = String(input.workId ?? "");
@@ -175,7 +192,7 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
       if (!work || work.machine || work.adopted) throw notFound("No worktree to review");
       return readWorkReview(work);
     }
-    if (!guest && op !== "start") throw notFound("没有这个 Bot 派来的活");
+    if (!guest && op !== "start" && op !== "start-relay" && op !== "start-checked") throw notFound("没有这个 Bot 派来的活");
     const { id } = saveGuest(botId, machine, settings);
     // A later task for this project must never change another task's capabilities.
     const executing = ["correct", "message", "rework", "reply"].includes(op) ||
@@ -188,7 +205,9 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
       patchWork(id, workId, { guestGrant: grant });
     }
     switch (op) {
-      case "start": return stamped(workOf(id, (await start(id, input)).id));
+      case "start-checked":
+      case "start-relay":
+      case "start": return stamped(workOf(id, (await start(id, input, op === "start-relay" || (op === "start-checked" && input.viaBot === true))).id));
       case "settings": void manager.pump(); return {};
       case "control":
         if(input.action!=="pause" && input.action!=="resume" && input.action!=="switch") throw badRequest("Invalid task control");

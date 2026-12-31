@@ -41,6 +41,15 @@ export interface BotGrant {
 
 /** Claude and Codex models have no provider: it is empty. */
 export interface BotModel { provider: string; modelId: string }
+export interface BotModelMapping { from: string; to: string; model?: string; target?: string }
+export interface BotModelMappings { revision: number; rules: BotModelMapping[] }
+
+/** One hop only. A specific model takes precedence over a provider alias. */
+export function mappedBotModel(rules: BotModelMapping[], source: BotModel): BotModel | undefined {
+  const match = rules.find(r => r.from === source.provider && r.model === source.modelId)
+    ?? rules.find(r => r.from === source.provider && !r.model);
+  return match && { provider: match.to, modelId: match.target ?? source.modelId };
+}
 
 /** An agent, its model and how hard it thinks; null and "" are the agent's own default. */
 export interface BotAgent { engine: BotEngine; model: BotModel | null; effort: string }
@@ -51,6 +60,8 @@ export interface BotWorker extends BotAgent {
   name: string;
   /** When the Bot picks it. */
   use: string;
+  /** Absent inherits this work type. Null explicitly selects the destination's Pi default. */
+  machineModels?: { machineId: string; model: BotModel | null; viaBot?: true }[];
 }
 export const DEFAULT_BOT_WORKERS: readonly BotWorker[] = [
   { id: "code", name: "写代码", use: "改代码、修问题、补测试，以及没有更合适的类型时", engine: "pi", model: null, effort: "" },
@@ -215,6 +226,12 @@ export interface BotWork {
   of?: string;
   /** Pi: provider and model. Claude and Codex: `modelId` alone, empty for their default. */
   model?: BotModel & { thinkingLevel?: string };
+  modelSource?: "chat" | "worker" | "machine" | "override" | "relay" | "mapping";
+  mappedFrom?: BotModel;
+  preflight?: "checking" | "passed" | "failed";
+  /** Only written at dispatch. Guest snapshots cannot create or change this permission. */
+  relayWorkerId?: string;
+  relayUsage?: { calls: number; tokens: number };
   /** How hard Claude or Codex think; Pi has it with its model. */
   effort?: string;
   status: BotWorkStatus;
@@ -275,7 +292,7 @@ export interface BotWork {
 export function controlStamp(w: BotWork) {
   return JSON.stringify([w.id,w.status,w.sessionId,w.engine,w.runAt,w.endedAt,w.pausedAt,w.ask?.id]);
 }
-export const BOT_WORK_NEWS = ["status", "pausedAt", "recentTools", "runAt", "engine", "model", "effort", "previousSessions", "missingSkills", "cwd", "worktree", "sessionId", "ask", "interruptedRequest", "backgroundAgents", "remoteServices", "result", "error", "issue", "change", "checks", "checksAtState", "skippedChecks", "checkRounds", "delivery", "quietSince", "resumeAt", "startedAt", "endedAt"] as const satisfies readonly (keyof BotWork)[];
+export const BOT_WORK_NEWS = ["status", "preflight", "pausedAt", "recentTools", "runAt", "engine", "model", "effort", "previousSessions", "missingSkills", "cwd", "worktree", "sessionId", "ask", "interruptedRequest", "backgroundAgents", "remoteServices", "result", "error", "issue", "change", "checks", "checksAtState", "skippedChecks", "checkRounds", "delivery", "quietSince", "resumeAt", "startedAt", "endedAt"] as const satisfies readonly (keyof BotWork)[];
 export type BotWorkNews = Pick<BotWork, "id" | typeof BOT_WORK_NEWS[number]> & { at: number };
 
 export type BotServiceState = "starting" | "ready" | "external" | "failed" | "exited";

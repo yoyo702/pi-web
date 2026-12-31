@@ -2,6 +2,9 @@
 // hear when it is active, asks the user something, or ends its turn. Claude and Codex go through the same
 // runtimes as their chats, so the user can open the session and watch or take over.
 /* eslint-disable @typescript-eslint/no-require-imports */
+import { RELAY_PROVIDER } from "./bot-model-client";
+import { HttpError } from "./http-error";
+import { workConflict } from "./bot-work-access";
 import type { WorkOwner } from "./bot-session-skills";
 import { randomUUID } from "node:crypto";
 import { DEV_TASK_WAKE } from "./dev-tasks-wake";
@@ -47,6 +50,7 @@ export type WorkerEvent =
 
 export interface WorkerSession {
   id: string;
+  model?: BotWork["model"];
   /** Starts a turn; the session must be idle. */
   send(message: string): Promise<void>;
   steer?(message: string): Promise<void>;
@@ -59,7 +63,7 @@ export interface WorkerSession {
   watch(listener: (event: WorkerEvent) => void): () => void;
 }
 /** What decides how a session may work. */
-export type WorkerSetup = Pick<BotWork, "engine" | "access" | "model" | "effort" | "title"> & { owner?: WorkOwner; cwd: string; approvals: "ask" | "auto"; /** Edit tools stay inside it (Pi). */ root?: string };
+export type WorkerSetup = Pick<BotWork, "engine" | "access" | "model" | "modelSource" | "effort" | "title"> & { owner?: WorkOwner; cwd: string; approvals: "ask" | "auto"; /** Edit tools stay inside it (Pi). */ root?: string };
 
 export const BOT_READ_TOOLS = ["read", "grep", "find", "ls"];
 export const BOT_WRITE_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -101,11 +105,35 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
     // A session opened again starts with every tool.
     await wrapper.send({ type: "set_tools", toolNames });
   } else {
-    wrapper = (await (await piSessions()).startRpcSession(`__bot_work__${randomUUID()}`, "", setup.cwd, toolNames, setup.owner)).session;
-    if (setup.model?.provider) {
-      await wrapper.send({ type: "set_model", provider: setup.model.provider, modelId: setup.model.modelId });
-      if (setup.model.thinkingLevel) await wrapper.send({ type: "set_thinking_level", level: setup.model.thinkingLevel });
+    const owner = setup.owner && { ...setup.owner, piModel: setup.model };
+    try {
+      wrapper = (await (await piSessions()).startRpcSession(`__bot_work__${randomUUID()}`, "", setup.cwd, toolNames, owner)).session;
+    } catch (error) {
+      if (error instanceof HttpError && error.details?.code === "worker_relay_unavailable")
+        throw workConflict(error.message, { code: "relayUnavailable" });
+      if (error instanceof HttpError && error.details?.code === "worker_default_missing")
+        throw workConflict(error.message, { code: "modelDefaultMissing" });
+      if (error instanceof HttpError && error.details?.code === "worker_model_unavailable")
+        throw workConflict(error.message, { code: "modelUnavailable", params: { model: error.details.model ?? setup.model?.modelId ?? "" } });
+      throw error;
     }
+  }
+  let model = setup.model;
+  if (setup.owner || model) {
+    const state = await wrapper.send({ type: "get_state" }) as { model?: { provider: string; id: string } };
+    if (setup.modelSource === "relay" && (state.model?.provider !== RELAY_PROVIDER ||
+        state.model.id !== model?.provider + "/" + model?.modelId))
+      throw workConflict("Bot model relay unavailable", { code: "relayUnavailable" });
+    if (!model && state.model) model = { provider: state.model.provider, modelId: state.model.id };
+    if (model && state.model?.provider !== RELAY_PROVIDER && (state.model?.provider !== model.provider || state.model.id !== model.modelId)) {
+      await wrapper.send({ type: "set_model", provider: model.provider, modelId: model.modelId, persist: false });
+      const actual = await wrapper.send({ type: "get_state" }) as { model?: { provider: string; id: string } };
+      if (actual.model?.provider !== model.provider || actual.model.id !== model.modelId)
+        throw workConflict("Worker model does not match the planned model", { code: "preflightMismatch" });
+    }
+    if (model?.thinkingLevel) await wrapper.send({ type: "set_thinking_level", level: model.thinkingLevel });
+  }
+  if (!id) {
     await wrapper.send({ type: "set_session_name", name: setup.title });
   }
   if (setup.root) await wrapper.confine(setup.root);
@@ -114,7 +142,7 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
     return request ? { id: request.id ?? "", text: clip([request.title, request.message].filter(Boolean).join("\n")) || "Question", answerable: request.method === "confirm", ...(request.method === "input" ? { question: true } : {}) } : null;
   };
   return {
-    id: wrapper.sessionId,
+    id: wrapper.sessionId, model,
     // The symbol keeps it from counting as the user: no reminder is resolved, a plain end is not notified.
     async send(message) { await wrapper.send({ type: "prompt", message, [DEV_TASK_WAKE]: true }); },
     async steer(message) { await wrapper.send({ type: "steer", message, [DEV_TASK_WAKE]: true }); },

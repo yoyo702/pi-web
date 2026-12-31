@@ -1,4 +1,5 @@
 // What Pi's process has the web process do (lib/pi-web-process.ts, server/pi-runtime-host.cjs).
+import { modelCall } from "./bot-model-client";
 import { runPiBotTool, type PiChat } from "./bot-extension";
 import { botNote } from "./bot-tools";
 import { noteBotUserAction } from "./bots";
@@ -10,7 +11,8 @@ import { invalidateSessionListCache } from "./session-reader";
 type Context = { signal: AbortSignal; ask(input: unknown): Promise<unknown> };
 
 const CALLS = {
-  botNote: (_: Context, botId: string) => botNote(botId),
+  modelCall: (_: Context, ...args: Parameters<typeof modelCall>) => modelCall(...args),
+  botNote: (_: Context, botId: string, question?: string) => botNote(botId, question),
   runPiBotTool: ({ ask, signal }: Context, chat: PiChat, name: string, input: unknown) => runPiBotTool(chat, name, input, ask, signal),
   noteBotUserAction: (_: Context, chatId: string, cwd: string, kind: "abort" | "prompt") => noteBotUserAction(chatId, cwd, kind),
   noteWakeUserAction: (_: Context, sessionId: string, kind: "abort" | "prompt") => noteWakeUserAction(sessionId, kind),

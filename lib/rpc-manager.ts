@@ -40,13 +40,14 @@ import { createDevTasksExtension } from "./dev-tasks-extension";
 import { isGatedDevTaskTool } from "./dev-tasks-tools";
 import { noteWakeUserAction } from "./dev-tasks-wake";
 import { botDoneMuted, botRunNotice, noteBotUserAction } from "./bots";
+import { installWorkerRelay, RELAY_PROVIDER } from "./bot-model-client";
 import { sessionSkills, type WorkOwner } from "./bot-session-skills";
 import { botIdOfCwd, botWorkspace, getBot, isWorkspaceWorker, sessionIndex } from "./bot-store";
 import { createBotExtension } from "./bot-extension";
 import { installRuntimeCalls } from "./pi-runtime-calls";
 import type { PiSubagentRuntime } from "./pi-subagent-runtime";
 import { beginOperation, traceOperation } from "./memory-attribution";
-import { installAccountModelDiscovery } from "./account-model-discovery";
+import { installAccountModelDiscovery, refreshAccountModelDiscovery } from "./account-model-discovery";
 
 type NotificationLog = {
   list?: () => Array<{ id: string; kind: string; targetId: string; replyPending?: boolean }>;
@@ -912,6 +913,7 @@ export class AgentSessionWrapper {
       }
 
       case "set_model": {
+        if (this.inner.model?.provider === RELAY_PROVIDER) throw conflict("Change the forwarded model in Bot settings");
         const { provider, modelId } = command as { provider: string; modelId: string };
         // A known model can still belong to an old models.json/auth snapshot.
         // Refresh locally before auth validation, including saved/rotated keys.
@@ -919,7 +921,7 @@ export class AgentSessionWrapper {
         await installAccountModelDiscovery(this.inner.modelRuntime);
         const model = this.inner.modelRuntime.getModel(provider, modelId);
         if (!model) throw notFound(`Model not found: ${provider}/${modelId}`);
-        await this.inner.setModel(normalizeConfiguredModelCompat(model), { persist: true });
+        await this.inner.setModel(normalizeConfiguredModelCompat(model), { persist: command.persist !== false });
         invalidateModelsCache();
         invalidateSessionListCache();
         return { id: model.id, provider: model.provider };
@@ -1895,8 +1897,25 @@ export async function startRpcSession(
       },
     }));
     await installAccountModelDiscovery(services.modelRuntime);
+    // The SDK silently falls back to a provider default if the saved model is
+    // absent. A delegated task must resolve the exact pair before the first turn.
+    let workerModel = (workOwner || sessionFile) ? await installWorkerRelay(services.modelRuntime, sessionManager.getSessionId(), workOwner) : undefined;
+    if (!workerModel && workOwner && !sessionFile) {
+      const { settingsManager, modelRuntime } = services;
+      const provider = workOwner.piModel?.provider ?? settingsManager.getDefaultProvider();
+      const modelId = workOwner.piModel?.modelId ?? settingsManager.getDefaultModel();
+      if (!provider || !modelId) throw new HttpError(409, "No Pi default configured for this task", { code: "worker_default_missing" });
+      workerModel = modelRuntime.getModel(provider, modelId);
+      if (!workerModel && provider === "openai-codex") {
+        await refreshAccountModelDiscovery(modelRuntime).catch(() => undefined);
+        workerModel = modelRuntime.getModel(provider, modelId);
+      }
+      if (!workerModel || !modelRuntime.hasConfiguredAuth(provider))
+        throw new HttpError(409, `Model unavailable on the task machine: ${provider}/${modelId}`, { code: "worker_model_unavailable", model: `${provider}/${modelId}` });
+    }
     const { session: inner } = await createAgentSessionFromServices({
       services,
+      model: workerModel,
       sessionManager,
       customTools: terminalTools,
       ...(toolsOption !== undefined ? { tools: toolsOption } : {}),

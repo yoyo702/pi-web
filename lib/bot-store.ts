@@ -162,7 +162,13 @@ function agentOf(value: unknown): BotAgent {
 function workersOf(value: unknown): BotWorker[] {
   if (!Array.isArray(value) || !value.length || value.length > BOT_LIMITS.workers) throw badRequest(`A Bot needs 1–${BOT_LIMITS.workers} kinds of work`);
   const workers = value.map((item: Partial<BotWorker>): BotWorker => {
-    return { ...agentOf(item), id: typeof item.id === "string" && MEMORY_ID.test(item.id) ? item.id : `k-${randomBytes(3).toString("hex")}`, name: text(item.name, BOT_LIMITS.workerName, "Name of the work", true), use: text(item.use, BOT_LIMITS.workerUse, "When to use it") };
+    const overrides = item.engine === "pi" ? item.machineModels ?? [] : [];
+    if (!Array.isArray(overrides) || overrides.length > BOT_LIMITS.grants ||
+        overrides.some(o => !o || typeof o.machineId !== "string" || !/^[\w-]{1,100}$/.test(o.machineId) || o.model === undefined || (o.viaBot !== undefined && (o.viaBot !== true || !o.model))) ||
+        new Set(overrides.map(o => o.machineId)).size !== overrides.length)
+      throw badRequest("Invalid machine model selection");
+    const machineModels = overrides.map(o => ({ machineId: o.machineId, model: modelOf(o.model), ...(o.viaBot ? {viaBot: true as const} : {}) }));
+    return { ...agentOf(item), ...(machineModels.length ? { machineModels } : {}), id: typeof item.id === "string" && MEMORY_ID.test(item.id) ? item.id : `k-${randomBytes(3).toString("hex")}`, name: text(item.name, BOT_LIMITS.workerName, "Name of the work", true), use: text(item.use, BOT_LIMITS.workerUse, "When to use it") };
   });
   // The Bot picks one by its name.
   if (new Set(workers.map((worker) => worker.name)).size !== workers.length || new Set(workers.map((worker) => worker.id)).size !== workers.length) throw badRequest("Kinds of work need different names");
@@ -218,6 +224,9 @@ function skillSelection(bot: Bot, input: BotInput) {
 }
 
 function applied(bot: Bot, input: BotInput): Bot {
+  const grants = input.grants === undefined ? bot.grants : grantsOf(input.grants);
+  const workers = input.workers === undefined ? bot.workers : workersOf(input.workers);
+  const machines = new Set(grants.map(g => g.machine?.id));
   return {
     ...bot,
     ...skillSelection(bot, input),
@@ -227,12 +236,12 @@ function applied(bot: Bot, input: BotInput): Bot {
     ...(input.disabledTools !== undefined ? { disabledTools: selection(input.disabledTools) } : {}),
     ...(input.name !== undefined ? { name: text(input.name, BOT_LIMITS.name, "Name", true) } : {}),
     ...(input.description !== undefined ? { description: text(input.description, BOT_LIMITS.description, "Description") } : {}),
-    ...(input.grants !== undefined ? { grants: grantsOf(input.grants) } : {}),
+    grants,
     ...(input.handle !== undefined ? { handle: handleOf(input.handle, bot.id) } : {}),
     ...(input.avatar !== undefined ? { avatar: avatarOf(input.avatar) } : {}),
     ...(input.agent !== undefined ? { agent: agentOf(input.agent) } : {}),
     ...(input.notify !== undefined ? { notify: notifyOf(input.notify) } : {}),
-    ...(input.workers !== undefined ? { workers: workersOf(input.workers) } : {}),
+    workers: workers.map(w => w.machineModels ? { ...w, machineModels: w.machineModels.filter(o => machines.has(o.machineId)) } : w),
     ...(typeof input.paused === "boolean" ? { paused: input.paused } : {}),
     ...(input.limits ? { limits: {
       maxConcurrent: count(input.limits.maxConcurrent ?? bot.limits.maxConcurrent, BOT_LIMITS.concurrentMax, "Work at once"),

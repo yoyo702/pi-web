@@ -6,7 +6,8 @@ import { useWorkspaceActions } from "@/components/workspace/WorkspaceActions";
 import { botsFor, useBotMachines, useBots } from "@/hooks/useBots";
 import { useProjectGroups } from "@/hooks/useProjectGroups";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { BOT_COLORS, BOT_LIMITS, memoryHealth, DEFAULT_BOT_LIMITS, grantName, sameGrant, type BotAgent, type BotAvatar as Avatar, type BotGrant, type BotLimits, type BotNotify, type BotSchedule, type BotServiceConfig, type BotTiming, type BotView, type BotWorker } from "@/lib/bot-types";
+import { ModelMappings, useMachineCatalog, useMachineMappings } from "./BotModelMappings";
+import { mappedBotModel, BOT_COLORS, BOT_LIMITS, memoryHealth, DEFAULT_BOT_LIMITS, grantName, sameGrant, type BotAgent, type BotAvatar as Avatar, type BotGrant, type BotMachine, type BotModel, type BotLimits, type BotNotify, type BotSchedule, type BotServiceConfig, type BotTiming, type BotView, type BotWorker } from "@/lib/bot-types";
 import { confirmAction } from "@/lib/confirm-action";
 import { fetchJsonFor } from "@/lib/fetch-json";
 import { isComposingKeyEvent } from "@/lib/keyboard";
@@ -263,6 +264,66 @@ function AgentSettings({ bot, save }: { bot: BotView; save: Save }) {
   </>;
 }
 
+/** Fetch only when the user opens a machine. A temporarily missing catalog
+ * must never reset a saved provider/model pair. */
+function MachineModels({ bot, machine, save, local }: { bot: BotView; machine: BotMachine; save: Save; local: AgentCatalog }) {
+  const ui = useUiLanguage().messages.botSettings;
+  const [open, setOpen] = useState(false);
+  const catalog = useMachineCatalog(bot.id, machine.id, open);
+  const mappings = useMachineMappings(bot.id, machine.id, open);
+  const workers = bot.workers.filter(worker => worker.engine === "pi");
+  const sources = local.models.pi.map(item => item.model);
+  const binding = (w: BotWorker) => w.machineModels?.find(item => item.machineId === machine.id);
+  const active = workers.filter(binding);
+  const key = (m: BotModel, viaBot = false) => JSON.stringify([viaBot, m.provider, m.modelId]);
+  const label = (m: BotModel) => m.provider + " / " + m.modelId;
+  const select = (id: string, value: string) => {
+    const viaBot = sources.some(item => key(item, true) === value);
+    const model = (viaBot ? sources : catalog)?.find(item => key(item, viaBot) === value);
+    if (!model && value !== "inherit" && value !== "default") return;
+    void save(({ workers }) => ({ workers: workers.map(worker => {
+      if (worker.id !== id || worker.engine !== "pi") return worker;
+      const machineModels = (worker.machineModels ?? []).filter(item => item.machineId !== machine.id);
+      if (value !== "inherit") machineModels.push({ machineId: machine.id, model: model ?? null, ...(viaBot && {viaBot: true as const}) });
+      return { ...worker, machineModels };
+    }) }));
+  };
+  return <div className="bot-machine-models">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <Monitor size={15} /><strong>{machine.name}</strong>
+      <span>{active.length ? active.map(w => w.name).join(", ") : ui.followKind}</span>
+      {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+    </button>
+    {open && <>
+      {!catalog?.length && <p role="status">{catalog === undefined ? ui.loadingModels : catalog === null ? ui.loadFailed : ui.configure}</p>}
+      <ModelMappings bot={bot} machine={machine} sources={sources} catalog={catalog} state={mappings} />
+      {workers.map(worker => {
+        const chosen = binding(worker), model = chosen?.model;
+        const inherited = worker.model ? label(worker.model) : bot.agent.engine === "pi" ? ui.same : ui.piModel;
+        const original = worker.model ?? (bot.agent.engine === "pi" ? bot.agent.model : null);
+        const mapped = !chosen && original ? mappedBotModel(mappings.rules, original) : undefined;
+        const expected = chosen ? model : mapped ?? original;
+        const choices = chosen?.viaBot ? sources : catalog;
+        const missing = expected && choices && !choices.some(m => key(m) === key(expected));
+        return <Row key={worker.id} title={worker.name} hint={missing ? formatMessage(ui.missingOnMachine, { model: label(expected) }) : mapped ? "→ " + label(mapped) : undefined}>
+          <select aria-label={formatMessage(ui.machineChoice, { machine: machine.name, kind: worker.name })}
+            value={model ? key(model, chosen?.viaBot) : chosen ? "default" : "inherit"} onChange={e => select(worker.id, e.target.value)}>
+            <option value="inherit">{inherited}</option>
+            <option value="default">{ui.machineDefault}</option>
+            {model && (missing || !choices) && <option value={key(model, chosen?.viaBot)}>{chosen?.viaBot && ui.viaBot + " · "}{label(model)}</option>}
+            {!!catalog?.length && <optgroup label={machine.name}>
+              {catalog.map(item => <option value={key(item)} key={key(item)}>{label(item)}</option>)}
+            </optgroup>}
+            {!!sources.length && <optgroup label={ui.viaBot}>
+              {sources.map(item => <option value={key(item, true)} key={key(item, true)}>{ui.viaBot} · {label(item)}</option>)}
+            </optgroup>}
+          </select>
+        </Row>;
+      })}
+    </>}
+  </div>;
+}
+
 function WorkKinds({ bot, save }: { bot: BotView; save: Save }) {
   const { botSettings: ui, botDesk: desk } = useUiLanguage().messages;
   const catalog = useAgentCatalog(bot.workspace);
@@ -274,7 +335,9 @@ function WorkKinds({ bot, save }: { bot: BotView; save: Save }) {
       return { workers: [...workers, { name, use: "", engine: "pi", model: null, effort: "" }] };
     });
   };
-  return <Group note={ui.kindHint} action={bot.workers.length < BOT_LIMITS.workers && <button type="button" className="bot-button" onClick={add}><Plus size={14} />{ui.addKind}</button>}>
+  const machines = [...new Map(bot.grants.flatMap(g => g.machine ? [[g.machine.id, g.machine] as const] : [])).values()];
+  return <>
+  <Group note={ui.kindHint} action={bot.workers.length < BOT_LIMITS.workers && <button type="button" className="bot-button" onClick={add}><Plus size={14} />{ui.addKind}</button>}>
     {bot.workers.map((worker, index) => <div key={worker.id} className="bot-kind">
       <div className="bot-kind-line">
         <TextField className="is-plain is-strong" label={formatMessage(desk.workerName, { name: worker.name })} value={worker.name} required maxLength={BOT_LIMITS.workerName} onSave={(name) => change(worker.id, { name })} />
@@ -284,7 +347,11 @@ function WorkKinds({ bot, save }: { bot: BotView; save: Save }) {
       </div>
       <TextField className="is-plain is-dim" label={formatMessage(desk.useName, { name: worker.name })} value={worker.use} maxLength={BOT_LIMITS.workerUse} placeholder={ui.when} onSave={(use) => change(worker.id, { use })} />
     </div>)}
-  </Group>;
+  </Group>
+  {!!machines.length && bot.workers.some(w => w.engine === "pi") && <Group title={ui.machineModels} note={ui.machineHint}>
+    {machines.map(machine => <MachineModels local={catalog} key={machine.id} bot={bot} machine={machine} save={save} />)}
+  </Group>}
+  </>;
 }
 
 const grantKey = ({ machine, projectRoot }: Pick<BotGrant, "machine" | "projectRoot">) => JSON.stringify([machine?.id ?? null, projectRoot]);
