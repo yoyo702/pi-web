@@ -4,7 +4,7 @@
 
 [Hub 手机与多机计划及验收进度](./hub-roadmap.md)
 
-[Bot 第二轮实施计划与验收 TODO](./bots-roadmap.md) · [Kettu 源码对照与实测结果](./bots-audit.md)
+[Bot 第三轮 TODO 与历次验收](./bots-roadmap.md) · [Kettu 行为复核与保留差异](./bots-kettu-review.md) · [早期对照记录](./bots-audit.md)
 
 | 功能 | 入口 | 文档 |
 | --- | --- | --- |

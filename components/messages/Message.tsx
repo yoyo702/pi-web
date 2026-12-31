@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, Copy, CornerDownRight, GitFork } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
-import { botMessage } from "@/lib/bot-types";
+import { isBotMessage } from "@/lib/bot-types";
 import { BotMessage } from "../bots/BotMessage";
 import { QuoteButton } from "../composer/MessageQuote";
 import { MarkdownBody } from "../MarkdownBody";
@@ -30,8 +30,7 @@ function CopyMessage({ text }: { text: string }) {
 const Time = ({ at }: { at?: number }) => { const time = messageTime(at); return time && <time>{time}</time>; };
 
 export function UserMessage({ text, images = [], at, cwd, onOpenFile, onEdit, onFork, forking }: { text: string; /** Addresses of attached images. */ images?: string[]; at?: number; cwd?: string; onOpenFile?: (path: string) => void; onEdit?: () => void; onFork?: () => void; forking?: boolean }) {
-  const sent = botMessage(text);
-  if (sent) return <BotMessage {...sent} text={text} time={messageTime(at)} cwd={cwd} onOpenFile={onOpenFile} />;
+  if (isBotMessage(text)) return <BotMessage text={text} time={messageTime(at)} cwd={cwd} onOpenFile={onOpenFile} />;
   return <div className="message is-user" data-chat-message>
     <div className="message-bubble">
       {/* eslint-disable-next-line @next/next/no-img-element */}

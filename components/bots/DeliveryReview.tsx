@@ -4,18 +4,19 @@ import { useEffect, useMemo, useState } from "react";
 import type { ConfirmRequest } from "@/lib/confirm-action";
 import { formatMessage, type UiMessages } from "@/lib/ui-messages";
 import { GitMerge } from "lucide-react";
+import { BotEvidence } from "./BotEvidence";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { DiffView } from "@/components/DiffView";
 import { GroupDialog } from "@/components/SessionGroups";
 import { botsFor, useBots } from "@/hooks/useBots";
 import { useUiLanguage } from "@/hooks/useUiLanguage";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import type { BotQuestion, BotReview, BotWork } from "@/lib/bot-types";
+import { sameGrant, type BotQuestion, type BotReview, type BotWork } from "@/lib/bot-types";
 import { remoteFilePatch, remoteReviewFiles } from "@/lib/bot-git-preview";
 import type { BotWorktree } from "@/lib/bot-types";
 import { fetchJsonFor } from "@/lib/fetch-json";
 
-type Preview = Partial<BotReview> & { readOnly?: boolean; base?: string; patch?: string; truncated?: boolean; result?: string; prompt?: string; error?: string };
+type Preview = Partial<BotReview> & { hasPrior?: boolean; changes?: boolean[]; readOnly?: boolean; base?: string; patch?: string; truncated?: boolean; result?: string; prompt?: string; error?: string };
 type Props = { botId: string; work: BotWork; question?: BotQuestion; disabled?: boolean; compact?: boolean };
 
 function filesIn(patch: string) {
@@ -79,14 +80,30 @@ export function DeliveryReview(props: Props) {
   </>;
 }
 
+function CheckResults({ work }: { work: BotWork }) {
+  const { botActivity: a } = useUiLanguage().messages;
+  return <>
+    {work.checks?.map((check, i) => {
+      const result = <>{check.ok ? "✓ " : "✕ "}{check.command} <small>· {formatMessage(a.seconds, { seconds: check.seconds })}</small></>;
+      return check.output ? <details key={i} data-ok={check.ok}><summary>{result}</summary><pre>{check.output}</pre></details>
+        : <div key={i} data-ok={check.ok}>{result}</div>;
+    })}
+    {work.skippedChecks?.map((command, i) => <div key={i}>{a.skipped} · {command}</div>)}
+  </>;
+}
+
 function ReviewDialog({ botId, work, question, title, close }: Props & { title: string; close(): void }) {
-  const { review: l, access } = useUiLanguage().messages, scope = useWorkspaceScope();
+  const { review: l, access, botActivity: a, botDesk: desk, dialog } = useUiLanguage().messages, scope = useWorkspaceScope();
   const [data, setData] = useState<Preview>(), [error, fail] = useState(""), [busy, setBusy] = useState(false);
   const [revision, reload] = useState(0), [index, select] = useState(0);
   const request = question?.delivery, discard = request?.action === "discard";
   const bot = useBots().find(b => b.id === botId);
+  const [editing, edit] = useState(false), [feedback, setFeedback] = useState("");
+  const [since, compare] = useState(false), [comments, annotate] = useState<string[]>([]);
+  const [removed, markRemoved] = useState(false);
+  const [attach, setAttach] = useState(false), [line, setLine] = useState("");
   const [previewError, setPreviewError] = useState("");
-  const previews = work.machine || discard ? [] : (bot?.grants.find(g => !g.machine && g.projectRoot === work.projectRoot)?.services ?? [])
+  const previews = discard ? [] : (bot?.grants.find(g => sameGrant(g,work) && (!work.machine || g.access==="write" && g.worktree))?.services ?? [])
     .filter(config => config.url).map(config => ({
       config, service: bot?.services?.find(s => s.workId === work.id && s.name === config.name && s.url === config.url && (s.state === "starting" || s.state === "ready")),
     }));
@@ -97,9 +114,11 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
   const report = request?.summary || data?.result || work.result;
   const files = useMemo(() => filesIn(data?.patch ?? ""), [data]);
   const file = files[index];
+  const currentNote = feedback.trim() ? (attach && file?.path ? file.path + (line ? ":" + (removed ? "-" : "") + line : "") + "\n" : "") + feedback.trim() : "";
+  const notes = [...comments, currentNote].filter(Boolean).join("\n\n");
   useEffect(() => {
     const controller = new AbortController();
-    const query = new URLSearchParams({ id: botId, work: work.id, diff: "1" });
+    const query = new URLSearchParams({ id: botId, work: work.id, diff: "1", ...(since && {since:"1"}) });
     void fetchJsonFor(scope).fetchJsonWithTimeout<Preview>("/api/bots?" + query, { signal: controller.signal, cache: "no-store" }, 30000)
       .then(({ response, body }) => {
         if (controller.signal.aborted) return;
@@ -107,17 +126,17 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
         setData(body);
       }).catch(cause => { if (!controller.signal.aborted) fail(cause instanceof Error ? cause.message : l.error); });
     return () => controller.abort();
-  }, [botId, work.id, scope, revision, l.error]);
+  }, [botId, work.id, scope, revision, l.error, since]);
 
   function refresh() {
-    fail(""); setPreviewError(""); setData(undefined); select(0); reload(n => n + 1);
+    fail(""); setPreviewError(""); compare(false); annotate([]); setFeedback(""); setData(undefined); select(0); reload(n => n + 1);
   }
 
   async function togglePreview(name: string, serviceId?: string) {
     setBusy(true); setPreviewError("");
     try {
       const { bots } = await botsFor(scope).changeBots(serviceId
-        ? { action: "stop-service", id: botId, serviceId }
+        ? { action: "stop-service", id: botId, workId:work.id, serviceId }
         : { action: "start-service", id: botId, projectRoot: work.projectRoot, workId: work.id, name });
       if (serviceId) refresh();
       else {
@@ -128,8 +147,20 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
     finally { setBusy(false); }
   }
 
+  async function requestChanges() {
+    if (busy || error || bot?.paused || !notes || previewActive || stale || !data?.version) return;
+    setBusy(true);
+
+    try {
+      await botsFor(scope).changeBots({ action: "request-changes", id: botId, workId: work.id, endedAt: work.endedAt,
+        version: data.version, questionId: question?.id, text: notes });
+      close();
+    } catch (cause) { fail(cause instanceof Error ? cause.message : l.error); }
+    finally { setBusy(false); }
+  }
+
   async function decide(reject = false) {
-    if (busy || (!reject && (previewActive || !data?.version || stale || (!discard && (!files.length || data.stagedOnly))))) return;
+    if (busy || (!reject && (previewActive || !data?.version || stale || (!discard && (!(since ? data.change?.files : files.length) || data.stagedOnly))))) return;
     setBusy(true);
     try {
       await botsFor(scope).changeBots(question && request
@@ -144,42 +175,69 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
     <div className="bot-delivery-body">
       <h2 tabIndex={-1} data-autofocus>{work.title}</h2>
       <div className="bot-delivery-target"><GitMerge size={15} />{[work.machine?.name, work.projectLabel, work.worktree?.branch].filter(Boolean).join(" · ")} → <b>{work.worktree?.base}</b></div>
-      <h3>{report ? l.report : l.task}</h3>
+      <h3>{report ? a.report : l.task}</h3>
       <MarkdownBody className="bot-delivery-report">{report || data?.prompt || work.prompt || work.title}</MarkdownBody>
       {request?.verify && <><h3>{l.verify}</h3><MarkdownBody className="bot-delivery-report">{request.verify}</MarkdownBody></>}
       {!!previews.length && <>
         <h3>{l.preview}</h3>
         {previews.map(({ config, service }) => <div className="bot-preview" key={config.name}>
-          <div><strong>{config.name}</strong> · {config.url}<code>{config.command}</code></div>
+          <div><strong>{config.name}</strong> · {work.machine && work.machine.name+" · "}{config.url}<code>{config.command}</code></div>
           {service?.state === "starting" && <span>{l.starting}</span>}
-          {service?.state === "ready" && <a className="bot-button" href={service.url} target="_blank" rel="noopener noreferrer">{l.open} ↗</a>}
-          <button className="bot-button" type="button" disabled={busy || (!service && (!data || stale || !!error))}
+          {service?.state === "ready" && !work.machine && <a className="bot-button" href={service.url} target="_blank" rel="noopener noreferrer">{l.open} ↗</a>}
+          <button className="bot-button" type="button" disabled={editing || busy || (!service && (!data || stale || !!error))}
             onClick={() => void togglePreview(config.name, service?.id)}>{service ? l.stop : l.start}</button>
         </div>)}
         {previewError && <strong role="alert">{previewError}</strong>}
       </>}
-      <h3>{l.checks}</h3>
-      <div className="bot-checks">{outdated ? (data && access.checksOutdated) : work.checks?.length ? work.checks.map((check,i) =>
-        check.output ? <details key={i} data-ok={check.ok}><summary>{check.ok ? "✓ " : "✕ "}{check.command}</summary><pre>{check.output}</pre></details>
-          : <span key={i} data-ok={check.ok}>{check.ok ? "✓ " : "✕ "}{check.command}</span>) : l.none}</div>
+      <h3>{data?.checksCurrent && work.checks?.length ? a.currentChecks : l.checks}</h3>
+      <div className="bot-checks">
+        {!work.checks?.length ? l.none : !data ? (!error && l.loading) : outdated ?
+          <details><summary>{access.checksOutdated}</summary><CheckResults work={work} /></details> : <CheckResults work={work} />}
+      </div>
+      {!work.once && !work.takeover && <BotEvidence botId={botId} work={work.id} version={!stale && !error && !discard ? data?.version : undefined} />}
+      {(data?.hasPrior || since) && <div className="bot-actions">
+        <button type="button" disabled={busy || editing || comments.length>0} className="bot-button" aria-pressed={since}
+          onClick={()=>{fail(""); setData(undefined); select(0); compare(!since);}}>{since?desk.total:desk.since}</button>
+        <small>{since ? desk.since : desk.total}</small>
+      </div>}
       <h3>{l.files}{data && !data.readOnly && " · " + files.length}</h3>
       {data?.readOnly && work.machine && work.worktree ? <RemoteComparison machine={work.machine.id} tree={work.worktree} />
         : file ? <div className="bot-delivery-files">
-        <nav aria-label={l.files}>{files.map(({ path }, i) => <button key={i} type="button" title={path} aria-current={i === index} onClick={() => select(i)}>{path}</button>)}</nav>
-        <div key={index} className="bot-delivery-patch">{file.hunks && file.part.length < 100_000 ? <DiffView patch={file.part} /> : <pre>{file.part}</pre>}</div>
+        <nav aria-label={l.files}>{files.map(({ path }, i) => <button key={i} type="button" title={path} aria-current={i === index} disabled={editing && !!feedback.trim()} onClick={() => {select(i);setAttach(false);setLine("");markRemoved(false);}}>{path}{data?.changes?.[i] && <small className="bot-revised">{a.revised}</small>}</button>)}</nav>
+        <div key={index} className="bot-delivery-patch">{file.hunks && file.part.length < 100_000 ? <DiffView patch={file.part} quoteLabel={desk.add} quoteReady={!busy && !feedback.trim() && !stale && !previewActive && !error}
+          quote={discard || work.takeover || work.adopted || work.once || !work.sessionId || !data?.version || bot?.paused ? undefined : row=>{
+            setAttach(true); edit(true); setLine(String(row.newLineNo ?? row.oldLineNo)); markRemoved(row.newLineNo===null);
+          }} /> : <pre>{file.part}</pre>}</div>
       </div> : !error && <p role="status">{data ? l.empty : l.loading}</p>}
     </div>
     <div className="bot-delivery-footer">
       {(error || stale || data?.truncated) && <strong role="alert">{error || (stale ? l.stale : l.partial)}</strong>}
       {data?.stagedOnly && <strong role="alert">{discard ? access.discardIndex : access.separateIndex}</strong>}
       {data?.readOnly && <span role="status">{l.legacy}</span>}
-      {data?.version && !stale && !error && <span>{failed && !discard && <strong>{l.failed} · </strong>}{previewActive ? l.running : discard ? l.loss : l.effect}</span>}
-      <button className="bot-button" type="button" disabled={busy} onClick={refresh}>{l.refresh}</button>
+      {!editing && data?.version && !stale && !error && <span>{failed && !discard && <strong>{l.failed} · </strong>}{previewActive ? l.running : discard ? l.loss : l.effect}</span>}
+      {editing ? <form className="bot-feedback" onSubmit={event => { event.preventDefault(); void requestChanges(); }}>
+        {comments.map((note,i)=><div className="bot-note" key={i}><span>{note}</span><button type="button" className="bot-button" onClick={()=>annotate(comments.filter((_,n)=>n!==i))}>{desk.remove}</button></div>)}
+        {file?.path && <label><input type="checkbox" checked={attach} onChange={e => setAttach(e.target.checked)} /> {a.file} · {file.path}</label>}
+        {attach && <input type="number" min={1} max={99999999} aria-label={a.line} placeholder={a.line} value={line} onChange={e => {setLine(e.target.value);markRemoved(false);}} />}
+        <textarea autoFocus aria-label={a.feedback} placeholder={a.feedback} value={feedback} maxLength={16000} rows={3} onChange={e => setFeedback(e.target.value)} />
+        <div className="bot-actions">
+          <button type="button" className="bot-button" disabled={busy} onClick={() => {edit(false); annotate([]);setFeedback("");}}>{dialog.cancel}</button>
+          <button type="button" className="bot-button" disabled={busy || !currentNote || comments.length>=30} onClick={()=>{
+            annotate([...comments,currentNote]);setFeedback("");setAttach(false);setLine("");markRemoved(false);
+          }}>{desk.add}</button>
+          <button type="submit" className="bot-button is-primary" disabled={busy || !notes || stale || previewActive || !!error || bot?.paused}>{a.send}</button>
+        </div>
+      </form> : <>
+      {!discard && !work.takeover && !work.adopted && !work.once && work.sessionId && data?.version &&
+        <button type="button" className="bot-button" disabled={busy || previewActive || stale || !!error || bot?.paused}
+          onClick={() => { markRemoved(false); setLine(""); setAttach(false); edit(true); }}>{a.fix}</button>}
+      <button type="button" className="bot-button" disabled={busy} onClick={refresh}>{l.refresh}</button>
       {request && <button className="bot-button" type="button" disabled={busy} onClick={() => void decide(true)}>{l.reject}</button>}
       <button type="button" className={"bot-button " + (discard || failed ? "is-danger" : "is-primary")}
-        disabled={busy || previewActive || !!error || !data?.version || stale || (!discard && (!files.length || data.stagedOnly))} onClick={() => void decide()}>
+        disabled={busy || previewActive || !!error || !data?.version || stale || (!discard && (!(since ? data.change?.files : files.length) || data.stagedOnly))} onClick={() => void decide()}>
         {discard ? l.remove : l.merge + " " + work.worktree?.base}
       </button>
+      </>}
     </div>
   </GroupDialog>;
 }

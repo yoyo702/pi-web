@@ -366,7 +366,7 @@ export function HubConversations({ previousLists, projects, initialMachine, init
             aria-label={(copy ? "Update saved copy of " : "Save offline copy of ") + row.title} onClick={() => void save(row, machine)}>
             {saving === key ? "…" : copy ? <BookmarkCheck size={18} /> : <Bookmark size={18} />}
           </button>}
-        {tasks && row.state === "approval" && !results[row.machineId]?.problem && (row.kind === "codex" || row.kind === "claude" || row.replyId) &&
+        {tasks && !row.botTask && row.state === "approval" && !results[row.machineId]?.problem && (row.kind === "codex" || row.kind === "claude" || row.replyId) &&
           <div className="hub-inbox-review">
             <button type="button" aria-expanded={review === key} onClick={() => { setNotice(""); setReview(review === key ? "" : key); }}>
               {review === key ? "Close request" : row.replyId ? "Reply" : "Review request"}

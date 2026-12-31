@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { allowFileRoot } from "./allowed-roots";
 import { GIT_LONG_TIMEOUT_MS, GIT_TIMEOUT_MS, runGit } from "./git-exec";
@@ -248,17 +248,36 @@ export async function discardBotWork(work: BotWork, version: string) {
   await removeWorktree(work.worktree!, current.source);
 }
 
+/** Compare only complete text previews. The full snapshot still gates every mutation. */
+export function reviewedFiles(patch: string) {
+  if (patch.length > 500_000 || /^Binary files |^GIT binary patch/m.test(patch)) return;
+  const parts = patch.split(/(?=^diff --git )/m).filter(Boolean);
+  if (parts.length > 256) return;
+  return parts.map(part => createHash("sha256").update(part).digest("hex"));
+}
+
 /** Review the task's own checkout. Never change the index, even for untracked files. */
-export async function botDiff(work: BotWork) {
+/** Require the same repository-relative project directory in the task checkout. */
+export function validCheckoutDirectory(work: BotWork): boolean {
+  if (!work.worktree || !work.cwd) return false;
+  try {
+    const sub = relative(realpathSync(work.worktree.repoRoot), realpathSync(work.projectRoot));
+    if (isAbsolute(sub) || sub === ".." || sub.startsWith(".." + sep)) return false;
+    return realpathSync(work.cwd) === join(realpathSync(work.worktree.path), sub);
+  } catch { return false; }
+}
+
+export async function botDiff(work: BotWork, since = false) {
   // A project may be a subdirectory. Merge includes the entire task branch.
   const cwd = work.worktree?.path ?? work.cwd;
   if (work.delivery || !cwd || !existsSync(cwd)) throw conflict("Checkout removed. The work report is still available.");
-  if (work.worktree && (!work.cwd || !existsSync(work.cwd) ||
-    realpathSync(work.cwd) !== join(realpathSync(cwd), relative(realpathSync(work.worktree.repoRoot), realpathSync(work.projectRoot))) ||
+  if (work.worktree && (!validCheckoutDirectory(work) ||
     (await git(cwd, ["branch", "--show-current"])).trim() !== work.worktree.branch)) throw conflict("The task branch has changed");
   if (work.worktree) {
-    const view = await snapshot(work, "diff");
-    return { ...reviewInfo(view), base: work.worktree.base, from: view.from, patch: view.patch.slice(0,500_000), truncated: view.patch.length > 500_000 };
+    const view = await snapshot(work, since ? "since" : "diff");
+    const previous = !since && work.reviewedFiles && new Set(work.reviewedFiles);
+    const changes = previous ? reviewedFiles(view.patch)?.map(hash => !previous.has(hash)) : undefined;
+    return { ...reviewInfo(view), changes, hasPrior: !!work.reviewedTree, since, base: work.worktree.base, from: view.from, patch: view.patch.slice(0,500_000), truncated: view.patch.length > 500_000 };
   }
   let patch = await previewPatch(cwd, [...diffArgs, "HEAD", "--", "."]);
   const files = (await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."])).split("\0").filter(Boolean);

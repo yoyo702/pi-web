@@ -1,5 +1,5 @@
 import { computeRailActivity, groupClosedProjectActivity, groupRailActivity, RECENTLY_COMPLETED_MS, type RailActivityInput, type RailActivityItem, type RailCompletedEntry, type WorkspaceActivityState } from "./rail-activity";
-import { botStatus, type BotAvatar, type BotView } from "./bot-types";
+import { botStatus, type BotSummary, type BotAvatar, type BotView } from "./bot-types";
 import type { ProjectWorkspace } from "./project-workspaces";
 import type { SessionInfo } from "./types";
 
@@ -17,7 +17,7 @@ export interface HubProjectStatus {
 }
 
 /** A Bot, listed apart from the projects; `text` says what it is doing (botStatus). */
-export interface HubBotStatus { projectRoot: string; label: string; avatar?: BotAvatar; state: WorkspaceActivityState; text: string }
+export interface HubBotStatus { parts?: BotSummary; group?:string; pinned?:boolean; projectRoot: string; label: string; avatar?: BotAvatar; state: WorkspaceActivityState; text: string }
 
 export interface HubMachineSummary {
   type: "summary";
@@ -46,7 +46,7 @@ export interface HubStatusDeps {
   notifications(): NonNullable<Inputs["notifications"]>;
   catalogProjects(): { projectRoot: string; label: string }[];
   archivedRoots(): ReadonlySet<string>;
-  bots?(): Pick<BotView, "workspace" | "name" | "avatar" | "paused" | "works" | "description" | "grants" | "questions">[];
+  bots?(): Pick<BotView, "group" | "pinned" | "workspace" | "name" | "avatar" | "paused" | "works" | "description" | "grants" | "questions">[];
   listSessions(): Promise<SessionInfo[]>;
   machine(): { name: string; version: string };
   /** A failed input, at most once per 5 s each. Log only a bounded description: the error can quote file contents. */
@@ -162,8 +162,8 @@ export function createHubStatusTracker(deps: HubStatusDeps) {
         return { projectRoot: workspace.projectRoot, cwd: workspace.cwd, label: workspace.label, state, working, approval, failed };
       }),
       ...(bots.length && { bots: bots.map((bot) => {
-        const { state, text } = botStatus(bot, elsewhere.find((closed) => closed.root === bot.workspace)?.activity);
-        return { projectRoot: bot.workspace, label: bot.name, ...(bot.avatar && { avatar: bot.avatar }), state, text };
+        const { state, text, parts } = botStatus(bot, elsewhere.find((closed) => closed.root === bot.workspace)?.activity);
+        return { ...(parts.length && { parts }), projectRoot: bot.workspace, label: bot.name, ...(bot.pinned && {pinned:true}), ...(bot.group && {group:bot.group}), ...(bot.avatar && { avatar: bot.avatar }), state, text };
       }) }),
       other,
     };

@@ -1,4 +1,5 @@
 "use client";
+import { useUiLanguage } from "@/hooks/useUiLanguage";
 import { HubNotices, modifyHubNotices } from "./HubNotices";
 import { HubNotificationMachines, HubObscured, useHubDelivery, useHubTitle } from "@/hooks/useHubNotifications";
 import { useHubSwipe } from "@/hooks/useHubSwipe";
@@ -86,6 +87,7 @@ export function HubShell() {
   return <HubLayout usePages={useWorkspacePages} />;
 }
 export function HubLayout({ usePages }: { usePages: (context: PageContext) => PageDriver }) {
+  const { messages: botLabels } = useUiLanguage();
   const unified = usePages === useWorkspacePages;
   const [statusHost, setStatusHost] = useState<HTMLDivElement | null>(null);
   const runtime = useRef<Runtime | null>(null);
@@ -386,7 +388,7 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
   if (!hub) return <main className="hub-shell"><p className="hub-page-loading" role="status">{live ? "Opening the hub…" : "Not connected to the hub. Trying again…"}</p></main>;
   const { machines, bar } = hub;
   const projects = isSwitcherOpen ? hubProjectEntries(hub) : [];
-  const bots = isSwitcherOpen && unified ? hubBots(hub) : [];
+  const bots = isSwitcherOpen && unified ? hubBots(hub, botLabels) : [];
   return <main className="hub-shell">
     {unified && <HubNotices open={navigateAlert} />}
     <div className={styles.body}>

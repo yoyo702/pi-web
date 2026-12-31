@@ -87,6 +87,8 @@ export type WakeDeps = {
   recheckMax?: number;
   /** Longest wait for a sent wake's run to settle (default 30 minutes). */
   outcomeTimeoutMs?: number;
+  /** Keep per-attempt permissions until a live run settles. */
+  trackUntilIdle?: boolean;
   now?(): number;
   warn?(message: string): void;
   // Another owner of wakes (lib/bot-wakes.ts) replaces what is specific to development tasks.
@@ -96,6 +98,8 @@ export type WakeDeps = {
   message?(groups: { task: WakeTask; reasons: string[] }[]): string;
   /** Holds every delivery while true (default PI_WEB_DEV_TASKS_WAKES_DISABLED=1). */
   disabled?(): boolean;
+  /** Optional progress observation. Always release it, including on send failure or cancellation. */
+  onAttempt?(entries: WakeEntry[]): () => void;
   /** The message with these entries reached the chat and its run settled. */
   delivered?(sessionId: string, entries: WakeEntry[]): void;
   /** Given up: the chat is gone, or could not be woken for a day. */
@@ -163,7 +167,7 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
   // Persisted in the store, so a restart keeps the hold.
   const held = { has: (id: string) => deps.store.isHeld(id), add: (id: string) => deps.store.hold(id), delete: (id: string) => deps.store.release(id) };
   // The wake currently followed per chat (see track()).
-  const tracking = new Map<string, { stopped(): void }>();
+  const tracking = new Map<string, { stopped(): void; cancel(): void }>();
   let started = false;
   let unsubscribeChanges: (() => void) | undefined;
 
@@ -277,7 +281,13 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
       evaluate(terminal);
     }));
     off.push(session.onDestroy(() => finish(accepted, accepted ? undefined : "the chat closed before the wake was delivered")));
-    const timer = setTimeout(() => finish(accepted, "timed out waiting for the wake's run"), outcomeTimeoutMs);
+    const timer = setTimeout(() => {
+      if (deps.trackUntilIdle && session.wakeState() !== "idle") {
+        timer.refresh();
+        return;
+      }
+      finish(accepted, "timed out waiting for the wake's run");
+    }, outcomeTimeoutMs);
     timer.unref?.();
     off.push(() => clearTimeout(timer));
     return {
@@ -329,6 +339,7 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
     if (held.has(sessionId)) return;
     const outcome = track(session);
     tracking.set(sessionId, outcome);
+    const finishAttempt = deps.onAttempt?.(entries);
     let result: { ok: boolean; error?: string };
     try {
       try {
@@ -336,7 +347,8 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
           message: (deps.message ?? wakeMessage)(ready.map(({ entry, task }) => ({ task: { ...task, id: task.id ?? entry.taskId }, reasons: entry.reasons }))) }));
       } catch (error) { outcome.cancel(); failed(sessionId, entries, error); return; }
       result = await outcome.promise;
-    } finally { tracking.delete(sessionId); }
+      if (!started) return;
+    } finally { tracking.delete(sessionId); finishAttempt?.(); }
     if (!result.ok) {
       // The send was accepted, so this attempt may have cost a model run: counted, and parked at the cap.
       const open: WakeEntry[] = [];
@@ -413,6 +425,7 @@ export function createWakeDispatcher(deps: WakeDeps): WakeDispatcher {
     },
     stop() {
       started = false;
+      if (deps.trackUntilIdle) for (const attempt of tracking.values()) attempt.cancel();
       unsubscribeChanges?.(); unsubscribeChanges = undefined;
       for (const { handle } of timers.values()) clearTimeout(handle);
       timers.clear();

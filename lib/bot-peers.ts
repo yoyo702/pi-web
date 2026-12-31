@@ -14,7 +14,7 @@ export class PeerUnreachable extends HttpError {
 const CALL_MS = 75_000;
 /** A merge waits for Git and its hooks. Longer than the Hub's own limit, so that its answer comes first. */
 const SLOW_MS = 390_000;
-const SLOW = new Set(["merge", "discard"]);
+const SLOW = new Set(["merge", "discard", "service"]);
 /** In bytes. The Hub ends the stream of a machine that sends more at once. */
 const MAX_CALL = 900_000;
 const RETRY = new Set([429, 502, 503, 504]);

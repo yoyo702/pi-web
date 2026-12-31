@@ -10,12 +10,12 @@ const RESEND_EVERY = 10;
 /** The chat a tool is called from, as it goes from one process to the other. */
 export type PiChat = { botId: string; cwd: string; chatId: string; model?: ReturnType<NonNullable<BotCaller["model"]>> };
 /** With options one of them is chosen, without it is a yes or no. */
-type Question = { question: string; detail?: string; options?: string[] };
+type Question = { approval?: import("./bot-approval").BotApproval; question: string; detail?: string; options?: string[] };
 
 export function runPiBotTool({ botId, cwd, chatId, model }: PiChat, name: string, input: unknown, ask: (question: Question) => Promise<unknown>, signal?: AbortSignal): Promise<unknown> {
   const caller: BotCaller = { botId, engine: "pi", cwd, chatId: () => chatId, model: () => model,
-    confirm: async (question, detail) => await ask({ question, detail }) === true,
-    choose: async (question, options) => await ask({ question, options }) as string | undefined };
+    confirm: async (question, detail, _signal, approval) => await ask({ question, detail, approval }) === true,
+    choose: async (question, options, _signal, approval) => await ask({ question, options, approval }) as string | undefined };
   const tool = botTools(caller).find(t => t.name === name);
   if (!tool) return Promise.reject(new Error("Tool disabled"));
   return tool.run(input, signal);
@@ -40,9 +40,10 @@ export function createBotExtension(botId: string, sessionId: () => string): Inli
       pi.registerTool({ name, label, description, parameters, ...(name === "bot_start_work" ? { promptGuidelines: BOT_GUIDELINES } : {}),
         async execute(_id: string, input: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {
           const chat: PiChat = { botId, cwd: ctx?.cwd ?? "", chatId: sessionId(), ...(ctx?.model ? { model: { provider: ctx.model.provider, modelId: ctx.model.id, thinkingLevel: pi.getThinkingLevel() } } : {}) };
-          const ask = async ({ question, detail = "", options }: Question) => {
+          const ask = async ({ question, detail = "", options, approval }: Question) => {
             if (!ctx?.hasUI) throw new Error("现在没法请用户确认");
-            return options ? ctx.ui.select(question, options, { signal }) : ctx.ui.confirm(question, detail, { signal });
+            const opts = { signal, botApproval: approval };
+            return options ? ctx.ui.select(question, options, opts) : ctx.ui.confirm(question, detail, opts);
           };
           const web = webProcess();
           const value = web ? await web.call("runPiBotTool", [chat, name, input], { signal, answer: (question) => ask(question as Question) }) : await runPiBotTool(chat, name, input, ask, signal);

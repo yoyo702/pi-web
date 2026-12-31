@@ -65,6 +65,8 @@ type DelegateProps = { bot: BotView } & ({ chat: BotChat; onClose(): void; previ
 export function BotDelegate({ bot, chat, previous, onClose }: DelegateProps) {
   const labels = botChatLabels(useUiLanguage().messages.chat);
   const { changeBots } = botsFor(useWorkspaceScope());
+  const desk=useUiLanguage().messages.botDesk;
+  const [goal,setGoal]=useState(previous?.goal??"");
   const [target, setTarget] = useState(""), [text, edit] = useState(previous?.result ?? "");
   const scope = useWorkspaceScope(), bots = useBots(), machines = useBotMachines();
   type Recipient = {id:string; handle:string; name:string; revision:number; projects:number; write:boolean; mcp:number; approval:string};
@@ -92,7 +94,7 @@ export function BotDelegate({ bot, chat, previous, onClose }: DelegateProps) {
     try {
       if (!selected || (machine && !peer)) { show(labels.recipientError); return; }
       if (!await confirmAction([labels.confirm(address),preview,reply,labels.taskHint,"",text].join("\n"))) return;
-      await changeBots({ id: bot.id, action: "delegate", targetId: chat?.id, handoffId: previous?.id, name: address, recipient:{id:selected.id,machine,revision:selected.revision}, text });
+      await changeBots({ id: bot.id, action: "delegate", ...(goal.trim() && {goal:goal.trim()}), targetId: chat?.id, handoffId: previous?.id, name: address, recipient:{id:selected.id,machine,revision:selected.revision}, text });
       if (onClose) onClose();
       else { edit(""); setTarget(""); show(labels.sent); }
     } catch (error) { show(String(error)); }
@@ -107,6 +109,7 @@ export function BotDelegate({ bot, chat, previous, onClose }: DelegateProps) {
     {machine && !remote ? <p>{labels.loading}</p> : !selected && <div className="bot-choices">{choices.filter(b=>(b.name+" "+b.handle).toLowerCase().includes(query)).map(b=>
       <button key={b.id} type="button" className="bot-button" onClick={()=>setTarget("@"+b.handle)}>{b.name} · @{b.handle}</button>)}</div>}
     {preview && <p>{preview}</p>}<p>{reply}</p>
+    <label>{desk.goal}<input value={goal} maxLength={120} onChange={e=>setGoal(e.target.value)} placeholder={desk.goalHint} /></label>
     <label>{labels.task}<textarea rows={5} placeholder={labels.taskHint} value={text} onChange={e => edit(e.target.value)} /></label>
     {message && <p role="status">{message}</p>}
     <div className="bot-actions"><button type="button" className="bot-button is-primary" disabled={busy || !target.trim() || !text.trim()} onClick={() => void send()}>{labels.review}</button></div>

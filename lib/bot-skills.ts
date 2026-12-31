@@ -9,7 +9,7 @@ import { installSkillPackage } from "./skill-install";
 
 const validName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-function skillRoot(id: string) {
+export function skillRoot(id: string) {
   const workspace = botWorkspace(id);
   const pi = join(workspace, ".pi"), root = join(pi, "skills");
   for (const dir of [botDir(id), workspace, pi, root]) {

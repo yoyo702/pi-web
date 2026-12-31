@@ -9,7 +9,7 @@ export async function skillText(id: string, name?: string, resource?: string, ve
   if (requireBot(id).disabledTools?.includes("bot_skill")) throw badRequest("Skill tool disabled");
   if (!name && resource === undefined) return enabled.map(({name, description, version}) => ({name, description, version}));
   const skill = enabled.find(s => s.name === name);
-  if (!skill) throw badRequest("Skill unavailable");
+  if (!skill || (version !== undefined && version !== skill.version)) throw badRequest("Skill unavailable or version changed");
   if (resource !== undefined) return readSkillResource(skill, resource, version);
   return readFileSync(skill.filePath, "utf8").slice(0, 32000);
 }

@@ -2373,7 +2373,9 @@ export function AppShell() {
         }}
       >
         {botPanelTab && botHere && rightPanelOpen && <>
-          <BotPanel workspace={botHere.workspace} tab={botPanelTab} onTab={setBotPanel} />
+          <BotPanel workspace={botHere.workspace} tab={botPanelTab} onTab={setBotPanel} folder={checkout ?? botHere.workspace}
+            files={()=>handleRevealFileInExplorer(checkout??botHere.workspace)}
+            terminal={()=>{if(isMobile)setRightPanelOpen(false);setNewTerminalProvider("shell");}} />
           <div className="bot-side-close">
             {fileTabs.length > 0 && <button type="button" className="bot-more" onClick={() => setBotPanel(null)}>{fileTabs.length} open file{fileTabs.length === 1 ? "" : "s"}</button>}
             <button type="button" className="bot-icon-button" aria-label="Hide Bot panel" title="Hide panel" onClick={closeBotPanel}><PanelRightClose size={15} /></button>
@@ -2529,7 +2531,7 @@ export function AppShell() {
     </button>}
     {newTerminalProvider && activeCwd && (
       <NewAgentDialog
-        cwd={activeCwd}
+        cwd={newTerminalProvider==="shell" && checkout ? checkout : activeCwd}
         provider={newTerminalProvider}
         onClose={() => setNewTerminalProvider(null)}
         onCreated={handleTerminalCreated}

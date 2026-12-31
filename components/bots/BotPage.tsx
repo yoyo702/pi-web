@@ -6,14 +6,14 @@ import { useWorkspaceActions } from "@/components/workspace/WorkspaceActions";
 import { botsFor, useBotMachines, useBots } from "@/hooks/useBots";
 import { useProjectGroups } from "@/hooks/useProjectGroups";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
-import { BOT_COLORS, BOT_LIMITS, DEFAULT_BOT_LIMITS, grantName, sameGrant, type BotAgent, type BotAvatar as Avatar, type BotGrant, type BotLimits, type BotNotify, type BotSchedule, type BotServiceConfig, type BotTiming, type BotView, type BotWorker } from "@/lib/bot-types";
+import { BOT_COLORS, BOT_LIMITS, memoryHealth, DEFAULT_BOT_LIMITS, grantName, sameGrant, type BotAgent, type BotAvatar as Avatar, type BotGrant, type BotLimits, type BotNotify, type BotSchedule, type BotServiceConfig, type BotTiming, type BotView, type BotWorker } from "@/lib/bot-types";
 import { confirmAction } from "@/lib/confirm-action";
 import { fetchJsonFor } from "@/lib/fetch-json";
 import { isComposingKeyEvent } from "@/lib/keyboard";
 import { AgentPicker, useAgentCatalog, type AgentCatalog } from "./AgentPicker";
 import { Group, Row, Unsaved, useUnsaved } from "./BotSettingRows";
 import { formatMessage } from "@/lib/ui-messages";
-import { botAccessLabels } from "@/lib/bot-access-labels";
+import { botAccessLabels, noteConfirmation } from "@/lib/bot-access-labels";
 import { useUiLanguage } from "@/hooks/useUiLanguage";
 import { BotAccess, type AccessPage } from "./BotAccess";
 import { BotAvatar } from "./BotAvatar";
@@ -26,29 +26,10 @@ interface Project { projectRoot: string; label: string }
 type Patch = Record<string, unknown> | ((bot: BotView) => Record<string, unknown>);
 type Save = (patch: Patch) => Promise<boolean>;
 
-const ROLES = [
-  { label: "Project lead", name: "研发管家", role: `你负责协调我的几个项目。
-
-- 改动涉及多个项目时，先读代码，定好接口约定，再分给各项目去改。
-- 每个项目改完要通过检查；跨项目的改动要联调通过，才算完成。
-- 有取舍、有风险，或同一个问题反复修不好时，带着证据来问我。
-- 汇报先说结果和验证情况，再说需要我决定的事。` },
-  { label: "Reviewer", name: "审查官", role: `你负责审查各项目的改动，只读不改。
-
-- 重点看逻辑错误、边界情况、并发、安全和缺少的测试。
-- 每个问题给出文件和行号、会怎样出错、建议怎么改，按严重程度排序。
-- 没有问题就直说，不要凑数。` },
-  { label: "Daily check", name: "值班员", role: `你负责每天检查各项目的状态。
-
-- 看未提交和未推送的改动、失败的检查、卡住或没做完的会话。
-- 只读检查，不修改任何东西。
-- 汇报控制在十行以内，只说需要我处理的事；一切正常就说一句正常。` },
-];
+type Settings = import("@/lib/ui-messages").UiMessages["botSettings"];
 const weekday = (language: string, index: number) =>
   new Date(2023, 0, 1 + index).toLocaleDateString(language, { weekday: "long" }); // Jan 1 was Sunday.
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-const count = (number: number, noun: string) => `${number} ${noun}${number === 1 ? "" : "s"}`;
-const reason = (cause: unknown) => cause instanceof Error ? cause.message : "Could not change this Bot";
 const handleFrom = (name: string) => name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 24);
 
 /** Tells the page around it, the browser before it closes and the Hub (`data-unsaved`). */
@@ -66,11 +47,12 @@ function useUnsavedCount(onDirtyChange: (dirty: boolean) => void) {
 }
 /** Something that is written and then saved with a button. Asks before it is replaced by another one. */
 function useForm<T>() {
+  const { botSettings: ui } = useUiLanguage().messages;
   const [form, setForm] = useState<{ start: T; now: T } | null>(null), dirty = !!form && JSON.stringify(form.now) !== JSON.stringify(form.start);
   useUnsaved(dirty);
   return {
     value: form?.now ?? null,
-    open: async (value: T) => { if (!dirty || await confirmAction("Discard what you have not saved?")) setForm({ start: value, now: value }); },
+    open: async (value: T) => { if (!dirty || await confirmAction(ui.discard)) setForm({ start: value, now: value }); },
     change: (now: T) => setForm((current) => current && { ...current, now }),
     close: () => setForm(null),
   };
@@ -106,6 +88,7 @@ function TextField({ value, label, onSave, placeholder, maxLength, required, pre
 
 /** Longer text: saved with its own button, so a half-written role never takes effect. */
 function LongText({ value, label, onSave, placeholder, rows = 12, maxLength }: { value: string; label: string; onSave(next: string): Promise<boolean>; placeholder?: string; rows?: number; maxLength: number }) {
+  const { botSettings: ui } = useUiLanguage().messages;
   const [text, setText] = useState(value);
   // Saved is saved, also while the list on screen is still the one before.
   const [saved, setSaved] = useState(value);
@@ -113,11 +96,12 @@ function LongText({ value, label, onSave, placeholder, rows = 12, maxLength }: {
   useUnsaved(dirty);
   return <div className="bot-long">
     <textarea aria-label={label} value={text} rows={rows} maxLength={maxLength} placeholder={placeholder} onChange={(event) => setText(event.target.value)} />
-    {dirty && <footer><button type="button" onClick={() => setText(value)}>Undo changes</button><button type="button" className="is-primary" onClick={async () => { if (await onSave(text)) setSaved(text); }}>Save</button></footer>}
+    {dirty && <footer><button type="button" onClick={() => setText(value)}>{ui.undo}</button><button type="button" className="is-primary" onClick={async () => { if (await onSave(text)) setSaved(text); }}>{ui.save}</button></footer>}
   </div>;
 }
 
 function AvatarField({ value, name, onChange }: { value: Avatar; name: string; onChange(next: Avatar): void }) {
+  const { botSettings: ui, botDesk: desk } = useUiLanguage().messages;
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -127,41 +111,42 @@ function AvatarField({ value, name, onChange }: { value: Avatar; name: string; o
     return () => document.removeEventListener("pointerdown", close);
   }, [open]);
   return <div ref={root} className="bot-avatar-field">
-    <button type="button" aria-label="Change picture" aria-expanded={open} title="Change picture" onClick={() => setOpen(!open)}><BotAvatar bot={{ avatar: value, name }} size={56} /></button>
-    {open && <div className="bot-avatar-panel" role="dialog" aria-label="Picture">
-      <TextField label="Letters or emoji" value={value.text} placeholder="1–2 letters or an emoji" maxLength={12} onSave={(text) => onChange({ ...value, text })} />
-      <div role="radiogroup" aria-label="Colour">{BOT_COLORS.map((color) => <button key={color} type="button" role="radio" aria-checked={value.color === color} aria-label={color} style={{ background: color }} onClick={() => onChange({ ...value, color })}>{value.color === color && <Check size={13} />}</button>)}</div>
+    <button type="button" aria-label={ui.avatar} aria-expanded={open} title={ui.avatar} onClick={() => setOpen(!open)}><BotAvatar bot={{ avatar: value, name }} size={56} /></button>
+    {open && <div className="bot-avatar-panel" role="dialog" aria-label={ui.picture}>
+      <TextField label={ui.letters} value={value.text} placeholder={desk.avatarText} maxLength={12} onSave={(text) => onChange({ ...value, text })} />
+      <div role="radiogroup" aria-label={ui.color}>{BOT_COLORS.map((color) => <button key={color} type="button" role="radio" aria-checked={value.color === color} aria-label={color} style={{ background: color }} onClick={() => onChange({ ...value, color })}>{value.color === color && <Check size={13} />}</button>)}</div>
     </div>}
   </div>;
 }
 
 // Settings of one Bot, a page at a time. What is changed applies at once.
 
-const navigation = ({ pages, sections }: ReturnType<typeof botAccessLabels>): { id: BotPageId; label: string; icon: typeof Bell; sub: string }[][] => [
+const navigation = (ui: Settings, { pages, sections }: ReturnType<typeof botAccessLabels>): { id: BotPageId; label: string; icon: typeof Bell; sub: string }[][] => [
   [
-    { id: "identity", label: sections.identity, icon: UserRound, sub: "Who it is and what it looks after. Only you can change its role." },
-    { id: "agent", label: sections.agent, icon: Sparkles, sub: "Which agent and model its new chats start with. You can switch inside each chat." },
-    { id: "work", label: sections.work, icon: ListChecks, sub: "Who does the work it hands out. It picks the kind that fits; the first is used when none does." },
+    { id: "identity", label: sections.identity, icon: UserRound, sub: ui.about },
+    { id: "agent", label: sections.agent, icon: Sparkles, sub: ui.agentHint },
+    { id: "work", label: sections.work, icon: ListChecks, sub: ui.workHint },
   ], [
-    { id: "projects", label: sections.projects, icon: Folder, sub: "It touches only what is listed here. For anything else it asks you in the chat first." },
-    { id: "memory", label: sections.memory, icon: BookOpen, sub: "What it noted for later, shared by all its chats." },
-    { id: "schedules", label: sections.schedules, icon: Clock, sub: "Jobs it starts by itself, each in a chat of its own." },
+    { id: "projects", label: sections.projects, icon: Folder, sub: ui.projectHint },
+    { id: "memory", label: sections.memory, icon: BookOpen, sub: ui.memoryHint },
+    { id: "schedules", label: sections.schedules, icon: Clock, sub: ui.scheduleHint },
   ], [
     { id: "skills", icon: LibraryBig, ...pages.skills },
     { id: "mcp", icon: Plug, ...pages.mcp },
     { id: "access", icon: ShieldCheck, ...pages.access },
     { id: "channels", icon: Radio, ...pages.channels },
   ], [
-    { id: "notifications", label: sections.notifications, icon: Bell, sub: "When your devices hear of it." },
-    { id: "limits", label: sections.limits, icon: Gauge, sub: "Guards against runs that get out of hand." },
+    { id: "notifications", label: sections.notifications, icon: Bell, sub: ui.notifyHint },
+    { id: "limits", label: sections.limits, icon: Gauge, sub: ui.limitsHint },
     { id: "transfer", icon: PackageOpen, ...pages.transfer },
-    { id: "lifecycle", label: sections.lifecycle, icon: PauseCircle, sub: "Stop it from taking new work, or remove it." },
+    { id: "lifecycle", label: sections.lifecycle, icon: PauseCircle, sub: ui.lifecycleHint },
   ],
 ];
 
 export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted }: { botId: string; page: BotPageId; onPage(page: BotPageId): void; onClose(): void; onDirtyChange(dirty: boolean): void; onDeleted(): void }) {
+  const { botSettings: ui, botDesk: desk } = useUiLanguage().messages;
   const labels = botAccessLabels(useUiLanguage().messages.access);
-  const nav = navigation(labels);
+  const nav = navigation(ui, labels);
   const bots = useBots(), bot = bots.find((item) => item.id === botId);
   const { changeBots } = botsFor(useWorkspaceScope());
   const [error, setError] = useState<string | null>(null);
@@ -169,7 +154,7 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
   const scroll = useRef<HTMLDivElement>(null);
   const queue = useRef<{ last: Promise<unknown>; bot: BotView | null }>({ last: Promise.resolve(), bot: null });
   useEffect(() => { scroll.current?.scrollTo({ top: 0 }); setError(null); }, [page]);
-  const leave = async (go: () => void) => { if (!dirty || await confirmAction("You have changes that are not saved. Discard them?")) go(); };
+  const leave = async (go: () => void) => { if (!dirty || await confirmAction(ui.discardAll)) go(); };
   const leaveRef = useRef(leave);
   leaveRef.current = leave;
   useEffect(() => {
@@ -182,7 +167,7 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
     return () => document.removeEventListener("keydown", keys);
   }, [onClose]);
 
-  if (!bot) return <main className="bot-page"><div className="bot-page-missing"><p>{bots.length ? "This Bot no longer exists." : "Loading…"}</p><button type="button" onClick={onClose}>Back</button></div></main>;
+  if (!bot) return <main className="bot-page"><div className="bot-page-missing"><p>{bots.length ? ui.gone : ui.loading}</p><button type="button" onClick={onClose}>{ui.back}</button></div></main>;
   const change = (body: Patch): Promise<boolean> => {
     setError(null);
     // The list on screen can be older than the answer to the last change.
@@ -192,7 +177,11 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
         const { bots: all } = await changeBots({ id: bot.id, ...(typeof body === "function" ? body(saves.bot && saves.bot.revision > bot.revision ? saves.bot : bot) : body) });
         saves.bot = all.find((item) => item.id === bot.id) ?? null;
         return true;
-      } catch (cause) { setError(reason(cause)); return false; }
+      } catch (cause) { const msg = cause instanceof Error ? cause.message : ui.saveError;
+        setError(msg.includes("Remove credentials") ? labels.memorySecret : msg.includes("Memory title already exists") ? labels.memoryConflict
+          : msg.includes("memories. Nothing saved") ? labels.memoryFull : msg.includes("Memory changed") ? labels.memoryStale
+          : msg.includes("Previous schedule run still active") ? labels.runOverlap : msg);
+        return false; }
     });
     saves.last = run;
     return run;
@@ -201,7 +190,7 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
   const { label, sub } = nav.flat().find((item) => item.id === page)!;
   const navigate = (id: BotPageId) => { if (id !== page) void leave(() => onPage(id)); };
   const counts: Partial<Record<BotPageId, number>> = { projects: bot.grants.length, memory: bot.memories.length, schedules: bot.schedules.length };
-  return <Unsaved.Provider value={note}><main className="bot-page" aria-label={`${bot.name} settings`} data-unsaved={dirty || undefined}>
+  return <Unsaved.Provider value={note}><main className="bot-page" aria-label={formatMessage(desk.main, { name: bot.name })} data-unsaved={dirty || undefined}>
     <aside>
       <button type="button" className="bot-page-back" onClick={() => void leave(onClose)}><ArrowLeft size={14} />{labels.back}</button>
       <div className="bot-page-who"><BotAvatar bot={bot} size={34} /><span><strong>{bot.name}</strong><small>@{bot.handle}{bot.paused ? " · Paused" : ""}</small></span></div>
@@ -225,72 +214,75 @@ export function BotPage({ botId, page, onPage, onClose, onDirtyChange, onDeleted
       {page === "agent" && <AgentSettings bot={bot} save={save} />}
       {page === "work" && <WorkKinds bot={bot} save={save} />}
       {page === "projects" && <Projects bot={bot} save={save} />}
-      {page === "memory" && <><Memory bot={bot} change={change} /><BotAccess bot={bot} save={save} page="memory" labels={labels} /></>}
+      {page === "memory" && <BotAccess bot={bot} save={save} page="memory" labels={labels}><Memory bot={bot} change={change} /></BotAccess>}
       {(page === "access" || page === "skills" || page === "mcp" || page === "channels" || page === "transfer") &&
         <BotAccess bot={bot} save={save} page={page} labels={labels} />}
       {page === "schedules" && <Schedules bot={bot} save={save} retry={key=>change({action:"retry-schedule",targetId:key})} />}
       {page === "notifications" && <Notifications value={bot.notify} save={save} />}
       {page === "limits" && <Limits value={bot.limits} save={save} />}
       {page === "lifecycle" && <Group>
-        <Row title={bot.paused ? `${bot.name} is paused` : `Pause ${bot.name}`} hint={bot.paused ? "It takes no new work until you resume it." : "It takes no new work and its schedules rest. What is running finishes."}><button type="button" className="bot-button" onClick={() => void change({ action: bot.paused ? "resume" : "pause" })}>{bot.paused ? "Resume" : "Pause"}</button></Row>
-        <Row title={`Delete ${bot.name}`} hint="Deletes its role, memory, schedules, workspace and local worktrees. Chat history and worktrees in other projects stay."><button type="button" className="bot-button is-danger" onClick={async () => { if (await confirmAction(`Delete “${bot.name}” with its role, memory, schedules, workspace and local worktrees? This cannot be undone.`) && await change({ action: "delete" })) onDeleted(); }}><Trash2 size={13} />Delete…</button></Row>
+        <Row title={bot.paused ? formatMessage(desk.pausedName, { name: bot.name }) : formatMessage(desk.pauseName, { name: bot.name })} hint={bot.paused ? ui.pausedHint : ui.pauseHint}><button type="button" className="bot-button" onClick={() => void change({ action: bot.paused ? "resume" : "pause" })}>{bot.paused ? ui.resume : ui.pause}</button></Row>
+        <Row title={formatMessage(desk.deleteName, { name: bot.name })} hint={ui.deleteHint}><button type="button" className="bot-button is-danger" onClick={async () => { if (await confirmAction(formatMessage(desk.confirmDelete, { name: bot.name })) && await change({ action: "delete" })) onDeleted(); }}><Trash2 size={13} />{ui.removeBot}</button></Row>
       </Group>}
     </div></div>
   </main></Unsaved.Provider>;
 }
 
 function Identity({ bot, bots, save, change }: { bot: BotView; bots: BotView[]; save: Save; change(body: Record<string, unknown>): Promise<boolean> }) {
+  const { botSettings: ui, botDesk: desk } = useUiLanguage().messages;
   const index = bots.indexOf(bot), move = (target: BotView, position: "before" | "after") => void change({ action: "move", targetId: target.id, position });
   return <>
     <Group><div className="bot-identity-row">
       <AvatarField value={bot.avatar} name={bot.name} onChange={(avatar) => void save({ avatar })} />
       <div>
-        <TextField className="is-name" label="Name" value={bot.name} required maxLength={BOT_LIMITS.name} onSave={(name) => save({ name })} />
-        <TextField label="Handle" prefix="@" value={bot.handle} required maxLength={BOT_LIMITS.handle} onSave={(handle) => save({ handle })} />
+        <TextField className="is-name" label={ui.name} value={bot.name} required maxLength={BOT_LIMITS.name} onSave={(name) => save({ name })} />
+        <TextField label={ui.handle} prefix="@" value={bot.handle} required maxLength={BOT_LIMITS.handle} onSave={(handle) => save({ handle })} />
       </div>
     </div>
-    <Row title="Summary" hint="Shown under its name while it is idle"><TextField label="Summary" value={bot.description} maxLength={BOT_LIMITS.description} placeholder="Optional" onSave={(description) => save({ description })} /></Row>
-    <Row title="Folder" hint="Its chats run here, and the notes and files they keep are here"><BotFolder path={bot.workspace} /></Row>
-    {bots.length > 1 && <Row title="Place in the list" hint={`${index + 1} of ${bots.length}. You can also drag it there.`}><span className="bot-actions"><button type="button" className="bot-icon-button" aria-label="Move up" title="Move up" disabled={index === 0} onClick={() => move(bots[index - 1], "before")}><ArrowUp size={15} /></button><button type="button" className="bot-icon-button" aria-label="Move down" title="Move down" disabled={index === bots.length - 1} onClick={() => move(bots[index + 1], "after")}><ArrowDown size={15} /></button></span></Row>}</Group>
-    <Group title="Role" note="Written for the agent: what it looks after, how it splits work, what counts as done, and what to ask you first. Every chat of it starts with this.">
-      <LongText key={bot.role} label="Role" value={bot.role} maxLength={BOT_LIMITS.role} placeholder="Write it as you would brief a colleague." onSave={(role) => save({ role })} />
+    <Row title={ui.summary} hint={ui.idle}><TextField label={ui.summary} value={bot.description} maxLength={BOT_LIMITS.description} placeholder={ui.optional} onSave={(description) => save({ description })} /></Row>
+    <Row title={ui.folder} hint={ui.folderHint}><BotFolder path={bot.workspace} /></Row>
+    {bots.length > 1 && <Row title={ui.order} hint={formatMessage(desk.position, { index: index + 1, total: bots.length })}><span className="bot-actions"><button type="button" className="bot-icon-button" aria-label={ui.up} title={ui.up} disabled={index === 0} onClick={() => move(bots[index - 1], "before")}><ArrowUp size={15} /></button><button type="button" className="bot-icon-button" aria-label={ui.down} title={ui.down} disabled={index === bots.length - 1} onClick={() => move(bots[index + 1], "after")}><ArrowDown size={15} /></button></span></Row>}</Group>
+    <Group title={ui.role} note={ui.roleHint}>
+      <LongText key={bot.role} label={ui.role} value={bot.role} maxLength={BOT_LIMITS.role} placeholder={ui.brief} onSave={(role) => save({ role })} />
     </Group>
   </>;
 }
 
-const inheritedMain = (engine: BotAgent["engine"]) => engine === "pi" ? "Pi’s default model" : engine === "claude" ? "Claude’s default model" : "Codex’s default model";
+const inheritedMain = (ui: Settings) => (engine: BotAgent["engine"]) => engine === "pi" ? ui.piModel : engine === "claude" ? ui.claudeModel : ui.codexModel;
 function AgentSettings({ bot, save }: { bot: BotView; save: Save }) {
+  const { botSettings: ui } = useUiLanguage().messages;
   const catalog = useAgentCatalog(bot.workspace);
   return <>
     <Group>
-      <Row title="Agent and model" hint="For new chats, scheduled jobs and what is handed over from other chats"><AgentPicker label="Agent of the Bot" value={bot.agent} catalog={catalog} inherited={inheritedMain} onChange={(agent) => void save({ agent })} /></Row>
+      <Row title={ui.model} hint={ui.defaultHint}><AgentPicker label={ui.agentOfBot} value={bot.agent} catalog={catalog} inherited={inheritedMain(ui)} onChange={(agent) => void save({ agent })} /></Row>
     </Group>
-    <Group title="Permissions of its work" note="In its own chats the permission mode of the message box applies.">
-      <Row title="Commands of Claude and Codex" hint={bot.approvals === "auto" ? "Claude runs every command. Codex stays inside its sandbox." : "They edit files on their own and wait for you before other commands. Pi never asks."}>
-        <select aria-label="Commands of Claude and Codex" value={bot.approvals} onChange={(event) => void save({ approvals: event.target.value })}><option value="ask">Ask me first</option><option value="auto">Run without asking</option></select></Row>
+    <Group title={ui.permissions} note={ui.permissionsHint}>
+      <Row title={ui.commands} hint={bot.approvals === "auto" ? ui.automatic : ui.askHint}>
+        <select aria-label={ui.commands} value={bot.approvals} onChange={(event) => void save({ approvals: event.target.value })}><option value="ask">{ui.ask}</option><option value="auto">{ui.auto}</option></select></Row>
     </Group>
   </>;
 }
 
 function WorkKinds({ bot, save }: { bot: BotView; save: Save }) {
+  const { botSettings: ui, botDesk: desk } = useUiLanguage().messages;
   const catalog = useAgentCatalog(bot.workspace);
   const change = (id: string, patch: Partial<BotWorker>) => save(({ workers }) => ({ workers: workers.map((worker) => worker.id === id ? { ...worker, ...patch } : worker) }));
   const add = () => {
     void save(({ workers }) => {
-      let name = "New kind";
-      for (let index = 2; workers.some((worker) => worker.name === name); index++) name = `New kind ${index}`;
+      let name = ui.newKind;
+      for (let index = 2; workers.some((worker) => worker.name === name); index++) name = `${ui.newKind} ${index}`;
       return { workers: [...workers, { name, use: "", engine: "pi", model: null, effort: "" }] };
     });
   };
-  return <Group note="You can always name another agent in the chat, such as “let Codex do this one”." action={bot.workers.length < BOT_LIMITS.workers && <button type="button" className="bot-button" onClick={add}><Plus size={14} />Add a kind</button>}>
+  return <Group note={ui.kindHint} action={bot.workers.length < BOT_LIMITS.workers && <button type="button" className="bot-button" onClick={add}><Plus size={14} />{ui.addKind}</button>}>
     {bot.workers.map((worker, index) => <div key={worker.id} className="bot-kind">
       <div className="bot-kind-line">
-        <TextField className="is-plain is-strong" label={`Name of ${worker.name}`} value={worker.name} required maxLength={BOT_LIMITS.workerName} onSave={(name) => change(worker.id, { name })} />
-        {index === 0 && <em>Default</em>}
-        <AgentPicker label={`Who does ${worker.name}`} value={worker} catalog={catalog} inherited={(engine) => engine === "pi" && bot.agent.engine === "pi" ? "Same model as the chat" : inheritedMain(engine)} onChange={(agent) => void change(worker.id, agent)} />
-        {index > 0 ? <button type="button" className="bot-icon-button" aria-label={`Remove ${worker.name}`} title="Remove" onClick={() => void save(({ workers }) => ({ workers: workers.filter((item) => item.id !== worker.id) }))}><X size={14} /></button> : <span className="bot-icon-space" />}
+        <TextField className="is-plain is-strong" label={formatMessage(desk.workerName, { name: worker.name })} value={worker.name} required maxLength={BOT_LIMITS.workerName} onSave={(name) => change(worker.id, { name })} />
+        {index === 0 && <em>{ui.default}</em>}
+        <AgentPicker label={formatMessage(desk.workerAgent, { name: worker.name })} value={worker} catalog={catalog} inherited={(engine) => engine === "pi" && bot.agent.engine === "pi" ? ui.same : inheritedMain(ui)(engine)} onChange={(agent) => void change(worker.id, agent)} />
+        {index > 0 ? <button type="button" className="bot-icon-button" aria-label={formatMessage(desk.removeName, { name: worker.name })} title={ui.remove} onClick={() => void save(({ workers }) => ({ workers: workers.filter((item) => item.id !== worker.id) }))}><X size={14} /></button> : <span className="bot-icon-space" />}
       </div>
-      <TextField className="is-plain is-dim" label={`When to use ${worker.name}`} value={worker.use} maxLength={BOT_LIMITS.workerUse} placeholder="When the Bot should use it" onSave={(use) => change(worker.id, { use })} />
+      <TextField className="is-plain is-dim" label={formatMessage(desk.useName, { name: worker.name })} value={worker.use} maxLength={BOT_LIMITS.workerUse} placeholder={ui.when} onSave={(use) => change(worker.id, { use })} />
     </div>)}
   </Group>;
 }
@@ -298,36 +290,39 @@ function WorkKinds({ bot, save }: { bot: BotView; save: Save }) {
 const grantKey = ({ machine, projectRoot }: Pick<BotGrant, "machine" | "projectRoot">) => JSON.stringify([machine?.id ?? null, projectRoot]);
 
 function ProjectAdd({ grants, onAdd }: { grants: BotGrant[]; onAdd(grants: BotGrant[]): void }) {
+  const { botSettings: ui, botDesk: desk } = useUiLanguage().messages;
   const projects = useProjects() ?? [], groups = useProjectGroups(), machines = useBotMachines();
   type Choice = Pick<BotGrant, "machine" | "projectRoot" | "label">;
   const isFree = (project: Choice) => !grants.some((grant) => sameGrant(grant, project));
-  const places = [{ name: "This machine", projects: projects.filter(isFree) as Choice[] },
-    ...machines.map(({ id, name, state, projects: all }) => ({ name: `${name}${state === "online" ? "" : state === "offline" ? " (offline)" : " (needs an update)"}`, projects: all.map((project): Choice => ({ machine: { id, name }, ...project })).filter(isFree) }))].filter((place) => place.projects.length);
+  const places = [{ name: ui.local, projects: projects.filter(isFree) as Choice[] },
+    ...machines.map(({ id, name, state, projects: all }) => ({ name: `${name}${state === "online" ? "" : state === "offline" ? desk.projectOffline : desk.needsUpdate}`, projects: all.map((project): Choice => ({ machine: { id, name }, ...project })).filter(isFree) }))].filter((place) => place.projects.length);
   const add = (chosen: Choice[]) => onAdd(chosen.filter(isFree).map(({ machine, projectRoot, label }) => ({ ...(machine ? { machine } : {}), projectRoot, label, access: "write" as const, worktree: true })));
   const here = (projectRoot: string): Choice => ({ projectRoot, label: projects.find((project) => project.projectRoot === projectRoot)?.label ?? projectRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? projectRoot });
   const optionsOf = (place: typeof places[number]) => place.projects.map((project) => <option key={grantKey(project)} value={grantKey(project)}>{project.label}</option>);
   return <div className="bot-add">
-    <select aria-label="Add project" value="" onChange={(event) => { const project = places.flatMap((place) => place.projects).find((item) => grantKey(item) === event.target.value); if (project) add([project]); }}><option value="">Add a project…</option>
+    <select aria-label={ui.addProject} value="" onChange={(event) => { const project = places.flatMap((place) => place.projects).find((item) => grantKey(item) === event.target.value); if (project) add([project]); }}><option value="">{ui.project}</option>
       {machines.length ? places.map((place) => <optgroup key={place.name} label={place.name}>{optionsOf(place)}</optgroup>) : places.flatMap(optionsOf)}</select>
-    {groups.length > 0 && <select aria-label="Add project group" value="" onChange={(event) => { const group = groups.find((item) => item.id === event.target.value); if (group) add(group.projectRoots.map(here)); }}><option value="">Add a whole group…</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name} ({group.projectRoots.length})</option>)}</select>}
+    {groups.length > 0 && <select aria-label={ui.addGroup} value="" onChange={(event) => { const group = groups.find((item) => item.id === event.target.value); if (group) add(group.projectRoots.map(here)); }}><option value="">{ui.group}</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name} ({group.projectRoots.length})</option>)}</select>}
   </div>;
 }
 
 function GrantRow({ grant, change, remove }: { grant: BotGrant; change?(patch: Partial<BotGrant>): void; remove(): void }) {
+  const { botSettings: ui, botDesk: desk } = useUiLanguage().messages;
   const name = grantName(grant), Icon = grant.machine ? Monitor : Folder;
   return <div className="bot-project-line">
     <Icon size={15} aria-hidden="true" />
-    <span><strong>{name}</strong><small title={grant.projectRoot}>{grant.machine?.offline && "Offline, work for it waits · "}{grant.projectRoot}</small></span>
-    <select aria-label={`Access to ${name}`} value={grant.access === "read" ? "read" : grant.worktree ? "worktree" : "folder"} onChange={(event) => change?.(event.target.value === "read" ? { access: "read" } : { access: "write", worktree: event.target.value === "worktree" })}>
-      <option value="read">Read</option><option value="worktree">Write, in a worktree</option><option value="folder">Write, in the folder itself</option></select>
-    <button type="button" className="bot-icon-button" aria-label={`Remove ${name}`} title="Remove" onClick={remove}><X size={14} /></button>
+    <span><strong>{name}</strong><small title={grant.projectRoot}>{grant.machine?.offline && ui.offline}{grant.projectRoot}</small></span>
+    <select aria-label={formatMessage(desk.projectAccess, { name: name })} value={grant.access === "read" ? "read" : grant.worktree ? "worktree" : "folder"} onChange={(event) => change?.(event.target.value === "read" ? { access: "read" } : { access: "write", worktree: event.target.value === "worktree" })}>
+      <option value="read">{ui.read}</option><option value="worktree">{ui.tree}</option><option value="folder">{ui.direct}</option></select>
+    <button type="button" className="bot-icon-button" aria-label={formatMessage(desk.removeName, { name: name })} title={ui.remove} onClick={remove}><X size={14} /></button>
   </div>;
 }
 
 function Projects({ bot, save }: { bot: BotView; save: Save }) {
+  const { botSettings: ui } = useUiLanguage().messages;
   const change = (changed: BotGrant, patch: Partial<BotGrant> | ((grant: BotGrant) => Partial<BotGrant>)) => save(({ grants }) => ({ grants: grants.map((grant) => sameGrant(grant, changed) ? { ...grant, ...(typeof patch === "function" ? patch(grant) : patch) } : grant) }));
-  return <Group note="Read: look at code and give conclusions. Write: change files and run commands; in a worktree nothing reaches your folder before you merge it.">
-    {!bot.grants.length && <p className="bot-empty">No projects yet. Add the ones it should look after.</p>}
+  return <Group note={ui.accessHint}>
+    {!bot.grants.length && <p className="bot-empty">{ui.empty}</p>}
     {bot.grants.map((grant) => <div key={grantKey(grant)}>
       <GrantRow grant={grant} change={(patch) => void change(grant, patch)} remove={() => void save(({ grants }) => ({ grants: grants.filter((item) => !sameGrant(item, grant)) }))} />
       <Commands grant={grant} change={(patch) => change(grant, patch)} />
@@ -337,31 +332,35 @@ function Projects({ bot, save }: { bot: BotView; save: Save }) {
 }
 
 function Commands({ grant, change }: { grant: BotGrant; change(patch: Partial<BotGrant> | ((grant: BotGrant) => Partial<BotGrant>)): Promise<boolean> }) {
+  const { botSettings: ui, botDesk: desk } = useUiLanguage().messages;
   const checks = grant.checks ?? [], services = grant.services ?? [];
+  const canServe=!grant.machine || (grant.access==="write" && grant.worktree);
   const [text, setText] = useState(checks.join("\n"));
   const [seen, setSeen] = useState(checks.join("\n"));
   if (seen !== checks.join("\n")) { setSeen(checks.join("\n")); setText(checks.join("\n")); }
   const form = useForm<BotServiceConfig>(), draft = form.value;
   const setService = (index: number, patch: Partial<BotServiceConfig>) => change((current) => ({ services: (current.services ?? []).map((item, at) => at === index ? { ...item, ...patch } : item) }));
+  const checkCount = checks.length === 1 ? desk.oneCheck : formatMessage(desk.checksCount, { count: checks.length });
+  const serviceCount = services.length === 1 ? desk.oneService : formatMessage(desk.servicesCount, { count: services.length });
   return <details className="bot-fold">
-    <summary><ChevronRight size={13} /><span>{grant.machine ? "Checks" : "Checks and services"}</span><small>{grant.machine && checks.length ? count(checks.length, "check") : checks.length || services.length ? `${count(checks.length, "check")}, ${count(services.length, "service")}` : "none yet, the Bot can propose them"}</small></summary>
+    <summary><ChevronRight size={13} /><span>{canServe ? ui.checksAndServices : ui.checks}</span><small>{!canServe && checks.length ? checkCount : checks.length || services.length ? `${checkCount}, ${serviceCount}` : desk.noneYet}</small></summary>
     <div className="bot-fold-body">
-      <label><strong>Checks after each change</strong><small>One command per line</small><textarea aria-label={`Checks of ${grantName(grant)}`} className="is-code" rows={3} value={text} placeholder={"npm run typecheck\nnpm test"} onChange={(event) => setText(event.target.value)}
+      <label><strong>{ui.after}</strong><small>{ui.perLine}</small><textarea aria-label={formatMessage(desk.projectChecks, { name: grantName(grant) })} className="is-code" rows={3} value={text} placeholder={"npm run typecheck\nnpm test"} onChange={(event) => setText(event.target.value)}
         onBlur={() => { const next = text.split("\n").map((line) => line.trim()).filter(Boolean); if (next.join("\n") !== checks.join("\n")) void change({ checks: next }); }} /></label>
       {/* Services on other machines cannot be started from here yet. */}
-      {!grant.machine && <div><strong>Services</strong><small>Started to test projects together: name, command, and the address that answers once it is up</small>
+      {canServe && <div><strong>{ui.services}</strong><small>{ui.serviceHint}</small>
         {services.map((service, index) => <div key={index} className="bot-service">
-          <TextField label="Service name" value={service.name} required placeholder="api" onSave={(name) => setService(index, { name })} />
-          <TextField className="is-code" label="Service command" value={service.command} required placeholder="npm run dev" onSave={(command) => setService(index, { command })} />
-          <TextField className="is-code" label="Service address" value={service.url ?? ""} placeholder="http://127.0.0.1:3000" onSave={(url) => setService(index, { url })} />
-          <button type="button" className="bot-icon-button" aria-label={`Remove service ${service.name}`} title="Remove" onClick={() => void change((current) => ({ services: (current.services ?? []).filter((_, at) => at !== index) }))}><X size={14} /></button>
+          <TextField label={ui.serviceName} value={service.name} required placeholder="api" onSave={(name) => setService(index, { name })} />
+          <TextField className="is-code" label={ui.command} value={service.command} required placeholder="npm run dev" onSave={(command) => setService(index, { command })} />
+          <TextField className="is-code" label={ui.address} value={service.url ?? ""} placeholder="http://127.0.0.1:3000" onSave={(url) => setService(index, { url })} />
+          <button type="button" className="bot-icon-button" aria-label={formatMessage(desk.removeService, { name: service.name })} title={ui.remove} onClick={() => void change((current) => ({ services: (current.services ?? []).filter((_, at) => at !== index) }))}><X size={14} /></button>
         </div>)}
         {draft ? <form className="bot-service" onSubmit={async (event) => { event.preventDefault(); if (draft.name.trim() && draft.command.trim() && await change((current) => ({ services: [...current.services ?? [], draft] }))) form.close(); }}>
-          <input aria-label="New service name" autoFocus placeholder="api" value={draft.name} onChange={(event) => form.change({ ...draft, name: event.target.value })} />
-          <input aria-label="New service command" className="is-code" placeholder="npm run dev" value={draft.command} onChange={(event) => form.change({ ...draft, command: event.target.value })} />
-          <input aria-label="New service address" className="is-code" placeholder="http://127.0.0.1:3000" value={draft.url ?? ""} onChange={(event) => form.change({ ...draft, url: event.target.value })} />
-          <button type="submit" className="bot-icon-button" aria-label="Add this service" title="Add"><Check size={14} /></button>
-        </form> : <button type="button" className="bot-button" onClick={() => void form.open({ name: "", command: "", url: "" })}><Plus size={14} />Add service</button>}
+          <input aria-label={ui.newName} autoFocus placeholder="api" value={draft.name} onChange={(event) => form.change({ ...draft, name: event.target.value })} />
+          <input aria-label={ui.newCommand} className="is-code" placeholder="npm run dev" value={draft.command} onChange={(event) => form.change({ ...draft, command: event.target.value })} />
+          <input aria-label={ui.newAddress} className="is-code" placeholder="http://127.0.0.1:3000" value={draft.url ?? ""} onChange={(event) => form.change({ ...draft, url: event.target.value })} />
+          <button type="submit" className="bot-icon-button" aria-label={ui.saveService} title={ui.add}><Check size={14} /></button>
+        </form> : <button type="button" className="bot-button" onClick={() => void form.open({ name: "", command: "", url: "" })}><Plus size={14} />{ui.addService}</button>}
       </div>}
     </div>
   </details>;
@@ -369,18 +368,38 @@ function Commands({ grant, change }: { grant: BotGrant; change(patch: Partial<Bo
 
 function Memory({ bot, change }: { bot: BotView; change(body: Record<string, unknown>): Promise<boolean> }) {
   const l = botAccessLabels(useUiLanguage().messages.access);
-  const { value: editing, open, change: setEditing, close } = useForm<{ id?: string; title: string; body: string }>();
-  const form = editing && <form className="bot-memory-form" onSubmit={async (event) => { event.preventDefault(); if (await change({ action: "save-memory", memoryId: editing.id, title: editing.title, text: editing.body })) close(); }}>
+  const [query, search] = useState("");
+  const { value: editing, open, change: setEditing, close } = useForm<{ id?: string; title: string; body: string; summary?: string; updatedAt?:number }>();
+  const health = memoryHealth(bot.memories);
+  const filtered = bot.memories.filter(n => [n.title,n.summary,n.body].join(" ").toLowerCase().includes(query.trim().toLowerCase()) || n.id===editing?.id);
+  const form = editing && <form className="bot-memory-form" onSubmit={async (event) => { event.preventDefault(); if (await change({ action: "save-memory", memoryId: editing.id, title: editing.title, summary:editing.summary, updatedAt:editing.updatedAt, text: editing.body })) close(); }}>
     <input aria-label={l.noteTitle} autoFocus placeholder={l.noteTitle} maxLength={BOT_LIMITS.memoryTitle} value={editing.title} onChange={(event) => setEditing({ ...editing, title: event.target.value })} />
+    <input aria-label={l.noteSummary} placeholder={l.noteSummary} maxLength={200} value={editing.summary ?? ""} onChange={e => setEditing({...editing,summary:e.target.value})}/>
     <textarea aria-label={l.noteBody} rows={5} placeholder={l.noteBody} maxLength={BOT_LIMITS.memoryBody} value={editing.body} onChange={(event) => setEditing({ ...editing, body: event.target.value })} />
     <footer><button type="button" className="bot-button" onClick={close}>{l.cancel}</button><button type="submit" className="bot-button is-primary" disabled={!editing.title.trim()}>{l.save}</button></footer>
   </form>;
-  return <Group action={!editing && <button type="button" className="bot-button" onClick={() => void open({ title: "", body: "" })}><Plus size={14} />{l.newNote}</button>}>
+  return <Group title={formatMessage(l.memorySpace,{count:bot.memories.length,limit:BOT_LIMITS.memories})}
+    action={!editing && <button type="button" className="bot-button" onClick={() => void open({ title: "", body: "" })}><Plus size={14} />{l.newNote}</button>}>
+    {!!bot.memories.length && <div className="bot-access-field"><input type="search" aria-label={l.searchNotes} placeholder={l.searchNotes} value={query} onChange={e=>search(e.target.value)} />
+      {health.state === "unavailable" ? <p role="alert" className="bot-error">{l.checksUnavailable}</p> :
+        <small className="bot-note-source">{formatMessage(l.checkProgress, {
+          verified:health.verified, stale:health.stale, unchecked:health.unchecked,
+        })}</small>}
+    </div>}
+    {!health.available && <p className="bot-empty">{health.state === "blocked" ? l.noSafeSpace : l.memoryFull}</p>}
+    {!!bot.memories.length && !filtered.length && <p className="bot-empty">{l.noMatchesMemory}</p>}
     {editing && !editing.id && form}
     {!bot.memories.length && !editing && <p className="bot-empty">{l.noNotes}</p>}
-    {bot.memories.map((memory) => editing?.id === memory.id ? <div key={memory.id}>{form}</div> : <details key={memory.id} className="bot-fold is-row">
-      <summary><ChevronRight size={13} /><span>{memory.title}</span><small>{new Date(memory.updatedAt).toLocaleDateString()}</small></summary>
-      <div className="bot-fold-body"><p>{memory.body || "—"}</p><span className="bot-actions"><button type="button" className="bot-button" onClick={() => void open({ id: memory.id, title: memory.title, body: memory.body })}>{l.edit}</button><button type="button" className="bot-button is-danger" aria-label={`${l.forget} ${memory.title}`} onClick={() => void change({ action: "delete-memory", memoryId: memory.id })}>{l.forget}</button></span></div>
+    {filtered.map((memory) => editing?.id === memory.id ? <div key={memory.id}>{form}</div> : <details key={memory.id} className="bot-fold is-row">
+      <summary><ChevronRight size={13} /><span>{memory.title}</span><small>{memory.check ? (memory.check.state === "stale" ? l.staleNote : l.verifiedNote) : new Date(memory.updatedAt).toLocaleDateString()}</small></summary>
+      <div className="bot-fold-body">
+        {memory.summary && <strong>{memory.summary}</strong>}
+        {memory.check && <div className="bot-note-source">
+          {new Date(memory.check.at).toLocaleString()} · {memory.check.engine} · {memory.check.session}
+          <p>{memory.check.evidence}</p>
+        </div>}
+        {memory.source && <small className="bot-note-source">{[memory.source.engine,memory.source.session,memory.source.workId].filter(Boolean).join(" · ")}</small>}
+        <p>{memory.body || "—"}</p><span className="bot-actions"><button type="button" className="bot-button" onClick={() => void open({ id: memory.id, title: memory.title, body: memory.body, summary:memory.summary, updatedAt:memory.updatedAt })}>{l.edit}</button><button type="button" className="bot-button is-danger" aria-label={`${l.forget} ${memory.title}`} onClick={async () => {if(await confirmAction(noteConfirmation(l.confirmForget, l.forget, memory.title, bot.name, true))) await change({ action: "delete-memory", memoryId: memory.id, updatedAt:memory.updatedAt });}}>{l.forget}</button></span></div>
     </details>)}
   </Group>;
 }
@@ -406,6 +425,7 @@ function Schedules({ bot, save, retry }: { bot: BotView; save: Save; retry(key:s
   const {openSession} = useWorkspaceActions();
   const status = {starting:l.runStarting,started:l.runSent,skipped:l.runSkipped,failed:l.runError,uncertain:l.runUnknown};
   const runs = bot.scheduleRuns ?? [];
+  const reason = (error?:string) => error === "Paused" ? l.runPaused : error === "Missed" ? l.runMissed : error === "Overlap" ? l.runOverlap : error;
   const { value: editing, open, change, close } = useForm<ScheduleDraft>();
   const put = (draft: ScheduleDraft) => save(({ schedules }) => ({ schedules: draft.id ? schedules.map((item) => item.id === draft.id ? { ...item, ...draft } : item) : [...schedules, draft] }));
   const form = editing && <ScheduleForm draft={editing} change={change} onSave={async () => { if (await put(editing)) close(); }} onCancel={close} onDelete={editing.id ? () => { void save(({ schedules }) => ({ schedules: schedules.filter((item) => item.id !== editing.id) })); close(); } : undefined} />;
@@ -413,13 +433,13 @@ function Schedules({ bot, save, retry }: { bot: BotView; save: Save; retry(key:s
     {editing && !editing.id && form}
     {!bot.schedules.length && !editing && <p className="bot-empty">{l.scheduleEmpty}</p>}
     {bot.schedules.map((schedule) => editing?.id === schedule.id ? <div key={schedule.id}>{form}</div> : <div key={schedule.id} className="bot-set-row">
-      <button type="button" className="bot-row-open" onClick={() => void open(schedule)}><strong>{schedule.title}</strong><small>{[when(schedule.timing, language, l), schedule.timing.timeZone, schedule.enabled && schedule.nextAt && `${l.nextRun} ${new Date(schedule.nextAt).toLocaleString(language)}`, schedule.lastError].filter(Boolean).join(" · ")}</small></button>
+      <button type="button" className="bot-row-open" onClick={() => void open(schedule)}><strong>{schedule.title}</strong><small>{[when(schedule.timing, language, l), schedule.timing.timeZone, schedule.enabled && schedule.nextAt && `${l.nextRun} ${new Date(schedule.nextAt).toLocaleString(language)}`, reason(schedule.lastError)].filter(Boolean).join(" · ")}</small></button>
       <Switch label={formatMessage(l.scheduleEnabled, { title: schedule.title })} checked={schedule.enabled} onChange={(enabled) => void put({ ...schedule, enabled })} />
     </div>)}
   </Group>
   {!!runs.length && <Group title={l.runHistory}>
     {runs.map(run=><Row key={run.key} title={run.title + " · " + status[run.state]}
-      hint={[new Date(run.plannedAt).toLocaleString(language),run.retryOf && l.retryRun,run.error === "Paused" ? l.runPaused : run.error === "Missed" ? l.runMissed : run.error].filter(Boolean).join(" · ")}>
+      hint={[new Date(run.plannedAt).toLocaleString(language),run.retryOf && l.retryRun,reason(run.error)].filter(Boolean).join(" · ")}>
       {run.session && <button className="bot-button" onClick={()=>openSession({kind:run.engine,sessionId:run.session!,title:run.title,cwd:bot.workspace,projectRoot:bot.workspace})}>{l.openChat}</button>}
       {["failed","skipped"].includes(run.state) && !runs.some(r=>r.retryOf===run.key) && bot.schedules.some(s=>s.id===run.schedule) &&
         <button className="bot-button" disabled={bot.paused} onClick={async()=>{if(await confirmAction(l.retryHint)) await retry(run.key);}}>{l.retryRun}</button>}
@@ -446,25 +466,29 @@ function ScheduleForm({ draft, change, onSave, onCancel, onDelete }: { draft: Sc
 }
 
 function Notifications({ value, save }: { value: BotNotify; save: Save }) {
+  const { botSettings: ui } = useUiLanguage().messages;
   const kinds: { key: keyof BotNotify; title: string; hint: string }[] = [
-    { key: "waiting", title: "When it waits for you", hint: "It asks something, or work needs your approval" },
-    { key: "done", title: "When a job is done", hint: "Everything it handed out has ended and it has reported" },
+    { key: "waiting", title: ui.waiting, hint: ui.approval },
+    { key: "done", title: ui.done, hint: ui.reported },
   ];
-  return <Group note="Devices are chosen in Settings → Notifications.">{kinds.map(({ key, title, hint }) => <Row key={key} title={title} hint={hint}><Switch label={title} checked={value[key]} onChange={(next) => void save(({ notify }) => ({ notify: { ...notify, [key]: next } }))} /></Row>)}</Group>;
+  return <Group note={ui.devices}>{kinds.map(({ key, title, hint }) => <Row key={key} title={title} hint={hint}><Switch label={title} checked={value[key]} onChange={(next) => void save(({ notify }) => ({ notify: { ...notify, [key]: next } }))} /></Row>)}</Group>;
 }
 
 function Limits({ value, save }: { value: BotLimits; save: Save }) {
+  const { botSettings: ui } = useUiLanguage().messages;
   const rows: { key: keyof BotLimits; title: string; hint: string; max: number }[] = [
-    { key: "maxConcurrent", title: "Work at once", hint: "More waits in line", max: BOT_LIMITS.concurrentMax },
-    { key: "maxMinutes", title: "Longest run", hint: "Minutes until a run is stopped", max: BOT_LIMITS.minutesMax },
-    { key: "quietMinutes", title: "Silence", hint: "Minutes without activity until the Bot looks into it", max: BOT_LIMITS.minutesMax },
-    { key: "maxRounds", title: "Rounds without you", hint: "Reports in a row until it waits for your message", max: BOT_LIMITS.roundsMax },
+    { key: "maxConcurrent", title: ui.parallel, hint: ui.queue, max: BOT_LIMITS.concurrentMax },
+    { key: "maxMinutes", title: ui.duration, hint: ui.timeout, max: BOT_LIMITS.minutesMax },
+    { key: "reviewMinutes", title: ui.reviewInterval, hint: ui.reviewHint, max: BOT_LIMITS.minutesMax },
+    { key: "quietMinutes", title: ui.silence, hint: ui.idleCheck, max: BOT_LIMITS.minutesMax },
+    { key: "maxRounds", title: ui.rounds, hint: ui.roundsHint, max: BOT_LIMITS.roundsMax },
   ];
   return <Group>{rows.map(({ key, title, hint, max }) => <Row key={key} title={title} hint={hint}><TextField className="is-number" label={title} value={String(value[key])} required onSave={(text) => { const next = Number(text); return Number.isInteger(next) && next >= 1 && next <= max ? save(({ limits }) => ({ limits: { ...limits, [key]: next } })) : Promise.resolve(false); }} /></Row>)}</Group>;
 }
 
 /** A page of its own for a new Bot; everything else is set once it exists. */
 export function NewBotPage({ onClose, onCreated, onDirtyChange }: { onClose(): void; onCreated(bot: BotView): void; onDirtyChange(dirty: boolean): void }) {
+  const { botSettings: ui } = useUiLanguage().messages;
   const { changeBots } = botsFor(useWorkspaceScope());
   const projects = useProjects(), catalog: AgentCatalog = useAgentCatalog(projects ? projects[0]?.projectRoot ?? null : undefined);
   const [name, setName] = useState(""), [handle, setHandle] = useState<string | null>(null), [role, setRole] = useState(""), [avatar, setAvatar] = useState<Avatar>({ text: "", color: BOT_COLORS[0] });
@@ -478,26 +502,26 @@ export function NewBotPage({ onClose, onCreated, onDirtyChange }: { onClose(): v
       const { id, bots } = await changeBots({ action: "create", bot: { name, handle: handle ?? "", role, avatar, agent, grants, limits: DEFAULT_BOT_LIMITS } });
       const made = bots.find((bot) => bot.id === id);
       if (made) onCreated(made);
-    } catch (cause) { setError(reason(cause)); setBusy(false); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : ui.saveError); setBusy(false); }
   };
-  return <main className="bot-page is-new" aria-label="New Bot" data-unsaved={dirty || undefined}><div className="bot-page-scroll"><form className="bot-page-body" onSubmit={(event) => { event.preventDefault(); void create(); }}>
-    <button type="button" className="bot-page-back" onClick={async () => { if (!dirty || await confirmAction("Discard this Bot?")) onClose(); }}><ArrowLeft size={14} />Back</button>
-    <h1>New Bot</h1><p className="bot-page-sub">A standing assistant with its own role and memory. It hands work out to your projects, checks it, and comes back with the result.</p>
+  return <main className="bot-page is-new" aria-label={ui.newBot} data-unsaved={dirty || undefined}><div className="bot-page-scroll"><form className="bot-page-body" onSubmit={(event) => { event.preventDefault(); void create(); }}>
+    <button type="button" className="bot-page-back" onClick={async () => { if (!dirty || await confirmAction(ui.discardBot)) onClose(); }}><ArrowLeft size={14} />{ui.back}</button>
+    <h1>{ui.newBot}</h1><p className="bot-page-sub">{ui.intro}</p>
     <Group><div className="bot-identity-row">
       <AvatarField value={avatar} name={name} onChange={setAvatar} />
       <div>
-        <span className="bot-input is-name"><input aria-label="Name" autoFocus placeholder="Give it a name" maxLength={BOT_LIMITS.name} value={name} onChange={(event) => setName(event.target.value)} /></span>
-        <span className="bot-input"><i>@</i><input aria-label="Handle" placeholder="bot" maxLength={BOT_LIMITS.handle} value={handle ?? handleFrom(name)} onChange={(event) => setHandle(event.target.value.toLowerCase())} /></span>
+        <span className="bot-input is-name"><input aria-label={ui.name} autoFocus placeholder={ui.giveName} maxLength={BOT_LIMITS.name} value={name} onChange={(event) => setName(event.target.value)} /></span>
+        <span className="bot-input"><i>@</i><input aria-label={ui.handle} placeholder="bot" maxLength={BOT_LIMITS.handle} value={handle ?? handleFrom(name)} onChange={(event) => setHandle(event.target.value.toLowerCase())} /></span>
       </div>
     </div></Group>
-    <Group title="Role" action={<span className="bot-examples">{ROLES.map((example) => <button key={example.label} type="button" onClick={() => { setRole(example.role); if (!name.trim()) setName(example.name); }}>{example.label}</button>)}</span>}>
-      <div className="bot-long"><textarea aria-label="Role" rows={8} maxLength={BOT_LIMITS.role} placeholder="What it looks after, how it splits work, what counts as done, and what to ask you first." value={role} onChange={(event) => setRole(event.target.value)} /></div>
+    <Group title={ui.role} action={<span className="bot-examples">{[{ label: ui.lead, name: ui.leadName, role: ui.leadRole }, { label: ui.reviewer, name: ui.reviewerName, role: ui.reviewerRole }, { label: ui.daily, name: ui.dailyName, role: ui.dailyRole }].map((example) => <button key={example.label} type="button" onClick={() => { setRole(example.role); if (!name.trim()) setName(example.name); }}>{example.label}</button>)}</span>}>
+      <div className="bot-long"><textarea aria-label={ui.role} rows={8} maxLength={BOT_LIMITS.role} placeholder={ui.roleExample} value={role} onChange={(event) => setRole(event.target.value)} /></div>
     </Group>
-    <Group title="Agent"><Row title="Agent and model" hint="The one you talk to"><AgentPicker label="Agent of the Bot" value={agent} catalog={catalog} inherited={inheritedMain} onChange={setAgent} /></Row></Group>
-    <Group title="Projects" note="It touches only these. For anything else it asks you in the chat first.">
+    <Group title={ui.agent}><Row title={ui.model} hint={ui.chatAgent}><AgentPicker label={ui.agentOfBot} value={agent} catalog={catalog} inherited={inheritedMain(ui)} onChange={setAgent} /></Row></Group>
+    <Group title={ui.projects} note={ui.allowed}>
       {grants.map((grant) => <GrantRow key={grantKey(grant)} grant={grant} change={(patch) => setGrants(grants.map((item) => item === grant ? { ...item, ...patch } : item))} remove={() => setGrants(grants.filter((item) => item !== grant))} />)}
       <ProjectAdd grants={grants} onAdd={(added) => setGrants([...grants, ...added])} />
     </Group>
-    <footer className="bot-create">{error && <p role="alert">{error}</p>}<button type="submit" className="bot-button is-primary" disabled={busy || !name.trim()}>{busy ? "Creating…" : "Create Bot"}</button></footer>
+    <footer className="bot-create">{error && <p role="alert">{error}</p>}<button type="submit" className="bot-button is-primary" disabled={busy || !name.trim()}>{busy ? ui.creating : ui.create}</button></footer>
   </form></div></main>;
 }

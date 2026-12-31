@@ -70,7 +70,7 @@ function diffLines(patch: string): DiffLine[] {
   }));
 }
 
-export function DiffView({ patch, quote, quoteReady = true }: { patch: string; quoteReady?: boolean; quote?: (line: DiffLine) => void }) {
+export function DiffView({ patch, quote, quoteLabel, quoteReady = true }: { quoteLabel?: string; patch: string; quoteReady?: boolean; quote?: (line: DiffLine) => void }) {
   const diff = diffLines(patch);
 
   const hasChanges = diff.some((l) => l.type !== "unchanged");
@@ -168,8 +168,8 @@ export function DiffView({ patch, quote, quoteReady = true }: { patch: string; q
               }}
             >
               {quote ? <button type="button" className="diff-quote-line" disabled={!quoteReady} style={FILE_LINE_NUMBER_STYLE}
-                aria-label={`Quote ${line.type} line ${line.newLineNo ?? line.oldLineNo}`}
-                title="Quote line in original chat" onClick={() => quote(line)}>
+                aria-label={quoteLabel ? quoteLabel+" "+(line.newLineNo ?? line.oldLineNo) : `Quote ${line.type} line ${line.newLineNo ?? line.oldLineNo}`}
+                title={quoteLabel ?? "Quote line in original chat"} onClick={() => quote(line)}>
                 {line.newLineNo ?? line.oldLineNo}
               </button> : <span
                 style={FILE_LINE_NUMBER_STYLE}

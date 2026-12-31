@@ -6,11 +6,11 @@ import { join, dirname } from "node:path";
 import { botWorkspace, botView, createBot, listBots, requireBot, type BotInput } from "./bot-store";
 import { botChats } from "./bot-chats";
 import { readProjectSession } from "./bot-sessions";
-import { BOT_LIMITS } from "./bot-types";
+import { BOT_LIMITS, usableMemory } from "./bot-types";
 import { badRequest } from "./http-error";
 
 type TextFile = { path:string; text:string };
-type Bundle = { version: 1; transfer?:string; skills?:{name:string; files:TextFile[]}[]; references?:string[]; skipped?:number; name: string; config?: BotInput; role?: string; memories?: { title: string; body: string }[]; files: { path: string; text: string }[] };
+type Bundle = { version: 1; transfer?:string; skills?:{name:string; files:TextFile[]}[]; references?:string[]; skipped?:number; name: string; config?: BotInput; role?: string; memories?: { title: string; body: string; summary?:string }[]; files: { path: string; text: string }[] };
 const unsafe = /(^\.|^tmp$|^node_modules$|^dist$|^build$|^vendor$|^cache$|^id_(rsa|dsa|ed25519)|credential|secret|auth|password|token|keychain|\.env|\.(key|p12|pem|log|lock|db|sqlite|sh|exe|command|bat|ps1)$)/i;
 const safe = (path: string) => typeof path === "string" && path.length <= 400 && path.split("/").every(part => part && !unsafe.test(part) && !/[\\:\x00-\x1f]/.test(part));
 const scrub = (text: string) => text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/gi, "[redacted]")
@@ -25,8 +25,8 @@ export async function exportBundle(id: string, parts: string[]) {
     bundle.config = { description, agent, workers, limits, notify };
   }
   if (parts.includes("role")) bundle.role = scrub(bot.role);
-  if (parts.includes("memory")) bundle.memories = bot.memories.map(n => ({ title: scrub(n.title), body: scrub(n.body) }));
-  let bytes = 0, skipped = 0;
+  if (parts.includes("memory")) bundle.memories = bot.memories.filter(usableMemory).map(n => ({ title: scrub(n.title), body: scrub(n.body), ...(n.summary && {summary:scrub(n.summary)}) }));
+  let bytes = 0, skipped = bundle.memories ? bot.memories.length - bundle.memories.length : 0;
   function add(path: string, text: string) {
     if (bundle.files.length >= 300 || text.includes("\0") || text.includes("\ufffd") || bytes + text.length > cap) { skipped++; return; }
     bytes += text.length;
@@ -130,7 +130,7 @@ export function importBundle(input: unknown, commit = false) {
   const saved = createBot({ name, description, agent, workers, limits, notify, role: b.role, paused: true, skills: [] }, (bot, note)=>{
     bot.importKey = key;
     bot.importedReferences = references;
-    for (const memory of b.memories ?? []) note({ title: memory.title, body: memory.body });
+    for (const memory of b.memories ?? []) note({ title: memory.title, body: memory.body, summary:memory.summary });
     for (const file of [...b.files,...extra]) {
       const target = join(botWorkspace(bot.id), file.path);
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });

@@ -132,6 +132,23 @@ async function tasks(signal: AbortSignal, id: string, root?: string): Promise<Hu
       cwd: note.cwd, projectRoot: note.projectRoot || note.cwd, updatedAt: note.createdAt,
       ...(note.detail && { snippet: note.detail.slice(0, 280) }) });
   }
+  // A live approval owns its native controls. A Bot task links to the source chat only.
+  const bots = snapshot.messages.find(m => (m as {type?: string})?.type === "bots") as {botTasks?: HubRow[]} | undefined;
+  if (Array.isArray(bots?.botTasks)) {
+    const byChat = new Map(rows.map((row, index) => [JSON.stringify([row.kind, row.id, row.cwd]), index]));
+    for (const item of bots.botTasks) {
+      if (!isHubRow(item) || !item.state || !item.botTask || item.kind === "terminal") continue;
+      const { kind, id, cwd, projectRoot, title, state, updatedAt, snippet } = item;
+      const key = JSON.stringify([kind, id, cwd]), index = byChat.get(key);
+      const botRow: HubRow = { kind, id, cwd, projectRoot, title, state, updatedAt, snippet, botTask: true };
+      if (index === undefined) {
+        byChat.set(key, rows.length);
+        rows.push(botRow);
+      } else if (rows[index].state !== "approval" && (rows[index].state !== "working" || state === "approval")) {
+        rows[index] = botRow;
+      }
+    }
+  }
   // Filter before the inbox limit so busy sibling projects cannot crowd this one out.
   const valid = rows.filter(row => isHubRow(row) && !archived.has(row.projectRoot) && (!root || row.projectRoot === root));
   if (root) return { rows: valid, history, truncated: incomplete };

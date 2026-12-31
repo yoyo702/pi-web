@@ -116,6 +116,7 @@ export type ExtensionUiRequest =
       type: "extension_ui_request";
       id: string;
       method: "select";
+      botApproval?: import("./bot-approval").BotApproval;
       title: string;
       options: string[];
       timeout?: number;
@@ -125,6 +126,7 @@ export type ExtensionUiRequest =
       type: "extension_ui_request";
       id: string;
       method: "confirm";
+      botApproval?: import("./bot-approval").BotApproval;
       title: string;
       message: string;
       timeout?: number;

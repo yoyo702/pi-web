@@ -45,7 +45,7 @@ function start(command: string, cwd: string): { child: ChildProcess; log(): stri
 }
 
 /** Runs the checks one after another and stops at the first that fails. */
-export async function runChecks(commands: string[], cwd: string, signal: AbortSignal, timeoutMs = CHECK_TIMEOUT): Promise<BotCheck[]> {
+export async function runChecks(commands: string[], cwd: string, signal: AbortSignal, timeoutMs = CHECK_TIMEOUT, output?: (text: string) => void): Promise<BotCheck[]> {
   const results: BotCheck[] = [];
   for (const command of commands) {
     if (signal.aborted) break;
@@ -57,6 +57,7 @@ export async function runChecks(commands: string[], cwd: string, signal: AbortSi
     const code = await run.exited;
     clearTimeout(timer); signal.removeEventListener("abort", abort);
     const ok = code === 0 && !ended;
+    output?.(run.log().trim().slice(-TAIL));
     results.push({ command, ok, seconds: Math.round((Date.now() - began) / 1000), ...(ok ? {} : { output: `${run.log().trim().slice(-TAIL)}${ended ? `\n${ended}` : `\n退出码 ${code ?? "未知"}`}`.trim() }) });
     if (!ok) break;
   }

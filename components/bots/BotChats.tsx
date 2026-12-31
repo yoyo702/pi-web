@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, FilePenLine, GitBranchPlus, MessageSquare, Settings } from "lucide-react";
+import { formatMessage } from "@/lib/ui-messages";
 import { useUiLanguage } from "@/hooks/useUiLanguage";
 import { botChatLabels } from "@/lib/bot-chat-labels";
 import { useBotChats } from "@/hooks/useBots";
@@ -77,7 +78,7 @@ export function BotChats({ bot, filesOnly, copied, copyFolder, initializeGit, re
     {!archived && drafts.length > 0 && <button className="bot-topic-drafts" type="button" onClick={() => setAction({ kind: "drafts" })}><FilePenLine size={14} /> {labels.drafts} · {drafts.length}</button>}
     {action && <BotTopics bot={bot} action={action} onClose={() => setAction(undefined)} />}
     {error && <p role="alert" className="bot-error">{error}</p>}
-    <nav aria-label={`${archived ? "Archived chats" : "Chats"} of ${bot.name}`}>
+    <nav aria-label={formatMessage(archived ? messages.botDesk.archived : messages.botDesk.chats, {name:bot.name})}>
       {shown.map((chat) => <ChatRow labels={labels} key={`${chat.engine}:${chat.id}`} chat={{ ...chat, cwd: workspace }} archived={archived} selected={chat.id === activeId} at={chat.updatedAt}
         status={chat.state === "waiting" ? "approval" : chat.state === "running" ? "running" : null} leading={<EngineIcon engine={chat.engine} size={14} />}
         menu={!archived && <>

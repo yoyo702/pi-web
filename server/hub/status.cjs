@@ -65,7 +65,9 @@ function readSummary(value) {
   const total = (field) => list.reduce((sum, project) => sum + project[field], value.other[field]);
   const bots = (Array.isArray(value.bots) ? value.bots : []).slice(0, MAX_BOTS)
     .filter((bot) => bot && isPath(bot.projectRoot) && typeof bot.label === "string" && typeof bot.text === "string" && PROJECT_STATES.includes(bot.state))
-    .map(({ projectRoot, label, avatar, state, text }) => ({ projectRoot, label: label.slice(0, MAX_LABEL_LENGTH), state, text: text.slice(0, MAX_LABEL_LENGTH),
+    .map(({ projectRoot, label, avatar, state, text, pinned, group, parts }) => ({ projectRoot,
+      ...(Array.isArray(parts) && parts.length && parts.length<=8 && parts.every(p=>Array.isArray(p) && p.length===2 && typeof p[0]==="string" && /^[a-zA-Z]{1,24}$/.test(p[0]) && Number.isSafeInteger(p[1]) && p[1]>=0) && {parts}),
+       ...(pinned===true && {pinned:true}), ...(typeof group==="string" && group && {group:group.slice(0,48)}), label: label.slice(0, MAX_LABEL_LENGTH), state, text: text.slice(0, MAX_LABEL_LENGTH),
       ...(typeof avatar?.text === "string" && /^#[0-9a-f]{6}$/i.test(avatar.color) && { avatar: { text: [...avatar.text].slice(0, 2).join(""), color: avatar.color } }) }));
   return { projects: list, working: total("working"), approval: total("approval"), ...(bots.length > 0 && { bots }) };
 }

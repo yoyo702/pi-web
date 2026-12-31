@@ -1,5 +1,6 @@
 "use client";
 
+import { useUiLanguage } from "@/hooks/useUiLanguage";
 import { useEffect, useRef, useState } from "react";
 import { Activity, Check, CircleAlert, Clock3, Unplug, WifiOff, Bell, Bot as BotIcon, Inbox, ChevronDown, Folder, FolderPlus, History, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, Star } from "lucide-react";
 import { ProjectGroupEditor, ProjectGroupPicker } from "@/components/ProjectGroups";
@@ -28,6 +29,7 @@ const short = (name: string) => name.slice(0,2).toUpperCase();
 const entry = (project: HubProject) => ({ ...project, changedFiles: 0 });
 
 export function HubRail({ managing, close, hub, currentId, selected, open, switcher, inbox, command, toggleBar }: Props) {
+  const { messages: botLabels } = useUiLanguage();
   const [saved, setSaved] = useState<HubCatalog | null>(null);
   const catalog = saved && saved.revision > (hub.catalog?.revision ?? 0) ? saved : hub.catalog;
   const [collapsed, setCompact] = useState(() => { try { return localStorage.getItem(compactKey) === "true"; } catch { return false; } });
@@ -51,7 +53,7 @@ export function HubRail({ managing, close, hub, currentId, selected, open, switc
     id: p.key, projectRoot: p.key, label: machines.get(p.machineId)?.name + " · " + p.label,
     cwd: p.cwd, sessionId: null, lastActive: 0,
   });
-  const bots = hubBots(hub);
+  const bots = hubBots(hub, botLabels);
   const sections = catalog ? catalogSections(catalog) : [];
   const ordered = sections.flatMap(s => s.projects.map(item => item.project));
   const activeGroup = sections.find(s => s.projects.some(p => p.projectRoot === selected))?.id;
@@ -175,7 +177,7 @@ export function HubRail({ managing, close, hub, currentId, selected, open, switc
       <div className="project-rail-actions">
         <button title="Open project" onClick={() => command("add")}><Plus size={16}/></button>
         <button title="New project group" onClick={() => setEditing({base: revision})}><FolderPlus size={16}/></button>
-        <button title="New Bot" onClick={() => command("bots", "new")}><BotIcon size={16}/></button>
+        <button title={botLabels.botSettings.newBot} onClick={() => command("bots", "new")}><BotIcon size={16}/></button>
         <button title="Recent projects" onClick={() => command("recent")}><History size={16}/></button>
       </div>
     </nav>

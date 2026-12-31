@@ -7,18 +7,52 @@ import { randomUUID } from "node:crypto";
 import { DEV_TASK_WAKE } from "./dev-tasks-wake";
 import { ASKING_TOOLS, type BotAsk, type BotEngine, type BotWork } from "./bot-types";
 
+type ToolSignal = { id: string; name?: string; state: "running" | "ok" | "failed" | "ended" };
+type PiRecord = { type: string; messages?: unknown; errorMessage?: string; toolCallId?: string; toolName?: string; isError?: boolean };
+
+/** Only forward tool names and status codes to the Bot. No command lines, tool inputs or results. */
+export function toolSignals(engine: BotEngine, record: PiRecord | ClaudeRecord | CodexMessage): ToolSignal[] {
+  if (engine === "pi") {
+    const event = record as PiRecord;
+    if (event.toolCallId && (event.type === "tool_execution_start" || event.type === "tool_execution_end"))
+      return [{ id: event.toolCallId, name: event.toolName, state: event.type === "tool_execution_start" ? "running" : event.isError ? "failed" : "ok" }];
+  } else if (engine === "claude") {
+    const event = record as ClaudeRecord, content = event.message?.content;
+    if (!Array.isArray(content) || event.parentToolUseId) return [];
+    const tools: ToolSignal[] = [];
+    for (const block of content) {
+      if (block?.type === "tool_use" && typeof block.id === "string") tools.push({ id: block.id, name: block.name, state: "running" });
+      if (block?.type === "tool_result" && typeof block.tool_use_id === "string") tools.push({ id: block.tool_use_id, state: block.is_error ? "failed" : "ok" });
+    }
+    return tools;
+  } else {
+    const { method, params } = record as CodexMessage;
+    const item = params?.item;
+    if (item?.id && item.type && ["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall"].includes(item.type)
+        && (method === "item/started" || method === "item/completed")) {
+      const failed = ["failed", "declined", "error"].includes(item.status ?? "") || !!item.exitCode || !!item.error || item.success === false;
+      const ok = item.exitCode === 0 || item.status === "completed" || item.success === true;
+      return [{ id: item.id, name: item.tool ?? item.type, state: method === "item/started" ? "running" : failed ? "failed" : ok ? "ok" : "ended" }];
+    }
+  }
+  return [];
+}
+
 export type WorkerEvent =
-  | { type: "activity" }
+  | { type: "childrenIdle" }
+  | { type: "activity"; tools?: ToolSignal[] }
   /** Null when nothing is open any more. */
   | { type: "asking"; ask: BotAsk | null }
-  | { type: "end"; status: "done" | "failed" | "stopped" | "interrupted"; text?: string; error?: string };
+  | { type: "end"; status: "done" | "failed" | "stopped" | "interrupted"; text?: string; error?: string; issue?: BotWork["issue"] };
 
 export interface WorkerSession {
   id: string;
   /** Starts a turn; the session must be idle. */
   send(message: string): Promise<void>;
+  steer?(message: string): Promise<void>;
   stop(): Promise<void>;
   busy(): boolean;
+  background?(): number;
   /** Allows or refuses what the session asked. */
   reply?(askId: string, value: string): Promise<void>;
   answer(askId: string, allow: boolean): Promise<void>;
@@ -29,7 +63,9 @@ export type WorkerSetup = Pick<BotWork, "engine" | "access" | "model" | "effort"
 
 export const BOT_READ_TOOLS = ["read", "grep", "find", "ls"];
 export const BOT_WRITE_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
-const MODEL_ERROR = "模型请求失败";
+const modelFailure = (message?: string | null) => message ? {error:message} :
+  {error:"模型请求失败", issue:{code:"oldModel" as const}};
+const closedIssue = {code:"oldSession"} as const;
 const CLOSED = "会话在完成前被关闭了；可以用 bot_send_work 让它继续";
 const READ_ONLY = "这个活是只读的：不要修改文件，也不要运行会改东西的命令。换一种只读的方式，或把结论写进最后一条回复。";
 const NO_USER = "没有人在这个会话里等着回答。把问题和你的建议写进最后一条回复，然后结束这一轮，Bot 会回答你。";
@@ -41,10 +77,11 @@ const text = (content: unknown): string => typeof content === "string" ? content
 // Pi
 
 type PiWrapper = {
+  subagents?: { list(): {status:string}[] };
   sessionId: string; confine(root: string): Promise<void>; isAlive(): boolean; wakeState(): "idle" | "streaming" | "busy";
   send(command: Record<PropertyKey, unknown>): Promise<unknown>;
   getPendingUiRequests(): { id?: string; method?: string; title?: string; message?: string }[];
-  onEvent(listener: (event: { type: string; messages?: unknown; errorMessage?: string }) => void): () => void;
+  onEvent(listener: (event: PiRecord) => void): () => void;
   onDestroy(listener: () => void): () => void;
 };
 // Loaded on use: rpc-manager imports the Bot extension, which leads back here.
@@ -80,7 +117,9 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
     id: wrapper.sessionId,
     // The symbol keeps it from counting as the user: no reminder is resolved, a plain end is not notified.
     async send(message) { await wrapper.send({ type: "prompt", message, [DEV_TASK_WAKE]: true }); },
+    async steer(message) { await wrapper.send({ type: "steer", message, [DEV_TASK_WAKE]: true }); },
     async stop() { await wrapper.send({ type: "abort" }); },
+    background: () => wrapper.subagents?.list().filter(a=>a.status==="running").length ?? 0,
     busy: () => wrapper.wakeState() !== "idle",
     async reply(id, value) {
       if (open()?.id !== id || !open()?.question) throw new Error("问题已结束");
@@ -93,17 +132,17 @@ async function piSession(setup: WorkerSetup, id: string | null): Promise<WorkerS
         const last = Array.isArray(messages) ? messages.findLast((message) => message?.role === "assistant") as { content?: unknown; stopReason?: string; errorMessage?: string } | undefined : undefined;
         messages = undefined;
         if (last?.stopReason === "aborted") listener({ type: "end", status: "stopped", text: text(last.content) });
-        else if (!last || last.stopReason === "error") listener({ type: "end", status: "failed", text: text(last?.content), error: last?.errorMessage || MODEL_ERROR });
+        else if (!last || last.stopReason === "error") listener({ type: "end", status: "failed", text: text(last?.content), ...modelFailure(last?.errorMessage) });
         else listener({ type: "end", status: "done", text: text(last.content) });
       };
       const offEvent = wrapper.onEvent((event) => {
         if (event.type === "agent_end") messages = event.messages;
         if (event.type === "extension_ui_request" || event.type === "extension_ui_closed") listener({ type: "asking", ask: open() });
-        else if (event.type === "prompt_error") { messages = undefined; listener({ type: "end", status: "failed", error: event.errorMessage || MODEL_ERROR }); }
+        else if (event.type === "prompt_error") { messages = undefined; listener({ type: "end", status: "failed", ...modelFailure(event.errorMessage) }); }
         else if ((event.type === "agent_settled" || event.type === "prompt_done") && messages !== undefined && wrapper.wakeState() !== "streaming") end();
-        else listener({ type: "activity" });
+        else listener({ type: "activity", tools: toolSignals("pi", event) });
       });
-      const offDestroy = wrapper.onDestroy(() => listener({ type: "end", status: "interrupted", error: CLOSED }));
+      const offDestroy = wrapper.onDestroy(() => listener({ type: "end", status: "interrupted", error: CLOSED, issue:closedIssue }));
       return () => { offEvent(); offDestroy(); };
     },
   };
@@ -158,6 +197,7 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
       stopping = true;
       try { await runtime.interrupt(state); } finally { stopping = false; }
     },
+    background: () => state.tasks.size,
     busy: () => !!(state.running || state.starting || state.tasks.size),
     async reply(id, value) {
       const ask = open();
@@ -174,7 +214,7 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
         timer = setTimeout(() => { if (ended && !state.running && !state.tasks.size) { const event = ended; ended = null; listener(event); } }, 1500);
       };
       const off = runtime.subscribe(state, (record) => {
-        listener({ type: "activity" });
+        listener({ type: "activity", tools: toolSignals("claude", record) });
         if (record.type === "assistant" && !record.parentToolUseId) reply = text(record.message?.content) || reply;
         else if (record.type === "control_request") {
           const asks = ASKING_TOOLS.has(record.request?.tool_name ?? "");
@@ -184,7 +224,7 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
           else listener({ type: "asking", ask: open() });
         } else if (record.type === "pi/resolved") listener({ type: "asking", ask: open() });
         else if (record.type === "result") {
-          ended = record.interrupted ? { type: "end", status: "stopped", text: reply } : record.is_error ? { type: "end", status: "failed", text: reply, error: record.result || MODEL_ERROR } : { type: "end", status: "done", text: reply };
+          ended = record.interrupted ? { type: "end", status: "stopped", text: reply } : record.is_error ? { type: "end", status: "failed", text: reply, ...modelFailure(record.result) } : { type: "end", status: "done", text: reply };
           reply = "";
           name();
           settle();
@@ -193,7 +233,7 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
           if (ended) { ended = null; clearTimeout(timer); }
           // With only background agents left, stopping them ends the process.
           if (stopping && record.type === "pi/stopped") listener({ type: "end", status: "stopped", text: reply });
-          else listener({ type: "end", status: "interrupted", error: record.error ? `Claude 退出了：${record.error}` : CLOSED });
+          else listener({ type: "end", status: "interrupted", issue:record.error ? {code:"engineClosed",params:{engine:"Claude",reason:record.error}} : closedIssue, error: record.error ? `Claude 退出了：${record.error}` : CLOSED });
         }
       }, state.nextEventSeq - 1);
       return () => { clearTimeout(timer); off(); state.quiet = false; };
@@ -203,14 +243,16 @@ async function claudeSession(setup: WorkerSetup, id: string | null): Promise<Wor
 
 // Codex
 
-type CodexMessage = { id?: number | string; method: string; params?: { item?: { id?: string; type?: string; text?: string; changes?: { path?: string }[] }; turn?: { status?: string; error?: { message?: string } }; error?: string | { message?: string } } };
+type CodexMessage = { id?: number | string; method: string; params?: { item?: { id?: string; type?: string; text?: string; tool?: string; status?: string; error?: unknown; success?: boolean; exitCode?: number | null; changes?: { path?: string }[] }; turn?: { status?: string; error?: { message?: string } }; error?: string | { message?: string } } };
 type CodexRequest = { method: string; params?: { itemId?: string; command?: unknown; reason?: string | null; message?: string; questions?: { id?: string; question?: string }[] } };
-type CodexState = { threadId: string; activeTurnId: string | null; quiet?: boolean; nextEventSeq: number; incoming: Map<string, CodexRequest>; request(method: string, params: object): Promise<unknown> };
+type CodexState = { onWorkerChildrenChanged?: () => void; child: import("node:child_process").ChildProcess; agents?: {list(): {status:string}[]}; threadId: string; activeTurnId: string | null; quiet?: boolean; nextEventSeq: number; incoming: Map<string, CodexRequest>; request(method: string, params: object): Promise<unknown> };
 type CodexRuntime = {
   start(input: { threadId: string; cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): CodexState & { ready: Promise<unknown> };
   create(input: { botWorker: boolean; owner?: WorkOwner; cwd: string; model: string | null; approvalPolicy: string; sandbox: string }): Promise<CodexState>;
   get(id: string): CodexState | null;
   prompt(state: CodexState, text: string, model: string | null, approvalPolicy: string, images: string[], messageId: null, effort: string | null, serviceTier: null, sandbox: string): Promise<unknown>;
+  steer(state: CodexState, message: string): Promise<unknown>;
+  stopAndWait(id: string): Promise<boolean>;
   interrupt(state: CodexState): Promise<unknown>;
   respond(state: CodexState, id: string, answer: object): void;
   subscribe(state: CodexState, listener: (message: CodexMessage) => void, after: number): () => void;
@@ -241,6 +283,8 @@ async function codexSession(setup: WorkerSetup, id: string | null): Promise<Work
     const what = method.includes("commandExecution") ? `Command: ${clip(params?.command)}` : method.includes("fileChange") ? `Edit files: ${files.get(params?.itemId ?? "") || "see its chat"}` : params?.questions?.[0]?.question ?? params?.message ?? method;
     return { id, text: clip([what, params?.reason].filter(Boolean).join("\n")), answerable: /(?:commandExecution|fileChange)\/requestApproval$/.test(method) };
   };
+  let closed = false;
+  const background = () => closed ? 0 : state.agents?.list().filter(a => a.status === "running").length ?? 0;
   return {
     id: state.threadId,
     async send(message) {
@@ -248,8 +292,19 @@ async function codexSession(setup: WorkerSetup, id: string | null): Promise<Work
       await runtime.prompt(state, message, model, approvalPolicy, [], null, setup.effort || null, null, sandbox);
       if (!id) void state.request("thread/name/set", { threadId: state.threadId, name: setup.title }).catch(() => undefined);
     },
-    async stop() { if (state.activeTurnId) await runtime.interrupt(state); },
-    busy: () => !!state.activeTurnId,
+    async steer(message) { await runtime.steer(state, message); },
+    async stop() {
+      if (state.activeTurnId) await runtime.interrupt(state);
+      if (!background()) return;
+      // Interrupting the parent alone leaves child threads running. Only stop
+      // this task's original app-server, never a replacement for the same ID.
+      if (runtime.get(state.threadId) !== state) throw new Error("Codex runtime changed");
+      await runtime.stopAndWait(state.threadId);
+      if (state.child.exitCode === null && state.child.signalCode === null) throw new Error("Codex is still running");
+      closed = true;
+    },
+    background,
+    busy: () => !closed && (!!state.activeTurnId || background() > 0),
     async reply(id, value) {
       const key = state.incoming.get(id)?.params?.questions?.[0]?.id;
       if (!key || open()?.id !== id || !open()?.question) throw new Error("问题已结束");
@@ -258,8 +313,10 @@ async function codexSession(setup: WorkerSetup, id: string | null): Promise<Work
     async answer(id, allow) { runtime.respond(state, id, { decision: allow ? "accept" : "decline" }); },
     watch(listener) {
       let reply = "";
+      const changed = () => { if (!background()) listener({ type: "childrenIdle" }); };
+      state.onWorkerChildrenChanged = changed;
       const off = runtime.subscribe(state, (message) => {
-        listener({ type: "activity" });
+        listener({ type: "activity", tools: toolSignals("codex", message) });
         if (message.id != null) {
           if (setup.access === "read" && /requestApproval$/.test(message.method)) {
             try { runtime.respond(state, String(message.id), { decision: "decline" }); return; } catch { /* Then the user decides. */ }
@@ -271,14 +328,19 @@ async function codexSession(setup: WorkerSetup, id: string | null): Promise<Work
         else if (message.method === "turn/completed") {
           const turn = message.params?.turn, result = reply;
           reply = "";
-          if (turn?.error || turn?.status === "failed") listener({ type: "end", status: "failed", text: result, error: turn?.error?.message || MODEL_ERROR });
+          if (turn?.error || turn?.status === "failed") listener({ type: "end", status: "failed", text: result, ...modelFailure(turn?.error?.message) });
           else listener({ type: "end", status: turn?.status === "interrupted" ? "stopped" : "done", text: result });
         } else if (message.method === "codex/closed") {
+          closed = true;
           const error = message.params?.error;
-          listener({ type: "end", status: "interrupted", error: `Codex 退出了：${typeof error === "string" ? error : error?.message ?? "未知原因"}` });
+          listener({ type: "end", status: "interrupted", issue:{code:"engineClosed",params:{engine:"Codex",reason:typeof error==="string"?error:error?.message??""}}, error: `Codex 退出了：${typeof error === "string" ? error : error?.message ?? "未知原因"}` });
         }
       }, state.nextEventSeq - 1);
-      return () => { off(); state.quiet = false; };
+      return () => {
+        if (state.onWorkerChildrenChanged === changed) delete state.onWorkerChildrenChanged;
+        off();
+        state.quiet = false;
+      };
     },
   };
 }

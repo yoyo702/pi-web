@@ -2,13 +2,15 @@
 // a stand-in, a hidden Bot of its own (`saveGuest`), so that its work runs through the same manager as any
 // other: order, worktrees, checks, limits, restarts. What happens to it is told to the machine of the Bot after
 // every change, all of it each time, until that machine has confirmed it.
-import { botDiff } from "./bot-git";
+import { grantOf } from "./bot-work-access";
+import { botDiff, validCheckoutDirectory } from "./bot-git";
 import { incomingSkills } from "./bot-skill-library";
 import { createHash } from "node:crypto";
+import { listServices, serviceLog, startService, stopService, stopServices } from "./bot-commands";
 import { badRequest, conflict, HttpError, notFound } from "./http-error";
 import { callMachine, machineState } from "./bot-peers";
 import { findProjectSession, listProjectSessions, readProjectSession } from "./bot-sessions";
-import { allBots, getBot, getGuest, machineOf, patchWork, readWorks, saveGuest, type BotInput } from "./bot-store";
+import { allBots, getBot, getGuest, grantsOf, machineOf, patchWork, readWorks, saveGuest, type BotInput } from "./bot-store";
 import { botWorkDeliverable, BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_NEWS, sameMachine, type Bot, type BotEngine, type BotGrant, type BotMachine, type BotWork, type BotWorkNews, type PortableSkill } from "./bot-types";
 import { readWorkReview, type BotWorkManager } from "./bot-work";
 import { getProjectCatalog } from "./project-catalog";
@@ -36,7 +38,7 @@ export function readGuestDiff(from: unknown, input: Input) {
   if (!guest?.guest || !sameMachine(guest.guest.machine, machine)) throw new HttpError(403, "This work belongs to another machine");
   const work = readWorks(guest.id).find(item => item.id === input.workId);
   if (!work || work.machine || work.adopted || !botWorkDeliverable(work)) throw notFound("No worktree to review");
-  return botDiff(work);
+  return botDiff(work, input.since === true);
 }
 
 export type BotGuests = ReturnType<typeof createBotGuests>;
@@ -48,7 +50,7 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
   const telling = new Map<string, boolean>();
   let timer: ReturnType<typeof setTimeout> | undefined, closed = false, last = 0;
 
-  const newsOf = (work: BotWork) => Object.fromEntries(BOT_WORK_NEWS.map((field) => [field, work[field]])) as Omit<BotWorkNews, "id" | "at">;
+  const newsOf = (work: BotWork) => Object.fromEntries(BOT_WORK_NEWS.map((field) => [field, field==="remoteServices" ? listServices(work.botId).filter(s=>s.workId===work.id) : work[field]])) as Omit<BotWorkNews, "id" | "at">;
   const hashOf = (work: BotWork) => createHash("sha256").update(JSON.stringify(newsOf(work))).digest("base64");
   /** Rises also when the clock does not, so that the order is never in doubt. */
   const stamped = (work: BotWork): BotWorkNews => ({ id: work.id, at: last = Math.max(last + 1, Date.now()), ...newsOf(work) });
@@ -103,6 +105,8 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
   async function start(botId: string, input: Input): Promise<BotWork> {
     const { id, title, prompt, engine, access, projectRoot, worker, model, effort, adopted, of, sessionId, inbox, createdAt, rules } = (input.work ?? {}) as Partial<BotWork>;
     if (typeof id !== "string" || !/^w-[0-9a-f]{8}$/.test(id) || !title || !prompt || prompt.length > BOT_LIMITS.prompt || !BOT_ENGINES.includes(engine!) || (access !== "read" && access !== "write")) throw badRequest("看不懂派来的活：两边的 TianForge 版本可能不一样");
+    const [guestGrant] = grantsOf([input.grant]);
+    if (guestGrant.machine || guestGrant.projectRoot !== projectRoot || guestGrant.access !== access) throw refused();
     const [project] = projects([projectRoot]);
     if (!project) throw notFound(`这台机器的项目里没有 ${String(projectRoot)}`);
     // The user agreed to a session of this project, and only this machine knows where it runs.
@@ -112,7 +116,7 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
     const machine = getBot(botId)?.guest?.machine;
     const skills = !adopted && machine ? await incomingSkills(machine.id,project.projectRoot,refs) : [];
     const missingSkills = refs.filter(r=>!skills.some(s=>s.name===r.name && s.version===r.version && s.skillPackage===r.source)).map(r=>r.source);
-    return manager.accept({ ...(refs.length ? {requestedSkills:refs,missingSkills} : {}), id, botId, chatId: "", title: title.slice(0, BOT_LIMITS.workTitle), prompt, engine: engine!, access, projectRoot: project.projectRoot, projectLabel: project.label,
+    return manager.accept({ guestGrant, ...((input.work as BotWork).once === true ? {once:true} : {}), ...(refs.length ? {requestedSkills:refs,missingSkills} : {}), id, botId, chatId: "", title: title.slice(0, BOT_LIMITS.workTitle), prompt, engine: engine!, access, projectRoot: project.projectRoot, projectLabel: project.label,
       ...(typeof rules === "string" ? { rules: rules.slice(0, 12000) } : {}), ...(worker ? { worker } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(adopted ? { adopted } : {}), ...(of && access === "read" ? { of } : {}), ...(inbox?.length ? { inbox } : {}),
       status: "queued", cwd: own?.cwd ?? null, sessionId: own?.id ?? null, createdAt: createdAt ?? Date.now(), startedAt: null, endedAt: null });
   }
@@ -141,6 +145,30 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
     if (typeof botId !== "string") throw badRequest("bot is required");
     const guest = getGuest(botId);
     if (isOthers(guest?.guest?.machine, machine)) throw refused();
+    if (op === "service") {
+      const work = guest && readWorks(guest.id).find(w=>w.id===workId);
+      if (!guest || !work || work.machine || work.adopted || work.once || work.access!=="write" || !work.worktree)
+        throw refused();
+      const services = listServices(guest.id).filter(s=>s.workId===work.id);
+      const service = services.find(s=>s.id===input.id);
+      if (input.action==="stop" && service) {
+        await stopService(service.id);
+        tell();
+        return {stopped:service.id,news:stamped(workOf(guest.id,workId))};
+      }
+      const grant = grantOf(guest, work);
+      if (guest.paused || work.delivery || work.takeover || !grant?.worktree || grant.access!=="write" ||
+          !projects([work.projectRoot]).length) throw refused();
+      if (input.action==="list") return {services};
+      if (input.action==="logs" && service) return {service,log:serviceLog(service.id)};
+      // The caller may select an existing configuration, never supply a command or a cwd.
+      const config=grant.services?.find(s=>s.name===input.name);
+      if (input.action!=="start" || !config || input.expected!==JSON.stringify(config) ||
+          !work.cwd || !validCheckoutDirectory(work) || work.status!=="done") throw refused();
+      const started=await startService({botId:guest.id,projectRoot:work.projectRoot,projectLabel:grant.label,
+        config,cwd:work.cwd,workId,changed:tell});
+      return {...started,news:stamped(workOf(guest.id,workId))};
+    }
     if (op === "review") {
       const work = guest && readWorks(guest.id).find(w => w.id === workId);
       if (!work && input.inspect === true) return {missing:workId};
@@ -148,10 +176,33 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
       return readWorkReview(work);
     }
     if (!guest && op !== "start") throw notFound("没有这个 Bot 派来的活");
-    const { id } = saveGuest(botId, machine, settings, input.grant as BotGrant);
+    const { id } = saveGuest(botId, machine, settings);
+    // A later task for this project must never change another task's capabilities.
+    const executing = ["correct", "message", "rework", "reply"].includes(op) ||
+      (op === "control" && input.action !== "pause") || (op === "permit" && input.allow === true);
+    if (executing) {
+      if (!input.grant) throw refused();
+      const work = workOf(id, workId);
+      const [grant] = grantsOf([input.grant]);
+      if (grant.machine || grant.projectRoot !== work.projectRoot || grant.access !== work.access) throw refused();
+      patchWork(id, workId, { guestGrant: grant });
+    }
     switch (op) {
       case "start": return stamped(workOf(id, (await start(id, input)).id));
       case "settings": void manager.pump(); return {};
+      case "control":
+        if(input.action!=="pause" && input.action!=="resume" && input.action!=="switch") throw badRequest("Invalid task control");
+        await manager.control(id,workId,input.action,String(input.stamp),input.engine as BotEngine);
+        break;
+      case "rework":
+        if (typeof input.seen !== "number" || typeof input.version !== "string" || typeof input.text !== "string") throw badRequest("Invalid review feedback");
+        await manager.rework(id, workId, input.text, input.seen, input.version);
+        break;
+      case "correct": {
+        if (typeof input.stamp !== "string") throw badRequest("Missing task version");
+        const corrected = await manager.message(id, workId, String(input.text ?? ""), { id: "", engine: "pi" }, false, false, input.stamp);
+        return { ...stamped(workOf(id, workId)), correction: corrected.inbox?.length ? "queued" : "steered" };
+      }
       case "message": await manager.message(id, workId, String(input.text ?? ""), { id: "", engine: "pi" }, input.interrupt === true, input.renew === true); break;
       case "stop": await manager.stop(id, workId); break;
       case "reply": await manager.reply(id, workId, String(input.askId ?? ""), String(input.answer ?? "")); break;
@@ -162,6 +213,7 @@ export function createBotGuests({ manager, call = callMachine, state = machineSt
         if (delivery?.state !== (op === "merge" ? "merged" : "discarded")) {
           if (typeof input.version !== "string" || !validDigest(input.version)) throw conflict("Update the sender and verify the current changes");
           await manager[op](id, workId, typeof input.seen === "number" ? input.seen : undefined, input.version);
+          await stopServices(s=>s.botId!==id || s.workId!==workId);
         }
         break;
       }

@@ -1,0 +1,13 @@
+{
+  "name": "tianforge-bot-channels",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test *.test.mjs",
+    "start": "node bridge.mjs"
+  },
+  "dependencies": {
+    "@wecom/crypto": "1.0.1",
+    "fast-xml-parser": "5.12.2"
+  }
+}

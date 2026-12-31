@@ -11,11 +11,11 @@ export async function POST(request: Request) {
     for (;;) {
       const {done, value} = await reader.read();
       if (done) break;
-      if ((bytes += value.length) > 24000) { await reader.cancel(); throw badRequest("Message too large"); }
+      if ((bytes += value.length) > 48000) { await reader.cancel(); throw badRequest("Message too large"); }
       raw += decoder.decode(value, { stream: true });
     }
     const body = JSON.parse(raw + decoder.decode());
     if (typeof body?.bot !== "string" || typeof body.id !== "string") throw badRequest("Expected bot and id");
-    return Response.json(receive(body.bot, key, body.id, body.text), { headers: { "Cache-Control": "no-store" } });
+    return Response.json(receive(body.bot, key, body.id, body.text, body.source, body.attachment), { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return errorResponse(error instanceof SyntaxError ? badRequest("Invalid JSON") : error); }
 }

@@ -1,3 +1,4 @@
+import { executionGrant } from "./bot-work-access";
 import { createHash } from "node:crypto";
 import { incomingSkills } from "./bot-skill-library";
 import type { BotSkillStatus } from "./api-types";
@@ -21,13 +22,13 @@ export async function sessionSkills(engine: BotEngine, cwd: string, id: string, 
   const empty: SessionSkills = { botId, role, enabled: [], fingerprint: "none" };
   if (!bot || (bot.guest && !worker)) return empty;
   const permitted = () => {
+    if (getBot(botId)?.revision !== bot.revision) return false;
     if (!worker) return true;
     const work = readWorks(worker).find(w => initial ? w.id === initial.workId : w.sessionId === id);
     if (!work || work.botId !== worker || work.adopted || work.machine || work.takeover || work.once ||
       work.engine !== engine || work.cwd !== cwd || (work.sessionId && work.sessionId !== id)) return false;
     if (work.workspace) return cwd === botWorkspace(worker) && work.projectRoot === cwd && !work.worktree;
-    return getBot(worker)?.grants.some(grant => !grant.machine && grant.projectRoot === work.projectRoot &&
-      (work.access === "read" || grant.access === "write"));
+    return !!executionGrant(bot, work);
   };
   if (!permitted()) return empty;
   if (bot.guest) {

@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import english from "@/server/locales/en.json";
 import { copyText } from "@/lib/clipboard";
 
-export function CopyTextButton({ text, label = "Copy", ariaLabel = label, onCopyingChange }: { text: string; label?: string; ariaLabel?: string; onCopyingChange?: (copying: boolean) => void }) {
+export function CopyTextButton({ text, label, ariaLabel, onCopyingChange, labels: clipboard = english.clipboard }: { labels?: typeof english.clipboard; text: string; label?: string; ariaLabel?: string; onCopyingChange?: (copying: boolean) => void }) {
+  const title = ariaLabel ?? label ?? clipboard.copy;
   const [feedback, setFeedback] = useState<{ text: string; result: "copied" | "failed" } | null>(null);
   const result = feedback?.text === text ? feedback.result : null;
   useEffect(() => {
@@ -11,12 +13,12 @@ export function CopyTextButton({ text, label = "Copy", ariaLabel = label, onCopy
     const timer = setTimeout(() => setFeedback(null), 3000);
     return () => clearTimeout(timer);
   }, [feedback]);
-  return <button type="button" className="copy-text-button" aria-label={ariaLabel}
-    title={result === "failed" ? "Select the text and copy it manually" : ariaLabel}
+  return <button type="button" className="copy-text-button" aria-label={title}
+    title={result === "failed" ? clipboard.manual : title}
     onClick={async () => {
       onCopyingChange?.(true);
       try { await copyText(text); setFeedback({ text, result: "copied" }); }
       catch { setFeedback({ text, result: "failed" }); }
       finally { onCopyingChange?.(false); }
-    }}><span aria-live="polite">{result === "copied" ? "Copied" : result === "failed" ? "Copy failed · select text" : label}</span></button>;
+    }}><span aria-live="polite">{result === "copied" ? clipboard.copied : result === "failed" ? clipboard.failed : label ?? clipboard.copy}</span></button>;
 }

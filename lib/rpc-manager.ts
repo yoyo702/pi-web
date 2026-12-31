@@ -1080,9 +1080,13 @@ export class AgentSessionWrapper {
       }
 
       case "steer": {
-        this.wakeRun = false;
-        this.runByWake = false;
-        this.noteUserAction("prompt");
+        if ((command as Record<PropertyKey, unknown>)[DEV_TASK_WAKE] === true) {
+          if (!this.inner.isStreaming) throw conflict("This worker turn has ended");
+        } else {
+          this.wakeRun = false;
+          this.runByWake = false;
+          this.noteUserAction("prompt");
+        }
         const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         await this.inner.steer(command.message as string, steerImages?.length ? steerImages : undefined);
         return null;
@@ -1461,14 +1465,14 @@ export class AgentSessionWrapper {
   private createExtensionUiContext(): ExtensionUiContextLike {
     return {
       select: (title, options, opts) => this.requestExtensionUi(
-        { method: "select", title, options, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
+        { method: "select", ...(opts?.botApproval && { botApproval: opts.botApproval }), title, options, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
         undefined,
         (response) => "value" in response ? response.value : undefined,
         opts?.timeout,
         opts?.signal,
       ),
       confirm: (title, message, opts) => this.requestExtensionUi(
-        { method: "confirm", title, message, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
+        { method: "confirm", ...(opts?.botApproval && { botApproval: opts.botApproval }), title, message, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
         false,
         (response) => "confirmed" in response ? response.confirmed : false,
         opts?.timeout,

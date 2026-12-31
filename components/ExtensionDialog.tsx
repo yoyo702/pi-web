@@ -1,5 +1,7 @@
 "use client";
 
+import { useUiLanguage } from "@/hooks/useUiLanguage";
+import { approvalOption, approvalText } from "@/lib/bot-approval";
 import { useRef, useState } from "react";
 import type { ExtensionUiRequest } from "@/lib/types";
 import { isComposingKeyEvent } from "@/lib/keyboard";
@@ -22,6 +24,10 @@ export function ExtensionDialog({
   onRespond: (request: ExtensionDialogRequest, response: { value: string } | { confirmed: boolean } | { cancelled: true }) => void;
   onRetryQuestion?: (request: ExtensionDialogRequest) => Promise<string | null>;
 }) {
+  const { messages } = useUiLanguage();
+  const approval = "botApproval" in request && request.botApproval;
+  const translated = approval && approvalText(messages, approval, request.method === "confirm" ? request.message : "");
+  const labels = messages.botApproval;
   const [value, setValue] = useState(request.method === "editor" ? request.prefill ?? "" : "");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [retrying, setRetrying] = useState(false);
@@ -46,12 +52,12 @@ export function ExtensionDialog({
 
   if (collapsed) {
     return (
-      <div role="region" aria-label="Pending question" data-unsaved={unsaved} style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0, padding: "10px 14px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)" }}>
+      <div role="region" aria-label={approval ? labels.waiting : "Pending question"} data-unsaved={unsaved} style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0, padding: "10px 14px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)" }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Waiting for your answer</div>
-          <div title={multi?.title ?? request.title} style={{ color: "var(--text)", fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{(multi?.title ?? request.title).split("\n")[0]}</div>
+          <div style={{ color: "var(--text-muted)", fontSize: 11 }}>{labels.waiting}</div>
+          <div title={multi?.title ?? (translated ? translated.title : request.title)} style={{ color: "var(--text)", fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{(multi?.title ?? (translated ? translated.title : request.title)).split("\n")[0]}</div>
         </div>
-        <button type="button" autoFocus onClick={() => setCollapsed(false)} style={{ flexShrink: 0, padding: "7px 10px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)", color: "var(--text)", fontSize: 12, cursor: "pointer" }}>Continue answering</button>
+        <button type="button" autoFocus onClick={() => setCollapsed(false)} style={{ flexShrink: 0, padding: "7px 10px", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg)", color: "var(--text)", fontSize: 12, cursor: "pointer" }}>{labels.resume}</button>
       </div>
     );
   }
@@ -79,7 +85,7 @@ export function ExtensionDialog({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={multi?.title ?? request.title}
+        aria-label={multi?.title ?? (translated ? translated.title : request.title)}
         style={{
           width: "min(560px, 100%)",
           border: "1px solid var(--border)",
@@ -94,10 +100,10 @@ export function ExtensionDialog({
       >
         <div style={{ display: "flex", alignItems: "flex-start", gap: 12, padding: "12px 14px", borderBottom: "1px solid var(--border)", flexShrink: 0, maxHeight: "35vh", overflow: "auto" }}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ color: "var(--text)", fontSize: 14, fontWeight: 650, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{multi?.title ?? request.title}</div>
-            <div style={{ marginTop: 3, color: "var(--text-dim)", fontSize: 11, fontFamily: "var(--font-mono)" }}>extension request</div>
+            <div style={{ color: "var(--text)", fontSize: 14, fontWeight: 650, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{multi?.title ?? (translated ? translated.title : request.title)}</div>
+            <div style={{ marginTop: 3, color: "var(--text-dim)", fontSize: 11, fontFamily: "var(--font-mono)" }}>{approval ? messages.botActivity.question : "extension request"}</div>
           </div>
-          <button type="button" autoFocus={request.method === "select" || request.method === "confirm"} disabled={retrying} onClick={() => setCollapsed(true)} title="Keep this question pending while you read the conversation" style={{ flexShrink: 0, padding: "5px 8px", border: "1px solid var(--border)", borderRadius: 5, background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12, cursor: "pointer" }}>View conversation</button>
+          <button type="button" autoFocus={request.method === "select" || request.method === "confirm"} disabled={retrying} onClick={() => setCollapsed(true)} title={approval ? labels.view : "Keep this question pending while you read the conversation"} style={{ flexShrink: 0, padding: "5px 8px", border: "1px solid var(--border)", borderRadius: 5, background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12, cursor: "pointer" }}>{labels.view}</button>
         </div>
 
         <div style={{ padding: 14, overflow: "auto", minHeight: 0 }}>
@@ -117,7 +123,7 @@ export function ExtensionDialog({
             {retryError && <div style={{ marginTop: 6 }}>{retryError}</div>}
           </div>}
           {request.method === "confirm" && (
-            <div style={{ color: "var(--text-muted)", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{request.message}</div>
+            <div style={{ color: "var(--text-muted)", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{translated ? translated.detail : request.message}</div>
           )}
           {request.method === "select" && (
             <div style={{ display: "grid", gap: 8 }}>
@@ -140,7 +146,7 @@ export function ExtensionDialog({
                     overflowWrap: "anywhere",
                   }}
                 >
-                  {option}
+                  {approval ? approvalOption(messages, option) : option}
                 </button>
               ))}
             </div>
@@ -261,7 +267,7 @@ export function ExtensionDialog({
               cursor: "pointer",
             }}
           >
-            Cancel
+            {messages.dialog.cancel}
           </button>
           {request.method === "confirm" ? (
             <button
@@ -276,7 +282,7 @@ export function ExtensionDialog({
                 cursor: "pointer",
               }}
             >
-              Confirm
+              {approval ? messages.tasks.allow : "Confirm"}
             </button>
           ) : request.method !== "select" ? (
             <button

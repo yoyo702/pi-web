@@ -1,5 +1,10 @@
 import { formatMessage, type UiMessages } from "@/lib/ui-messages";
 
+export function noteConfirmation(title: string, confirmLabel: string, name: string, scope?: string, destructive = false) {
+  const body = scope ? [name, scope].join(" · ") : name;
+  return { title, body, message: title + "\n" + body, confirmLabel, destructive };
+}
+
 // A translation can change a tool's name and hint but never its id or grouping.
 const toolGroups = {
   tasks: ["bot_delegate", "bot_start_work", "bot_work", "bot_send_work", "bot_stop_work", "bot_deliver_work"],

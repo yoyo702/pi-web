@@ -23,6 +23,9 @@ export type BotMachineState = "online" | "offline" | "too_old";
 export interface BotMachineView extends BotMachine { state: BotMachineState; projects: { projectRoot: string; label: string }[] }
 
 /** A project the Bot may start work in. */
+// Remote paths only identify a project together with the stable Hub machine id.
+export const memoryProject = ({machine,projectRoot}: Pick<BotGrant,"machine"|"projectRoot">) =>
+  machine ? "hub:" + encodeURIComponent(machine.id) + ":" + projectRoot : projectRoot;
 export interface BotGrant {
   /** Where it is when not on the Bot's own machine; `projectRoot` is a path there. */
   machine?: BotMachine;
@@ -73,6 +76,8 @@ export interface BotLimits {
   maxMinutes: number;
   /** Minutes without any activity after which the Bot is told. */
   quietMinutes: number;
+  /** Ask the owner to inspect unfinished work even when it is still emitting events. */
+  reviewMinutes: number;
 }
 
 /** One or two characters on a colour. */
@@ -84,6 +89,7 @@ export interface BotNotify { waiting: boolean; done: boolean }
 export type BotSkillLink = {name:string; id:string; version:string; description:string; source?:string; previous?:Omit<BotSkillLink,"previous">};
 export type PortableSkill = {id:string; source:string; name:string; version:string};
 export interface Bot {
+  group?: string; pinned?: boolean;
   skills?: string[];
   /** Source bindings for explicit choices. Unbound legacy names require a unique match. */
   skillRefs?: { name: string; id: string }[];
@@ -94,6 +100,7 @@ export interface Bot {
   remoteSkills?: {machine:string; id:string; version:string}[];
   skillPackages?: { name: string; id: string; source?: string }[];
   mcp?: string[];
+  trustedMcp?: {key:string; version:string}[];
   disabledTools?: string[];
   version: 1;
   id: string;
@@ -154,6 +161,18 @@ export interface BotWork {
   retryOf?: string;
   /** On the owning Bot only. A later run of the same session is visible again. */
   archivedRun?: number;
+  /** Only the failure with this completion time was acknowledged. */
+  seenFailureAt?: number;
+  /** Bounded file fingerprints of the last version sent back for changes. */
+  reviewedFiles?: string[];
+  reviewedTree?: string;
+  goal?: string;
+  pausedAt?: number;
+  previousSessions?: { id: string; engine: BotEngine }[];
+  /** View only, while the main chat is processing this failure. */
+  triaging?: true;
+  /** View only, when this specific check is in flight. */
+  inspecting?: true;
   rules?: string;
   requestedSkills?: PortableSkill[];
   missingSkills?: string[];
@@ -183,10 +202,15 @@ export interface BotWork {
   adopted?: true;
   /** The user allowed this project for this work only. */
   once?: true;
+  onceWorktree?: boolean;
+  /** Explicit direct-write checkout, distinct from a non-Git fallback. */
+  inPlace?: true;
+  /** Local to the receiving machine. Never copied back in work news. */
+  guestGrant?: BotGrant;
   /** An independent session in this Bot's own fixed folder. */
   workspace?: true;
   /** Work to finish first; this one fails when that one does not end done. */
-  after?: string;
+  after?: string | string[];
   /** Read work that looks at the change of this one: it runs in its folder. */
   of?: string;
   /** Pi: provider and model. Claude and Codex: `modelId` alone, empty for their default. */
@@ -199,13 +223,19 @@ export interface BotWork {
   worktree?: BotWorktree;
   sessionId: string | null;
   ask?: BotAsk;
+  interruptedRequest?: "question" | "permission";
+  backgroundAgents?: number;
+  remoteServices?: BotServiceView[];
   /** Messages for its session, sent when the running turn ends or its turn in line comes. */
   inbox?: string[];
   /** Final reply of the latest run, bounded. */
   result?: string;
   error?: string;
+  issue?: import("./bot-work-error").WorkIssue;
   change?: BotWorkChange;
   checks?: BotCheck[];
+  /** Configured for the same run but skipped after an earlier command failed. */
+  skippedChecks?: string[];
   /** How often failed checks were sent back to the session without the Bot. */
   checkRounds?: number;
   /** What the change looked like when checks last failed: an unchanged one is not sent back again. */
@@ -220,17 +250,32 @@ export interface BotWork {
   limitWaits?: number;
   /** The chat still has to hear of the latest outcome. */
   reportPending?: true;
+  memoryRetry?: {key:string;attempts:number;at:number};
   createdAt: number;
   startedAt: number | null;
   /** Start of the current run, for the time limit; moved on by the time it waited for the user. */
   runAt?: number;
+  /** Optional estimate from the delegating agent. Never extends a configured limit. */
+  expectedMinutes?: number;
+  /** Coordinator clock for a dispatch, across turns and check retries. Never copied from peers. */
+  watchFrom?: number;
+  watchPausedAt?: number;
+  /** Only allow-listed tool metadata. Never include arguments or output. */
+  recentTools?: BotToolStep[];
+  assessment?: { at: number; text: string };
+  retrospective?: { at: number; text: string };
+  inspection?: { at: number; count: number; elapsedMinutes: number; interval: number; reason: "silent" | "late"; scheduledMinutes?: number; correctionRequested?: true; followUpMinutes?: number; turn?: number };
   /** Waits for the user since then. */
   askedAt?: number;
   endedAt: number | null;
 }
 
 /** What the machine that runs a piece of work tells the one of its Bot, all of it each time. */
-export const BOT_WORK_NEWS = ["status", "missingSkills", "cwd", "worktree", "sessionId", "ask", "result", "error", "change", "checks", "delivery", "quietSince", "resumeAt", "startedAt", "endedAt"] as const satisfies readonly (keyof BotWork)[];
+/** Bind a control to the observed turn and permission request, including across Hub retries. */
+export function controlStamp(w: BotWork) {
+  return JSON.stringify([w.id,w.status,w.sessionId,w.engine,w.runAt,w.endedAt,w.pausedAt,w.ask?.id]);
+}
+export const BOT_WORK_NEWS = ["status", "pausedAt", "recentTools", "runAt", "engine", "model", "effort", "previousSessions", "missingSkills", "cwd", "worktree", "sessionId", "ask", "interruptedRequest", "backgroundAgents", "remoteServices", "result", "error", "issue", "change", "checks", "checksAtState", "skippedChecks", "checkRounds", "delivery", "quietSince", "resumeAt", "startedAt", "endedAt"] as const satisfies readonly (keyof BotWork)[];
 export type BotWorkNews = Pick<BotWork, "id" | typeof BOT_WORK_NEWS[number]> & { at: number };
 
 export type BotServiceState = "starting" | "ready" | "external" | "failed" | "exited";
@@ -244,7 +289,15 @@ export interface BotDeliveryRequest {
   summary?: string;
   verify?: string;
 }
-export interface BotQuestion { delivery?: BotDeliveryRequest; id: string; chatId: string; engine: BotEngine; question: string; detail: string; options: string[]; createdAt: number }
+export interface InterruptedBotRequest {
+  id: string;
+  chatId: string;
+  engine: BotEngine;
+  createdAt: number;
+  subject: string;
+  kind: import("./bot-approval").BotApproval["kind"] | BotDeliveryRequest["action"];
+}
+export interface BotQuestion { approval?: import("./bot-approval").BotApproval; delivery?: BotDeliveryRequest; id: string; chatId: string; engine: BotEngine; question: string; detail: string; options: string[]; createdAt: number }
 
 /** Where something was handed to a Bot. */
 export interface BotHandoffSource { engine: BotEngine; sessionId: string; cwd: string; title: string }
@@ -254,6 +307,9 @@ export interface BotTopic {
   chat?: { id: string; engine: BotEngine };
 }
 export interface BotHandoff {
+  parentId?: string;
+  originBot?: string;
+  goal?: string;
   delegatedBy?: string;
   trail?: string[];
   remote?: { machine: BotMachine; handle: string; recipient?:string; revision?:number; state?: string };
@@ -277,7 +333,35 @@ export interface BotHandoff {
 /** A chat of a Bot, on any agent. */
 export interface BotChat { engine: BotEngine; id: string; title: string; updatedAt: string; state: "running" | "waiting" | "idle" }
 
-export interface BotMemory { id: string; title: string; body: string; updatedAt: number }
+export type MemorySource = { session: string; engine?: BotEngine; workId?: string };
+export interface BotMemoryCheck {
+  state: "verified" | "stale";
+  at: number;
+  evidence: string;
+  session: string;
+  engine: BotEngine;
+}
+export interface BotMemory {
+  check?: BotMemoryCheck;
+  checkUnavailable?: boolean;
+  id: string; title: string; body: string; updatedAt: number;
+  summary?: string; createdAt?: number; source?: MemorySource;
+}
+
+export function usableMemory(note: BotMemory) {
+  return !note.checkUnavailable && note.check?.state !== "stale";
+}
+
+/** Recomputed from current revisions on every read, including after restart or manual edits. */
+export function memoryHealth(notes: BotMemory[]) {
+  const stale = notes.filter(n => n.check?.state === "stale").length;
+  const verified = notes.filter(n => n.check?.state === "verified").length;
+  const unchecked = notes.length - stale - verified;
+  const available = Math.max(0, BOT_LIMITS.memories - notes.length);
+  const state = notes.some(n => n.checkUnavailable) ? "unavailable" : available ? "open" :
+    stale ? "review" : unchecked ? "check" : "blocked";
+  return { state, available, verified, unchecked, stale };
+}
 
 /** A Bot as GET /api/bots lists it. */
 export interface BotView extends Bot {
@@ -286,6 +370,8 @@ export interface BotView extends Bot {
   workspace: string;
   role: string;
   memories: BotMemory[];
+  interruptedRequests?: InterruptedBotRequest[];
+  memoryChanges?: {key:string; session:string; title:string; action:"save"|"delete"; pending:boolean; at?:number}[];
   /** Newest first. */
   works: BotWork[];
   services?: BotServiceView[];
@@ -301,7 +387,7 @@ export const BOT_LIMITS = {
   workTitle: 120, prompt: 20_000, result: 16_000, works: 200,
   memories: 100, memoryTitle: 120, memoryBody: 8_000,
 } as const;
-export const DEFAULT_BOT_LIMITS: BotLimits = { maxConcurrent: 3, maxRounds: 20, maxMinutes: 120, quietMinutes: 15 };
+export const DEFAULT_BOT_LIMITS: BotLimits = { maxConcurrent: 3, maxRounds: 20, maxMinutes: 120, quietMinutes: 15, reviewMinutes: 30 };
 
 /** Its id is another one when it was removed from the Hub and added again. */
 export const sameMachine = (left?: BotMachine, right?: BotMachine): boolean => left?.id === right?.id;
@@ -314,6 +400,10 @@ export function botWorkDeliverable(work: BotWork): boolean {
   return BOT_WORK_ENDED.has(work.status) && !!work.worktree && !work.delivery;
 }
 
+export function workDependencies(work: Pick<BotWork, "after">): string[] {
+  return Array.isArray(work.after) ? work.after : work.after ? [work.after] : [];
+}
+
 /** A change to merge or discard; work that ended without one asks for nothing. */
 export const botWorkToDecide = (work: BotWork): boolean => botWorkDeliverable(work) && !!work.change?.files;
 
@@ -324,7 +414,7 @@ export const archivedFailure = (work: BotWork) => canArchiveWork(work) && work.a
 /** Delivery requests already count as waiting for the user. */
 export function botPendingMerges(bot: Pick<BotView, "works" | "questions">) {
   const requested = new Set(bot.questions?.map(q => q.delivery?.workId));
-  return bot.works.filter(work => botWorkToDecide(work) && !requested.has(work.id)).length;
+  return bot.works.filter(work => !work.triaging && botWorkToDecide(work) && !requested.has(work.id)).length;
 }
 
 /** The folder of a Bot's chats, told by its path alone (bot-store.ts names it). It is never one of the projects. */
@@ -334,35 +424,67 @@ export const isBotWorkspace = (path: string): boolean => /[\\/]bots[\\/][a-z0-9-
 export const botIdOfWorkspace = (path: string): string | null => isBotWorkspace(path) ? path.split(/[\\/]/).at(-2)! : null;
 
 /** The same set for the Tasks panel, the Bot count and the inline chat list. */
+export type BotToolStep = { name: string; state: "running" | "ok" | "failed" | "ended"; at: number };
+
+/** The coordinator and both task surfaces must agree across turns and permission waits. */
+export function progressSchedule(work: BotWork, limits: BotLimits) {
+  const from = work.watchFrom ?? work.runAt ?? work.startedAt;
+  const check = work.inspection;
+  const scheduledMinutes = check?.scheduledMinutes ?? (check?.reason === "silent" ? undefined : check?.elapsedMinutes);
+  const interval = Math.min(limits.reviewMinutes ?? DEFAULT_BOT_LIMITS.reviewMinutes,
+    Math.max(1, Math.floor(limits.maxMinutes / 2)), scheduledMinutes == null ? work.expectedMinutes ?? Infinity : Infinity);
+  const dueMinutes = Math.min((scheduledMinutes ?? 0) + interval, check?.followUpMinutes ?? Infinity);
+  return { from, interval, scheduledMinutes, due: from == null ? null : from + dueMinutes * 60_000 };
+}
+
 export const botWorkRunning = (work: BotWork) => work.status === "running" || work.status === "checking";
 
 /** What a Bot is doing, for lists: what waits for the user comes first. `chats` is the activity of its own chats. */
-export function botStatus(bot: Pick<BotView, "paused" | "works" | "description" | "grants" | "questions">, chats?: Pick<WorkspaceActivity, "working" | "approval" | "failed">, labels = english.tasks.summary): { state: WorkspaceActivityState; text: string; waiting: number; running: number; onlyRunning: boolean } {
+type SummaryLabels = typeof english.tasks.summary;
+export type BotSummary = [keyof SummaryLabels, number][];
+export function botSummaryText(parts: BotSummary, labels: SummaryLabels) {
+  return parts.filter(([key]) => Object.hasOwn(labels,key)).map(([key,count])=>formatMessage(labels[key],{count})).join(" · ");
+}
+export function botStatus(bot: Pick<BotView, "paused" | "works" | "description" | "grants" | "questions">, chats?: Pick<WorkspaceActivity, "working" | "approval" | "failed">, labels = english.tasks.summary): { state: WorkspaceActivityState; text: string; waiting: number; running: number; onlyRunning: boolean; parts: BotSummary } {
   const count = (test: (work: BotWork) => boolean) => bot.works.filter(test).length;
   const waiting = count((work) => work.status === "waiting_user") + (bot.questions?.length ?? 0) + (chats?.approval ?? 0);
-  const running = count(botWorkRunning), queued = count((work) => work.status === "queued"), decide = botPendingMerges(bot);
-  const counts = [
-    bot.paused && labels.paused,
-    waiting && formatMessage(waiting === 1 ? labels.needsYou : labels.needYou, { count: waiting }),
-    running && formatMessage(labels.running, { count: running }),
-    queued && formatMessage(labels.queued, { count: queued }),
-    decide && formatMessage(labels.merge, { count: decide }),
-  ].filter(Boolean).join(" · ");
+  const running = count(botWorkRunning), paused = count(w => !!w.pausedAt), queued = count((work) => work.status === "queued" && !work.pausedAt), decide = botPendingMerges(bot);
+  const parts: BotSummary = [];
+  if (bot.paused) parts.push(["paused",0]);
+  if (waiting) parts.push([waiting === 1 ? "needsYou" : "needYou",waiting]);
+  if (running) parts.push(["running",running]);
+  if (paused) parts.push(["pausedCount",paused]);
+  if (queued) parts.push(["queued",queued]);
+  if (decide) parts.push(["merge",decide]);
+  if (!parts.length) {
+    if (chats?.working) parts.push(["working",0]);
+    else if (chats?.failed) parts.push(["failed",0]);
+    else if (!bot.description) parts.push([!bot.grants.length ? "empty" : bot.grants.length === 1 ? "project" : "projects",bot.grants.length]);
+  }
   return {
     waiting, running: running + (chats?.working ?? 0),
-    onlyRunning: running > 0 && !waiting && !queued && !decide && !bot.paused,
+    onlyRunning: running > 0 && !waiting && !queued && !paused && !decide && !bot.paused,
     state: waiting ? "approval" : running || chats?.working ? "working" : chats?.failed ? "failed" : decide ? "completed" : "idle",
-    text: counts || (chats?.working ? labels.working : chats?.failed ? labels.failed : "")
-      || bot.description || (bot.grants.length ? formatMessage(bot.grants.length === 1 ? labels.project : labels.projects, { count: bot.grants.length }) : labels.empty),
+    parts, text: botSummaryText(parts,labels) || bot.description || "",
   };
 }
 
+const BOT_SENT = /^【(Bot 回报|Bot 派活|Bot 消息|Bot 检查|定时|交办)】([^\n]*)/;
+export const isBotMessage = (text: string) => BOT_SENT.test(text);
 const SENT_LABELS: Record<string, string> = { "Bot 回报": "Results", "Bot 派活": "Task from a Bot", "Bot 消息": "Message from a Bot", "Bot 检查": "Check failed", "定时": "Scheduled", "交办": "Handed over" };
 /** A message the server sent for a Bot: it arrives as a user message, but is not the user's. `lines` say what it is about. */
-export function botMessage(text: string): { label: string; lines: string[] } | null {
-  const [, kind, first] = /^【(Bot 回报|Bot 派活|Bot 消息|Bot 检查|定时|交办)】([^\n]*)/.exec(text) ?? [];
+export function botMessage(text: string, labels = english.tasks): { label: string; lines: string[] } | null {
+  const [, kind, first] = BOT_SENT.exec(text) ?? [];
   if (!kind) return null;
   const works = kind === "Bot 回报" ? [...text.matchAll(/^## \[w-[0-9a-f]+\] (.+)$/gm)].map((match) => match[1]) : [];
+  if (kind === "Bot 回报" && first.startsWith("请核查未交付的任务")) {
+    const lines = works.map(line => line
+      .replace(/ · (?:进行中|正在跑检查) · 已执行 (\d+) 分钟，达到第 \d+ 次核查时间（间隔 \d+ 分钟）$/, (_, minutes) =>
+        " · " + formatMessage(labels.late, { minutes }))
+      .replace(/ · (?:进行中|正在跑检查) · (\d+) 分钟没有动静$/, (_, minutes) =>
+        " · " + formatMessage(labels.inactive, { minutes })));
+    return { label: labels.inspection, lines };
+  }
   return { label: SENT_LABELS[kind], lines: works.length ? works : [first.trim()] };
 }
 

@@ -81,6 +81,7 @@ interface ExtensionRunnerLike {
 }
 
 type DialogOptionsLike = {
+  botApproval?: import("./bot-approval").BotApproval;
   signal?: AbortSignal;
   timeout?: number;
 };

@@ -113,6 +113,8 @@ function handleProtocolMessage(state, message) {
     // A sub-agent's own events do not belong to the parent's turn or chat;
     // its approval requests (and their resolution) do, since only this chat can answer them.
     if (!isRequest && message.method !== "serverRequest/resolved" && (agents.isChild(message.params?.threadId) || agents.isChild(message.params?.thread?.id))) {
+      // Wake only the worker watching this runtime. Child content stays private.
+      if (agentsChanged && !state.activeTurnId) state.onWorkerChildrenChanged?.();
       if (agentsChanged && !state.idleTimer) scheduleIdleShutdown(state);
       return;
     }

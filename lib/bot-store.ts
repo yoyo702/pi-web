@@ -11,7 +11,10 @@ import { homedir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { badRequest, conflict, notFound } from "./http-error";
-import { BOT_COLORS, BOT_ENGINES, BOT_HANDLE, BOT_LIMITS, BOT_WORK_ENDED, DEFAULT_BOT_LIMITS, DEFAULT_BOT_WORKERS, sameGrant, type Bot, type BotAgent, type BotAvatar, type BotEngine, type BotHandoff, type BotGrant, type BotMachine, type BotMemory, type BotModel, type BotSchedule, type BotScheduleRun, type BotServiceConfig, type BotWorker, type BotTiming, type BotView, type BotWork } from "./bot-types";
+import { checkTitle, memoryFull, oneLine, validateNote } from "./bot-memory-policy";
+import { scheduleEvidenceCleanup } from "./bot-evidence-files";
+import { visibleWork } from "./bot-triage";
+import { workDependencies, BOT_COLORS, BOT_ENGINES, BOT_HANDLE, BOT_LIMITS, BOT_WORK_ENDED, DEFAULT_BOT_LIMITS, DEFAULT_BOT_WORKERS, sameGrant, type Bot, type BotAgent, type BotAvatar, type BotEngine, type BotHandoff, type BotGrant, type BotMachine, type BotMemory, type BotModel, type BotSchedule, type BotScheduleRun, type BotServiceConfig, type BotWorker, type BotTiming, type InterruptedBotRequest, type BotView, type BotWork } from "./bot-types";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scheduleTime = () => require("../server/task-schedule-time.cjs") as { normalizeTiming(input: unknown, now: number): BotTiming; nextTime(timing: BotTiming, after: number, previous?: string | null): string | null };
@@ -126,7 +129,7 @@ export function machineOf(value: unknown): BotMachine {
   return { id, name: text(name, 200, "Name of the machine", true) };
 }
 
-function grantsOf(value: unknown): BotGrant[] {
+export function grantsOf(value: unknown): BotGrant[] {
   if (!Array.isArray(value) || value.length > BOT_LIMITS.grants) throw badRequest(`Choose at most ${BOT_LIMITS.grants} projects`);
   const grants = new Map<string, BotGrant>();
   for (const item of value as Partial<BotGrant>[]) {
@@ -184,11 +187,12 @@ function handleOf(value: unknown, own: string, derived = false): string {
 }
 
 export interface BotInput {
+  group?:string; pinned?:boolean;
   skills?: unknown; skillRefs?: unknown; mcp?: unknown; disabledTools?: unknown;
   handle?: unknown; avatar?: unknown; agent?: unknown; notify?: unknown;
   name?: unknown; description?: unknown; role?: unknown; grants?: unknown; workers?: unknown; paused?: unknown;
   approvals?: unknown; schedules?: unknown;
-  limits?: { maxConcurrent?: unknown; maxRounds?: unknown; maxMinutes?: unknown; quietMinutes?: unknown };
+  limits?: { maxConcurrent?: unknown; maxRounds?: unknown; maxMinutes?: unknown; quietMinutes?: unknown; reviewMinutes?: unknown };
 }
 
 function notifyOf(value: unknown): Bot["notify"] {
@@ -217,6 +221,8 @@ function applied(bot: Bot, input: BotInput): Bot {
   return {
     ...bot,
     ...skillSelection(bot, input),
+    ...(input.group!==undefined && {group:text(input.group,48,"Group").replace(/\s+/g," ") || undefined}),
+    ...(input.pinned!==undefined && {pinned:input.pinned===true}),
     ...(input.mcp !== undefined ? { mcp: selection(input.mcp) } : {}),
     ...(input.disabledTools !== undefined ? { disabledTools: selection(input.disabledTools) } : {}),
     ...(input.name !== undefined ? { name: text(input.name, BOT_LIMITS.name, "Name", true) } : {}),
@@ -232,6 +238,7 @@ function applied(bot: Bot, input: BotInput): Bot {
       maxConcurrent: count(input.limits.maxConcurrent ?? bot.limits.maxConcurrent, BOT_LIMITS.concurrentMax, "Work at once"),
       maxRounds: count(input.limits.maxRounds ?? bot.limits.maxRounds, BOT_LIMITS.roundsMax, "Reports in a row"),
       maxMinutes: count(input.limits.maxMinutes ?? bot.limits.maxMinutes, BOT_LIMITS.minutesMax, "Minutes per run"),
+      reviewMinutes: count(input.limits.reviewMinutes ?? bot.limits.reviewMinutes, BOT_LIMITS.minutesMax, "Progress review interval"),
       quietMinutes: count(input.limits.quietMinutes ?? bot.limits.quietMinutes, BOT_LIMITS.minutesMax, "Silent minutes"),
     } } : {}),
     ...(input.approvals !== undefined ? { approvals: input.approvals === "auto" ? "auto" as const : "ask" as const } : {}),
@@ -299,7 +306,7 @@ export function readRole(id: string): string {
   try { return readFileSync(join(botDir(id), "AGENTS.md"), "utf8"); } catch { return ""; }
 }
 
-export function createBot(input: BotInput, prepare?: (bot:Bot, note:(memory:{title:string;body:string})=>void)=>void): Bot {
+export function createBot(input: BotInput, prepare?: (bot:Bot, note:(memory:{title:string;body:string;summary?:string})=>void)=>void): Bot {
   const now = Date.now();
   const role = text(input.role, BOT_LIMITS.role, "Role");
   const slug = String(input.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
@@ -342,12 +349,24 @@ export function updateBot(id: string, revision: number | null, input: BotInput):
   const bot = requireBot(id);
   if (revision !== null && bot.revision !== revision) throw conflict("This Bot changed on another page. Close the editor and open it again.");
   const next = applied(bot, input);
+  if (bot.trustedMcp) next.trustedMcp = next.disabledTools?.includes("bot_mcp") ? [] :
+    bot.trustedMcp.filter(grant=>next.mcp?.includes(grant.key));
   if (input.role !== undefined) {
     const role = text(input.role, BOT_LIMITS.role, "Role");
     if (role !== readRole(id).trim()) writePrivate(join(botDir(id), "AGENTS.md"), role ? `${role}\n` : "");
   }
   saveBot(next);
   return next;
+}
+
+/** A separate user action. Generic Bot patches and imports cannot grant unattended tool use. */
+export function setTrustedTool(bot:Bot, key:string, version:string, trust:boolean) {
+  const current = requireBot(bot.id);
+  if (current.revision !== bot.revision) throw conflict("MCP selection changed");
+  const next = applied(current,{});
+  next.trustedMcp = (current.trustedMcp ?? []).filter(item=>item.key!==key);
+  if (trust) next.trustedMcp.push({key,version});
+  saveBot(next);
 }
 
 /** Bind the fresh installation in the same private write as its allow-list entry. */
@@ -389,6 +408,20 @@ export function addGrant(id: string, grant: BotGrant): Bot {
   return updateBot(id, null, { grants: known ? grants.map((item) => sameGrant(item, grant) && grant.access === "write" ? { ...item, access: "write" as const } : item) : [...grants, grant] });
 }
 
+// The schedule history is bounded. Keep the origin for the lifetime of the chat,
+// including for older sessions still present when the server is upgraded.
+const scheduleFile = (id: string, session: string) =>
+  join(botDir(id), "scheduled", createHash("sha256").update(session).digest("hex"));
+function markScheduled(id: string, session: string, engine: BotEngine) {
+  mkdirSync(join(botDir(id), "scheduled"), { recursive: true, mode: 0o700 });
+  writePrivate(scheduleFile(id, session), JSON.stringify({engine}));
+}
+export function isScheduledChat(bot: Bot, session: string) {
+  if (bot.scheduleRuns?.some(run => run.session === session)) return true;
+  try { return readJson(scheduleFile(bot.id, session)) !== null; }
+  catch { return true; } // Unreadable provenance cannot confer a standing approval.
+}
+
 // Claim and advance the clock in one rename BEFORE any prompt. On restart an
 // uncertain launch is retained for inspection, never automatically replayed.
 export function claimSchedule(id: string, input: BotSchedule, retryOf?: string, skip?: string) {
@@ -405,7 +438,17 @@ export function claimSchedule(id: string, input: BotSchedule, retryOf?: string, 
     if (!schedule.nextAt) schedule.enabled = false;
   }
   schedule.lastError = skip;
-  bot.scheduleRuns = [run,...runs].slice(0,100);
+  // Keep the last launched chat of each schedule even after a long series of skipped ticks.
+  const retained = new Set(bot.schedules.flatMap(s => {
+    const latest = runs.find(r => r.schedule === s.id && r.session && (r.state === "started" || r.state === "uncertain"));
+    return latest ? [latest.key] : [];
+  }));
+  let slots = Math.max(0,99-retained.size);
+  bot.scheduleRuns = [run,...runs.filter(r => retained.has(r.key) || slots-- > 0)];
+  for (const old of runs) {
+    if (old.session && !bot.scheduleRuns.includes(old) && !existsSync(scheduleFile(id,old.session)))
+      markScheduled(id,old.session,old.engine);
+  }
   saveBot(bot);
   return run;
 }
@@ -415,6 +458,7 @@ export function recordSchedule(id: string, key: string, patch: Partial<Pick<BotS
   if (!run || run.state !== "starting") throw conflict("Schedule claim expired");
   const schedule = bot.schedules.find(s=>s.id === run.schedule);
   if (patch.session && (!schedule || bot.paused || run.revision!==bot.revision)) throw conflict("Schedule cancelled");
+  if (patch.session) markScheduled(id,patch.session,run.engine);
   Object.assign(run,patch);
   if (schedule && patch.state && bot.scheduleRuns?.find(r=>r.schedule===schedule.id)?.key === key) {
     schedule.lastAt = new Date(run.at).toISOString();
@@ -449,12 +493,31 @@ function readLedger(id: string): Ledger {
   return { works: Array.isArray(value?.works) ? value.works : [], rounds: value?.rounds && typeof value.rounds === "object" ? value.rounds : {} };
 }
 
+export const memoryReviewFile = (id: string) => join(botDir(id), "memory-review.json");
+export function pendingMemories(id: string): import("./bot-memory").MemoryProposal[] {
+  const items = readJson(memoryReviewFile(id)) ?? [];
+  if (!Array.isArray(items) || items.some(item => !item || typeof item !== "object"))
+    throw conflict("Unreadable memory review queue");
+  return items;
+}
+
 function saveLedger(id: string, ledger: Ledger): void {
   // Open work, unmerged changes and unsent reports always stay; the oldest of the rest go first.
-  const keep = (work: BotWork) => work.privateChat || !BOT_WORK_ENDED.has(work.status) || work.reportPending || (!!work.worktree && !work.delivery);
+  const dependencies = new Set(ledger.works.filter(work => work.status === "queued").flatMap(workDependencies));
+  if (ledger.works.length > BOT_LIMITS.works) {
+    try {
+      for (const item of pendingMemories(id)) if (item.workId) dependencies.add(item.workId);
+    } catch {
+      // Never lose evidence (or a task update) because the review file needs repair.
+      writePrivate(ledgerFile(id), JSON.stringify(ledger));
+      return;
+    }
+  }
+  const keep = (work: BotWork) => dependencies.has(work.id) || work.privateChat || work.memoryRetry || !BOT_WORK_ENDED.has(work.status) || work.reportPending || (!!work.worktree && !work.delivery);
   let surplus = ledger.works.length - BOT_LIMITS.works;
   const works = surplus > 0 ? ledger.works.filter((work) => keep(work) || surplus-- <= 0) : ledger.works;
   writePrivate(ledgerFile(id), JSON.stringify({ works, rounds: ledger.rounds }));
+  if (works.length < ledger.works.length) scheduleEvidenceCleanup(botDir(id));
 }
 
 // Read for every event of a running session, so it is parsed again only when the file changed. Shared: never change an entry.
@@ -509,23 +572,25 @@ function accessStamp(bot:Bot) {
   const {grants, approvals, disabledTools, mcp, skills, skillRefs, skillLinks, skillPackages, paused} = bot;
   return createHash("sha256").update(JSON.stringify({grants,approvals,disabledTools,mcp,skills,skillRefs,skillLinks,skillPackages,paused})).digest("hex");
 }
-type Incoming = { target:string; owner?:string; source?:string; selection?:string };
-export function incomingAccess(bot:Bot,chat:string): Incoming | null {
+type Incoming = { target:string; owner?:string; source?:string; parentChat?:string; selection?:string };
+export function incomingAccess(bot:Bot,chat:string,depth=0): Incoming | null {
   if (!chat) return null;
   const saved = readJson(incomingFile(bot.id,chat)) as Incoming | null | 1;
   if (saved===null || saved===1) return null;
   const owner = saved.owner && getBot(saved.owner);
+  if (saved.parentChat && (depth >= 4 || !owner || !incomingAccess(owner,saved.parentChat,depth+1)?.owner))
+    throw conflict("Delegation ancestry unavailable");
   if (saved.target!==accessStamp(bot) || (saved.owner && (!owner || saved.source!==accessStamp(owner))))
     throw conflict("Delegation permissions changed. Review and send a new request.");
   return saved;
 }
-export function markIncoming(bot:string,chat:string,owner?:string,selection?:string) {
+export function markIncoming(bot:string,chat:string,owner?:string,selection?:string,parentChat?:string) {
   if (!chat) throw badRequest("Missing incoming session");
   mkdirSync(join(botDir(bot),"incoming"),{recursive:true,mode:0o700});
-  const record:Incoming = {target:accessStamp(requireBot(bot)), owner, source:owner ? accessStamp(requireBot(owner)) : undefined,selection};
+  const record:Incoming = {target:accessStamp(requireBot(bot)), owner, source:owner ? accessStamp(requireBot(owner)) : undefined,selection,parentChat};
   writePrivate(incomingFile(bot,chat),JSON.stringify(record));
 }
-/** Incoming requests cannot recursively delegate. Only the user can forward a reviewed result from the original chat. */
+/** Incoming restrictions survive rotation of the handoff history. */
 export function isDelegatedChat(botId: string, chatId: string): boolean {
   return existsSync(incomingFile(botId,chatId)) || readHandoffs(botId).some(h => h.chatId === chatId && (h.delegatedBy || h.from.cwd.startsWith("webhook/")));
 }
@@ -546,11 +611,42 @@ function retainInboxResult(job: BotHandoff) {
     return;
   }
 }
+// Only live local handoffs may ask the user to delegate further. Never infer a
+// parent from the prompt. Check the grant receipts back to the initiating chat.
+export function delegationParent(botId:string, chat:string): BotHandoff | undefined {
+  if (!isDelegatedChat(botId,chat)) return;
+  let id=botId, session=chat, expected:string|undefined;
+  const seen=new Set<string>();
+  let parent:BotHandoff|undefined;
+  for (let hop=0;hop<4;hop++) {
+    const job=readHandoffs(id).find(h=>h.chatId===session && h.status==="running" && !h.remote);
+    const owner=incomingAccess(requireBot(id),session)?.owner;
+    if (!job || !owner || job.delegatedBy!==owner || seen.has(id) || (expected && job.id!==expected) ||
+        !job.trail?.length || job.trail.at(-1)!==id || botIdOfCwd(job.from.cwd)!==owner)
+      throw conflict("Delegation unavailable");
+    seen.add(id);
+    parent ??= job;
+    if (!job.parentId) {
+      if (isDelegatedChat(owner,job.from.sessionId) || seen.has(owner)) throw conflict("Invalid delegation origin");
+      return {...parent,originBot:owner};
+    }
+    expected=job.parentId;
+    session=job.from.sessionId;
+    id=owner;
+  }
+  throw conflict("Delegation hop limit reached");
+}
+export function nestedHandoffs(job:BotHandoff) {
+  if (!job.chatId || !job.delegatedBy) return [];
+  return listBots().flatMap(b=>readHandoffs(b.id).filter(h=>h.parentId===job.id && h.delegatedBy===job.botId &&
+    h.from.sessionId===job.chatId && h.from.engine===job.engine));
+}
 export function saveHandoff(handoff: BotHandoff): void {
   const all = [...readHandoffs(handoff.botId).filter((item) => item.id !== handoff.id), handoff].sort((a, b) => a.createdAt - b.createdAt);
   let surplus = all.length - HANDOFFS;
   const kept = all.filter(item => {
-    if (item.status === "running" || surplus-- <= 0) return true;
+    if (item.status === "running" || (item.parentId && item.delegatedBy &&
+        readHandoffs(item.delegatedBy).some(p=>p.id===item.parentId && p.status==="running")) || surplus-- <= 0) return true;
     retainInboxResult(item);
     return false;
   });
@@ -567,38 +663,157 @@ export function setRounds(botId: string, chatId: string, rounds: number): void {
 
 // Memory.
 
+// A restart loses the promise behind an approval. Keep a reminder only, never
+// the arguments, permission token, answer options or a replayable operation.
+type PendingRequest = InterruptedBotRequest & { instance: string };
+declare global { var __botRequestInstance: string | undefined }
+const requestInstance = () => globalThis.__botRequestInstance ??= randomUUID();
+const requestsFile = (id: string) => join(botDir(id), "pending-requests.json");
+function pendingRequests(id: string): PendingRequest[] {
+  const value = readList(requestsFile(id));
+  return Array.isArray(value) ? value.filter(r => r && typeof r.id === "string" && typeof r.chatId === "string" &&
+    typeof r.subject === "string" && typeof r.instance === "string" && BOT_ENGINES.includes(r.engine) &&
+    Number.isFinite(r.createdAt)) : [];
+}
+export function interruptedRequests(id: string): InterruptedBotRequest[] {
+  return pendingRequests(id).filter(r => r.instance !== requestInstance())
+    .map(({id,chatId,engine,kind,subject,createdAt}) => ({id,chatId,engine,kind,subject,createdAt}));
+}
+function forgetRequest(bot: string, id: string, interrupted: boolean) {
+  const all = pendingRequests(bot);
+  if (all.some(r => r.id === id && (r.instance !== requestInstance()) === interrupted))
+    writePrivate(requestsFile(bot), JSON.stringify(all.filter(r => r.id !== id)));
+}
+export function dismissInterruptedRequest(bot: string, id: string) {
+  forgetRequest(bot,id,true);
+}
+export async function trackBotRequest<T>(caller: {botId:string; engine:BotEngine; chatId():string},
+  kind: InterruptedBotRequest["kind"], subject: string, ask: () => Promise<T>): Promise<T> {
+  const {botId,engine} = caller, chatId = caller.chatId();
+  if (!chatId || !getBot(botId)) return ask();
+  const all = pendingRequests(botId);
+  const live = all.filter(r => r.instance === requestInstance());
+  const previous = all.filter(r => r.instance !== requestInstance()).slice(0,100);
+  const request = {id:randomUUID(), instance:requestInstance(), chatId, engine, kind,
+    subject:oneLine(subject).slice(0,180), createdAt:Date.now()};
+  writePrivate(requestsFile(botId),JSON.stringify([request,...live,...previous]));
+  try { return await ask(); }
+  finally { forgetRequest(botId,request.id,false); }
+}
+
 const memoryDir = (id: string) => join(botDir(id), "memory");
+const checksFile = (id: string) => join(botDir(id), "memory-checks.json");
+
+// Verification must not rewrite the note, invalidate its undo key or bump it to the top.
+function noteVersion(note: BotMemory) {
+  return createHash("sha256").update(JSON.stringify([note.id, note.updatedAt, note.title, note.summary, note.body])).digest("hex");
+}
+
+export function memoryCheckVersion(note: BotMemory) {
+  return createHash("sha256").update(JSON.stringify([noteVersion(note), note.check])).digest("hex");
+}
+
+type MemoryCheck = NonNullable<BotMemory["check"]>;
+function readChecks(id: string): Record<string, MemoryCheck> | null {
+  const file = checksFile(id);
+  try {
+    const records = readJson(file);
+    if (records === null) return {};
+    if (typeof records === "object" && !Array.isArray(records) && Object.values(records).every(c =>
+      c && (c.state === "verified" || c.state === "stale") && Number.isFinite(c.at) &&
+      typeof c.session === "string" && typeof c.evidence === "string" && BOT_ENGINES.includes(c.engine))) {
+      return records as Record<string, MemoryCheck>;
+    }
+  } catch { /* Keep the damaged file and suppress untrusted notes until repaired. */ }
+  return null;
+}
+
+export function recordMemoryCheck(id: string, memoryId: string, version: string, check: Omit<MemoryCheck, "at">) {
+  const bot = requireBot(id);
+  if (!check.session || bot.paused || bot.guest || bot.disabledTools?.includes("bot_memory") ||
+      isDelegatedChat(id, check.session)) throw conflict("Only an active owner chat can verify memory");
+  if (!["verified","stale"].includes(check.state) || typeof check.evidence !== "string" ||
+      !check.evidence.trim() || check.evidence.length > 500) throw badRequest("Provide a verdict and concise evidence");
+  validateNote("Evidence", check.evidence);
+  const notes = listMemories(id);
+  const note = notes.find(n => n.id === memoryId);
+  if (!note || note.checkUnavailable || memoryCheckVersion(note) !== version) throw conflict("Memory changed. Read the entry again.");
+  const result = { ...check, evidence: oneLine(check.evidence), at: Date.now() };
+  replaceCheck(id, notes, note, result);
+  return result;
+}
+
+function replaceCheck(id:string, notes:BotMemory[], note:BotMemory, check?:MemoryCheck) {
+  const records: Record<string, MemoryCheck> = {};
+  for (const item of notes) if (item.check && item.id!==note.id) records[noteVersion(item)] = item.check;
+  if (check) records[noteVersion(note)] = check;
+  writePrivate(checksFile(id), JSON.stringify(records));
+}
+
+/** Undo only the verification that the user actually saw and accepted. */
+export function restoreMemoryCheck(id:string, after:BotMemory, previous?:MemoryCheck) {
+  const notes=listMemories(id), note=notes.find(n=>n.id===after.id);
+  if (!note || note.checkUnavailable || memoryCheckVersion(note)!==memoryCheckVersion(after))
+    throw conflict("Memory changed since verification");
+  replaceCheck(id,notes,note,previous);
+}
 
 /** Newest first. */
 export function listMemories(id: string): BotMemory[] {
   let names: string[] = [];
   try { names = readdirSync(memoryDir(id)); } catch { return []; }
+  const checks = readChecks(id);
   return names.flatMap((name) => {
     const memoryId = name.replace(/\.md$/, "");
     if (!name.endsWith(".md") || !MEMORY_ID.test(memoryId)) return [];
     try {
       const file = join(memoryDir(id), name);
       const [first = "", ...rest] = readFileSync(file, "utf8").split("\n");
-      return [{ id: memoryId, title: first.replace(/^#\s*/, "").trim() || memoryId, body: rest.join("\n").trim(), updatedAt: statSync(file).mtimeMs }];
+      // The optional second line keeps metadata and text in one atomic write.
+      const marker = /^<!-- tianforge-memory ([A-Za-z0-9+/=]+) -->$/.exec(rest[0] ?? "");
+      const meta: Pick<BotMemory, "summary" | "createdAt" | "source"> = {};
+      if (marker) {
+        try {
+          const data = JSON.parse(Buffer.from(marker[1], "base64").toString());
+          if (typeof data.summary === "string") meta.summary = data.summary;
+          if (Number.isFinite(data.createdAt)) meta.createdAt = data.createdAt;
+          if (typeof data.source?.session === "string") meta.source = data.source;
+          rest.shift();
+        } catch { /* Keep malformed hand-edited notes readable. */ }
+      }
+      const note: BotMemory = { ...meta, id: memoryId, title: first.replace(/^#\s*/, "").trim() || memoryId, body: rest.join("\n").trim(), updatedAt: statSync(file).mtimeMs };
+      if (!checks) note.checkUnavailable = true;
+      const check = checks?.[noteVersion(note)];
+      if (check) note.check = check;
+      return [note];
     } catch { return []; }
   }).sort((left, right) => right.updatedAt - left.updatedAt);
 }
 
 /** Saves a new memory, or replaces `memoryId`. */
-export function saveMemory(id: string, input: { id?: string; title: string; body?: string }): BotMemory {
+type MemoryInput = Partial<BotMemory> & { title: string };
+export function saveMemory(id: string, input: MemoryInput): BotMemory {
   requireBot(id);
   return writeMemory(id,input);
 }
-function writeMemory(id:string,input:{id?:string;title:string;body?:string}) {
+function writeMemory(id:string,input:MemoryInput) {
   const title = text(input.title, BOT_LIMITS.memoryTitle, "Memory title", true).replace(/\s+/g, " ");
   const body = text(input.body, BOT_LIMITS.memoryBody, "Memory text");
   const known = listMemories(id);
   if (input.id && !known.some((memory) => memory.id === input.id)) throw notFound(`Memory ${input.id} does not exist`);
-  if (!input.id && known.length >= BOT_LIMITS.memories) throw conflict(`This Bot already keeps ${BOT_LIMITS.memories} memories: replace or delete old ones first`);
+  const previous = known.find(n => n.id === input.id);
+  const summary = input.summary === undefined ? previous?.summary : input.summary;
+  validateNote(title, body, summary);
+  checkTitle(known, title, input.id);
+  if (!input.id && known.length >= BOT_LIMITS.memories) throw memoryFull(BOT_LIMITS.memories);
   const memoryId = input.id ?? `m-${randomBytes(4).toString("hex")}`;
   mkdirSync(memoryDir(id), { recursive: true, mode: 0o700 });
-  writePrivate(join(memoryDir(id), `${memoryId}.md`), `# ${title}\n\n${body}\n`);
-  return { id: memoryId, title, body, updatedAt: Date.now() };
+  const file = join(memoryDir(id), memoryId + ".md");
+  const meta = { summary:summary ? oneLine(summary) : undefined, source:input.source,
+    createdAt:previous?.createdAt ?? input.createdAt ?? previous?.updatedAt ?? Date.now() };
+  const marker = Buffer.from(JSON.stringify(meta)).toString("base64");
+  writePrivate(file, "# " + title + "\n<!-- tianforge-memory " + marker + " -->\n\n" + body + "\n");
+  return { ...meta, id: memoryId, title, body, updatedAt: statSync(file).mtimeMs };
 }
 
 export function deleteMemory(id: string, memoryId: string): void {
@@ -607,7 +822,7 @@ export function deleteMemory(id: string, memoryId: string): void {
 }
 
 export function botView(bot: Bot): BotView {
-  return { ...bot, workspace: botWorkspace(bot.id), role: readRole(bot.id).trim(), memories: listMemories(bot.id), works: readWorks(bot.id).reverse() };
+  return { ...bot, workspace: botWorkspace(bot.id), role: readRole(bot.id).trim(), interruptedRequests: interruptedRequests(bot.id), memories: listMemories(bot.id), works: visibleWork(readWorks(bot.id).reverse(), bot.paused) };
 }
 
 /** Makes sure the folder of a Bot's chats exists with private permissions. */

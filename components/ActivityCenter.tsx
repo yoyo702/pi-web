@@ -13,7 +13,10 @@ import { SubAgentList } from "./SubAgentList";
 import { isBotWorkspace } from "@/lib/bot-types";
 import { getProductStatus, type ProductStatusId } from "@/lib/product-status";
 import { activityCenterSections, activityCounts, activitySummary, type ActivitySection } from "@/lib/activity-center";
-import { notificationOpenWorkspace } from "@/lib/activity-notifications";
+import { useUiLanguage } from "@/hooks/useUiLanguage";
+import { formatMessage } from "@/lib/ui-messages";
+import { BotInbox, useBotInbox } from "./bots/BotInbox";
+import { notificationOpenWorkspace, notificationTarget } from "@/lib/activity-notifications";
 import { activityTarget, type ActivityTarget, type ClosedProjectActivity, type RailActivityItem, type WorkspaceActivity, type WorkspaceActivityState } from "@/lib/rail-activity";
 import type { ProjectWorkspace } from "@/lib/project-workspaces";
 
@@ -85,6 +88,8 @@ export function ActivityCenter({ workspaces, activeId, activityById, closedProje
   /** Opens Git Review in a project, switching to it first when needed. */
   onOpenGit: (workspace: ProjectWorkspace) => void;
 }) {
+  const { messages: { botActivity: labels } } = useUiLanguage();
+  const inbox = useBotInbox();
   const { current, others } = activityCenterSections(workspaces, activeId, activityById);
   const overview = activitySummary(activityCounts(activityById, closedProjects));
   // Opening one adds it to the rail.
@@ -96,15 +101,19 @@ export function ActivityCenter({ workspaces, activeId, activityById, closedProje
   }, [onClose]);
   const selectWorkspace = (workspace: ProjectWorkspace) => { onClose(); onSelectWorkspace(workspace); };
   const open = (workspace: ProjectWorkspace, target: ActivityTarget) => { onClose(); onOpen(workspace, target); };
-  return <div className="activity-center-backdrop" role="dialog" aria-modal="true" aria-label="Workspace activity" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+  return <div className="activity-center-backdrop" role="dialog" aria-modal="true" aria-label={labels.workspace} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="activity-center">
       <header className="activity-center-header">
         <Bell size={15} color="var(--text-muted)" aria-hidden="true" />
-        <strong style={{ flex: 1, color: "var(--text)", fontSize: 13 }}>Workspace activity</strong>
-        <span data-testid="activity-overview" style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", fontSize: 10 }}>{overview || "Nothing running"}</span>
-        <button type="button" aria-label="Close workspace activity" onClick={onClose} className="activity-center-close"><X size={13} /></button>
+        <strong style={{ flex: 1, color: "var(--text)", fontSize: 13 }}>{labels.workspace}</strong>
+        <span data-testid="activity-overview" style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", fontSize: 10 }}>{overview || (inbox.length ? formatMessage(labels.inboxCount, { count: inbox.length }) : labels.idle)}</span>
+        <button type="button" aria-label={labels.closeWorkspace} onClick={onClose} className="activity-center-close"><X size={13} /></button>
       </header>
       <div className="activity-center-body">
+        {inbox.length > 0 && <BotInbox items={inbox} open={({ bot, title, engine, chatId }) => {
+          const source = { cwd: bot.workspace, projectRoot: bot.workspace };
+          open(notificationOpenWorkspace(source, workspaces).workspace, notificationTarget({ ...source, kind: engine, targetId: chatId, title }));
+        }} />}
         {current && <WorkspaceSection section={current} current onSelectWorkspace={selectWorkspace} onOpen={open} />}
         {others.length > 0 && <div role="group" aria-label="Other workspaces" style={{ display: "grid", gap: 1 }}>
           <div className="activity-center-heading">Other workspaces</div>
@@ -114,7 +123,7 @@ export function ActivityCenter({ workspaces, activeId, activityById, closedProje
           <div className="activity-center-heading">Projects not in the rail</div>
           {closedSections.map((section) => <WorkspaceSection key={section.workspace.id} section={section} current={false} onSelectWorkspace={selectWorkspace} onOpen={open} />)}
         </div>}
-        {!current && others.length === 0 && closedSections.length === 0 && <div style={{ padding: 30, textAlign: "center", color: "var(--text-dim)", fontSize: 12 }}>No active, failed, or recently completed tasks</div>}
+        {!inbox.length && !current && others.length === 0 && closedSections.length === 0 && <div style={{ padding: 30, textAlign: "center", color: "var(--text-dim)", fontSize: 12 }}>No active, failed, or recently completed tasks</div>}
         <GitOverview workspaces={workspaces.filter((workspace) => !isBotWorkspace(workspace.id))} onOpenGit={(workspace) => { onClose(); onOpenGit(workspace); }} />
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentConversations workspaces={workspaces} onOpen={open} /></div>
         <div style={{ marginTop: 4, borderTop: "1px solid var(--border)" }}><RecentNotifications workspaces={workspaces} onOpen={open} /></div>

@@ -24,6 +24,9 @@ function answer(messages: { role: string; content: unknown }[], tools: string[])
   const last = messages.map((message) => ({ role: message.role, text: text(message) })).filter((message) => !message.text.startsWith("<bot-state>")).at(-1)!;
   if (last.text.includes("review sample")) return "Sample reviewed.";
   if (tools.includes("bot_work")) {
+    if (last.role === "user" && last.text.includes("Remember price format"))
+      return ["bot_memory", { action: "save", title: "Price format", summary: "Amounts in cents", body: "Amounts are listed in cents." }];
+    if (last.role === "tool" && last.text.includes('"saved"')) return "Remembered.";
     const deliver = last.role === "user" && last.text.match(/Request delivery of ([a-z0-9-]+)/i);
     if (deliver) return ["bot_deliver_work", { id: deliver[1], action: "merge", summary: "Adds the price list", verify: "Check the tea price" }];
     if (last.role === "user" && last.text.includes("【Bot 回报】")) return "The shop has its price list now.";
@@ -111,6 +114,20 @@ test("a Bot is given a project of another machine, works there, and requests a r
   await settings.getByRole("button", { name: /^Projects/ }).click();
   await settings.getByLabel("Add project", { exact: true }).selectOption({ label: "shop" });
   await expect(settings.getByLabel("Access to lab/shop")).toHaveValue("worktree");
+  const probe=createHttpServer();
+  await new Promise<void>(resolve=>probe.listen(0,"127.0.0.1",resolve));
+  const previewPort=(probe.address() as AddressInfo).port;
+  await new Promise<void>(resolve=>probe.close(()=>resolve()));
+  const previewUrl="http://127.0.0.1:"+previewPort;
+  await settings.getByText("Checks and services").click();
+  await settings.getByRole("button",{name:"Add service"}).click();
+  await settings.getByLabel("New service name").fill("Shop preview");
+  await settings.getByLabel("New service command").fill(
+    JSON.stringify(process.execPath)+' -e '+JSON.stringify(
+      "require('node:http').createServer((_,res)=>res.end(require('node:fs').readFileSync('prices.txt'))).listen("+previewPort+",'127.0.0.1')"));
+  await settings.getByLabel("New service address").fill(previewUrl);
+  await settings.getByRole("button",{name:"Add this service"}).click();
+  await expect(settings.getByLabel("Service name",{exact:true})).toHaveValue("Shop preview");
   await page.screenshot({ path: info.outputPath("projects.png") });
   await expect.poll(async () => (await bots())[0].grants).toMatchObject([{ machine: { name: "lab" }, projectRoot: shop() }]);
   await settings.getByRole("button", { name: "Back" }).click();
@@ -141,6 +158,13 @@ test("a Bot is given a project of another machine, works there, and requests a r
   await expect(review).toContainText("Wrote prices.txt.");
   await expect(review).toContainText("tea 3");
   await expect(review.getByRole("button", { name: "prices.txt" })).toBeVisible();
+  const preview=review.locator(".bot-preview").filter({hasText:"Shop preview"});
+  await preview.getByRole("button",{name:"Start",exact:true}).click();
+  await expect(preview.getByRole("button",{name:"Stop",exact:true})).toBeEnabled({timeout:30_000});
+  await expect(review.getByRole("button",{name:"Merge into "+work.worktree!.base})).toBeDisabled();
+  expect(await (await page.request.get(previewUrl)).text()).toContain("tea 3");
+  await preview.getByRole("button",{name:"Stop",exact:true}).click();
+  await expect(preview.getByRole("button",{name:"Start",exact:true})).toBeEnabled();
   await review.getByRole("button", { name: "Close" }).click();
   await box.fill("Request delivery of " + work.id);
   await box.press("Enter");
@@ -167,6 +191,23 @@ test("a Bot is given a project of another machine, works there, and requests a r
   await expect(page.getByText("Request delivery of " + work.id, { exact: true }).first()).toBeVisible();
   await expect(panel).toBeVisible();
   await expect(back).toBeHidden();
+
+  await box.fill("Remember price format");
+  await box.press("Enter");
+  const change = page.locator(".bot-memory-change");
+  await expect(change).toContainText("Price format", { timeout: 30_000 });
+  const titles = async () => (await bots())[0].memories.map(note => note.title);
+  await expect.poll(titles).toContain("Price format");
+  await change.getByRole("button", { name: "Undo change", exact: true }).click();
+  const undoDialog = page.getByRole("alertdialog", { name: "Undo this change?" });
+  await expect(undoDialog).toContainText("Price format");
+  await undoDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(undoDialog).toBeHidden();
+  expect(await titles()).toContain("Price format");
+  await change.getByRole("button", { name: "Undo change", exact: true }).click();
+  await undoDialog.getByRole("button").last().click();
+  await expect.poll(titles).not.toContain("Price format");
+  await expect(change).toBeHidden();
 });
 
 test("Hub delegation waits for approval and returns only the reviewed result to the original chat", async ({ request }) => {

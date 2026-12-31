@@ -10,7 +10,7 @@ import { validateToolArguments, type Tool, type ToolCall } from "@earendil-works
 import { sessionSkills } from "./bot-session-skills";
 import { stageSkills } from "./bot-skill-stage";
 import { BOT_GUIDELINES } from "./bot-context";
-import { allBots, botIdOfCwd, getBot, isWorkspaceWorker, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
+import { allBots, botIdOfCwd, trackBotRequest, getBot, isWorkspaceWorker, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
 import { botNote, botTools, type BotCaller } from "./bot-tools";
 import { botRunNotice, botsChanged, noteBotUserAction } from "./bots";
 import { conflict, notFound } from "./http-error";
@@ -75,14 +75,14 @@ function launch(engine: CliEngine, state: CliState): BotLaunch | null {
   };
 }
 
-function askBot(botId: string, chatId: string, engine: BotEngine, question: string, detail: string, options: string[], signal?: AbortSignal, delivery?: BotDeliveryRequest) {
+function askBot(botId: string, chatId: string, engine: BotEngine, question: string, detail: string, options: string[], signal?: AbortSignal, delivery?: BotDeliveryRequest, approval?: BotQuestion["approval"]) {
   return new Promise<string | undefined>((resolve, reject) => {
     const { questions } = shared(), id = `q-${randomBytes(5).toString("hex")}`;
     const end = () => { questions.delete(id); signal?.removeEventListener("abort", gone); botsChanged(); };
     const gone = () => { end(); reject(new Error("提问已取消")); };
     if (signal?.aborted) return reject(new Error("提问已取消"));
     signal?.addEventListener("abort", gone, { once: true });
-    questions.set(id, { id, botId, chatId, engine, ...(delivery ? { delivery } : {}), question, detail, options, createdAt: Date.now(), answer(option) { end(); resolve(option); } });
+    questions.set(id, { id, botId, chatId, engine, approval, ...(delivery ? { delivery } : {}), question, detail, options, createdAt: Date.now(), answer(option) { end(); resolve(option); } });
     botsChanged();
   });
 }
@@ -92,17 +92,18 @@ function askBot(botId: string, chatId: string, engine: BotEngine, question: stri
 export async function requestDelivery(caller: BotCaller, delivery: BotDeliveryRequest, title: string, signal?: AbortSignal) {
   const chatId = caller.chatId();
   if (!chatId) throw new Error("Missing chat for review");
-  return await askBot(caller.botId, chatId, caller.engine, title, "", [delivery.action, "reject"], signal, delivery) === delivery.action;
+  return await trackBotRequest(caller, delivery.action, title, () =>
+    askBot(caller.botId, chatId, caller.engine, title, "", [delivery.action, "reject"], signal, delivery)) === delivery.action;
 }
 
 function callerOf(botId: string, engine: CliEngine, state: CliState): BotCaller {
-  const ask = (question: string, detail: string, options: string[], signal?: AbortSignal) =>
-    askBot(botId, idOf(state), engine, question, detail, options, signal);
+  const ask = (question: string, detail: string, options: string[], signal?: AbortSignal, approval?: BotQuestion["approval"]) =>
+    askBot(botId, idOf(state), engine, question, detail, options, signal, undefined, approval);
   return { botId, engine, cwd: state.cwd, chatId: () => idOf(state),
-    confirm: async (question, detail, signal) => await ask(question, detail, [YES, NO], signal) === YES,
-    choose: (question, options, signal) => ask(question, "", options, signal) };
+    confirm: async (question, detail, signal, approval) => await ask(question, detail, [YES, NO], signal, approval) === YES,
+    choose: (question, options, signal, approval) => ask(question, "", options, signal, approval) };
 }
-const YES = "同意", NO = "不同意";
+const YES = "yes", NO = "no";
 
 async function call(token: unknown, method: unknown, params: unknown, signal: AbortSignal): Promise<unknown> {
   const access = typeof token === "string" ? shared().tokens.get(token) : undefined;
@@ -122,7 +123,7 @@ async function call(token: unknown, method: unknown, params: unknown, signal: Ab
 
 /** What the chats of a Bot ask the user right now, oldest first. */
 export const botQuestions = (botId?: string): BotQuestion[] => [...shared().questions.values()].filter((item) => !botId || item.botId === botId)
-  .map(({ id, chatId, engine, question, detail, options, createdAt, delivery }) => ({ id, chatId, engine, question, detail, options, createdAt, ...(delivery ? { delivery } : {}) }));
+  .map(({ id, chatId, engine, question, detail, options, createdAt, delivery, approval }) => ({ id, chatId, engine, question, detail, options, createdAt, approval, ...(delivery ? { delivery } : {}) }));
 export function answerBotQuestion(botId: string, id: string, option: string, version?: string): void {
   const asked = shared().questions.get(id);
   if (!asked || asked.botId !== botId) throw notFound("This question is no longer open");

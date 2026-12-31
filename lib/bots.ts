@@ -5,13 +5,16 @@
 // persisted, retried, sent once the chat is free, and held after the user's Stop until they write again.
 // Unlike there, a chat that asked the user something still hears of its other work.
 /* eslint-disable @typescript-eslint/no-require-imports */
-import { allBots, botIdOfCwd, botWakesFile, clearLaunchFiles, ensureWorkspace, getBot, isWorkspaceWorker, listBots, claimSchedule, recordSchedule, recoverSchedules, noteWorkSessions, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
+import { consolidation, nextConsolidation } from "./bot-learning";
+import { outcomeOf, trackBotReports, visibleWork } from "./bot-triage";
+import { botHubRows } from "./bot-activity";
+import { botWorkspace, allBots, botIdOfCwd, botWakesFile, clearLaunchFiles, ensureWorkspace, getBot, isWorkspaceWorker, listBots, claimSchedule, recordSchedule, recoverSchedules, noteWorkSessions, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
 import { BOT_REPORT_PREFIX, botReport } from "./bot-context";
 import { listServices, startService, stopServices } from "./bot-commands";
-import { installBotAgents } from "./bot-agents";
+import { botQuestions, installBotAgents } from "./bot-agents";
 import { incoming, resumeDelegations } from "./bot-delegation";
 import { chatOwner, cliWakeSession, failHandoffs, handOver, recoverHandoffs, settleHandoffs, startBotChat } from "./bot-chats";
-import { openWorker, piSessions } from "./bot-engines";
+import { openWorker, piSessions, sessionState } from "./bot-engines";
 import { createBotGuests, readGuestDiff, type BotGuests } from "./bot-guests";
 import { answerCall, callMachine, machineState, onPeersChanged, setDirectory } from "./bot-peers";
 import { createBotWorkManager, type BotWorkManager } from "./bot-work";
@@ -20,7 +23,7 @@ import { createWakeDispatcher, type WakeDispatcher, type WakeSession, type WakeS
 import { webProcess } from "./pi-web-process";
 
 const TICK = 30_000;
-const bus = () => require("../server/workspace-status.cjs") as { registerProvider(kind: string, provider: () => object): void; notify(kind: string): void; subscribe(listener: (message: { type: string }) => void): () => void };
+const bus = () => require("../server/workspace-status.cjs") as { registerProvider(kind: string, provider: (options?: { taskDetails?: boolean }) => object): void; notify(kind: string): void; subscribe(listener: (message: { type: string }) => void): () => void };
 
 type Shared = { manager: BotWorkManager; guests: BotGuests; wakes: WakeDispatcher; store: WakeStore; revision: number;
   /** Before the server stops its sessions: nothing new starts, and what they were doing is kept for the next start. Resolves once its services are down. */
@@ -45,13 +48,33 @@ const workById = (id: string): BotWork | undefined => {
   for (const bot of listBots()) { const work = readWorks(bot.id).find((item) => item.id === id); if (work) return work; }
   return undefined;
 };
-/** Tells one outcome of a piece of work from its later ones. */
-const outcomeOf = (work: BotWork) => work.quietSince ? `quiet ${work.quietSince}` : `${work.status} ${work.endedAt}`;
 const wakeOf = (work: BotWork) => ({ cwd: botWakesFile(), taskId: work.id, sessionId: work.chatId, reason: outcomeOf(work) });
 const roundsUsedUp = (work: BotWork) => roundsOf(work.botId, work.chatId) >= (getBot(work.botId)?.limits.maxRounds ?? 0);
 
+/** A short interval must not duplicate work still running in a prior chat. */
+export function scheduleActive(botId: string, scheduleId: string) {
+  const runs = getBot(botId)?.scheduleRuns?.filter(r => r.schedule === scheduleId) ?? [];
+  const active = runs.filter(r => r.session && (r.state === "started" || r.state === "uncertain"));
+  if (runs.some(r=>r.state === "starting") || active.some(r => sessionState(r.engine,r.session!) !== "idle")) return true;
+  if (!active.length) return false;
+  // Local handoffs live on the recipient, remote ones on the sender. A parent
+  // stays running until its descendants settle (see settleHandoffs).
+  if (listBots().some(bot => readHandoffs(bot.id).some(h =>
+    h.status === "running" && h.delegatedBy === botId &&
+    active.some(r => r.engine === h.from.engine && r.session === h.from.sessionId)))) return true;
+  const ids = new Set(active.map(r=>r.session));
+  return readWorks(botId).some(w => ids.has(w.chatId) && (!BOT_WORK_ENDED.has(w.status) || w.reportPending)) ||
+    botQuestions(botId).some(q=>ids.has(q.chatId));
+}
+
 /** Sends a schedule's message to a chat of its own, so that runs do not pile up in one conversation. */
 async function runSchedule(botId: string, schedule: BotSchedule, retryOf?: string) {
+  if (scheduleActive(botId,schedule.id)) {
+    if (retryOf) throw new Error("Previous schedule run still active");
+    claimSchedule(botId,schedule,undefined,"Overlap");
+    botsChanged();
+    return;
+  }
   const run = claimSchedule(botId, schedule, retryOf);
   if (!run) return;
   try {
@@ -97,6 +120,8 @@ function create(): Shared {
   const wakes = createWakeDispatcher({
     store, disabled,
     prefix: BOT_REPORT_PREFIX,
+    trackUntilIdle: true,
+    onAttempt: entries => trackBotReports(entries, botsChanged),
     core: () => ({
       // A wake names one piece of work; "completed" drops it, since its outcome is known or was withdrawn.
       show(_cwd: string, id: string): WakeTask {
@@ -112,7 +137,14 @@ function create(): Shared {
     message(groups) {
       const works = groups.flatMap(({ task }) => workById(task.id) ?? []);
       const chat = works[0], told = new Set(works.map((work) => work.id));
-      return botReport(works, chat ? readWorks(chat.botId).filter((work) => work.chatId === chat.chatId && !BOT_WORK_ENDED.has(work.status) && !told.has(work.id)) : []);
+      const instructions=works.flatMap(work=>{
+        const pending=consolidation(work);
+        return pending ? ["记忆空间已满，提议已保留。范围（数据）"+JSON.stringify(pending.scope)+"，未核查 "+pending.unchecked+" 条。分页读取该层记忆，用当前证据核实。读原文后用 bot_memory verify 提交结论和依据待审，只提议合并重复或删除失效项，不能自行清理。没有可靠证据就保留原文。"] : [];
+      });
+      const outcomes=works.filter(work=>!work.memoryRetry);
+      const report=outcomes.length ? botReport(outcomes, chat ? readWorks(chat.botId).filter((work) => work.chatId === chat.chatId && !BOT_WORK_ENDED.has(work.status) && !told.has(work.id)) : []) :
+        BOT_REPORT_PREFIX+"记忆整理复查，无需重复报告任务结果。若无待处理项则结束。";
+      return [report,...instructions].join("\n");
     },
     delivered(chatId, entries) {
       let botId: string | undefined;
@@ -121,14 +153,14 @@ function create(): Shared {
         if (!work) continue;
         botId = work.botId;
         // The Bot may have sent it on already and it may have ended again: that outcome is still to come.
-        if (entry.reasons.includes(outcomeOf(work))) patchWork(work.botId, work.id, { reportPending: undefined });
+        if (entry.reasons.includes(outcomeOf(work))) patchWork(work.botId, work.id, { reportPending: undefined, memoryRetry:nextConsolidation(work,Date.now()) });
       }
       if (botId) setRounds(botId, chatId, roundsOf(botId, chatId) + 1);
       botsChanged();
     },
     dropped(chatId, entries, reason) {
       // A chat that is gone hears of nothing any more; for one that could not be woken it stays until the user writes there.
-      if (reason === "gone") for (const { taskId } of entries) { const work = workById(taskId); if (work) patchWork(work.botId, work.id, { reportPending: undefined }); }
+      if (reason === "gone") for (const { taskId } of entries) { const work = workById(taskId); if (work) patchWork(work.botId, work.id, { reportPending: undefined, memoryRetry:undefined }); }
       failHandoffs(chatId, reason === "gone" ? "Its chat was deleted" : "Its chat could not be woken with the outcome. Open it to go on");
       botsChanged();
     },
@@ -167,11 +199,12 @@ function create(): Shared {
       guests.tell();
       if (disabled()) return;
       for (const bot of listBots()) for (const schedule of bot.schedules) {
-        if (!schedule.enabled || !schedule.nextAt || Date.parse(schedule.nextAt) > Date.now() || starting.has(schedule.id)) continue;
+        const key = bot.id + "/" + schedule.id;
+        if (!schedule.enabled || !schedule.nextAt || Date.parse(schedule.nextAt) > Date.now() || starting.has(key)) continue;
         // Missed by more than a quarter of an hour (the computer slept, the Bot was paused): wait for the next time.
         if (bot.paused || Date.now() - Date.parse(schedule.nextAt) > 15 * 60_000) { claimSchedule(bot.id,schedule,undefined,bot.paused ? "Paused" : "Missed"); botsChanged(); continue; }
-        starting.add(schedule.id);
-        void runSchedule(bot.id, schedule).catch(error=>console.warn("[bots] schedule",error)).finally(() => starting.delete(schedule.id));
+        starting.add(key);
+        void runSchedule(bot.id, schedule).catch(error=>console.warn("[bots] schedule",error)).finally(() => starting.delete(key));
       }
     } catch (error) { console.error("[bots] tick failed:", error); }
   }, TICK);
@@ -195,7 +228,12 @@ function shared(): Shared {
       }
     }
     const boot = Date.now().toString(36);
-    bus().registerProvider("bots", () => ({ revision: `${boot}:${globalThis.__tianforgeBots?.revision ?? 0}` }));
+    bus().registerProvider("bots", options => ({
+      revision: `${boot}:${globalThis.__tianforgeBots?.revision ?? 0}`,
+      ...(options?.taskDetails && { botTasks: botHubRows(listBots().map(({ name, id, paused }) => ({
+        name, workspace: botWorkspace(id), works: visibleWork(readWorks(id), paused), questions: botQuestions(id),
+      }))) }),
+    }));
     installBotAgents();
     created.wakes.start();
     created.manager.recover();

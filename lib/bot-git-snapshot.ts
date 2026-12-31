@@ -11,6 +11,8 @@ import type { BotWork, BotWorkChange } from "./bot-types";
 
 const exec = promisify(execFile);
 const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+/** A reviewed revision binds both the checkout state and the completed run. */
+export const reviewVersion = (state: string, endedAt: BotWork["endedAt"]) => digest(state, endedAt);
 const git = (cwd: string, args: string[]) => runGit(args, {cwd, timeout: GIT_TIMEOUT_MS}).then(s => s.trim());
 
 /** Consume the entire output without buffering the entire diff. Keep one
@@ -37,9 +39,9 @@ export const diffArgs = ["-c", "core.quotePath=false", "diff", "--no-ext-diff", 
 
 /** Git hashes the complete file contents, including untracked and binary files.
  * Use a private index so an editor's staged changes are never overwritten.
- * Inspections also use a temporary object database. Only a merge needs to
+ * Inspections also use a temporary object database. Merging and explicit feedback need to
  * retain the tree for commit-tree after the temporary directory is gone. */
-export async function snapshot(work: BotWork, mode: "review" | "diff" | "merge" = "review") {
+export async function snapshot(work: BotWork, mode: "review" | "diff" | "merge" | "feedback" | "since" = "review") {
   if (!work.worktree) throw conflict("Missing worktree");
   const { repoRoot, path, branch, base, baseSha, local = [] } = work.worktree;
   const [target, source] = await Promise.all([base, branch].map(ref =>
@@ -63,7 +65,7 @@ export async function snapshot(work: BotWork, mode: "review" | "diff" | "merge" 
       ]);
       if (on !== branch) throw conflict(`没有合并：它的工作树现在${on ? "在分支 " + on + " 上" : "不在任何分支上"}，请先回到 ${branch}`);
       if (unresolved) throw conflict("工作树里还有没解决的冲突：" + unresolved.split("\n")[0].split("\t").pop());
-      if (mode !== "merge") {
+      if (mode !== "merge" && mode !== "feedback") {
         env.GIT_OBJECT_DIRECTORY = join(dir, "objects");
         await mkdir(env.GIT_OBJECT_DIRECTORY);
         env.GIT_ALTERNATE_OBJECT_DIRECTORIES = [JSON.stringify(resolve(path, objects)), env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(":");
@@ -104,8 +106,11 @@ export async function snapshot(work: BotWork, mode: "review" | "diff" | "merge" 
     const change: BotWorkChange = {files:count(/(\d+) files? changed/), added:count(/(\d+) insertion/), removed:count(/(\d+) deletion/)};
     const fingerprint = digest(work.id, baseSha, branch, base, there, source, staged, tree);
     const state = digest(fingerprint, target);
-    const version = digest(state, work.endedAt);
-    const patch = mode === "diff" ? await previewPatch(cwd, [...diffArgs,from,tree],env) : "";
+    const version = reviewVersion(state, work.endedAt);
+    const prior = work.reviewedTree;
+    if (mode === "since" && (!prior || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(prior))) throw conflict("No previous review");
+    const patch = mode === "diff" || mode === "feedback" || mode === "since"
+      ? await previewPatch(cwd, [...diffArgs, mode === "since" ? prior! : from, tree], env) : "";
     return { version, fingerprint, state, change, target, source, tree, there, from, patch,
       stagedOnly,
       checksCurrent: !!work.checksAtState && work.checksAtState === state };

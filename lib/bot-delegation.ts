@@ -1,15 +1,28 @@
 import { randomUUID } from "node:crypto";
 import { botChats, handOver, stopBotChat } from "./bot-chats";
 import { botMachines, callMachine, PeerUnreachable } from "./bot-peers";
-import { botIdOfCwd, botWorkspace, getBot, isDelegatedChat, listBots, machineOf, readHandoffs, readWorks, requireBot, saveHandoff } from "./bot-store";
+import { nestedHandoffs, botIdOfCwd, botWorkspace, getBot, isDelegatedChat, listBots, machineOf, readHandoffs, readWorks, requireBot, saveHandoff } from "./bot-store";
 import { BOT_HANDLE, BOT_WORK_ENDED, type BotHandoff } from "./bot-types";
 import { botsChanged, botWork } from "./bots";
 import { inbox, receiveHub } from "./bot-webhook";
 import { badRequest, conflict } from "./http-error";
 
+type Recipient = { id: string; name: string; handle: string; revision: number; projects: number; write: boolean; mcp: number; approval: string };
+
+export async function remoteRecipients(machineId: string) {
+  const machine = botMachines().find(m => m.id === machineId && m.state === "online");
+  if (!machine) throw badRequest("Unknown machine");
+  const candidates = await callMachine<Recipient[]>(machine, "delegate", { action: "list" });
+  if (!Array.isArray(candidates)) throw conflict("Invalid recipients");
+  const recipients = candidates.filter(r => r && typeof r.id === "string" && r.id && typeof r.name === "string" &&
+    typeof r.handle === "string" && BOT_HANDLE.test(r.handle) && Number.isSafeInteger(r.revision));
+  return { machine, recipients };
+}
+
 // A user can forward a reviewed result. Every hop belongs to the initial chat.
 // Neither the target's project permissions nor its conversation travel with it.
-export async function delegate(id: string, chatId: string, previous: string | undefined, target: string, text: string, recipient?: {id:string; machine?:string; revision:number}) {
+export async function delegate(id: string, chatId: string, previous: string | undefined, target: string, text: string, recipient?: {id:string; machine?:string; revision:number}, objective?:string) {
+  const goal=objective?.trim().slice(0,120)||undefined;
   const prior = previous && readHandoffs(id).find(h => h.id === previous && h.delegatedBy && h.status === "done");
   if (previous && !prior) throw conflict("No finished delegation");
   const source = (prior && prior.delegatedBy) || id;
@@ -24,16 +37,18 @@ export async function delegate(id: string, chatId: string, previous: string | un
   if (slash < 0) {
     const bot = listBots().find(b => b.handle === handle);
     if (!bot || (recipient && (recipient.id!==bot.id || recipient.revision!==bot.revision))) throw badRequest("Unknown or changed Bot");
-    return handOver(bot.id, text, from, botsChanged, trail);
+    return handOver(bot.id, text, from, botsChanged, trail, goal);
   }
   const matches = botMachines().filter(m => m.name === target.slice(0, slash) && (!recipient?.machine || recipient.machine === m.id));
   if (matches.length !== 1 || matches[0].state !== "online") throw badRequest("Choose one online Hub machine");
   const { id: machineId, name } = matches[0], key = machineId + "/" + handle;
   if (trail.includes(key) || text.length > 4000) throw badRequest("Repeated target or task over 4000 characters");
   const existing = readHandoffs(source).find(h => h.remote?.machine.id === machineId && h.remote.handle === handle &&
-    h.from.sessionId === chat.id && h.text === text && h.status === "running");
+    h.from.sessionId === chat.id && h.from.engine === chat.engine && h.text === text && h.goal === goal &&
+    h.remote.recipient === recipient?.id && h.remote.revision === recipient?.revision &&
+    JSON.stringify(h.trail) === JSON.stringify([...trail,key]) && h.status === "running");
   if (existing) return existing;
-  const job: BotHandoff = { id: "h-" + randomUUID(), botId: source, from, delegatedBy: source, trail: [...trail, key],
+  const job: BotHandoff = { goal, id: "h-" + randomUUID(), botId: source, from, delegatedBy: source, trail: [...trail, key],
     text, chatId: null, engine: chat.engine, status: "running", createdAt: Date.now(), endedAt: null,
     remote: { machine: { id: machineId, name }, handle, recipient: recipient?.id, revision: recipient?.revision } };
   saveHandoff(job);
@@ -107,6 +122,7 @@ export async function cancelDelegation(job: BotHandoff) {
   const current = readHandoffs(job.botId).find(h => h.id === job.id && h.status === "running");
   if (!current) return;
   saveHandoff({ ...current, status: "failed", error: "Cancelled", endedAt: Date.now() });
+  for (const child of nestedHandoffs(current)) if (child.status==="running") await cancelDelegation(child);
   if (current.chatId) {
     await stopBotChat(current.engine, current.chatId);
     for (const work of readWorks(job.botId)) if (work.chatId === current.chatId && !BOT_WORK_ENDED.has(work.status)) await botWork().stop(job.botId, work.id);

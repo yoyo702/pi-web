@@ -1,7 +1,7 @@
 import type { HubRecent } from "@/lib/hub-shell";
 import type { RailActivityState } from "@/lib/rail-activity";
 
-export type HubRow = Omit<HubRecent, "machineId"> & { stopToken?: string; eventId?: string; editFiles?: string[]; replyId?: string; state?: RailActivityState; snippet?: string; elapsedMs?: number; matches?: number };
+export type HubRow = Omit<HubRecent, "machineId"> & { botTask?: true; stopToken?: string; eventId?: string; editFiles?: string[]; replyId?: string; state?: RailActivityState; snippet?: string; elapsedMs?: number; matches?: number };
 export type OfflineMessage = { role: "user" | "assistant"; text: string };
 export type HubRead = { type: "tasks" } | { type: "search"; query: string }
   | { type: "preview"; workflowResult?: "completed" | "failed"; kind: HubRecent["kind"]; id: string; cwd: string };
