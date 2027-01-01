@@ -113,6 +113,14 @@ if (!process.env.PI_WEB_HUB_DIR) {
   diagnosticTempDirs.push(dir);
 }
 
+// Codex's sessions too: a Codex terminal that ends looks for those it began.
+if (inherited) delete process.env.CODEX_HOME;
+if (!process.env.CODEX_HOME) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-codex-"));
+  process.env.CODEX_HOME = dir;
+  process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+}
+
 if (!process.env.CLAUDE_CONFIG_DIR) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-test-claude-"));
   process.env.CLAUDE_CONFIG_DIR = dir;

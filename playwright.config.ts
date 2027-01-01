@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +12,13 @@ const e2ePort = process.env.PI_WEB_E2E_PORT ?? "30142";
 const e2eDist = process.env.PI_WEB_E2E_DIST ?? ".next-e2e";
 // Of this run alone: what earlier runs left behind slowed later ones down, and two at once disturbed each other.
 const e2eData = `/tmp/pi-web-e2e-data/${randomUUID()}`;
+// Those of runs from before yesterday; a run that is still going is younger.
+try {
+  for (const name of readdirSync("/tmp/pi-web-e2e-data")) {
+    const dir = join("/tmp/pi-web-e2e-data", name);
+    if (Date.now() - statSync(dir).mtimeMs > 86_400_000) rmSync(dir, { recursive: true, force: true });
+  }
+} catch { /* nothing there yet */ }
 const e2eOrigin = `http://127.0.0.1:${e2ePort}`;
 
 export default defineConfig({

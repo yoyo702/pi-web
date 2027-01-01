@@ -33,6 +33,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 
 import { webProcess } from "./pi-web-process";
+import { noteSessionHere } from "./sessions-here";
 
 /** Process-local marker of a wake prompt (lib/rpc-manager.ts uses the same Symbol.for key). */
 export const DEV_TASK_WAKE = Symbol.for("pi-web.dev-task-wake");
@@ -595,7 +596,7 @@ export function noteWakeUserAction(sessionId: string, kind: "abort" | "prompt"):
   const web = webProcess();
   if (web) return web.tell("noteWakeUserAction", sessionId, kind);
   try {
-    if (kind === "prompt") (require("../server/sessions-here.cjs") as { noteHere(id: string): void }).noteHere(sessionId);
+    if (kind === "prompt") noteSessionHere(sessionId);
     globalThis.__piDevTaskWakes?.userAction?.(sessionId, kind);
   } catch { /* Never disturbs the chat. */ }
 }

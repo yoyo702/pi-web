@@ -6,6 +6,7 @@ import { noteBotUserAction } from "./bots";
 import { withLock } from "./dev-tasks-pipeline-tools";
 import { noteWakeUserAction, wakeAfterJob, type WakeInput } from "./dev-tasks-wake";
 import { invalidateSessionListCache } from "./session-reader";
+import { noteSessionHere } from "./sessions-here";
 
 /** `ask` puts a question to the caller; it fails once Pi's process is gone or gave the call up. */
 type Context = { signal: AbortSignal; ask(input: unknown): Promise<unknown> };
@@ -20,6 +21,7 @@ const CALLS = {
   /** Held for as long as the caller works. */
   withLock: ({ ask }: Context, key: string) => withLock(key, () => ask(null)),
   invalidateSessionListCache: () => invalidateSessionListCache(),
+  noteSessionHere: (_: Context, id: string) => noteSessionHere(id),
 };
 
 declare global { var __piRuntimeCalls: typeof CALLS | undefined }

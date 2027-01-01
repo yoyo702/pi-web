@@ -26,12 +26,18 @@ test("those from before the list are told by what they say themselves", () => {
   assert.equal(isHere("codex", { id: "g", cwd: "/repo", createdAt: before, originator: "codex-tui" }), false);
 });
 
-test("a damaged list is begun anew and an unwritable one disturbs nothing", () => {
-  const file = process.env.PI_WEB_SESSIONS_HERE_FILE;
+test("a damaged list is kept aside, and an unwritable one is tried again only after a while", (t) => {
+  const file = process.env.PI_WEB_SESSIONS_HERE_FILE, dir = require("node:path").dirname(file);
+  noteHere("kept");
   fs.writeFileSync(file, "{");
-  assert.equal(isHere("pi", { id: "b", created: later() }), false);
-  assert.ok(JSON.parse(fs.readFileSync(file, "utf8")).since);
+  noteHere("after");
+  assert.ok(fs.readdirSync(dir).some((name) => name.startsWith("sessions-here.json.damaged-")), "the damaged file is left as it was");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).ids.slice(-2), ["kept", "after"], "what was known in memory is written again");
+
+  const warnings = t.mock.method(console, "warn", () => {});
   process.env.PI_WEB_SESSIONS_HERE_FILE = "/dev/null/no/list.json";
-  noteHere("h");
-  process.env.PI_WEB_SESSIONS_HERE_FILE = file;
+  t.after(() => { process.env.PI_WEB_SESSIONS_HERE_FILE = file; });
+  for (let index = 0; index < 50; index++) { noteHere(`s${index}`); isHere("pi", { id: `s${index}`, created: later() }); }
+  assert.ok(warnings.mock.callCount() <= 2, `warned ${warnings.mock.callCount()} times`);
+  assert.equal(isHere("pi", { id: "s49", created: later() }), true, "it is still known in memory");
 });

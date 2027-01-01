@@ -19,6 +19,8 @@ import { relativeTime } from "@/lib/relative-time";
 import "@/app/hub-home.css";
 
 const WAITING = 4, TASKS = 5, CHATS = 5, BOT_PAGE_TASKS = 10;
+/** How long the user's own choice of where a Bot goes stands against what its machine reports. */
+const PLACE_MS = 30_000;
 /** Two taps within this are one double tap. */
 const DOUBLE_MS = 350;
 const DOTS = { approval: "approval", working: "running", failed: "failed", completed: "completed" } as const;
@@ -146,9 +148,24 @@ export function HubHome({ hub, live, activeKey, cache, menu, setMenu, onOpen, on
     if (isDouble) onOpen(entry);
   };
   const projects = [...sections.flatMap((section) => section.projects), ...idle];
+  // A project that is unfolded reads its own chats once.
+  const unfolded = projects.filter((project) => project.online && isOpen(`project:${project.key}`)), unfoldedKey = unfolded.map(({ key }) => key).join("\n");
+  const unfoldedRef = useRef(unfolded);
+  unfoldedRef.current = unfolded;
+  useEffect(() => { for (const project of unfoldedRef.current) readProject(project); }, [readProject, unfoldedKey]);
   // What the user just chose shows at once; the machine says so a moment later.
-  const [chosenPlace, setChosenPlace] = useState<Record<string, { pinned: boolean; archived: boolean }>>({});
-  const bots = hubBots(hub, messages).map((bot) => ({ ...bot, ...chosenPlace[bot.key] })), several = hub.machines.length > 1;
+  const [chosenPlace, setChosenPlace] = useState<Record<string, { pinned: boolean; archived: boolean; at: number }>>({});
+  const reported = hubBots(hub, messages), reportedKey = JSON.stringify(reported.map(({ key, pinned, archived }) => [key, !!pinned, !!archived]));
+  // Until the machine says so itself, and never longer: it may change again elsewhere, or by a message to the Bot.
+  useEffect(() => setChosenPlace((current) => {
+    const places = new Map((JSON.parse(reportedKey) as [string, boolean, boolean][]).map(([key, pinned, archived]) => [key, { pinned, archived }]));
+    const kept = Object.entries(current).filter(([key, place]) => {
+      const now = places.get(key);
+      return now && (now.pinned !== place.pinned || now.archived !== place.archived) && Date.now() - place.at < PLACE_MS;
+    });
+    return kept.length === Object.keys(current).length ? current : Object.fromEntries(kept);
+  }), [reportedKey]);
+  const bots = reported.map((bot) => ({ ...bot, ...chosenPlace[bot.key] })), several = hub.machines.length > 1;
   const outside = [...bots.filter((bot) => bot.pinned && !bot.archived), ...bots.filter((bot) => !bot.pinned && !bot.archived)], archived = bots.filter((bot) => bot.archived);
   const botOfTab = tab.startsWith("bot:") ? bots.find((bot) => `bot:${bot.key}` === tab) : undefined;
   const shownTab: Tab = tab.startsWith("bot:") && !botOfTab ? "home" : tab;
@@ -157,7 +174,15 @@ export function HubHome({ hub, live, activeKey, cache, menu, setMenu, onOpen, on
   const placeBot = async (bot: (typeof bots)[number], change: { pinned: boolean } | { archived: boolean }) => {
     setMenu(null); setProblem(null);
     const next = "pinned" in change ? { pinned: change.pinned, archived: change.pinned ? false : !!bot.archived } : { archived: change.archived, pinned: change.archived ? false : !!bot.pinned };
-    setChosenPlace((current) => ({ ...current, [bot.key]: next }));
+    const at = Date.now();
+    setChosenPlace((current) => ({ ...current, [bot.key]: { ...next, at } }));
+    // Also when the machine never says anything new.
+    setTimeout(() => setChosenPlace((current) => {
+      if (current[bot.key]?.at !== at) return current;
+      const rest = { ...current };
+      delete rest[bot.key];
+      return rest;
+    }), PLACE_MS);
     if (next.archived && tab === `bot:${bot.key}`) choose("home");
     try {
       const response = await fetch(nodeApi(bot.machineId, "/api/bots"), { method: "PATCH", headers: { "Content-Type": "application/json" },
@@ -197,7 +222,6 @@ export function HubHome({ hub, live, activeKey, cache, menu, setMenu, onOpen, on
 
   const projectRow = (project: HomeProject) => {
     const { key, entry, machine, online: up, state, updatedAt, chat } = project, id = `project:${key}`, open = up && isOpen(id);
-    if (open) readProject(project);
     const chats = projectChats(ofProject[key] ?? (chat ? [chat] : []), results[machine.id]?.tasks ?? [], machine.id);
     return <li key={key} className="hub-home-item" data-open={open || undefined}>
       <button type="button" className="hub-home-row" data-offline={!up || undefined} aria-expanded={up ? open : undefined} aria-current={key === activeKey ? "page" : undefined}

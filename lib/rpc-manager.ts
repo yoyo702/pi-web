@@ -1,4 +1,5 @@
 import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager } from "@earendil-works/pi-coding-agent";
+import { noteSessionHere } from "./sessions-here";
 import { writeUnflushedSession } from "./session-write";
 import { forkCurrentSession } from "./session-fork";
 import { inheritForkSessionGroup } from "./session-group-session";
@@ -934,6 +935,8 @@ export class AgentSessionWrapper {
         const { newSessionId, newSessionFile } = forkCurrentSession(this.inner.sessionManager, command.leafId as string | null | undefined);
         inheritForkSessionGroup(this.sessionId, newSessionId, newSessionFile, project.projectRoot);
         cacheSessionPath(newSessionId, newSessionFile);
+        // A copy made here is the user's, before anything is sent to it.
+        noteSessionHere(newSessionId);
         invalidateSessionListCache();
         await this.destroy();
         return { cancelled: false, newSessionId };
@@ -982,6 +985,8 @@ export class AgentSessionWrapper {
 
         inheritForkSessionGroup(this.sessionId, newSessionId, newSessionFile, project.projectRoot);
         cacheSessionPath(newSessionId, newSessionFile);
+        // A copy made here is the user's, before anything is sent to it.
+        noteSessionHere(newSessionId);
         invalidateSessionListCache();
         // Destroying aborts the agent, so keep a still-running source session
         // alive; its idle timer disposes it once the run finishes.

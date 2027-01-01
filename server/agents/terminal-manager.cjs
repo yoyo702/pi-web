@@ -369,6 +369,11 @@ function createTerminal({ provider, cwd, title, cols = 100, rows = 30, permissio
   workspaceStatus.notify("terminals");
   terminal.onData((data) => appendOutput(session, data));
   terminal.onExit(({ exitCode, signal }) => {
+    // What it wrote is the user's, also after a restart, when no terminal is left to ask.
+    if (provider === "codex" && launchMode !== "resume") {
+      try { for (const id of require("./codex-sessions.cjs").threadsStartedIn(cwd, Date.parse(session.createdAt), Date.now())) noteHere(id); }
+      catch (error) { console.warn(`[pi-web] Codex sessions of a terminal could not be noted: ${error.message}`); }
+    }
     if (session.stopKillTimer) {
       // The pty's main process exited, but a child it spawned can still be
       // holding the process group open. Probe the group before canceling the

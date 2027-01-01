@@ -412,4 +412,15 @@ async function rename(id, name) {
   return { ...session, name: name.trim() };
 }
 
-module.exports = { withSummary, lastReply, workflowResult, listSessions, requireSession, getSessionPreview, latestTurnId, readRecentMessages, archive, unarchive, remove, rename };
+/**
+ * Sessions a Codex in a terminal began in `cwd` while it ran, from `from` to `to`: Codex does not say which one a
+ * terminal writes. One begun meanwhile by another Codex of a terminal elsewhere in that folder counts too.
+ */
+function threadsStartedIn(cwd, from, to) {
+  return [...sessionFiles()].filter(([, detail]) => {
+    const started = Date.parse(detail.timestamp);
+    return detail.interactive && detail.cwd === cwd && started >= from && started <= to && /^codex[-_](tui|cli|exec)/.test(originOf(detail.path).originator ?? "");
+  }).map(([id]) => id);
+}
+
+module.exports = { threadsStartedIn, withSummary, lastReply, workflowResult, listSessions, requireSession, getSessionPreview, latestTurnId, readRecentMessages, archive, unarchive, remove, rename };

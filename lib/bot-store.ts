@@ -224,6 +224,7 @@ function skillSelection(bot: Bot, input: BotInput) {
 }
 
 function applied(bot: Bot, input: BotInput): Bot {
+  if (input.pinned === true && input.archived === true) throw badRequest("A Bot is pinned or archived, not both");
   const grants = input.grants === undefined ? bot.grants : grantsOf(input.grants);
   const workers = input.workers === undefined ? bot.workers : workersOf(input.workers);
   const machines = new Set(grants.map(g => g.machine?.id));

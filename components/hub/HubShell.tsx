@@ -50,6 +50,8 @@ function projectToOpen({ bar, machines }: HubState, machineId: string, projectRo
   return { projectRoot, cwd, label };
 }
 
+/** How long a new chat waits for its project to open. */
+const NEW_CHAT_MS = 20_000;
 export interface PageContext {
   hubRef: React.RefObject<HubState | null>;
   shellRef: React.RefObject<ShellState>;
@@ -160,7 +162,10 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
     blocked: isCovered || managing || isSwitcherOpen || !!dialog, obscured: homeOpen });
   const { post, isUnsaved, giveFocus } = driver;
   const backToPage = () => { wantsFocus.current = true; giveFocus?.(); };
+  /** Where a new chat is to begin once its page says that the project is open; anything else the user does drops it. */
+  const newChatIn = useRef<{ key: string; until: number } | null>(null);
   const go = (next: ShellState) => {
+    newChatIn.current = null;
     setNotice(null);
     setHomeOpen(false);
     if (next === shellRef.current) { backToPage(); return; }
@@ -168,12 +173,11 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
     update(next);
   };
   const openEntry = (entry: HubBarEntry | undefined) => { if (entry) go(selectTab(shellRef.current, entry)); };
-  /** Where a new chat is to begin once its page says that the project is open. */
-  const newChatIn = useRef<string | null>(null);
   const newChat = (entry: HubBarEntry) => {
     if (activeKey(shellRef.current) === entry.key) { setHomeOpen(false); runtime.current?.client.railCommand("new-chat", entry.projectRoot); return; }
-    newChatIn.current = entry.key;
     openEntry(entry);
+    // A project that does not open soon is not opened for a new chat later.
+    newChatIn.current = { key: entry.key, until: Date.now() + NEW_CHAT_MS };
   };
   const openMachine = (machineId: string) => go(selectMachine(shellRef.current, machineId));
 
@@ -299,9 +303,10 @@ export function HubLayout({ usePages }: { usePages: (context: PageContext) => Pa
         const { projectRoot, cwd, dark } = message;
         // A click in a frame counts as one in this window too. Browsers that cannot tell (Safari before 16.4) go back to the last project.
         update(applyActive(shellRef.current, id, message, navigator.userActivation?.isActive));
-        if (newChatIn.current && projectRoot !== null && newChatIn.current === projectKey(id, projectRoot)) {
+        const chatIn = newChatIn.current;
+        if (chatIn && projectRoot !== null) {
           newChatIn.current = null;
-          runtime.current?.client.railCommand("new-chat", projectRoot);
+          if (chatIn.key === projectKey(id, projectRoot) && Date.now() < chatIn.until) runtime.current?.client.railCommand("new-chat", projectRoot);
         }
         if (isShown && trail.current) {
           const chat = message.conversation && projectRoot && cwd ? { ...message.conversation, machineId: id, projectRoot, cwd, updatedAt: Date.now() } : null;
