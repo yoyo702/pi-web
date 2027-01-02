@@ -12,7 +12,7 @@ import { readProjectSession } from "@/lib/bot-sessions";
 import { existsSync } from "node:fs";
 import { allowFileRoot } from "@/lib/allowed-roots";
 import { stopService, stopServices } from "@/lib/bot-commands";
-import { answerBotQuestion, botQuestions, withdrawBotQuestions } from "@/lib/bot-agents";
+import { answerBotQuestion, botInboxQuestions, botQuestions, withdrawBotQuestions } from "@/lib/bot-agents";
 import { findMachine } from "@/lib/bot-peers";
 import { botServices, botWork, botsChanged, handToBot, heldReports, retryBotReports, startBotService, startBots } from "@/lib/bots";
 import { botView, dismissInterruptedRequest, listMemories, patchWork, readWorks, createBot, deleteBot, deleteMemory, ensureWorkspace, listBots, readHandoffs, moveBot, requireBot, saveHandoff, saveMemory, updateBot, type BotInput } from "@/lib/bot-store";
@@ -35,7 +35,7 @@ function placed<T extends { machine?: BotMachine }>(item: T): T {
   const { id, name, state } = findMachine(item.machine) ?? { ...item.machine, state: "offline" };
   return { ...item, machine: { id, name, ...(state === "online" ? {} : { offline: true }) } };
 }
-const listed = () => ({ bots: listBots().map((bot) => { const view = botView(bot); return { ...view, memoryChanges:memoryChanges(bot.id), topics: topics(bot.id), grants: view.grants.map(placed), works: shown(view.works).map(placed), services: [...botServices(bot.id), ...view.works.flatMap(w=>w.machine && !w.delivery ? w.remoteServices ?? [] : [])], questions: botQuestions(bot.id), handoffs: readHandoffs(bot.id).reverse(), heldReports: heldReports(bot.id) }; }) });
+const listed = () => ({ bots: listBots().map((bot) => { const view = botView(bot); return { ...view, memoryChanges:memoryChanges(bot.id), topics: topics(bot.id), grants: view.grants.map(placed), works: shown(view.works).map(placed), services: [...botServices(bot.id), ...view.works.flatMap(w=>w.machine && !w.delivery ? w.remoteServices ?? [] : [])], questions: botInboxQuestions(bot.id), handoffs: readHandoffs(bot.id).reverse(), heldReports: heldReports(bot.id) }; }) });
 
 /** Every Bot with its role, memory, work and why reports are kept back. Starts no session. */
 export async function GET(request: Request) {
@@ -145,7 +145,17 @@ export async function PATCH(request: Request) {
         break;
       }
       case "dismiss-interrupted-request": dismissInterruptedRequest(id, String(body.questionId ?? "")); break;
-      case "answer-question": answerBotQuestion(id, String(body.questionId ?? ""), String(body.option ?? ""),body.version); break;
+      case "answer-question": {
+        const questionId = String(body.questionId ?? ""), option = String(body.option ?? "");
+        if (questionId.startsWith("d-")) {
+          const work = readWorks(id).find(w => w.pendingDelivery?.id === questionId);
+          if (!work) throw new HttpError(409, "Refresh this review");
+          if (option !== "reject" && botServices(id).some(s => s.workId === work.id && (s.state === "ready" || s.state === "starting")))
+            throw new HttpError(409, "Stop the preview first");
+          await botWork().answerDelivery(id, work.id, questionId, option, body.version);
+        } else answerBotQuestion(id, questionId, option, body.version);
+        break;
+      }
       // Single fields save by themselves and leave out the revision; only the role is a longer edit.
       case "update":
         assertFolders(body.bot, requireBot(id).grants);
@@ -181,7 +191,7 @@ export async function PATCH(request: Request) {
       }
       case "request-changes": {
         if (seen == null || typeof body.version !== "string" || typeof body.text !== "string") throw badRequest("Missing review feedback");
-        const pending = botQuestions(id).filter(q => q.delivery?.workId === workId);
+        const pending = botInboxQuestions(id).filter(q => q.delivery?.workId === workId);
         if (pending.some(q => q.id !== body.questionId || q.delivery?.version !== body.version) || (body.questionId && !pending.length))
           throw new HttpError(409, "Refresh this review");
         if (botServices(id).some(s => s.workId === workId && (s.state === "ready" || s.state === "starting")))
@@ -213,6 +223,9 @@ export async function PATCH(request: Request) {
         await botWork().control(id,workId,body.action==="pause-work"?"pause":body.action==="resume-work"?"resume":"switch",body.stamp,body.engine);
         break;
       }
+      case "hold-merge": case "resume-merge":
+        botWork().holdMerge(id, workId, String(body.stamp), body.action === "hold-merge");
+        break;
       case "stop-work": await botWork().stop(id, workId); break;
       case "answer-work": await botWork().answer(id, workId, String(body.askId ?? ""), body.allow === true); break;
       case "merge-work": await botWork().merge(id, workId, seen, body.version); break;

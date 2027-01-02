@@ -22,6 +22,7 @@
 | 文件管理 | Workspace Explorer | [Workspace Explorer](../prd/workspace-explorer.md) |
 | Git Review | 右侧 Git 面板 | [Git Review](../prd/git-review.md) |
 | Hub：一个地址管理多台机器 | `pi-web hub`，跨机器底部栏、手机项目面板；机器端 Settings → Remote access | [Hub](./hub.md) |
+| 中继：在任何网络打开 Hub，中继读不到内容 | `tianforge relay run`；Hub devices & pairing → Relay | [中继](./relay.md) |
 | 安全局域网访问 | HTTPS 服务、登录页 | [安全局域网访问](../prd/secure-lan-access.md) |
 | 会话可靠性（含结束状态同步） | Pi / Codex / Terminal 会话 | [Session 可靠性](../prd/session-reliability.md) |
 | 手机恢复连接与历史同步 | Pi 会话重连、返回前台、恢复网络 | [会话同步](./session-sync.md) |

@@ -290,6 +290,10 @@
 .bot-project-line > span { min-width: 0; display: grid; gap: 3px; }
 .bot-project-line strong { font-weight: 550; }
 .bot-project-line small { overflow: hidden; color: var(--text-dim); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.bot-merge-policy { display: grid; gap: 4px; padding: 0 14px 8px 42px; }
+.bot-merge-policy label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.bot-merge-policy select { min-width: 0; max-width: 100%; }
+.bot-merge-policy small { color: var(--text-dim); line-height: 1.5; overflow-wrap: anywhere; }
 .bot-fold { padding: 0 14px 0 42px; }
 .bot-fold.is-row { padding-left: 14px; }
 .bot-project-line + .bot-fold { margin-top: -5px; padding-bottom: 4px; }

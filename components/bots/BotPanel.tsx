@@ -11,10 +11,10 @@ import { ChevronRight, Folder, GitBranch, Settings, Terminal } from "lucide-reac
 import { botsFor, useBots } from "@/hooks/useBots";
 import { useWorkspaceScope } from "@/hooks/useWorkspaceScope";
 import { goalGroups } from "@/lib/bot-goals";
-import { controlStamp, BOT_ENGINES, workDependencies, BOT_ENGINE_LABELS, BOT_WORK_ENDED, archivedFailure, canArchiveWork, botWorkFailed, botWorkRunning, botWorkDeliverable, botPendingMerges, botWorkToDecide as toDecide, type BotReview, type BotView, type BotWork } from "@/lib/bot-types";
+import { controlStamp, sameGrant, BOT_ENGINES, workDependencies, BOT_ENGINE_LABELS, BOT_WORK_ENDED, archivedFailure, canArchiveWork, botWorkFailed, botWorkRunning, botWorkDeliverable, botPendingMerges, botWorkToDecide as toDecide, type BotReview, type BotView, type BotWork } from "@/lib/bot-types";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { BotEvidence } from "./BotEvidence";
-import { DeliveryReview, mergeConfirmation } from "./DeliveryReview";
+import { DeliveryReview, mergeBlockReason, mergeConfirmation } from "./DeliveryReview";
 import { WorkReview, useHistory } from "./WorkReview";
 import { fetchJsonFor } from "@/lib/fetch-json";
 import { confirmAction, promptAction } from "@/lib/confirm-action";
@@ -42,7 +42,7 @@ export function useBotChange(bot: BotView | undefined) {
   const scope = useWorkspaceScope(), {changeBots} = botsFor(scope), { messages } = useUiLanguage();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const change = useCallback(async (key: string, body: Record<string, unknown>, question?: Confirmation | ((current: BotReview) => Confirmation)) => {
+  const change = useCallback(async (key: string, body: Record<string, unknown>, question?: Confirmation | ((current: BotReview) => Confirmation | null)) => {
     if (!bot) return;
     setBusy(key); setError(null);
     try {
@@ -61,10 +61,10 @@ export function useBotChange(bot: BotView | undefined) {
           if (review.code === "remote_review_unavailable" || /Unknown operation|还不支持「review」/.test(review.error ?? "") || response.ok) throw new Error(l.updateRemote);
           throw new Error(review.error || messages.tasks.reviewError);
         }
-        if (review.blocked && body.action !== "discard-work") throw new Error(review.blocked);
         if (body.version && body.version !== review.version) throw new Error(l.changedWork);
-        if (review.stagedOnly && body.action !== "discard-work") throw new Error(l.separateIndex);
-        question = question(review as BotReview);
+        const confirmation = question(review as BotReview);
+        if (!confirmation) return;
+        question = confirmation;
         body = { ...body, version:review.version };
         delete body.title;
       }
@@ -182,6 +182,7 @@ function Task({ bot, work, busy, change }: { bot: BotView; work: BotWork; busy: 
   const { openSession } = useWorkspaceActions(), openInHub = useContext(OpenHubChat);
   const [open, setOpen] = useState(false);
   const [version, reviewed] = useState<string>();
+  const [mergeBlock, setMergeBlock] = useState("");
   const { language, messages } = useUiLanguage();
   const { tasks: t, access, chat } = messages;
   const l = botAccessLabels(access);
@@ -220,7 +221,11 @@ function Task({ bot, work, busy, change }: { bot: BotView; work: BotWork; busy: 
   const merge = () => {
     void change(work.id, question?.delivery
       ? { action: "answer-question", questionId: question.id, option: "merge", version: question.delivery.version }
-      : { action: "merge-work", workId: work.id, endedAt: work.endedAt }, current => mergeConfirmation(work, question, messages, current));
+      : { action: "merge-work", workId: work.id, endedAt: work.endedAt }, current => {
+        const reason = mergeBlockReason(current, access);
+        setMergeBlock(reason);
+        return reason ? null : mergeConfirmation(work, question, messages, current);
+      });
   };
   const discard = () => void change(work.id, { action: "discard-work", title: work.title, version, workId: work.id, endedAt: work.endedAt }, current => {
     const {files, added, removed} = current.change;
@@ -257,6 +262,7 @@ function Task({ bot, work, busy, change }: { bot: BotView; work: BotWork; busy: 
       {work.inspection && <small>{fmt(t.reviewCount, { count: work.inspection.count })}</small>}
       <small>{work.id} · {fmt(t.from, { id: work.chatId })}{work.retryOf && " · " + fmt(t.retryOf, { id: work.retryOf })}</small>
       {work.takeover && <p>{work.takeover === "user" ? t.taken : t.taking}</p>}
+      {work.autoMerged && <p>{messages.botSettings.autoMerged} · {work.delivery?.commitSha?.slice(0, 8)}</p>}
       {work.delivery && <p>{work.delivery.retained ? l.cleanupSkipped + " · " + work.worktree?.path : work.delivery.missing ? l.clearedMissing : t.removed + " · " + t[work.delivery.state]}</p>}
       <div className="bot-actions">
         {!question && !toDecide(work) && !machine && work.cwd && !work.delivery && work.access === "write" && <WorkReview key={work.id} work={work} mode="diff" reviewed={reviewed} />}
@@ -295,9 +301,17 @@ function Task({ bot, work, busy, change }: { bot: BotView; work: BotWork; busy: 
       {!work.privateChat && work.previousSessions?.map(({id,engine})=><button type="button" key={id} className="bot-button" disabled={!!closed} title={closed} onClick={()=>show({...work,sessionId:id,engine})}>{fmt(desk.previousSession,{engine:BOT_ENGINE_LABELS[engine]})}</button>)}
       {!ended && <button type="button" className="bot-button" disabled={locked} aria-label={l.stopWork + " " + work.title}
         onClick={() => void change(work.id, { action: "stop-work", workId: work.id }, l.confirmStopWork(work.title))}>{l.stopWork}</button>}
+      {work.autoMerge && !work.delivery && !question && !work.takeover &&
+        bot.grants.some(g => sameGrant(g, work) && g.autoMerge === work.autoMerge) &&
+        <button type="button" className="bot-button" disabled={locked}
+          title={messages.botSettings.holdHint}
+          onClick={() => void change(work.id, {action:work.mergeHeld ? "resume-merge" : "hold-merge", workId:work.id, stamp:controlStamp(work)})}>
+          {work.mergeHeld ? messages.botSettings.resumeMerge : messages.botSettings.holdMerge}
+        </button>}
       {(toDecide(work) || question) && <span className="bot-delivery-actions">
-        <DeliveryReview key={question?.id ?? work.id} botId={bot.id} work={work} question={question} disabled={locked} />
-        {toDecide(work) && question?.delivery?.action !== "discard" &&
+        <DeliveryReview key={question?.id ?? work.id} botId={bot.id} work={work} question={question} disabled={locked} onMergeBlock={setMergeBlock} />
+        {mergeBlock && question?.delivery?.action !== "discard" && <small role="alert">{mergeBlock}</small>}
+        {!mergeBlock && toDecide(work) && question?.delivery?.action !== "discard" &&
           <button type="button" className={failed ? "bot-button is-danger" : "bot-button is-primary"} disabled={locked || preview || machine?.offline}
             aria-label={l.merge + " " + work.title} title={preview ? l.stopPreview : l.mergeInto(work.title, target)} onClick={merge}>{l.merge}</button>}
       </span>}

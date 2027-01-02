@@ -11,7 +11,7 @@ import { botHubRows } from "./bot-activity";
 import { botWorkspace, botsRoot, allBots, botIdOfCwd, updateBot, botWakesFile, clearLaunchFiles, ensureWorkspace, getBot, isWorkspaceWorker, listBots, claimSchedule, recordSchedule, recoverSchedules, noteWorkSessions, patchWork, readWorks, readHandoffs, roundsOf, setRounds } from "./bot-store";
 import { BOT_REPORT_PREFIX, botReport } from "./bot-context";
 import { listServices, startService, stopServices } from "./bot-commands";
-import { botQuestions, installBotAgents } from "./bot-agents";
+import { botInboxQuestions, installBotAgents } from "./bot-agents";
 import { incoming, resumeDelegations } from "./bot-delegation";
 import { chatOwner, cliWakeSession, failHandoffs, handOver, recoverHandoffs, settleHandoffs, startBotChat } from "./bot-chats";
 import { preflightWorker } from "./bot-preflight";
@@ -66,7 +66,7 @@ export function scheduleActive(botId: string, scheduleId: string) {
     active.some(r => r.engine === h.from.engine && r.session === h.from.sessionId)))) return true;
   const ids = new Set(active.map(r=>r.session));
   return readWorks(botId).some(w => ids.has(w.chatId) && (!BOT_WORK_ENDED.has(w.status) || w.reportPending)) ||
-    botQuestions(botId).some(q=>ids.has(q.chatId));
+    botInboxQuestions(botId).some(q=>ids.has(q.chatId));
 }
 
 /** Sends a schedule's message to a chat of its own, so that runs do not pile up in one conversation. */
@@ -141,7 +141,7 @@ function create(): Shared {
       const chat = works[0], told = new Set(works.map((work) => work.id));
       const instructions=works.flatMap(work=>{
         const pending=consolidation(work);
-        return pending ? ["记忆空间已满，提议已保留。范围（数据）"+JSON.stringify(pending.scope)+"，未核查 "+pending.unchecked+" 条。分页读取该层记忆，用当前证据核实。读原文后用 bot_memory verify 提交结论和依据待审，只提议合并重复或删除失效项，不能自行清理。没有可靠证据就保留原文。"] : [];
+        return pending ? ["记忆空间已满，新经验已保留。范围（数据）"+JSON.stringify(pending.scope)+"，未核查 "+pending.unchecked+" 条。先分页读完整层索引，按需读原文，用 bot_memory verify 记录核对依据。合并重复项，只删除已确认失效或冗余的条目，尽量腾出 10% 空间。保留所有有效或存疑内容。有空间后用 bot_memory candidates 和 resolve 处理保留的新经验。"] : [];
       });
       const outcomes=works.filter(work=>!work.memoryRetry);
       const report=outcomes.length ? botReport(outcomes, chat ? readWorks(chat.botId).filter((work) => work.chatId === chat.chatId && !BOT_WORK_ENDED.has(work.status) && !told.has(work.id)) : []) :
@@ -155,8 +155,8 @@ function create(): Shared {
         if (!work) continue;
         botId = work.botId;
         // The Bot may have sent it on already and it may have ended again: that outcome is still to come.
-        if (entry.reasons.includes(outcomeOf(work))) {
-          const saved = patchWork(work.botId, work.id, { reportPending: undefined, memoryRetry:nextConsolidation(work,Date.now()) });
+        if (chatId === work.chatId && entry.reasons.includes(outcomeOf(work))) {
+          const saved = patchWork(work.botId, work.id, { reportPending: undefined, deliveryNotice: undefined, memoryRetry:nextConsolidation(work,Date.now()) });
           if (saved) manager.refreshDeadline(saved);
         }
       }
@@ -165,7 +165,11 @@ function create(): Shared {
     },
     dropped(chatId, entries, reason) {
       // A chat that is gone hears of nothing any more; for one that could not be woken it stays until the user writes there.
-      if (reason === "gone") for (const { taskId } of entries) { const work = workById(taskId); if (work) patchWork(work.botId, work.id, { reportPending: undefined, memoryRetry:undefined }); }
+      if (reason === "gone") for (const entry of entries) {
+        const work = workById(entry.taskId);
+        if (work && work.chatId === chatId && entry.reasons.includes(outcomeOf(work)))
+          patchWork(work.botId, work.id, { reportPending: undefined, deliveryNotice: undefined, memoryRetry: undefined });
+      }
       failHandoffs(chatId, reason === "gone" ? "Its chat was deleted" : "Its chat could not be woken with the outcome. Open it to go on");
       botsChanged();
     },
@@ -237,7 +241,7 @@ function shared(): Shared {
     bus().registerProvider("bots", options => ({
       revision: `${boot}:${globalThis.__tianforgeBots?.revision ?? 0}`,
       ...(options?.taskDetails && { botTasks: botHubRows(listBots().map(({ name, id, paused }) => ({
-        name, workspace: botWorkspace(id), works: visibleWork(readWorks(id), paused), questions: botQuestions(id),
+        name, workspace: botWorkspace(id), works: visibleWork(readWorks(id), paused), questions: botInboxQuestions(id),
       }))) }),
     }));
     installBotAgents();

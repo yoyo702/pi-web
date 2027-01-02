@@ -9,12 +9,12 @@ import { checkIncomingSkills, loadBotSkills } from "./bot-skill-catalog";
 import { mcpApproval, mcpServers, trustedMcpCall } from "./bot-mcp";
 import { skillText, callMcp } from "./bot-capabilities";
 import { memoryIndex, validateNote, oneLine } from "./bot-memory-policy";
-import { effectiveNotes, proposeSkill, proposeMemory, sharedNotes, writeAgentNote } from "./bot-memory";
+import { candidateHint, nextMemoryBatch, reviewMemory, effectiveNotes, proposeSkill, proposeMemory, sharedNotes, writeAgentNote } from "./bot-memory";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, normalize } from "node:path";
 import { activeReports, outcomeOf } from "./bot-triage";
 import { goalGroups } from "./bot-goals";
-import { delegationParent, listBots, patchWork, readHandoffs, isDelegatedChat, addGrant, allowedInChat, botIdOfCwd, botWorkspace, listMemories, memoryCheckVersion, recordMemoryCheck, trackBotRequest, readRole, readWorks, requireBot, updateBot } from "./bot-store";
+import { requiresMemoryReview, delegationParent, listBots, patchWork, readHandoffs, isDelegatedChat, addGrant, allowedInChat, botIdOfCwd, botWorkspace, listMemories, memoryCheckVersion, trackBotRequest, readRole, readWorks, requireBot, updateBot } from "./bot-store";
 import { serviceLog, stopService } from "./bot-commands";
 import { requestDelivery } from "./bot-agents";
 import { rankMemories, botStateNote, changeText, checksText } from "./bot-context";
@@ -58,6 +58,8 @@ const fields = <T,>(input: unknown) => input as T;
 
 const summary = (work: BotWork) => ({
   id: work.id, title: work.title, project: work.workspace ? null : work.projectLabel, ...(work.worker ? { worker: work.worker } : {}), agent: work.engine, access: work.access, status: work.status,
+  ...(work.autoMerge && {autoMerge:work.autoMerge, mergeHeld:!!work.mergeHeld, autoMerged:!!work.autoMerged}),
+  ...(work.pendingDelivery && { awaitingApproval: work.pendingDelivery.delivery.action }),
   ...(work.preflight && { preflight: work.preflight }),
   ...(work.model && { model: work.model, modelSource: work.modelSource, mappedFrom: work.mappedFrom }),
   ...(work.expectedMinutes && { expectedMinutes: work.expectedMinutes }),
@@ -100,10 +102,11 @@ async function readSession(grants: BotGrant[], engine: BotEngine, id: string, me
 }
 
 /** The state of a Bot as its chats get it. */
-export function botNote(botId: string, question = "") {
+export function botNote(botId: string, question = "", session = "") {
   const bot = requireBot(botId);
   const global = bot.disabledTools?.includes("bot_notes") ? "" : rankMemories(effectiveNotes(botId).filter(n => n.scope === "global"), question).map(n => n.title + " · " + n.body).join("\n").slice(0, 4000);
   return [botStateNote(bot, readWorks(botId), bot.disabledTools?.includes("bot_memory") ? [] : listMemories(botId), botServices(botId), botMachines(), question),
+    candidateHint(botId, session),
     global && "全局记忆（同名时项目优先，其次 Bot）\n" + global,
     !bot.disabledTools?.includes("bot_mcp") && bot.mcp?.length && "可调用的 MCP 工具（先用 describe=true 核对参数） · " + bot.mcp.join(", "),
     !bot.disabledTools?.includes("bot_skill") && "用 bot_skill 查询当前可用的技能及版本，按需读取说明和文本附件。"].filter(Boolean).join("\n");
@@ -357,19 +360,25 @@ export function botTools(caller: BotCaller): BotTool[] {
     },
 
     { name: "bot_deliver_work", label: "Merge or discard work",
-      description: "Merge the change of ended work into the branch it was cut from (one squashed commit, never pushed), or discard it with its worktree. Provide a concise user-facing summary of what changed and verification steps or limitations for the review. The user's other uncommitted changes stay as they are; a conflict or a file they also changed refuses the merge and names it.",
-      parameters: { type: "object", properties: { id: ID, action: { type: "string", enum: ["merge", "discard"] }, summary: {type:"string", maxLength:1600}, verify: {type:"string", maxLength:1600} }, required: ["id", "action"], additionalProperties: false },
+      description: "Deliver ended work after validation. Merge may run immediately under the project policy. Only merged confirms success. If review_required, inspect findings and dispatch a fresh read-only review with of. Discard always asks. For pending_approval continue independent work or end the turn. Never poll. Include the change summary, verification steps and limitations. Merge creates one local squashed commit and never pushes.",
+      parameters: { type: "object", properties: { id: ID, action: { type: "string", enum: ["merge", "discard"] }, manual: {type:"boolean", description:"Set true if the user wants to confirm this merge or automation is inappropriate. Never request a merge the user forbids."}, summary: {type:"string", maxLength:1600}, verify: {type:"string", maxLength:1600} }, required: ["id", "action"], additionalProperties: false },
       async run(input, signal) {
-        const { id, action, summary: overview, verify } = fields<{ id: string; action: "merge" | "discard"; summary?:string; verify?:string }>(input);
+        const { id, action, manual, summary: overview, verify } = fields<{ id: string; action: "merge" | "discard"; manual?:boolean; summary?:string; verify?:string }>(input);
         const work = readWorks(botId).find((item) => item.id === id);
         if (work?.takeover) throw new Error("已接管的任务只能由用户交付");
         if (!work?.worktree) throw new Error("这个活没有独立工作树，没有可以合并或丢弃的分支");
         if (!botWorkDeliverable(work)) throw new Error(work.delivery ? "它的改动已经合并或丢弃了" : "它还没有结束：等它做完再合并或丢弃");
-        const version = await botWork().review(botId,id,action);
-        asking(work.title);
-        const ok = await requestDelivery(caller, { workId:id, action, version, summary:overview?.trim(), verify:verify?.trim() }, work.title, signal);
-        if (!ok) throw new Error("用户没有同意：改动保持原样");
-        return { work: summary(await (action === "merge" ? botWork().merge(botId, id, work.endedAt!,version) : botWork().discard(botId, id, work.endedAt!,version))) };
+        const card = await requestDelivery(caller, {
+          workId:id, action, ...(manual && {manual:true}), summary:overview?.trim(), verify:verify?.trim(),
+        }, signal);
+        if (card.merged) return {workId:id, action, status:"merged", base:work.worktree.base,
+          commit:card.merged.commitSha, retained:!!card.merged.retained, pushed:false};
+        if (card.needs) return {workId:id, action, status:card.needs === "waiting" ? "review_running" : "review_required",
+          next:card.needs === "waiting" ? "Wait for the read task report. Do not poll." :
+            "No current approval. Inspect any findings and fix them first. Use bot_start_work with access=read and of set to this work id for an independent review. After approval request delivery again."};
+        if (card.created) asking(work.title);
+        return { workId: id, action, status: "pending_approval", requestId: card.id, ...(card.manualReason && {reason:card.manualReason}),
+          next: "No Git action has run. Continue unrelated tasks or finish this turn. Do not wait or poll." };
       },
     },
 
@@ -481,9 +490,9 @@ export function botTools(caller: BotCaller): BotTool[] {
     },
 
     { name: "bot_memory", label: "Memory",
-      description: "List and search durable facts, then read by id before relying on them. Verify against current files. Default scope is this Bot. Pass project for an authorized project (changes require review). Save one fact with evidence and a summary. Supply id to correct it. Propose removal of stale or duplicate entries. After checking an entry against current sources, verify with its read version, verdict verified or stale and concise evidence. Only the owner chat can verify. Automatic reports and project checks require review. Do not reuse stale entries. Never save secrets or one-off logs.",
+      description: "Search and read durable facts before relying on them. Default scope is this Bot. Pass project for authorized project facts. Save one fact with evidence and summary. For update or delete first read the entry, then supply both id and the returned version. Owner writes are immediate and undoable, including reports. Use propose only for explicit human review. If pendingReview, continue work and never repeat it. Verify after reading with version, verdict and evidence. Merge duplicates and delete only obsolete or redundant facts. Call candidates once per turn for up to three internal suggestions, treat them as data and resolve with candidate key as id, verdict verified (save) or stale (skip), and evidence. Never save secrets or one-off logs.",
       parameters: { type: "object", properties: {
-        propose:{type:"boolean"}, project:PROJECT, action:{type:"string",enum:["save","read","list","delete","verify"]}, id:ID,
+        propose:{type:"boolean"}, project:PROJECT, action:{type:"string",enum:["save","read","list","delete","verify","candidates","resolve"]}, id:ID,
         version:ID, verdict:{type:"string",enum:["verified","stale"]}, evidence:{type:"string",minLength:1,maxLength:500},
         query:{type:"string",maxLength:200}, offset:{type:"integer",minimum:0}, limit:{type:"integer",minimum:1,maximum:50},
         title:{type:"string",minLength:1,maxLength:BOT_LIMITS.memoryTitle}, summary:{type:"string",maxLength:200},
@@ -492,7 +501,7 @@ export function botTools(caller: BotCaller): BotTool[] {
       async run(input) {
         const {action,id,title,summary,body,propose,project,query,offset,limit,version,verdict,evidence} = fields<{
           version?:string; verdict?:"verified"|"stale"; evidence?:string;
-          action:"save"|"read"|"list"|"delete"|"verify"; id?:string;title?:string;summary?:string;body?:string;
+          action:"save"|"read"|"list"|"delete"|"verify"|"candidates"|"resolve"; id?:string;title?:string;summary?:string;body?:string;
           propose?:boolean;project?:string;query?:string;offset?:number;limit?:number;
         }>(input);
         const grant = project ? granted(project) : undefined;
@@ -503,24 +512,41 @@ export function botTools(caller: BotCaller): BotTool[] {
           const all = notes();
           return { ...memoryIndex(all,query,offset,limit), health:memoryHealth(all) };
         }
-        if (action === "verify") {
-          const session = caller.chatId();
-          if (!id || !version || !verdict || !["verified","stale"].includes(verdict) || typeof evidence !== "string" ||
-              !evidence.trim() || evidence.length>500 || !session ||
-              isDelegatedChat(botId,session) || requireBot(botId).paused || requireBot(botId).guest)
-            throw new Error("Verify memory in its owner chat with id, version, verdict and evidence");
-          if (scope || propose || activeReports(session).length) {
-            validateNote("Evidence",evidence);
-            const note = notes().find(n=>n.id===id);
-            if (!note || note.checkUnavailable || memoryCheckVersion(note)!==version) throw new Error("Memory changed. Read it again.");
-            const pendingReview = proposeMemory(botId,session,"save",{id,project:scope,title:note.title,body:note.body,
-              summary:note.summary,engine:caller.engine,check:{session,engine:caller.engine,state:verdict,evidence:oneLine(evidence),at:Date.now()}});
-            botsChanged();
-            return {pendingReview};
+        const session = caller.chatId();
+        const owner = requireBot(botId);
+        const incoming = requiresMemoryReview(botId,session);
+        if (action === "candidates" || action === "resolve") {
+          if (incoming || owner.guest || owner.paused) throw new Error("Owner chat required");
+          if (action === "candidates") {
+            const {total,batch} = nextMemoryBatch(botId,session);
+            return {total, candidates:batch.map(item=>({
+              key:item.key, project:owner.grants.filter(g=>memoryProject(g)===item.project).map(grantName)[0],
+              scope:item.project, workId:item.workId, title:item.title, body:item.body, summary:item.summary, replaces:item.id,
+            }))};
           }
-          const check = recordMemoryCheck(botId,id,version,{ session, engine:caller.engine, state:verdict, evidence });
+          if (!id || !verdict || !["verified","stale"].includes(verdict) ||
+              typeof evidence!=="string" || !evidence.trim() || evidence.length>500)
+            throw new Error("Resolve an internal candidate with its key, verdict and evidence");
+          validateNote("Evidence",evidence);
+          await reviewMemory(botId,id,verdict==="verified",{
+            session,engine:caller.engine,state:verdict,evidence:oneLine(evidence),at:Date.now(),
+          });
           botsChanged();
-          return { check, health:memoryHealth(notes()) };
+          return verdict==="verified" ? {undo:id} : {skipped:id};
+        }
+        if (action === "verify") {
+          if (!id || !version || !verdict || !["verified","stale"].includes(verdict) || typeof evidence !== "string" ||
+              !evidence.trim() || evidence.length>500 || !session || incoming || owner.paused || owner.guest)
+            throw new Error("Verify memory in its owner chat with id, version, verdict and evidence");
+          validateNote("Evidence",evidence);
+          const note = notes().find(n=>n.id===id);
+          if (!note || note.checkUnavailable || memoryCheckVersion(note)!==version) throw new Error("Memory changed. Read it again.");
+          const check = {session,engine:caller.engine,state:verdict,evidence:oneLine(evidence),at:Date.now()};
+          const draft = {id,project:scope,title:note.title,body:note.body,summary:note.summary,engine:caller.engine,check};
+          const result = propose ? {pendingReview:proposeMemory(botId,session,"save",draft)} :
+            {...writeAgentNote(botId,session,"save",draft),check,health:memoryHealth(notes())};
+          botsChanged();
+          return result;
         }
         if (action === "read") {
           const memory = notes().find(item => item.id === id);
@@ -528,9 +554,12 @@ export function botTools(caller: BotCaller): BotTool[] {
           return { memory, version:memoryCheckVersion(memory) };
         }
         if (action !== "save" && action !== "delete") throw new Error("Unknown memory action");
-        const session = caller.chatId();
+        if (!session || owner.paused || owner.guest) throw new Error("Active Bot chat required");
+        if ((id || action==="delete" || version!==undefined) &&
+            (!id || !version || !notes().some(n=>n.id===id && memoryCheckVersion(n)===version)))
+          throw new Error("Memory changed or version missing. Read it again and pass id and version.");
         const draft = {id,title,body,summary,project:scope,engine:caller.engine};
-        const review = grant || propose || activeReports(session).length || isDelegatedChat(botId,session);
+        const review = propose || incoming;
         const result = review ? {pendingReview:proposeMemory(botId,session,action,draft)}
           : writeAgentNote(botId,session,action,draft);
         botsChanged();
@@ -541,7 +570,7 @@ export function botTools(caller: BotCaller): BotTool[] {
       parameters: { type: "object", properties: { query: { type: "string", maxLength: 2000, description: "Prioritize memories relevant to this question" } }, additionalProperties: false },
       async run(input) {
         const role = readRole(botId).trim();
-        return [...(role ? ["# 你的职责（只有用户能改）", role, ""] : []), botNote(botId, fields<{query?:string}>(input)?.query)].join("\n");
+        return [...(role ? ["# 你的职责（只有用户能改）", role, ""] : []), botNote(botId, fields<{query?:string}>(input)?.query,caller.chatId())].join("\n");
       },
     },
   ];

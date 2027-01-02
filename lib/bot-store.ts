@@ -6,14 +6,14 @@
 //   <id>/workspace/   the folder its chats run in, and the only one their edit tools may write to
 // The Bot's own settings lie outside workspace/, so it cannot raise its grants by editing a file.
 // Single process: only this server reads and writes these files.
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { badRequest, conflict, notFound } from "./http-error";
 import { checkTitle, memoryFull, oneLine, validateNote } from "./bot-memory-policy";
 import { scheduleEvidenceCleanup } from "./bot-evidence-files";
-import { visibleWork } from "./bot-triage";
+import { activeReports, visibleWork } from "./bot-triage";
 import { workDependencies, BOT_COLORS, BOT_ENGINES, BOT_HANDLE, BOT_LIMITS, BOT_WORK_ENDED, DEFAULT_BOT_LIMITS, DEFAULT_BOT_WORKERS, sameGrant, type Bot, type BotAgent, type BotAvatar, type BotEngine, type BotHandoff, type BotGrant, type BotMachine, type BotMemory, type BotModel, type BotSchedule, type BotScheduleRun, type BotServiceConfig, type BotWorker, type BotTiming, type InterruptedBotRequest, type BotView, type BotWork } from "./bot-types";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -140,8 +140,11 @@ export function grantsOf(value: unknown): BotGrant[] {
     if (!machine && botIdOfCwd(root)) throw badRequest("A Bot's own folder cannot be one of its projects");
     const projectRoot = normalize(root);
     const checks = commandsOf(item.checks), services = servicesOf(item.services);
+    if (item.autoMerge !== undefined && item.autoMerge !== "checks" && item.autoMerge !== "review")
+      throw badRequest("Unknown merge policy");
+    const autoMerge = item.access === "write" && item.worktree !== false && checks.length ? item.autoMerge : undefined;
     grants.set(`${machine?.id ?? ""} ${projectRoot}`, { ...(machine ? { machine } : {}), projectRoot, label: text(item.label, 200, "Project name") || projectRoot, access: item.access, worktree: item.worktree !== false,
-      ...(checks.length ? { checks } : {}), ...(services.length ? { services } : {}) });
+      ...(autoMerge ? { autoMerge } : {}), ...(checks.length ? { checks } : {}), ...(services.length ? { services } : {}) });
   }
   return [...grants.values()];
 }
@@ -225,7 +228,15 @@ function skillSelection(bot: Bot, input: BotInput) {
 
 function applied(bot: Bot, input: BotInput): Bot {
   if (input.pinned === true && input.archived === true) throw badRequest("A Bot is pinned or archived, not both");
-  const grants = input.grants === undefined ? bot.grants : grantsOf(input.grants);
+  const grants = input.grants === undefined ? bot.grants : grantsOf(input.grants).map(grant => {
+    if (!grant.autoMerge) return grant;
+    const prior = bot.grants.find(g => sameGrant(g, grant));
+    // Never accept a revision from a settings payload, including restored settings.
+    if (prior?.autoMerge === grant.autoMerge && prior.access === grant.access &&
+        prior.worktree === grant.worktree && JSON.stringify(prior.checks) === JSON.stringify(grant.checks))
+      return { ...grant, autoMergeRevision: prior.autoMergeRevision };
+    return { ...grant, autoMergeRevision: randomUUID() };
+  });
   const workers = input.workers === undefined ? bot.workers : workersOf(input.workers);
   const machines = new Set(grants.map(g => g.machine?.id));
   return {
@@ -518,6 +529,14 @@ function saveLedger(id: string, ledger: Ledger): void {
   // Open work, unmerged changes and unsent reports always stay; the oldest of the rest go first.
   const dependencies = new Set(ledger.works.filter(work => work.status === "queued").flatMap(workDependencies));
   if (ledger.works.length > BOT_LIMITS.works) {
+    // Pruning a dissenting verdict must never turn a round into an approval.
+    const rounds = new Map<string, string | undefined>();
+    for (const w of ledger.works) {
+      if (w.autoMerge === "review" && !w.delivery) rounds.set(w.id, undefined);
+      if (w.of && rounds.has(w.of)) rounds.set(w.of, w.reviewRound);
+    }
+    for (const w of ledger.works)
+      if (w.of && rounds.has(w.of) && rounds.get(w.of) === w.reviewRound) dependencies.add(w.id);
     try {
       for (const item of pendingMemories(id)) if (item.workId) dependencies.add(item.workId);
     } catch {
@@ -565,6 +584,8 @@ export function patchWork(botId: string, workId: string, patch: Partial<BotWork>
   const ledger = readLedger(botId);
   const work = ledger.works.find((item) => item.id === workId);
   if (!work) return null;
+  if (patch.chatId && patch.chatId !== work.chatId &&
+      (hasIncomingSource(botId,work.chatId) || hasIncomingSource(botId,patch.chatId))) work.incomingSource = true;
   Object.assign(work, patch);
   saveLedger(botId, ledger);
   if (patch.sessionId) noteWorkSessions(bot, [work]);
@@ -613,6 +634,19 @@ export function allowedInChat<T>(botId: string, chat: string, change: () => T): 
 /** Incoming restrictions survive rotation of the handoff history. */
 export function isDelegatedChat(botId: string, chatId: string): boolean {
   return existsSync(incomingFile(botId,chatId)) || readHandoffs(botId).some(h => h.chatId === chatId && (h.delegatedBy || h.from.cwd.startsWith("webhook/")));
+}
+const markedIncoming = (work?: BotWork) => !!(work?.incomingSource || work?.memoryRequiresReview);
+/** A report can carry incoming text into an owner chat. Propagate that restriction
+ * to work started or messaged during the report, even if the chat does not change. */
+export function hasIncomingSource(botId:string, chat:string, work?:BotWork): boolean {
+  if (!chat || markedIncoming(work) || isDelegatedChat(botId,chat)) return true;
+  const reports = activeReports(chat);
+  return !!reports.length && readWorks(botId).some(w=>reports.some(r=>r.taskId===w.id) &&
+    (markedIncoming(w) || isDelegatedChat(botId,w.chatId)));
+}
+
+export function requiresMemoryReview(botId:string, chat:string, work?:BotWork): boolean {
+  return hasIncomingSource(botId,chat,work);
 }
 // Receipts outlive the bounded chat history. Save the private result before
 // evicting its only copy, including jobs completed before an upgrade.
@@ -737,18 +771,63 @@ type MemoryCheck = NonNullable<BotMemory["check"]>;
 function readChecks(id: string): Record<string, MemoryCheck> | null {
   const file = checksFile(id);
   try {
-    const records = readJson(file);
-    if (records === null) return {};
-    if (typeof records === "object" && !Array.isArray(records) && Object.values(records).every(c =>
+    const records: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (records && typeof records === "object" && !Array.isArray(records) && Object.values(records).every(c =>
       c && (c.state === "verified" || c.state === "stale") && Number.isFinite(c.at) &&
       typeof c.session === "string" && typeof c.evidence === "string" && BOT_ENGINES.includes(c.engine))) {
       return records as Record<string, MemoryCheck>;
     }
-  } catch { /* Keep the damaged file and suppress untrusted notes until repaired. */ }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    // Keep the damaged file and suppress untrusted notes until repaired.
+  }
   return null;
 }
 
-export function recordMemoryCheck(id: string, memoryId: string, version: string, check: Omit<MemoryCheck, "at">) {
+export function assertMemoryChecksAvailable(id: string) {
+  if (readChecks(id) === null) throw conflict("Verification history unavailable");
+}
+
+function writeMemoryFile(file: string, content: string | null) {
+  if (content === null) rmSync(file);
+  else writePrivate(file, content);
+}
+export type MemoryWriter = typeof writeMemoryFile;
+
+/** Synchronous, single-owner edit. Atomic replacement leaves the original inode
+ * intact so rollback also restores the exact timestamps used by noteVersion. */
+export function editMemoryFiles<T>(id: string, edit: (write: MemoryWriter) => T): T {
+  const originals = new Map<string, string | null>();
+  const write: MemoryWriter = (file, content) => {
+    if (!originals.has(file)) {
+      const backup = join(botDir(id), `.memory-${randomUUID()}.bak`);
+      const exists = lstatSync(file, { throwIfNoEntry: false });
+      if (exists) linkSync(file, backup);
+      originals.set(file, exists ? backup : null);
+    }
+    writeMemoryFile(file, content);
+  };
+  try {
+    return edit(write);
+  } catch (error) {
+    const failures = [error];
+    for (const [file, backup] of [...originals].reverse()) {
+      try {
+        if (backup) renameSync(backup, file);
+        else rmSync(file, { force: true });
+      } catch (restoreError) {
+        originals.delete(file); // Preserve this backup for recovery.
+        failures.push(restoreError);
+      }
+    }
+    if (failures.length > 1) throw new AggregateError(failures, "Memory rollback incomplete");
+    throw error;
+  } finally {
+    for (const backup of originals.values()) if (backup) rmSync(backup, { force: true });
+  }
+}
+
+export function recordMemoryCheck(id: string, memoryId: string, version: string, check: Omit<MemoryCheck, "at">, write = writeMemoryFile) {
   const bot = requireBot(id);
   if (!check.session || bot.paused || bot.guest || bot.disabledTools?.includes("bot_memory") ||
       isDelegatedChat(id, check.session)) throw conflict("Only an active owner chat can verify memory");
@@ -759,23 +838,23 @@ export function recordMemoryCheck(id: string, memoryId: string, version: string,
   const note = notes.find(n => n.id === memoryId);
   if (!note || note.checkUnavailable || memoryCheckVersion(note) !== version) throw conflict("Memory changed. Read the entry again.");
   const result = { ...check, evidence: oneLine(check.evidence), at: Date.now() };
-  replaceCheck(id, notes, note, result);
+  replaceCheck(id, notes, note, result, write);
   return result;
 }
 
-function replaceCheck(id:string, notes:BotMemory[], note:BotMemory, check?:MemoryCheck) {
+function replaceCheck(id:string, notes:BotMemory[], note:BotMemory, check:MemoryCheck | undefined, write:MemoryWriter) {
   const records: Record<string, MemoryCheck> = {};
   for (const item of notes) if (item.check && item.id!==note.id) records[noteVersion(item)] = item.check;
   if (check) records[noteVersion(note)] = check;
-  writePrivate(checksFile(id), JSON.stringify(records));
+  write(checksFile(id), JSON.stringify(records));
 }
 
 /** Undo only the verification that the user actually saw and accepted. */
-export function restoreMemoryCheck(id:string, after:BotMemory, previous?:MemoryCheck) {
+export function restoreMemoryCheck(id:string, after:BotMemory, previous?:MemoryCheck, write = writeMemoryFile) {
   const notes=listMemories(id), note=notes.find(n=>n.id===after.id);
   if (!note || note.checkUnavailable || memoryCheckVersion(note)!==memoryCheckVersion(after))
     throw conflict("Memory changed since verification");
-  replaceCheck(id,notes,note,previous);
+  replaceCheck(id,notes,note,previous,write);
 }
 
 /** Newest first. */
@@ -812,11 +891,11 @@ export function listMemories(id: string): BotMemory[] {
 
 /** Saves a new memory, or replaces `memoryId`. */
 type MemoryInput = Partial<BotMemory> & { title: string };
-export function saveMemory(id: string, input: MemoryInput): BotMemory {
+export function saveMemory(id: string, input: MemoryInput, write = writeMemoryFile): BotMemory {
   requireBot(id);
-  return writeMemory(id,input);
+  return writeMemory(id,input,write);
 }
-function writeMemory(id:string,input:MemoryInput) {
+function writeMemory(id:string,input:MemoryInput,write = writeMemoryFile) {
   const title = text(input.title, BOT_LIMITS.memoryTitle, "Memory title", true).replace(/\s+/g, " ");
   const body = text(input.body, BOT_LIMITS.memoryBody, "Memory text");
   const known = listMemories(id);
@@ -832,17 +911,29 @@ function writeMemory(id:string,input:MemoryInput) {
   const meta = { summary:summary ? oneLine(summary) : undefined, source:input.source,
     createdAt:previous?.createdAt ?? input.createdAt ?? previous?.updatedAt ?? Date.now() };
   const marker = Buffer.from(JSON.stringify(meta)).toString("base64");
-  writePrivate(file, "# " + title + "\n<!-- tianforge-memory " + marker + " -->\n\n" + body + "\n");
+  write(file, "# " + title + "\n<!-- tianforge-memory " + marker + " -->\n\n" + body + "\n");
   return { ...meta, id: memoryId, title, body, updatedAt: statSync(file).mtimeMs };
 }
 
-export function deleteMemory(id: string, memoryId: string): void {
+export function deleteMemory(id: string, memoryId: string, write = writeMemoryFile): void {
   if (!MEMORY_ID.test(memoryId) || !existsSync(join(memoryDir(id), `${memoryId}.md`))) throw notFound("Memory no longer exists");
-  rmSync(join(memoryDir(id), `${memoryId}.md`));
+  write(join(memoryDir(id), `${memoryId}.md`), null);
+}
+
+/** Tasks can change their report destination, never their original merge grant. */
+export function autoMergeGrant(bot: Bot, work: BotWork) {
+  const auth = work.mergeAuthorization;
+  if (!auth || !work.autoMerge || auth.chatId !== work.chatId || auth.engine !== (work.chatEngine ?? "pi") ||
+      markedIncoming(work) || bot.guest) return;
+  return bot.grants.find(g => sameGrant(g, work) && g.access === "write" && g.worktree &&
+    g.autoMerge === work.autoMerge && (g.autoMergeRevision ?? "legacy") === auth.revision);
 }
 
 export function botView(bot: Bot): BotView {
-  return { ...bot, workspace: botWorkspace(bot.id), role: readRole(bot.id).trim(), interruptedRequests: interruptedRequests(bot.id), memories: listMemories(bot.id), works: visibleWork(readWorks(bot.id).reverse(), bot.paused) };
+  // Do not offer a resume button after a grant was revoked and later recreated.
+  const works = visibleWork(readWorks(bot.id).reverse(), bot.paused).map(work =>
+    work.autoMerge && !work.delivery && !autoMergeGrant(bot, work) ? { ...work, autoMerge: undefined } : work);
+  return { ...bot, workspace: botWorkspace(bot.id), role: readRole(bot.id).trim(), interruptedRequests: interruptedRequests(bot.id), memories: listMemories(bot.id), works };
 }
 
 /** Makes sure the folder of a Bot's chats exists with private permissions. */

@@ -135,8 +135,12 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
   const pushApi = require("../web-push-api.cjs");
   if (!nextHandler) ({ nextHandler, nextUpgrade } = await loadNext({ dev, hostname, port }));
 
-  const { isAllowedHost } = createAllowedHost(hostname);
-  let api = null;
+  const allowed = createAllowedHost(hostname);
+  let api = null, relay = null;
+  // The hub's name on a relay is its own too.
+  const isAllowedHost = (host) => allowed.isAllowedHost(host) || !!relay?.isOwnHost(host);
+  // What the browser used: connections through a relay are TLS that ends here, whether or not the hub's own port is.
+  const schemeOf = (req) => req.socket?.encrypted ? "https" : "http";
 
   // Only registered nodes, with a literal API path. In particular this route
   // can never serve a machine's page or Next assets at the Hub origin.
@@ -151,9 +155,25 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
     return proxy;
   }
 
+  /**
+   * Through the relay, a browser without a device certificate gets nothing but the file of the one it was given
+   * a link to (device-certs.cjs): no page, no sign-in, no API.
+   */
+  function withoutCertificate(req, res) {
+    const token = req.method === "GET" && /^\/device-cert\/([A-Za-z0-9_-]{43})$/.exec(String(req.url).split("?", 1)[0])?.[1];
+    const file = token && deviceCerts.download(token);
+    if (!file) {
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", Connection: "close" });
+      return res.end("This device has no certificate for this hub. Add it on the hub: Hub devices & pairing → Device certificates.\n");
+    }
+    res.writeHead(200, { "Content-Type": "application/x-pkcs12", "Content-Disposition": `attachment; filename="tianforge-hub.p12"`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Length": file.p12.length });
+    res.end(file.p12);
+  }
+
   /** `Host` is checked first: a name that is not ours may be another site's, resolved to this address. */
   function handleRequest(req, res) {
     if (!isAllowedHost(req.headers.host)) return writeJson(res, 421, { error: "unrecognized Host header; set PI_WEB_ALLOWED_HOSTS to allow it" });
+    if (req.socket.relayed && !req.socket.device) return withoutCertificate(req, res);
     if (!api) return writeJson(res, 503, { error: "The hub is starting." });
     if (req.url.startsWith("/api/hub/nodes/")) {
       if (auth.signInRequired(req)) return writeJson(res, 401, { error: "authentication required" });
@@ -162,9 +182,10 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
       return proxy ? proxy.handle(req, res) : writeJson(res, 404, { error: "unknown machine or API" });
     }
     const pathname = plainPath(req);
-    if (pathname === "/device-pair") return devicePairing.handle(req, res, new URL(req.url, tls ? "https://hub" : "http://hub"));
+    if (pathname === "/device-pair") return devicePairing.handle(req, res, new URL(req.url, `${schemeOf(req)}://hub`));
     if (pathname === "/api/hub/pairing") {
       const hosts = isLoopbackHost(hostname) ? [] : require("../https-setup.cjs").lanAddresses().map(ip => `${tls ? "https" : "http"}://${ip}:${hubPort}`);
+      hosts.unshift(...(relay?.status().urls ?? []));
       return devicePairing.manage(req, res, { hosts });
     }
     if (globalThis.__piHubGateway && pathname === "/sw.js" && (req.method === "GET" || req.method === "HEAD")) {
@@ -178,7 +199,7 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
     if (!isPage && !isAsset && !isOwnApi && !SIGN_IN_PATHS.has(pathname) && pathname !== "/api/client-error") return writeJson(res, 404, { error: "not found" });
     if ((isPage || isAsset) && req.method !== "GET" && req.method !== "HEAD") return writeJson(res, 405, { error: "method not allowed" });
     if (isAsset) return nextHandler(req, res);
-    const url = new URL(req.url, `${tls ? "https" : "http"}://hub`);
+    const url = new URL(req.url, `${schemeOf(req)}://hub`);
     if (SIGN_IN_PATHS.has(pathname)) return handleAuthRequest(req, res, url, { notice: LOGIN_NOTICE });
 
     if (auth.signInRequired(req)) {
@@ -221,6 +242,7 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
     // Without a listener a reset connection would end the hub.
     socket.on("error", () => socket.destroy());
     if (!isAllowedHost(req.headers.host)) return refuseUpgrade(socket, "421 Misdirected Request");
+    if (req.socket.relayed && !req.socket.device) return refuseUpgrade(socket, "403 Forbidden");
     if (api && req.url.startsWith("/api/hub/nodes/")) {
       if (auth.signInRequired(req)) return refuseUpgrade(socket, "401 Unauthorized");
       if (!auth.isSameOrigin(req)) return refuseUpgrade(socket, "403 Forbidden");
@@ -236,7 +258,7 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
     if (!nextUpgrade(req, socket, head)) refuseUpgrade(socket, "503 Service Unavailable");
   }
 
-  const main = createServer(tls, {
+  const handlers = {
     request(req, res) {
       Promise.resolve().then(() => handleRequest(req, res)).catch((error) => {
         // Not the error itself, whose text could hold what was sent.
@@ -246,12 +268,15 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
       });
     },
     upgrade: handleUpgrade,
-  });
+  };
+  const main = createServer(tls, handlers);
   try { await main.bind(port, hostname); } catch (error) {
     throw new HubStartError(error.code === "EADDRINUSE" ? `Port ${port} is already in use.` : `The hub cannot listen on ${hostname}:${port} (${error.code || error.name}).`);
   }
   main.server.on("error", (error) => console.error("[pi-web hub] main port:", error.code || error.name));
   const hubPort = main.server.address().port;
+  // Connections that come through a relay, decrypted by relay-link.cjs: the same answers as the main port, without its listener.
+  const relayed = createServer(null, handlers);
 
   // Only now: a second hub started by mistake must not touch the machines or the data.
   let status = null;
@@ -269,7 +294,15 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
     paired: id => status.state().machines.some(machine => machine.id === id) });
   const alerts = require("./alerts.cjs").createAlerts({ status, ports, push, delivery, forget: store.forgetConversation });
   const workflows = require("./workflows.cjs").createWorkflows({file:path.join(dir,"workflow.json"),store,status,ports});
-  api = createHubApi({ store, status, ports, workflows });
+  const deviceCerts = require("../relay/device-certs.cjs").createDeviceCertificates({ file: path.join(dir, "device-certs.json") });
+  relay = require("../relay/relay-link.cjs").createRelayLink({ file: path.join(dir, "relay.json"), clientAuthority: deviceCerts.authorityCert,
+    serve(socket) {
+      // The exact certificate issued to a device: TLS has checked that the browser holds its key.
+      socket.device = deviceCerts.deviceOf(socket.getPeerCertificate());
+      if (socket.device) deviceCerts.track(socket.device, socket);
+      relayed.server.emit("connection", socket);
+    } });
+  api = createHubApi({ store, status, ports, workflows, relay, deviceCerts });
   void alerts.tick();
 
   if (isOpen) console.warn("WARNING: the hub is reachable from the network over plain HTTP. Unless the network is encrypted, others can read the password and everything the machines send.");
@@ -287,6 +320,8 @@ async function startHub({ port = DEFAULT_PORT, hostname = "127.0.0.1", dir = hub
       bots.stop();
       status.stop();
       ports.close();
+      relay.close();
+      relayed.end();
       main.end();
     },
   };

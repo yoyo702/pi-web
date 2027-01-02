@@ -89,6 +89,8 @@ function createMachineProxy({ machine, upstream, hubPort, protocol, isAllowedHos
   function siteOf(req) {
     const host = HOST.exec(req.headers.host || "");
     if (!host || !isAllowedHost(req.headers.host)) return null;
+    // Through a relay (relay-link.cjs) the browser is at the relay's port 443, whatever the hub's own.
+    if (req.socket?.relayed) try { const origin = new URL(`https://${host[1]}`).origin; return { origin, hubOrigin: origin }; } catch { return null; }
     const scheme = auth.isBehindLocalTls(req) || String(protocol).startsWith("https") ? "https" : "http";
     try { return { origin: new URL(`${scheme}://${host[0]}`).origin, hubOrigin: new URL(`${scheme}://${host[1]}:${hubPort}`).origin }; } catch { return null; }
   }

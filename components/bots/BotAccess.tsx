@@ -90,8 +90,9 @@ export function BotAccess({ bot, save, page, children, labels: l }: {
     try { await save(patch); } finally { lock(false); }
   }
   const notice = error && <p role="alert" className="bot-error">{error}</p>;
-  if (page === "memory") return <>{notice}
-    {!!data?.proposals?.length && <Group title={l.proposals}>{data.proposals.map(item =>
+  const reviews = data?.proposals?.filter(item=>item.handling!=="candidate") ?? [];
+  const learning = data?.proposals?.filter(item=>item.handling==="candidate") ?? [];
+  const suggestion = (item:MemoryProposal) => (
       <details className="bot-request" key={item.key}><summary>{item.check ? item.check.state==="verified" ? l.verifiedNote : l.staleNote : item.action === "delete" ? l.remove : l.save} · {item.title}</summary>
         <div className="bot-note-source">{item.skill ? desk.skillScope : item.project ? l.projectScope+" · "+projectLabel(item.project) : desk.memoryScope}
           {item.workId && <> · {l.sourceTask} {bot.works.find(w=>w.id===item.workId)?.title ?? item.workId}</>}
@@ -100,8 +101,14 @@ export function BotAccess({ bot, save, page, children, labels: l }: {
         {item.check ? <><pre>{item.body}</pre><p>{item.check.evidence}</p></> : <DiffView patch={createTwoFilesPatch("before","after",item.before?[item.before.title,item.before.summary,item.before.body].filter(Boolean).join("\n"):"",item.action==="delete"?"":[item.title,item.summary,item.body].filter(Boolean).join("\n"))} />}
         <div className="bot-actions">{[false,true].map(accept => <button className="bot-button" key={String(accept)} disabled={busy || (accept && item.waitingForSpace)}
           onClick={() => void run(async () => { await request("review-memory", { key:item.key, accept }); })}>{accept ? desk.apply : l.decline}</button>)}</div>
-      </details>)}</Group>}
+      </details>);
+  if (page === "memory") return <>{notice}
+    {!!reviews.length && <Group title={l.proposals}>{reviews.map(suggestion)}</Group>}
     {children}
+    {!!learning.length && <details className="bot-note-history">
+      <summary>{l.learningQueue} · {learning.length}</summary>
+      <Group note={l.learningHint}>{learning.map(suggestion)}</Group>
+    </details>}
     {!!data?.revisions?.length && <details className="bot-note-history"><summary>{desk.revisions} · {data.revisions.length}</summary>
       <Group>{data.revisions.map(item=>
       <details key={item.key} className="bot-request"><summary>{item.title} · {new Date(item.at).toLocaleString()}</summary>

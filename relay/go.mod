@@ -1,0 +1,11 @@
+module tianforge/relay
+
+go 1.26.0
+
+require (
+	github.com/coder/websocket v1.8.16
+	golang.org/x/crypto v0.61.0
+	golang.org/x/net v0.64.0
+)
+
+require golang.org/x/text v0.45.0 // indirect

@@ -104,7 +104,16 @@ function BotState({ bot, chatId, engine }: { bot: BotView; chatId: string | null
   const { showBotPanel, manageBots } = useWorkspaceActions();
   const { busy, error, change } = useBotChange(bot);
   const [hidden, dismiss] = useState<string>();
-  const note = bot.memoryChanges?.find(n=>n.session===chatId);
+  const note = bot.memoryChanges?.find(n=>!n.candidate && n.session===chatId);
+  const [visibleChange, showChange] = useState<string>();
+  useEffect(() => {
+    if (!note?.at || note.pending) return;
+    const remaining = note.at + 60_000 - Date.now();
+    if (remaining<=0) return;
+    showChange(note.key);
+    const timer = setTimeout(()=>showChange(undefined), Math.min(remaining,60_000));
+    return ()=>clearTimeout(timer);
+  }, [note?.at,note?.key,note?.pending]);
   const { messages } = useUiLanguage();
   const { tasks: t, botActivity: a } = messages;
   const { state, text, running, onlyRunning } = botStatus(bot, undefined, t.summary), held = chatId ? bot.heldReports?.[chatId] : undefined;
@@ -116,7 +125,7 @@ function BotState({ bot, chatId, engine }: { bot: BotView; chatId: string | null
       <button key={work.id} type="button" className="bot-strip-line" onClick={() => showBotPanel("tasks")}>
         <ProductStatusDot status="running" title={a.handling} />{a.handling} · {work.title}
       </button>)}
-    {note && hidden !== note.key && <div className="bot-memory-change">
+    {note && (note.pending || visibleChange===note.key) && hidden !== note.key && <div className="bot-memory-change">
       <button type="button" onClick={()=>manageBots(bot.id,"memory")} title={note.title}>
         {note.pending ? messages.access.memoryWaiting : note.action === "delete" ? messages.access.memoryRemoved : messages.access.memorySaved} · {note.title}
       </button>

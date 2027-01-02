@@ -279,9 +279,25 @@ test("a Bot is created on a page of its own and set up page by page", async ({ p
     ["写代码", "pi", null, ""], ["写文档", "pi", "fast", ""], ["代码审查", "codex", "codex-large", ""], ["Tests", "pi", null, "Only tests are missing"]]);
 
   await go("Projects");
+  const policy = settings.getByLabel("Merge policy for Shared tmp");
+  await expect(policy).toHaveCount(0);
+  await settings.getByLabel("Access to Shared tmp").selectOption("worktree");
+  await expect(policy).toHaveValue("manual");
+  await expect(policy.locator('option[value="review"]')).toHaveJSProperty("disabled", true);
   await settings.getByText("Checks and services").click();
   await settings.getByLabel("Checks of Shared tmp").fill("npm run typecheck\nnpm test");
   await settings.getByLabel("Checks of Shared tmp").blur();
+  await expect(policy.locator('option[value="review"]')).toHaveJSProperty("disabled", false);
+  await policy.selectOption("review");
+  await expect.poll(async () => (await read()).grants[0].autoMerge).toBe("review");
+  await expect(policy).toHaveValue("review");
+  await policy.selectOption("checks");
+  await expect.poll(async () => (await read()).grants[0].autoMerge).toBe("checks");
+  await expect(policy).toHaveValue("checks");
+  await expect.poll(() => settings.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await settings.getByLabel("Access to Shared tmp").selectOption("read");
+  await expect(policy).toHaveCount(0);
+  expect((await read()).grants[0].autoMerge).toBeUndefined();
   await settings.getByRole("button", { name: "Add service" }).click();
   await settings.getByLabel("New service name").fill("api");
   await settings.getByLabel("New service command").fill("npm start");
@@ -307,6 +323,7 @@ test("a Bot is created on a page of its own and set up page by page", async ({ p
   await settings.getByText("Release notes are in Chinese",{exact:true}).click();
   await expect(settings.getByText("Release format",{exact:true})).toBeVisible();
   await expect(settings.getByText("0 verified · 0 outdated · 1 unchecked")).toBeVisible();
+  await expect(settings.getByRole("heading",{name:"1 of 300 entries"})).toBeVisible();
   await snapshot("memory-index");
   const shared = "Shared memory "+tag;
   await settings.getByRole("button",{name:"Add shared memory"}).click();
@@ -527,7 +544,7 @@ test("a Bot keeps work and memory in its panel and uses the workspace Explorer",
   const bot = await makeBot(page, { name, role: "Lead." });
   const works = [
     work("run", "Look around", { status: "running", access: "read", prompt: "List the routes for **orders**.", startedAt: Date.now() - 65_000 }),
-    work("change", "Add the refund field to the order API", { result: "Adds **refund amounts** to orders.", status: "done", endedAt: Date.now(), worktree: { path: "/tmp/wt", branch: "bot/x", base: "main", baseSha: "a", repoRoot: "/tmp/api" }, change: { files: 3, added: 20, removed: 4 }, checks: [{ command: "npm run typecheck", ok: true, seconds: 3 }, { command: "npm test", ok: false, seconds: 9, output: "1 test failed: refund" }], skippedChecks: ["npm run integration"] }),
+    work("change", "Add the refund field to the order API", { autoMerge:"review", result: "Adds **refund amounts** to orders.", status: "done", endedAt: Date.now(), worktree: { path: "/tmp/wt", branch: "bot/x", base: "main", baseSha: "a", repoRoot: "/tmp/api" }, change: { files: 3, added: 20, removed: 4 }, checks: [{ command: "npm run typecheck", ok: true, seconds: 3 }, { command: "npm test", ok: false, seconds: 9, output: "1 test failed: refund" }], skippedChecks: ["npm run integration"] }),
     work("ask", "Install the client", { status: "waiting_user", engine: "codex", ask: { id: "7", text: "Command: npm install left-pad", answerable: true } }),
     work("fine", "Read the docs", { status: "done", endedAt: 2, retrospective: {at:2, text:"Verify the correct branch first."} }),
     work("auth", "Audit refund", { status: "failed", engine: "codex", access: "read", machine: { id: "lab-1", name: "Lab" }, endedAt: Date.now(), error: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, request id: example" }),
@@ -548,6 +565,8 @@ test("a Bot keeps work and memory in its panel and uses the workspace Explorer",
         Object.assign(works.find(item => item.id === "ask")!, { status: "checking", startedAt: Date.now() - 3_600_000, ask: undefined, reportPending: true });
         Object.assign(works.find(item => item.id === "run")!, { inspecting: true, reportPending: true });
       }
+      if (body.action === "hold-merge" || body.action === "resume-merge")
+        Object.assign(works[1], {mergeHeld:body.action === "hold-merge"});
       if (body.action === "visibility") Object.assign(works[1], { privateChat: body.hide });
       if (body.action === "takeover") Object.assign(works[1], { takeover: "user", privateChat: false });
       if (["archive-work", "redo-work", "restore-work"].includes(body.action)) {
@@ -556,7 +575,7 @@ test("a Bot keeps work and memory in its panel and uses the workspace Explorer",
       if (body.action === "stop-work") Object.assign(works[0], { status: "stopped", endedAt: Date.now() });
     }
     return route.fulfill({ json: { bots: [{ ...bot, works,
-      grants: [{ projectRoot: "/tmp/api", services: [preview] }],
+      grants: [{ projectRoot: "/tmp/api", autoMerge:"review", checks:["npm test"], access:"write", worktree:true, services: [preview] }],
       services: running ? [{ ...preview, workId: "change", state: "ready", id: "demo" }] : [],
       memories: [{ id: "m-1", title: "Notes are in Chinese", body: "By project", updatedAt: 1 }] }] } });
   });
@@ -614,8 +633,8 @@ test("a Bot keeps work and memory in its panel and uses the workspace Explorer",
   expect(await fits(panel.locator(".bot-side-body"))).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("bot-panel.png") });
 
-  let missing = false, checksCurrent = true;
-  await page.route("**/api/bots?id=*", route => route.fulfill({json: missing ? {missing:"broken"} : { works, checksCurrent, hasPrior:true, changes:[true,false], change:{files:4,added:25,removed:4}, version:"verified", result:"Refund amounts are visible on orders.\n\n## Implementation\n\n- Updated `orders.ts`\n- **Tests**", base:"main", from:"123456789", patch:"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+refund_added\ndiff --git a/test b/test\n--- a/test\n+++ b/test\n@@ -0,0 +1 @@\n+refund_test\n", messages:[{role:"assistant",text:"Private preview"}] }}));
+  let missing = false, checksCurrent = true, stagedOnly = false;
+  await page.route("**/api/bots?id=*", route => route.fulfill({json: missing ? {missing:"broken"} : { works, checksCurrent, stagedOnly, stagedFiles: stagedOnly ? ["src/orders.ts"] : undefined, hasPrior:true, changes:[true,false], change:{files:4,added:25,removed:4}, version:"verified", result:"Refund amounts are visible on orders.\n\n## Implementation\n\n- Updated `orders.ts`\n- **Tests**", base:"main", from:"123456789", patch:"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+refund_added\ndiff --git a/test b/test\n--- a/test\n+++ b/test\n@@ -0,0 +1 @@\n+refund_test\n", messages:[{role:"assistant",text:"Private preview"}] }}));
   const discard = panel.getByRole("button", { name: "Discard Update the page" });
   page.once("dialog", () => {});
   await discard.click();
@@ -636,8 +655,33 @@ test("a Bot keeps work and memory in its panel and uses the workspace Explorer",
   await task.getByRole("button", { name: /Add the refund/ }).first().click();
   const review = page.getByRole("dialog", { name: "Review changes" });
   const reviewButton = task.getByRole("button", { name: /^Review changes/ });
+  const holdMerge = task.getByRole("button", { name: "Hold auto-merge" });
+  await holdMerge.click();
+  await task.getByRole("button", { name: "Resume auto-merge" }).click();
+  await expect(holdMerge).toBeEnabled();
+  expect(actions.splice(0)).toMatchObject([
+    { action:"hold-merge",workId:"change",stamp:expect.any(String) },
+    { action:"resume-merge",workId:"change",stamp:expect.any(String) }
+  ]);
   const directMerge = task.getByRole("button", { name: /^Merge Add the refund/ });
   await expect(directMerge).toBeVisible();
+  stagedOnly = true;
+  await directMerge.click();
+  await expect(task.getByRole("alert")).toContainText("src/orders.ts");
+  await expect(directMerge).toHaveCount(0);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await reviewButton.click();
+  await expect(review.getByRole("alert")).toContainText("src/orders.ts");
+  await expect(review.getByRole("button", {name: "Merge into main"})).toHaveCount(0);
+  await review.getByRole("button", {name: "Request changes"}).click();
+  await expect(review.getByRole("textbox")).toHaveValue(/Compare the staged and working copies/);
+  await review.getByRole("button", {name: "Cancel"}).click();
+  stagedOnly = false;
+  await review.getByRole("button", {name: "Refresh", exact:true}).click();
+  await expect(review.getByRole("button", {name: "Merge into main"})).toBeEnabled();
+  await review.getByRole("button", {name: "Close"}).click();
+  await expect(directMerge).toBeVisible();
+  expect(actions).toEqual([]);
   const reads: string[] = [];
   page.on("request", request => {
     const url = new URL(request.url());

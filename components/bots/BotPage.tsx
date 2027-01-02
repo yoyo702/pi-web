@@ -392,6 +392,20 @@ function Projects({ bot, save }: { bot: BotView; save: Save }) {
     {!bot.grants.length && <p className="bot-empty">{ui.empty}</p>}
     {bot.grants.map((grant) => <div key={grantKey(grant)}>
       <GrantRow grant={grant} change={(patch) => void change(grant, patch)} remove={() => void save(({ grants }) => ({ grants: grants.filter((item) => !sameGrant(item, grant)) }))} />
+      {grant.access === "write" && grant.worktree && <div className="bot-merge-policy">
+        <label><span>{ui.mergePolicy}</span>
+          <select aria-label={formatMessage(ui.mergeFor, {name:grantName(grant)})} value={grant.autoMerge ?? "manual"}
+            onChange={event => {
+              const value = event.target.value;
+              void change(grant, {autoMerge: value === "review" || value === "checks" ? value : undefined});
+            }}>
+            <option value="manual">{ui.manualMerge}</option>
+            <option value="review" disabled={!grant.checks?.length}>{ui.reviewMerge}</option>
+            <option value="checks" disabled={!grant.checks?.length}>{ui.checksMerge}</option>
+          </select>
+        </label>
+        <small>{!grant.checks?.length ? ui.mergeNeedsChecks : ui.autoMergeHint}</small>
+      </div>}
       <Commands grant={grant} change={(patch) => change(grant, patch)} />
     </div>)}
     <ProjectAdd grants={bot.grants} onAdd={(added) => void save(({ grants }) => ({ grants: [...grants, ...added.filter((item) => !grants.some((grant) => sameGrant(grant, item)))] }))} />

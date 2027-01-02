@@ -17,7 +17,7 @@ export function trackBotReports(entries: Entry[], changed: () => void) {
   };
 }
 
-export const outcomeOf = (work: BotWork) => work.memoryRetry ? "memory "+work.memoryRetry.at : work.inspection && botWorkRunning(work)
+export const outcomeOf = (work: BotWork) => work.deliveryNotice ? "delivery " + work.deliveryNotice.id : work.memoryRetry ? "memory "+work.memoryRetry.at : work.inspection && botWorkRunning(work)
   ? `inspection ${work.inspection.at}` : work.quietSince ? `quiet ${work.quietSince}` : `${work.status} ${work.endedAt}`;
 
 export function activeReports(session: string) {

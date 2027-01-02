@@ -849,12 +849,91 @@ test("pi-web's composer and the terminal's keys stay above the keyboard", async 
   });
 });
 
+test("with relays and a name of its own, devices get certificates: a password and a QR code to install one, and removal asks first", async ({ page }) => {
+  const relayUrl = "https://abcdefghijklmnopqrstuvwxyz.relay.example.com";
+  const until = Date.now() + 80 * 86_400_000;
+  const relays = ["https://relay.example.com", "https://relay-hk.example.com"].map(relay => ({ relay, state: "ready", reason: null, url: `https://abcdefghijklmnopqrstuvwxyz.${new URL(relay).hostname}`, certificateExpiresAt: until, domain: { accepted: true, reason: null } }));
+  let domain: object | null = null;
+  await page.route("**/api/hub/relay", async route => {
+    const body = route.request().postDataJSON() as { domain?: string } | null;
+    if (body && "domain" in body) domain = { name: body.domain, record: { name: `_tianforge.${body.domain}`, type: "TXT", value: "tianforge-hub=abcdefghijklmnopqrstuvwxyz" }, certificateExpiresAt: until, ready: true, reason: null };
+    await route.fulfill({ json: { id: "abcdefghijklmnopqrstuvwxyz", relays, domain, url: domain ? "https://hub.example.com" : relayUrl, urls: [relayUrl] } });
+  });
+  let devices: object[] = [];
+  const phone = { id: "7a1b", name: "My phone", createdAt: Date.now(), expiresAt: Date.now() + 800 * 86_400_000, installedAt: null, pendingUntil: Date.now() + 600_000 };
+  await page.route("**/api/hub/device-certs", route => route.request().method() === "POST"
+    ? (devices = [phone], route.fulfill({ json: { device: phone, password: "abcd-efgh-jkmn", url: `${relayUrl}/device-cert/${"t".repeat(43)}`, expiresAt: Date.now() + 600_000 } }))
+    : route.fulfill({ json: { devices, relayUrl } }));
+  let removed = false;
+  await page.route("**/api/hub/device-certs/7a1b", route => { removed = true; devices = []; return route.fulfill({ json: { revoked: true } }); });
+  await open(page);
+  await openPanel(page, "dev1");
+  await panel(page).getByRole("button", { name: "Manage machines…" }).tap();
+  await page.getByRole("button", { name: "Hub devices & pairing" }).tap();
+  // Two relays, and one name of its own for both, with the DNS records to add.
+  await expect(page.getByRole("listitem", { name: "Relay relay-hk.example.com" })).toContainText("Connected");
+  const own = page.getByRole("group", { name: "Name of your own" });
+  await own.getByLabel("Own name").fill("hub.example.com");
+  await own.getByRole("button", { name: "Save" }).tap();
+  await expect(own).toContainText("_tianforge.hub.example.com");
+  await expect(own).toContainText("tianforge-hub=abcdefghijklmnopqrstuvwxyz");
+  await expect(page.locator(".hub-relay-url code")).toHaveText("https://hub.example.com");
+  const certificates = page.getByRole("group", { name: "Device certificates" });
+  await expect(certificates).toContainText("Until one is added, the relay address opens nothing");
+  await certificates.getByLabel("Device name").fill("My phone");
+  await certificates.getByRole("button", { name: "Add device" }).tap();
+  await expect(certificates.getByLabel("Certificate password")).toHaveText("abcd-efgh-jkmn");
+  await expect(certificates.locator(".hub-device-cert-new > svg")).toBeVisible();
+  await expect(certificates.getByRole("listitem")).toContainText("waiting to be installed");
+  page.once("dialog",()=>{}); // Keep the app dialog open for the assertions below.
+  await certificates.getByRole("button", { name: "Remove" }).tap();
+  const confirm = page.getByRole("alertdialog", { name: "Remove My phone?" });
+  await expect(confirm).toBeVisible();
+  expect(removed).toBe(false);
+  await confirm.getByRole("button", {name:"Remove",exact:true}).tap();
+  await expect.poll(() => removed).toBe(true);
+  await expect(certificates.getByLabel("Certificate password")).toHaveCount(0);
+});
+
+test("offline relay still lists and revokes device certificates in the selected language", async ({page})=>{
+  await page.addInitScript(()=>localStorage.setItem("pi-web:ui-language","zh"));
+  await page.route("**/api/hub/relay",route=>route.fulfill({json:{id:null,relays:[],domain:null,url:null,urls:[]}}));
+  const device = {id:"ab12",name:"Test phone",createdAt:1,installedAt:2,expiresAt:Date.now()+86400000};
+  let removed=false;
+  await page.route("**/api/hub/device-certs",route=>route.fulfill({json:{devices:removed?[]:[device],relayUrl:null}}));
+  await page.route("**/api/hub/device-certs/ab12",route=>{
+    expect(route.request().method()).toBe("DELETE");
+    removed=true;
+    return route.fulfill({json:{revoked:true}});
+  });
+  await open(page);
+  await openPanel(page,"dev1");
+  await panel(page).getByRole("button",{name:"Manage machines…"}).tap();
+  await page.getByRole("button",{name:"Hub devices & pairing"}).tap();
+  const certs=page.getByRole("group",{name:"设备证书"});
+  await expect(certs.getByLabel("设备名称")).toBeDisabled();
+  await expect(certs.getByRole("button",{name:"添加设备"})).toBeDisabled();
+  page.once("dialog",()=>{});
+  await certs.getByRole("button",{name:"移除",exact:true}).tap();
+  const confirm=page.getByRole("alertdialog",{name:"移除 Test phone？"});
+  await expect(confirm).toBeVisible();
+  expect(removed).toBe(false);
+  await confirm.getByRole("button",{name:"移除",exact:true}).tap();
+  await expect(certs.getByText("Test phone")).toHaveCount(0);
+  expect(removed).toBe(true);
+});
+
 test("a second browser scans a Hub QR, needs approval and can be signed out independently", async ({ page, browser }) => {
   await open(page);
   await openPanel(page, "dev1");
   await panel(page).getByRole("button", { name: "Manage machines…" }).tap();
   await page.getByRole("button", { name: "Hub devices & pairing" }).tap();
   const devices = page.getByRole("dialog", { name: "Hub devices" });
+  // No relay yet; a link that is not one is refused in words.
+  const relay = devices.getByRole("region", { name: "Relay" });
+  await relay.getByLabel("Relay link").fill("https://relay.example.com");
+  await relay.getByRole("button", { name: "Use relay" }).tap();
+  await expect(relay.getByRole("alert")).toContainText("not a relay link");
   await devices.getByRole("button", { name: "Pair a device" }).tap();
   const pixels = await devices.locator(".hub-pair svg").evaluate(async svg => {
     const image = new Image();

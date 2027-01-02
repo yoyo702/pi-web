@@ -130,6 +130,7 @@ server/
   hub/proxy.cjs        a machine's port: Host → hub session → origin → forward; hub/upstream.cjs: certificate pinning, grant → session exchange
   hub/status.cjs       one status stream per machine, whoever watches, plus Git counts of bar projects while a browser is open (60 s)
   hub/store.cjs        hub.json: machines with grants, next port (never reused), shared bottom bar; damaged → refuses to start
+  relay/*.cjs          the hub's side of the Kettu-style relay. The relay itself is Go in the repo's `relay/` (`tianforge-relay run|link|new-key`, one static binary, no Node; `go test ./...` there): it routes browsers by SNI `<hub id>.<domain>` to a hub's control socket without decrypting, and protocol.cjs must agree with relay.go. relay-link is the hub's side (`<hub dir>/relay.json` 0600: up to 8 relay links with access keys, an optional own name, Ed25519 identity, one Let's Encrypt cert per name via http-01 through a relay's port 80; a relay routes the own name only while `_tianforge.<name>` TXT says `tianforge-hub=<id>`), ends TLS in the hub and hands sockets to the same handlers as the main port; `/api/hub/relay` never returns the key. Through the relay a browser without a device certificate (device-certs.cjs, `<hub dir>/device-certs.json`, matched by exact certificate, `socket.device`) gets only `/device-cert/<token>` (its one-time PKCS#12), everything else 403 before any route; `/api/hub/device-certs` adds/lists/revokes. docs/product/relay.md, deploy/relay.md
 
 lib/
   access-links.ts      classifies and formats LAN/Tailscale addresses

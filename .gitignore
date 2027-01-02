@@ -70,3 +70,6 @@ next-env.d.ts
 
 # Local Hub voice packs (audio and manifests)
 /assets/voice-packs/
+
+# The relay, built from relay/
+/relay/tianforge-relay

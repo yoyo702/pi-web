@@ -17,7 +17,12 @@ import type { BotWorktree } from "@/lib/bot-types";
 import { fetchJsonFor } from "@/lib/fetch-json";
 
 type Preview = Partial<BotReview> & { hasPrior?: boolean; changes?: boolean[]; readOnly?: boolean; base?: string; patch?: string; truncated?: boolean; result?: string; prompt?: string; error?: string };
-type Props = { botId: string; work: BotWork; question?: BotQuestion; disabled?: boolean; compact?: boolean };
+type Props = { botId: string; work: BotWork; question?: BotQuestion; disabled?: boolean; compact?: boolean; onMergeBlock?: (reason: string) => void };
+
+export function mergeBlockReason(review: Partial<BotReview>, access: UiMessages["access"]) {
+  if (review.blocked) return review.blocked;
+  return review.stagedOnly ? [access.separateIndex, ...(review.stagedFiles ?? [])].join("\n") : "";
+}
 
 function filesIn(patch: string) {
   return patch.split(/(?=^diff --git )/m).filter(Boolean).map(part => {
@@ -37,6 +42,8 @@ export function mergeConfirmation(work: BotWork, question: BotQuestion | undefin
   const route = branch + " → " + base;
   const change = current.change;
   const stats = change && formatMessage(change.files === 1 ? t.file : t.files, { count: change.files });
+  const reason = question?.delivery?.manualReason;
+  const explanation = reason && messages.botSettings[reason];
   const report = question?.delivery?.summary?.trim() || work.result?.trim();
   const checks = work.checks ?? [];
   const failures = checks.filter(check => !check.ok);
@@ -48,7 +55,7 @@ export function mergeConfirmation(work: BotWork, question: BotQuestion | undefin
     message: [
       formatMessage(l.mergeInto, { task: work.title, target }), route,
       change && `${stats} +${change.added} −${change.removed}`, checksText,
-      l.squashScope, l.mergeEffect, report,
+      explanation, l.squashScope, l.mergeEffect, report,
     ].filter(Boolean).join("\n"),
     body: <div className="bot-merge-summary">
       <div className="bot-delivery-target"><GitMerge size={15} />{work.projectLabel} · {branch} → <b>{base}</b></div>
@@ -57,6 +64,7 @@ export function mergeConfirmation(work: BotWork, question: BotQuestion | undefin
         <strong>{work.title}</strong>
         {change && <div>{stats} <span>+{change.added}</span> <span>−{change.removed}</span></div>}
       </div>
+      {explanation && <strong>{explanation}</strong>}
       {report && report !== work.title && <MarkdownBody className="bot-delivery-report">{report}</MarkdownBody>}
       {checksText && <strong data-failed={failures.length > 0}>{checksText}</strong>}
       <div className="bot-merge-effect">{l.squashScope} {l.mergeEffect}</div>
@@ -92,8 +100,8 @@ function CheckResults({ work }: { work: BotWork }) {
   </>;
 }
 
-function ReviewDialog({ botId, work, question, title, close }: Props & { title: string; close(): void }) {
-  const { review: l, access, botActivity: a, botDesk: desk, dialog } = useUiLanguage().messages, scope = useWorkspaceScope();
+function ReviewDialog({ botId, work, question, title, close, onMergeBlock }: Props & { title: string; close(): void }) {
+  const { review: l, access, botActivity: a, botDesk: desk, botSettings, dialog } = useUiLanguage().messages, scope = useWorkspaceScope();
   const [data, setData] = useState<Preview>(), [error, fail] = useState(""), [busy, setBusy] = useState(false);
   const [revision, reload] = useState(0), [index, select] = useState(0);
   const request = question?.delivery, discard = request?.action === "discard";
@@ -109,6 +117,7 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
     }));
   const previewActive = previews.some(p => p.service);
   const stale = !!(request && data?.version && data.version !== request.version);
+  const mergeBlock = data && !discard ? mergeBlockReason(data, access) : "";
   const outdated = !!work.checks?.length && !data?.checksCurrent;
   const failed = !outdated && work.checks?.some(c => !c.ok);
   const report = request?.summary || data?.result || work.result;
@@ -124,9 +133,10 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
         if (controller.signal.aborted) return;
         if (!response.ok || (!body?.readOnly && (!body?.version || typeof body.patch !== "string"))) throw new Error(body?.error || l.error);
         setData(body);
+        if (!discard) onMergeBlock?.(mergeBlockReason(body, access));
       }).catch(cause => { if (!controller.signal.aborted) fail(cause instanceof Error ? cause.message : l.error); });
     return () => controller.abort();
-  }, [botId, work.id, scope, revision, l.error, since]);
+  }, [botId, work.id, scope, revision, l.error, since, discard, onMergeBlock, access]);
 
   function refresh() {
     fail(""); setPreviewError(""); compare(false); annotate([]); setFeedback(""); setData(undefined); select(0); reload(n => n + 1);
@@ -175,6 +185,7 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
     <div className="bot-delivery-body">
       <h2 tabIndex={-1} data-autofocus>{work.title}</h2>
       <div className="bot-delivery-target"><GitMerge size={15} />{[work.machine?.name, work.projectLabel, work.worktree?.branch].filter(Boolean).join(" · ")} → <b>{work.worktree?.base}</b></div>
+      {request?.manualReason && <p>{botSettings[request.manualReason]}</p>}
       <h3>{report ? a.report : l.task}</h3>
       <MarkdownBody className="bot-delivery-report">{report || data?.prompt || work.prompt || work.title}</MarkdownBody>
       {request?.verify && <><h3>{l.verify}</h3><MarkdownBody className="bot-delivery-report">{request.verify}</MarkdownBody></>}
@@ -212,10 +223,10 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
     </div>
     <div className="bot-delivery-footer">
       {(error || stale || data?.truncated) && <strong role="alert">{error || (stale ? l.stale : l.partial)}</strong>}
-      {data?.blocked && !discard && <strong role="alert">{data.blocked}</strong>}
-      {data?.stagedOnly && <strong role="alert">{discard ? access.discardIndex : access.separateIndex}</strong>}
+      {mergeBlock && <strong role="alert">{mergeBlock}</strong>}
+      {discard && data?.stagedOnly && <strong role="alert">{access.discardIndex}</strong>}
       {data?.readOnly && <span role="status">{l.legacy}</span>}
-      {!editing && data?.version && !stale && !error && (discard || !data.blocked) && <span>{failed && !discard && <strong>{l.failed} · </strong>}{previewActive ? l.running : discard ? l.loss : l.effect}</span>}
+      {!editing && data?.version && !stale && !error && !mergeBlock && <span>{failed && !discard && <strong>{l.failed} · </strong>}{previewActive ? l.running : discard ? l.loss : l.effect}</span>}
       {editing ? <form className="bot-feedback" onSubmit={event => { event.preventDefault(); void requestChanges(); }}>
         {comments.map((note,i)=><div className="bot-note" key={i}><span>{note}</span><button type="button" className="bot-button" onClick={()=>annotate(comments.filter((_,n)=>n!==i))}>{desk.remove}</button></div>)}
         {file?.path && <label><input type="checkbox" checked={attach} onChange={e => setAttach(e.target.checked)} /> {a.file} · {file.path}</label>}
@@ -231,13 +242,17 @@ function ReviewDialog({ botId, work, question, title, close }: Props & { title: 
       </form> : <>
       {!discard && !work.takeover && !work.adopted && !work.once && work.sessionId && data?.version && !data.blocked &&
         <button type="button" className="bot-button" disabled={busy || previewActive || stale || !!error || bot?.paused}
-          onClick={() => { markRemoved(false); setLine(""); setAttach(false); edit(true); }}>{a.fix}</button>}
+          onClick={() => {
+            markRemoved(false); setLine(""); setAttach(false);
+            if (data.stagedOnly && !feedback && !comments.length) setFeedback(access.indexFeedback);
+            edit(true);
+          }}>{a.fix}</button>}
       <button type="button" className="bot-button" disabled={busy} onClick={refresh}>{l.refresh}</button>
       {request && <button className="bot-button" type="button" disabled={busy} onClick={() => void decide(true)}>{l.reject}</button>}
-      <button type="button" className={"bot-button " + (discard || failed ? "is-danger" : "is-primary")}
+      {!mergeBlock && <button type="button" className={"bot-button " + (discard || failed ? "is-danger" : "is-primary")}
         disabled={busy || previewActive || !!error || !data?.version || stale || (!discard && (!(since ? data.change?.files : files.length) || data.stagedOnly || !!data.blocked))} onClick={() => void decide()}>
         {discard ? l.remove : l.merge + " " + work.worktree?.base}
-      </button>
+      </button>}
       </>}
     </div>
   </GroupDialog>;

@@ -10,13 +10,14 @@
 // Work in a project of another machine runs there, under a stand-in for the Bot (bot-guests.ts) and by the same
 // rules. Its entry here waits for its turn and for that machine, is handed over once, and then only follows
 // what the machine tells: whatever changes the work is asked of that machine, never done here.
+import { mergeDecision, reviewInstruction } from "./bot-auto-merge";
 import { readModelMappings } from "./bot-model-mappings";
 import { mappedBotModel } from "./bot-types";
 import { checkIncomingSkills, loadBotSkills, portableSkill } from "./bot-skill-catalog";
 import { consolidation, collectLearning, learningInstruction } from "./bot-learning";
 import { sharedNotes } from "./bot-memory";
 import { workerRules, ruleAnswer } from "./bot-rules";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, normalize } from "node:path";
 import { badRequest, conflict, HttpError, notFound } from "./http-error";
@@ -24,14 +25,14 @@ import { dispatchGrant, executionGrant, grantOf, requireExecution, workConflict,
 import { stopWorker, type StopState } from "./bot-work-control";
 import { runChecks } from "./bot-commands";
 import { limitResetAt, type WorkerEvent, type WorkerSession, type WorkerSetup } from "./bot-engines";
-import { snapshot, workView } from "./bot-git-snapshot";
+import { requireMergeableReview, reviewInfo, snapshot, workView } from "./bot-git-snapshot";
 import { scheduleEvidenceCleanup } from "./bot-evidence-files";
 import { recordChecks, recordReview } from "./bot-evidence";
 import { botDiff, reviewedFiles, unusedCheckout, createBotWorktree, discardBotWork, mergeBotWork, readBotChange, readBotState, updateBotWork } from "./bot-git";
 import { callMachine, PeerUnreachable } from "./bot-peers";
-import { addWork, allBots, botDir, readRole, sessionIndex, ensureWorkspace, getBot, patchWork, readWorks, requireBot } from "./bot-store";
+import { addWork, autoMergeGrant, hasIncomingSource, allBots, botDir, readRole, sessionIndex, ensureWorkspace, getBot, patchWork, readWorks, requireBot } from "./bot-store";
 import { nextInspection, updateWatch, keepsInspection } from "./bot-work-progress";
-import { progressSchedule, memoryProject, usableMemory, type BotToolStep, botWorkRunning, controlStamp, BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_LABELS, BOT_WORK_NEWS, workDependencies, botWorkDeliverable, grantName, sameGrant, type Bot, type BotCheck, type BotEngine, type BotGrant, type BotMachine, type BotMachineState, type BotReview, type BotWork, type BotWorkNews } from "./bot-types";
+import { progressSchedule, memoryProject, usableMemory, type BotToolStep, botWorkRunning, controlStamp, BOT_ENGINES, BOT_LIMITS, BOT_WORK_ENDED, BOT_WORK_LABELS, BOT_WORK_NEWS, workDependencies, botWorkDeliverable, grantName, sameGrant, type Bot, type BotCheck, type BotDeliveryRequest, type BotEngine, type BotGrant, type BotMachine, type BotMachineState, type BotReview, type BotWork, type BotWorkNews } from "./bot-types";
 
 const RESTARTED = "服务重启时它还在运行，已中断；会话还在，可以用 bot_send_work 让它继续";
 /** How often failed checks go back to the session, and how often one piece of work waits for a limit. */
@@ -59,10 +60,7 @@ export async function readWorkDiff(work: BotWork, call: NonNullable<BotWorkDeps[
 /** A missing receipt is an explicit answer from the owner, never inferred from a transport error. */
 export async function readWorkReview(work: BotWork, call: NonNullable<BotWorkDeps["remote"]>["call"] = callMachine): Promise<BotReview | {missing: string}> {
   if (!botWorkDeliverable(work)) throw conflict("Nothing to deliver");
-  if (!work.machine) {
-    const { version, change, checksCurrent, stagedOnly, ...view } = await workView(work);
-    return { version, change, checksCurrent, stagedOnly, ...("blocked" in view && { blocked: view.blocked }) };
-  }
+  if (!work.machine) return reviewInfo(await workView(work));
   const result = await call(work.machine, "review", {bot:{id:work.botId}, workId:work.id, inspect:true}) as BotReview | {missing:string};
   if (result && "missing" in result && result.missing === work.id) return {missing:work.id};
   if (!result || !("version" in result) || !validVersion(result.version) || !result.change)
@@ -159,11 +157,31 @@ export function createBotWorkManager(deps: BotWorkDeps) {
   /** The Bot's settings that each machine with work of it has. */
   const settled = new Map<string, string>();
 
+  function deliveryResult(card: NonNullable<BotWork["pendingDelivery"]>, state: NonNullable<BotWork["deliveryNotice"]>["state"], error?: string): Partial<BotWork> {
+    return {
+      pendingDelivery: undefined, chatId: card.chatId, chatEngine: card.engine === "pi" ? undefined : card.engine,
+      deliveryNotice: {id: card.id, action: card.delivery.action, state, error},
+      memoryRetry: undefined, reportPending: true,
+    };
+  }
+
   function update(work: BotWork, patch: Partial<BotWork>): BotWork | null {
     if ("error" in patch && !("issue" in patch)) patch.issue = undefined;
-    if (patch.status) updateWatch(current(work), patch, now());
+    if (patch.status || patch.delivery || patch.takeover) {
+      const prior = current(work);
+      if (patch.status) updateWatch(prior, patch, now());
+      // A late receipt from another machine must settle the same card exactly once.
+      if (patch.delivery && prior?.pendingDelivery)
+        Object.assign(patch, deliveryResult(prior.pendingDelivery, patch.delivery.state));
+      else if (patch.takeover || (patch.status && !BOT_WORK_ENDED.has(patch.status)) ||
+               ("endedAt" in patch && prior?.endedAt !== patch.endedAt)) {
+        patch.pendingDelivery = undefined;
+        patch.deliveryNotice = undefined;
+      }
+    }
     const next = patchWork(work.botId, work.id, patch);
     if (next) arm(next);
+    if (next && patch.deliveryNotice) deps.report(next);
     deps.changed();
     return next;
   }
@@ -373,6 +391,20 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     return state;
   }
 
+  // Capture the writer's version *before* the reviewer sees anything. For a
+  // remote review the owner keeps this evidence, never the worker's own claim.
+  async function prepareReview(work: BotWork) {
+    if (!work.of || work.access !== "read" || work.sessionId) return "";
+    const target = find(work.botId, work.of);
+    if (target.autoMerge !== "review" || target.status !== "done" || !botWorkDeliverable(target)) return "";
+    const view = await readWorkReview(target, target.machine ? there(target).call : undefined);
+    if ("missing" in view || !view.checksCurrent || !view.baseCurrent || view.blocked || view.stagedOnly) return "";
+    // On a lost dispatch acknowledgement, never rebind the original review to newer files.
+    const previous = current(work)?.reviewOfVersion;
+    if (!previous) update(work, {reviewOfVersion: view.version});
+    return reviewInstruction;
+  }
+
   async function launch(bot: Bot, queued: BotWork): Promise<void> {
     let work = queued;
     // Stopped, and maybe started again since: then another start has the work, and this one leaves it alone.
@@ -418,6 +450,11 @@ export function createBotWorkManager(deps: BotWorkDeps) {
         message = [workBrief(bot.guest ? work : { ...work, rules: undefined }, bot.name, { uncommitted: cut?.uncommitted, checks: grant?.checks, reviewed }), ...waiting].join("\n\n");
       }
       if (stopped()) return leave();
+      if (!bot.guest && work.of) {
+        const instruction = await prepareReview(work);
+        if (stopped()) return leave();
+        if (instruction) message += "\n\n" + instruction;
+      }
       if (!bot.guest && work.chatId) await checkIncomingSkills(bot.id,work.chatId);
       const session = await deps.open({ ...(!work.adopted ? { owner: { botId: bot.id, workId: work.id } } : {}), engine: work.engine, access: work.access, model: work.model, modelSource: work.modelSource, effort: work.effort, title: `[${bot.name}] ${work.title}`, cwd: work.cwd!, approvals: bot.approvals, root: work.worktree?.path }, work.sessionId);
       // Nothing was said in it yet: work that goes on later starts with its task, in a session of its own.
@@ -538,7 +575,10 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       requireExecution(bot,work);
       const notes = adopted || work.once || bot.disabledTools?.includes("bot_notes") ? [] :
         sharedNotes(work.botId,memoryProject(work)).filter(usableMemory);
-      const instructions = [rules, learningInstruction(work),
+      const instruction = work.of ? await prepareReview(work) : "";
+      if (current(work)?.status === "stopped") return;
+      requireExecution(requireBot(work.botId),work);
+      const instructions = [instruction, rules, learningInstruction(work),
         ...notes.map(n => "项目记忆（需核实） · " + n.title + " · " + n.body)].filter(Boolean).join("\n").slice(0,12000);
       const checked = deps.preflight && !work.sessionId && !adopted;
       const relay = work.modelSource === "relay";
@@ -723,7 +763,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       return false;
     }
     if (work.takeover) return false;
-    if (botWorkDeliverable(work) && work.change?.files === 0 && now() - (work.endedAt ?? now()) > UNCHANGED_KEPT) void tidy(work);
+    if (!work.pendingDelivery && botWorkDeliverable(work) && work.change?.files === 0 && now() - (work.endedAt ?? now()) > UNCHANGED_KEPT) void tidy(work);
     if (work.status === "queued" && work.resumeAt && work.resumeAt <= now()) return true;
     const session = following.get(work.id)?.session;
     if (following.get(work.id)?.stopping || delivering.has(lockOf(work))) return false;
@@ -752,16 +792,28 @@ export function createBotWorkManager(deps: BotWorkDeps) {
     try { return readWorks(bot.id); } catch (error) { console.error(`[bots] cannot read the work of ${bot.id}:`, error); return []; }
   }
 
+  async function inspect(work: BotWork, action?: "merge" | "discard") {
+    const result = await readWorkReview(work, work.machine ? there(work).call : undefined);
+    if ("missing" in result) throw notFound("Remote task missing");
+    if (action === "merge") {
+      requireMergeableReview(result);
+      if (!result.change.files) throw conflict("No changes to merge");
+    }
+    return result;
+  }
+
   function refuseReaders(work: BotWork): void {
     const reader = readWorks(work.botId).find((item) => item.of === work.id && item.cwd && active(item));
     if (reader) throw conflict(`「${reader.title}」正在看它的改动：等它结束，或先停掉它`);
   }
   /** Runs `act` while nothing else can merge, discard or continue the work. `seen` is when the run ended that the user decided on. */
-  async function deliver(botId: string, workId: string, refusal: string, seen: number | undefined, act: (work: BotWork) => Promise<BotWork["delivery"]>, op?: "merge" | "discard" | "forget", version?: string): Promise<BotWork> {
+  async function deliver(botId: string, workId: string, refusal: string, seen: number | undefined, act: (work: BotWork) => Promise<BotWork["delivery"]>, op?: "merge" | "discard" | "forget", version?: string, automatic = false): Promise<BotWork> {
     const work = find(botId, workId);
     const lock = lockOf(work);
     if (delivering.has(lock)) throw conflict("这个活正在合并或丢弃");
     if (!botWorkDeliverable(work)) throw conflict(refusal);
+    if (work.pendingDelivery && (work.pendingDelivery.delivery.action !== op || work.pendingDelivery.delivery.version !== version))
+      throw conflict("Refresh this review");
     if (seen !== undefined && work.endedAt !== seen) throw conflict("这个活在你确认之前又跑过一次：看过新的改动再决定");
     refuseReaders(work);
     const target = !work.machine && op === "merge" ? JSON.stringify([work.worktree!.repoRoot, work.worktree!.base]) : undefined;
@@ -775,9 +827,13 @@ export function createBotWorkManager(deps: BotWorkDeps) {
         if (!botWorkDeliverable(latest) || latest.endedAt !== seen || latest.syncedAt !== work.syncedAt) throw conflict("Refresh this task");
       } else {
         if (op && !validVersion(version)) throw conflict("Review the current changes before deciding");
-        if (work.machine) return apply(work, await ask(work, op!, { seen: work.endedAt, version }));
+        if (work.machine) {
+          const receipt = apply(work, await ask(work, op!, { seen: work.endedAt, version }));
+          if (automatic && receipt.delivery?.state === "merged") return update(receipt, {autoMerged:true}) ?? receipt;
+          return receipt;
+        }
       }
-      return update(work, { delivery: await act(work) }) ?? work;
+      return update(work, { delivery: await act(work), ...(automatic && {autoMerged:true}) }) ?? work;
     } finally {
       delivering.delete(lock);
       if (target) mergingTargets.delete(target);
@@ -790,7 +846,9 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       const { change } = await changeOf(work);
       if (change?.files !== 0) { update(work, { change }); return; }
     }
-    if (!await unusedCheckout(work)) {
+    const unused = await unusedCheckout(work);
+    if (current(work)?.pendingDelivery) return;
+    if (!unused) {
       update(work,{ change:undefined, issue:{code:"retainedCheckout"}, error:"Kept worktree because it contains changes, commits or cannot be verified" });
       return;
     }
@@ -837,6 +895,7 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       for (const id of dependencies) find(bot.id, id);
       const reviewed = input.of ? find(bot.id, input.of) : undefined;
       if (reviewed) {
+        if (delivering.has(lockOf(reviewed))) throw conflict("Task is changing");
         if (input.access !== "read") throw badRequest("of 只用于只读的活；要接着改，给那个活发消息");
         if (!sameGrant(reviewed, grant)) throw badRequest(`${reviewed.id} 是「${reviewed.projectLabel}」的活，不在「${grantName(grant)}」里`);
         if (reviewed.delivery) throw conflict(`${reviewed.id} 的改动已${reviewed.delivery.state === "merged" ? "合并：直接派只读的活看项目" : "丢弃"}`);
@@ -848,8 +907,17 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       if (input.session && (sessionIndex().taken(input.session.id) || sessionIndex().hidden(input.session.id))) throw conflict("会话已由用户接管或仅供原任务使用");
       const taken = input.session && allBots().flatMap((other) => readWorks(other.id)).find((work) => work.sessionId === input.session!.id && !BOT_WORK_ENDED.has(work.status));
       if (taken) throw conflict(`这个会话已经在做「${taken.title}」（${taken.id}）`);
+      const reviewRound = reviewed?.autoMerge === "review"
+        ? readWorks(bot.id).find(w => w.of === reviewed.id && !BOT_WORK_ENDED.has(w.status))?.reviewRound ?? randomUUID()
+        : undefined;
       const work: BotWork = {
+        ...(reviewRound && {reviewRound}),
         id: `w-${randomBytes(4).toString("hex")}`, botId: bot.id, chatId: input.chatId, goal:input.goal?.trim().slice(0,120)||undefined, title, prompt, engine: input.engine ?? bot.workers[0].engine,
+        ...(hasIncomingSource(bot.id,input.chatId) ? {incomingSource:true as const} :
+          grant.autoMerge && input.access === "write" && !bot.guest && !input.once && !input.session ?
+            {autoMerge: grant.autoMerge, mergeAuthorization: {
+              chatId: input.chatId, engine: input.chatEngine ?? "pi", revision: grant.autoMergeRevision ?? "legacy",
+            }} : {}),
         ...(input.chatEngine && input.chatEngine !== "pi" ? { chatEngine: input.chatEngine } : {}), ...(input.worker ? { worker: input.worker } : {}), ...(input.effort ? { effort: input.effort } : {}),
         ...(grant.machine ? { machine: grant.machine } : {}), projectRoot: grant.projectRoot, projectLabel: grantName(grant), access: input.access,
         ...(project == null ? { workspace: true as const } : {}), ...(input.once ? { once: true as const, onceWorktree: grant.worktree } : {}), ...(after ? { after } : {}), ...(reviewed ? { of: reviewed.id } : {}), ...(input.model ? { model: input.model, modelSource: input.modelSource ?? "worker", ...(input.relayWorkerId && { relayWorkerId: input.relayWorkerId }) } : {}),
@@ -1012,6 +1080,13 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       requireExecution(requireBot(botId), work);
       if (renew && !work.worktree) throw badRequest("它没有独立工作树，不需要更新");
       if (renew && !BOT_WORK_ENDED.has(work.status)) throw conflict("它还在运行：等它结束再更新");
+      // Persist before steering, queuing or sending to another machine. Even if a
+      // reply is lost the message may have reached a worker whose owner is unchanged.
+      if (!work.incomingSource && hasIncomingSource(botId,chat.id)) {
+        const marked = update(work,{incomingSource:true});
+        if (!marked) throw notFound("Task no longer exists");
+        work = marked;
+      }
       // Reserve before the network call. A lost receipt must not cause a second correction.
       if (correctionFor && work.inspection) {
         if (work.inspection.correctionRequested) throw conflict("Already requested a correction");
@@ -1019,6 +1094,8 @@ export function createBotWorkManager(deps: BotWorkDeps) {
         const elapsed = (now() - (work.watchFrom ?? work.runAt!)) / MINUTE;
         update(work, { inspection: { ...work.inspection, correctionRequested: true, followUpMinutes: elapsed + 5 } });
       }
+      // Follow-up text cannot turn an earlier inspection into a fresh review.
+      if (work.reviewOfVersion) update(work, {reviewOfVersion:undefined});
       if (work.dispatched) {
         const again = BOT_WORK_ENDED.has(work.status);
         if (again) update(work, { chatId: chat.id, chatEngine: chat.engine === "pi" ? undefined : chat.engine, reportPending: undefined, memoryRetry:undefined, stopWanted: undefined });
@@ -1130,12 +1207,84 @@ export function createBotWorkManager(deps: BotWorkDeps) {
       const work = find(botId, workId);
       return readWorkDiff(work, work.machine ? there(work).call : undefined);
     },
+    holdMerge(botId: string, workId: string, stamp: string, hold: boolean) {
+      const work = find(botId, workId);
+      if (!autoMergeGrant(requireBot(botId), work) || work.delivery || work.pendingDelivery || work.takeover ||
+          delivering.has(lockOf(work)) || controlStamp(work) !== stamp) throw conflict("Refresh this task");
+      update(work, {mergeHeld: hold ? true : undefined});
+    },
+
+    /** Never run an existing card automatically, including after a restart. */
+    async requestDelivery(botId: string, chat: {id: string; engine: BotEngine}, request: Omit<BotDeliveryRequest, "version">, signal?: AbortSignal) {
+      const work = find(botId, request.workId), lock = lockOf(work);
+      if (!chat.id || work.takeover || work.endedAt == null || !botWorkDeliverable(work) ||
+          !["merge", "discard"].includes(request.action) || delivering.has(lock)) throw conflict("Refresh this task");
+      const review = await inspect(work, request.action);
+      const {version} = review;
+      signal?.throwIfAborted();
+      const latest = find(botId, work.id);
+      if (latest.endedAt !== work.endedAt || latest.takeover || !botWorkDeliverable(latest) ||
+          delivering.has(lock) || requireBot(botId).paused) throw conflict("Refresh this task");
+      const prior = latest.pendingDelivery;
+      if (work.pendingDelivery && prior?.id !== work.pendingDelivery.id) throw conflict("Delivery changed during review");
+      if (prior) {
+        if (prior.chatId === chat.id && prior.engine === chat.engine && prior.delivery.version === version && prior.delivery.action === request.action)
+          return { id: prior.id, created: false };
+        throw conflict("A delivery is already pending. Do not replace it or wait for an answer.");
+      }
+      let manualReason: BotDeliveryRequest["manualReason"];
+      if (request.action === "merge" && !request.manual) {
+        const decide = () => mergeDecision(requireBot(botId), find(botId, work.id), chat, review);
+        const decision = decide();
+        if (decision === "review" || decision === "waiting")
+          return {needs: decision, created: false};
+        if (decision === "merge") {
+          const guard = () => {
+            signal?.throwIfAborted();
+            if (closed || decide() !== "merge") throw conflict("Merge authorization changed");
+          };
+          guard();
+          const merged = await deliver(botId, work.id, "Refresh this task", work.endedAt, async task => {
+            const result = await mergeBotWork(task, requireBot(botId).name, version, guard);
+            return { state: "merged", at: now(), ...result };
+          }, "merge", version, true);
+          if (merged.delivery?.state !== "merged") throw conflict("Merge not confirmed. Check the task before continuing.");
+          return {merged: merged.delivery, created: false};
+        }
+        if (decision !== "manual") manualReason = decision;
+      }
+      const id = "d-" + randomBytes(12).toString("hex");
+      if (!update(latest, { pendingDelivery: {
+        id, chatId: chat.id, engine: chat.engine, createdAt: now(), endedAt: work.endedAt,
+        delivery: {...request, version, manualReason},
+      } })) throw notFound("Task no longer exists");
+      return { id, created: true, manualReason };
+    },
+
+    /** Only the authenticated user route can resolve a card. No waiting tool call is needed. */
+    async answerDelivery(botId: string, workId: string, questionId: string, option: string, version?: string) {
+      const work = find(botId, workId), card = work.pendingDelivery;
+      if (!card || card.id !== questionId || work.endedAt !== card.endedAt || !botWorkDeliverable(work) ||
+          delivering.has(lockOf(work))) throw conflict("Refresh this review");
+      if (option === "reject") {
+        update(work, {...deliveryResult(card, "declined"), ...(work.autoMerge && {mergeHeld: true})});
+        return;
+      }
+      const {action} = card.delivery;
+      if (option !== action || !validVersion(version) || version !== card.delivery.version)
+        throw conflict("Refresh the diff and review this request again.");
+      try {
+        await this[action](botId, workId, card.endedAt, version);
+      } catch (error) {
+        // Never retry Git on a previous approval. Let the chat diagnose the failure.
+        if (current(work)?.pendingDelivery?.id === card.id)
+          update(work, deliveryResult(card, "failed", String(error).slice(0, 1200)));
+        throw error;
+      }
+    },
+
     async review(botId:string, workId:string, action?: "merge" | "discard"): Promise<string> {
-      const work = find(botId,workId);
-      const result = await readWorkReview(work, work.machine ? there(work).call : undefined);
-      if ("missing" in result) throw notFound("Remote task missing");
-      if (action === "merge" && result.blocked) throw conflict(result.blocked);
-      return result.version;
+      return (await inspect(find(botId, workId), action)).version;
     },
     forgetMissing: (botId: string, workId: string, seen?: number) => deliver(botId, workId, "Refresh this task", seen,
       async () => ({state:"discarded", at:now(), missing:true}), "forget"),

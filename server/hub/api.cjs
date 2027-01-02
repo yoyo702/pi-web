@@ -11,6 +11,13 @@
 //   GET    /api/hub/machines/:id/recent        — on demand only: { sessions, unavailable }; ?project= those of one project
 //   GET    /api/hub/machines/:id/certificate   — { saved, presented }: fingerprints or null
 //   POST   /api/hub/machines/order             — { id, targetId, position: "before" | "after" }
+//   GET    /api/hub/relay                      — { id, relays, domain, url, urls } (relay-link.cjs): never an access key
+//   POST   /api/hub/relay                      — { link }: adds that relay | { retry: true | origin }: signs in again now |
+//                                                { domain: "hub.example.com" | null }: the hub's name of its own
+//   DELETE /api/hub/relay                      — { relay: origin }: leaves that relay | { all: true }: every one
+//   GET    /api/hub/device-certs               — { devices, relayUrl }: the devices that may open the hub through the relay
+//   POST   /api/hub/device-certs               — { name }: { device, password, url, expiresAt }; the file is fetched once at `url`
+//   DELETE /api/hub/device-certs/:id           — { revoked }: its connections are closed too
 //   POST   /api/hub/bar                        — { action: "add", machineId, projectRoot, cwd, label } | { action: "update", key, cwd }: { entry }
 //                                                { action: "remove", key }: { removed } | { action: "move", key, targetKey, position }
 // Errors are { error, code }. A 409 of the first two asks for something:
@@ -33,7 +40,7 @@ const REVOKE_TIMEOUT_MS = 5_000;
 const MAX_NAME_LENGTH = 60;
 
 const STATUS_BY_CODE = {
-  catalog_conflict: 409, pairing_pending: 409, machine_not_found: 404,
+  catalog_conflict: 409, pairing_pending: 409, machine_not_found: 404, device_not_found: 404, device_limit: 409, relay_offline: 409,
   machine_exists: 409, machine_limit: 409, machine_busy: 409, bar_full: 409, plain_http: 409, certificate_unverified: 409, certificate_changed: 409,
   unreachable: 502, unsupported_version: 502, grant_revoked: 502,
   hub_data_unavailable: 503,
@@ -52,7 +59,7 @@ function send(res, status, body) {
 }
 
 /** `ports`: machine-ports.cjs. */
-function createHubApi({ store, status, ports, workflows }) {
+function createHubApi({ store, status, ports, workflows, relay, deviceCerts }) {
   /** Addresses a link is being used for, and whether for a new machine. Requests that cannot succeed next to these must not use up their link. */
   const connecting = new Map();
   const pairingKey = crypto.randomBytes(32);
@@ -329,6 +336,43 @@ function createHubApi({ store, status, ports, workflows }) {
       }
       return result;
     } };
+    const checked = (run) => { try { return run(); } catch (error) { if (error.status === 400) throw invalidRequest(error.message); throw error; } };
+    if (relay && pathname === "/api/hub/relay") return {
+      GET: () => relay.status(),
+      POST: async (req) => {
+        const { link, retry, domain } = await readFields(req);
+        if (retry === true || (typeof retry === "string" && retry.length <= 2048)) return relay.retry(retry === true ? undefined : retry);
+        if (domain === null || typeof domain === "string") return checked(() => relay.setDomain(typeof domain === "string" && domain.length > 256 ? "-" : domain));
+        if (typeof link !== "string" || link.length > 2048) throw invalidRequest("Paste the relay's link.");
+        return checked(() => relay.link(link));
+      },
+      DELETE: async (req) => {
+        const { relay: origin, all } = await readFields(req);
+        if (all === true && origin === undefined) return relay.unlink();
+        if (all === true || typeof origin !== "string" || !origin.trim() || origin.length > 2048) throw invalidRequest("Say which relay to leave.");
+        return checked(() => relay.unlink(origin));
+      },
+    };
+    const relayUrl = () => relay?.status().url ?? null;
+    const certified = (run) => { try { return run(); } catch (error) { if (error.status === 400 || error.status === 409 || error.status === 404) throw new HubApiError(error.status === 404 ? "device_not_found" : error.status === 409 ? "device_limit" : "invalid_request", error.message); throw error; } };
+    if (deviceCerts && pathname === "/api/hub/device-certs") return {
+      GET: () => ({ devices: deviceCerts.list(), relayUrl: relayUrl() }),
+      POST: async (req) => {
+        const { name } = await readFields(req);
+        const offline = () => new HubApiError("relay_offline", "A connected relay is required to install a device.");
+        if (!relayUrl()) throw offline();
+        let added;
+        try { added = await deviceCerts.add(name); } catch (error) { return certified(() => { throw error; }); }
+        const base = relayUrl();
+        if (!base) {
+          deviceCerts.revoke(added.device.id);
+          throw offline();
+        }
+        return { device: added.device, password: added.password, expiresAt: added.expiresAt, url: `${base}/device-cert/${added.token}` };
+      },
+    };
+    const deviceCert = deviceCerts && /^\/api\/hub\/device-certs\/([0-9a-f]{1,64})$/.exec(pathname);
+    if (deviceCert) return { DELETE: () => certified(() => deviceCerts.revoke(deviceCert[1])) };
     if (pathname === "/api/hub/catalog") return { POST: async req => store.changeCatalog(await readFields(req)) };
     if (pathname === "/api/hub/bar") return { POST: async (req) => changeBar(await readFields(req)) };
     if (!machine) return null;

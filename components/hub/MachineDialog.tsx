@@ -7,6 +7,7 @@ import { HubRequestError, hubRequest } from "@/lib/hub-client";
 import type { HubMachine } from "@/lib/hub-shell";
 import { SignedInDevices } from "@/components/SignedInDevices";
 import { PairingCode } from "./PairingCode";
+import { HubRelay } from "./HubRelay";
 import { ScanMachine } from "./ScanMachine";
 import { refreshMachineHealth } from "@/lib/machine-health";
 import { MachineHealth } from "./MachineHealth";
@@ -276,6 +277,7 @@ function HubDevices({ onClose }: { onClose: () => void }) {
   return <div className="hub-form">
     <h2>Hub devices</h2>
     <PairingCode onDone={refresh} />
+    <HubRelay />
     <SignedInDevices hub key={revision} />
     <div className="hub-card-actions"><button type="button" onClick={onClose}>Done</button></div>
   </div>;

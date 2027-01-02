@@ -10,9 +10,9 @@ import { validateToolArguments, type Tool, type ToolCall } from "@earendil-works
 import { sessionSkills } from "./bot-session-skills";
 import { stageSkills } from "./bot-skill-stage";
 import { BOT_GUIDELINES } from "./bot-context";
-import { allBots, botIdOfCwd, trackBotRequest, getBot, isWorkspaceWorker, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
+import { allBots, botIdOfCwd, getBot, isWorkspaceWorker, readRole, readWorks, requireBot, writeLaunchFile } from "./bot-store";
 import { botNote, botTools, type BotCaller } from "./bot-tools";
-import { botRunNotice, botsChanged, noteBotUserAction } from "./bots";
+import { botRunNotice, botsChanged, botWork, noteBotUserAction } from "./bots";
 import { conflict, notFound } from "./http-error";
 import { ASKING_TOOLS, BOT_WORK_ENDED, type BotDeliveryRequest, type BotEngine, type BotQuestion } from "./bot-types";
 
@@ -60,7 +60,7 @@ function launch(engine: CliEngine, state: CliState): BotLaunch | null {
       `- 上面这些 bot_ 开头的工具来自 MCP 服务器 ${BOT_MCP_NAME}。它们需要用户决定时会自己问用户，可能要等很久。项目里的文件只读，不要直接修改。`,
       "- 下面的职责和状态是这个进程启动时的，之后可能变了：派活、汇报或回答进展前用 bot_state 重新读，以它为准。回答约定或偏好前调用 bot_state，query 传问题关键词，以便优先读取相关记忆。",
       ...(role ? ["", "# 你的职责（只有用户能改）", role] : []),
-      "", botNote(bot.id),
+      "", botNote(bot.id,"",idOf(state)),
     ].join("\n");
   const mcp = { name: BOT_MCP_NAME, tools: botTools(callerOf(bot.id, engine, state)).map((tool) => tool.name),
     command: process.execPath, args: [join(process.cwd(), "server", "bot-tools-mcp.cjs")],
@@ -75,30 +75,21 @@ function launch(engine: CliEngine, state: CliState): BotLaunch | null {
   };
 }
 
-function askBot(botId: string, chatId: string, engine: BotEngine, question: string, detail: string, options: string[], signal?: AbortSignal, delivery?: BotDeliveryRequest, approval?: BotQuestion["approval"]) {
+function askBot(botId: string, chatId: string, engine: BotEngine, question: string, detail: string, options: string[], signal?: AbortSignal, approval?: BotQuestion["approval"]) {
   return new Promise<string | undefined>((resolve, reject) => {
     const { questions } = shared(), id = `q-${randomBytes(5).toString("hex")}`;
     const end = () => { questions.delete(id); signal?.removeEventListener("abort", gone); botsChanged(); };
     const gone = () => { end(); reject(new Error("提问已取消")); };
     if (signal?.aborted) return reject(new Error("提问已取消"));
     signal?.addEventListener("abort", gone, { once: true });
-    questions.set(id, { id, botId, chatId, engine, approval, ...(delivery ? { delivery } : {}), question, detail, options, createdAt: Date.now(), answer(option) { end(); resolve(option); } });
+    questions.set(id, { id, botId, chatId, engine, approval, question, detail, options, createdAt: Date.now(), answer(option) { end(); resolve(option); } });
     botsChanged();
   });
 }
 
-// Pi tools run in the web process too. One structured question lets all three
-// engines open the same review, including the worktree version under approval.
-export async function requestDelivery(caller: BotCaller, delivery: BotDeliveryRequest, title: string, signal?: AbortSignal) {
-  const chatId = caller.chatId();
-  if (!chatId) throw new Error("Missing chat for review");
-  return await trackBotRequest(caller, delivery.action, title, () =>
-    askBot(caller.botId, chatId, caller.engine, title, "", [delivery.action, "reject"], signal, delivery)) === delivery.action;
-}
-
 function callerOf(botId: string, engine: CliEngine, state: CliState): BotCaller {
   const ask = (question: string, detail: string, options: string[], signal?: AbortSignal, approval?: BotQuestion["approval"]) =>
-    askBot(botId, idOf(state), engine, question, detail, options, signal, undefined, approval);
+    askBot(botId, idOf(state), engine, question, detail, options, signal, approval);
   return { botId, engine, cwd: state.cwd, chatId: () => idOf(state),
     confirm: async (question, detail, signal, approval) => await ask(question, detail, [YES, NO], signal, approval) === YES,
     choose: (question, options, signal, approval) => ask(question, "", options, signal, approval) };
@@ -124,6 +115,18 @@ async function call(token: unknown, method: unknown, params: unknown, signal: Ab
 /** What the chats of a Bot ask the user right now, oldest first. */
 export const botQuestions = (botId?: string): BotQuestion[] => [...shared().questions.values()].filter((item) => !botId || item.botId === botId)
   .map(({ id, chatId, engine, question, detail, options, createdAt, delivery, approval }) => ({ id, chatId, engine, question, detail, options, createdAt, approval, ...(delivery ? { delivery } : {}) }));
+/** Persistent delivery cards are visible in the inbox but never gate a chat's report queue. */
+export function botInboxQuestions(botId: string): BotQuestion[] {
+  const questions = botQuestions(botId);
+  for (const work of readWorks(botId)) {
+    const card = work.pendingDelivery;
+    if (!card || work.delivery || work.endedAt !== card.endedAt || !BOT_WORK_ENDED.has(work.status)) continue;
+    const {id, chatId, engine, delivery, createdAt} = card;
+    questions.push({id, chatId, engine, delivery, createdAt, question: work.title, detail: "", options: [delivery.action, "reject"]});
+  }
+  return questions.sort((a,b) => a.createdAt - b.createdAt);
+}
+
 export function answerBotQuestion(botId: string, id: string, option: string, version?: string): void {
   const asked = shared().questions.get(id);
   if (!asked || asked.botId !== botId) throw notFound("This question is no longer open");
@@ -162,3 +165,11 @@ function shared(): Shared {
 }
 /** Makes the hooks available to the runtimes; called wherever Bots are first needed. */
 export const installBotAgents = (): void => { shared(); };
+
+/** During a hot reload older tools expect a boolean. Never let them take a card for consent. */
+export async function requestDelivery(caller: BotCaller, request: Omit<BotDeliveryRequest, "version">, signal?: AbortSignal) {
+  const manager = botWork();
+  if ("version" in request || typeof manager.requestDelivery !== "function")
+    throw conflict("The delivery tool changed. Keep the worktree and restart the Bot service before requesting approval again.");
+  return manager.requestDelivery(caller.botId, {id: caller.chatId(), engine: caller.engine}, request, signal);
+}

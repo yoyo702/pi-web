@@ -39,6 +39,8 @@ function answer(messages: { role: string; content: unknown }[], tools: string[])
     if (last.role === "user" && last.text.includes("Remember price format"))
       return ["bot_memory", { action: "save", title: "Price format", summary: "Amounts in cents", body: "Amounts are listed in cents." }];
     if (last.role === "tool" && last.text.includes('"saved"')) return "Remembered.";
+    if (last.role === "tool" && last.text.includes("pending_approval")) return "Approval pending. Other work can continue.";
+    if (last.role === "user" && last.text === "Still listening?") return "Ready while the card waits.";
     const deliver = last.role === "user" && last.text.match(/Request delivery of ([a-z0-9-]+)/i);
     if (deliver) return ["bot_deliver_work", { id: deliver[1], action: "merge", summary: "Adds the price list", verify: "Check the tea price" }];
     if (last.role === "user" && last.text.includes("【Bot 回报】")) return "The shop has its price list now.";
@@ -199,6 +201,11 @@ test("a Bot is given a project of another machine, works there, and requests a r
   await box.press("Enter");
   const card = page.locator(".bot-delivery-card").filter({ hasText: "Adds the price list" });
   await expect(card).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Approval pending. Other work can continue.", {exact:true}).first()).toBeVisible();
+  await box.fill("Still listening?");
+  await box.press("Enter");
+  await expect(page.getByText("Ready while the card waits.", {exact:true}).first()).toBeVisible();
+  await expect(card).toBeVisible();
   await task.getByRole("button", { name: "Merge Add prices" }).click();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(card).toBeVisible();

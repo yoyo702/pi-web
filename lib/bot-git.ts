@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { allowFileRoot } from "./allowed-roots";
 import { GIT_LONG_TIMEOUT_MS, GIT_TIMEOUT_MS, runGit } from "./git-exec";
-import { diffArgs, previewPatch, snapshot, workView } from "./bot-git-snapshot";
+import { diffArgs, previewPatch, requireMergeableReview, reviewInfo, snapshot, workView } from "./bot-git-snapshot";
 import { conflict } from "./http-error";
 import { workConflict } from "./bot-work-access";
 import type { BotWork, BotWorkChange, BotWorktree } from "./bot-types";
@@ -176,14 +176,14 @@ export async function updateBotWork(work: BotWork): Promise<BotWorktree> {
 }
 
 /** One squashed commit of the work on its base branch, then the worktree and branch are removed. */
-export async function mergeBotWork(work: BotWork, botName: string, version: string): Promise<{ commitSha?: string; retained?: true }> {
+export async function mergeBotWork(work: BotWork, botName: string, version: string, authorize?: () => void): Promise<{ commitSha?: string; retained?: true }> {
   const worktree = work.worktree!, { repoRoot, base } = worktree;
   const approved = await snapshot(work, "merge");
   if (approved.version !== version) throw changed();
   const { target, tree: content, source: tip } = approved;
   // No add/commit in the live checkout. Even if another process writes there
   // during the merge, only the reviewed immutable tree can reach the target.
-  if (approved.stagedOnly) throw conflict("The index contains separate changes. Commit or unstage them before merging.");
+  requireMergeableReview(approved);
   const marked = (worktree.conflicts ?? []).filter(file => {
     try { return /^(?:<{7}|>{7})(?: |$)/m.test(readFileSync(join(worktree.path, file), "utf8")); } catch { return false; }
   });
@@ -210,6 +210,7 @@ export async function mergeBotWork(work: BotWork, botName: string, version: stri
     const listed = await git(repoRoot, ["worktree", "list", "--porcelain"]);
     const current = (await git(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
     if (await sha(repoRoot, "refs/heads/" + base) !== target) throw changed();
+    authorize?.();
     try {
       if (current === base) await git(repoRoot, ["-c", "merge.autoStash=false", "merge", "--ff-only", "-q", commitSha], GIT_LONG_TIMEOUT_MS);
       else if (listed.split("\n").includes(`branch refs/heads/${base}`)) throw new Error(`${base} 在另一个工作树里打开着`);
@@ -284,8 +285,7 @@ export async function botDiff(work: BotWork, since = false) {
     const view = since ? { ...await snapshot(work, "since"), blocked: undefined } : { blocked: undefined, ...await workView(work, true) };
     const previous = !since && work.reviewedFiles && new Set(work.reviewedFiles);
     const changes = previous ? reviewedFiles(view.patch)?.map(hash => !previous.has(hash)) : undefined;
-    const { version, change, checksCurrent, stagedOnly, blocked } = view;
-    return { version, change, checksCurrent, stagedOnly, blocked, changes, hasPrior: !!work.reviewedTree, since, base: work.worktree.base, from: view.from, patch: view.patch.slice(0,500_000), truncated: view.patch.length > 500_000 };
+    return { ...reviewInfo(view), changes, hasPrior: !!work.reviewedTree, since, base: work.worktree.base, from: view.from, patch: view.patch.slice(0,500_000), truncated: view.patch.length > 500_000 };
   }
   let patch = await previewPatch(cwd, [...diffArgs, "HEAD", "--", "."]);
   const files = (await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."])).split("\0").filter(Boolean);

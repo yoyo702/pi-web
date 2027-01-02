@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { currentRequest } from "./bot-webhook";
 import { delegationParent, nestedHandoffs, incomingAccess, botIdOfCwd, botWorkspace, ensureWorkspace, getBot, markIncoming, isDelegatedChat, isWorkspaceWorker, listBots, readHandoffs, readWorks, requireBot, saveHandoff } from "./bot-store";
 import { loadBotSkills } from "./bot-skill-catalog";
-import { botQuestions, type CliState } from "./bot-agents";
+import { botInboxQuestions, botQuestions, type CliState } from "./bot-agents";
 import { HANDOFF_PREFIX } from "./bot-context";
 import { piSessions, sessionState } from "./bot-engines";
 import { listProjectSessions, readLastReply, readProjectSession } from "./bot-sessions";
@@ -263,7 +263,7 @@ const failHandoff = (handoff: BotHandoff, error: string) => saveHandoff({ ...han
 const waitsForWork = ({ botId, chatId }: BotHandoff) => readWorks(botId).some((work) => work.chatId === chatId && (!BOT_WORK_ENDED.has(work.status) || work.reportPending));
 function resting(handoff: BotHandoff): boolean {
   const { botId, chatId, engine } = handoff;
-  return sessionState(engine, chatId!) === "idle" && !botQuestions(botId).some((question) => question.chatId === chatId) && !waitsForWork(handoff) && !nestedHandoffs(handoff).some(h=>h.status==="running");
+  return sessionState(engine, chatId!) === "idle" && !botInboxQuestions(botId).some((question) => question.chatId === chatId) && !waitsForWork(handoff) && !nestedHandoffs(handoff).some(h=>h.status==="running");
 }
 
 export async function stopBotChat(engine: BotEngine, id: string) {

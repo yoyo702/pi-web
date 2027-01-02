@@ -23,8 +23,8 @@ export function checkTitle(notes: BotMemory[], title: string, id?: string) {
 
 export function memoryFull(limit: number) {
   return conflict("This Bot already keeps " + limit + " memories. Nothing saved. Stop if all entries remain valid. Page through all bot_memory list results first. " +
-    "Verify against current files and user preferences, merge duplicates by id and propose deleting only obsolete or redundant entries. " +
-    "Aim for 10% headroom, never discard valid facts or repurpose unrelated entries. Wait for pending approvals before retrying.");
+    "Verify against current files and user preferences, merge duplicates by id and delete only obsolete or redundant entries. " +
+    "Aim for 10% headroom, never discard valid facts or repurpose unrelated entries. Retry after making space. If a change requires approval, continue your task without repeating the proposal.");
 }
 
 export function memoryIndex<T extends BotMemory>(notes: T[], query = "", offset = 0, limit = 20) {

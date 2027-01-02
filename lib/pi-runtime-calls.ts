@@ -13,7 +13,7 @@ type Context = { signal: AbortSignal; ask(input: unknown): Promise<unknown> };
 
 const CALLS = {
   modelCall: (_: Context, ...args: Parameters<typeof modelCall>) => modelCall(...args),
-  botNote: (_: Context, botId: string, question?: string) => botNote(botId, question),
+  botNote: (_: Context, botId: string, question?: string, session?: string) => botNote(botId, question, session),
   runPiBotTool: ({ ask, signal }: Context, chat: PiChat, name: string, input: unknown) => runPiBotTool(chat, name, input, ask, signal),
   noteBotUserAction: (_: Context, chatId: string, cwd: string, kind: "abort" | "prompt") => noteBotUserAction(chatId, cwd, kind),
   noteWakeUserAction: (_: Context, sessionId: string, kind: "abort" | "prompt") => noteWakeUserAction(sessionId, kind),

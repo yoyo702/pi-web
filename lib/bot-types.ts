@@ -36,6 +36,10 @@ export interface BotGrant {
   worktree: boolean;
   /** Commands the server runs after write work, such as the type check and the tests. */
   checks?: string[];
+  /** Absent means a person decides. Only applies to new isolated write tasks. */
+  autoMerge?: "checks" | "review";
+  /** Issued by the owner server for one uninterrupted grant and check policy. */
+  autoMergeRevision?: string;
   services?: BotServiceConfig[];
 }
 
@@ -162,13 +166,22 @@ export interface BotWorktree {
   local?: string[];
 }
 
-export interface BotReview { version: string; change: BotWorkChange; checksCurrent: boolean; stagedOnly: boolean; /** Why it cannot be merged as it is; it can still be discarded. */ blocked?: string }
+export interface BotReview { baseCurrent?: boolean; version: string; change: BotWorkChange; checksCurrent: boolean; stagedOnly: boolean; stagedFiles?: string[]; /** Why it cannot be merged as it is; it can still be discarded. */ blocked?: string }
 export interface BotWorkChange { files: number; added: number; removed: number }
 /** What a session waits for. Only permissions can be answered from the Bot's card; a question needs its chat. */
 export interface BotAsk { question?: boolean; id: string; text: string; answerable: boolean }
 export interface BotCheck { command: string; ok: boolean; seconds: number; /** End of the output of a failed one. */ output?: string }
 
 export interface BotWork {
+  /** Owner-only settings, never taken from a remote task snapshot. */
+  autoMerge?: BotGrant["autoMerge"];
+  mergeAuthorization?: { chatId: string; engine: BotEngine; revision: string };
+  /** All overlapping reviews of the same writer belong to one round. */
+  reviewRound?: string;
+  mergeHeld?: true;
+  autoMerged?: true;
+  /** Snapshot observed before an independent read-only review started. */
+  reviewOfVersion?: string;
   privateChat?: boolean;
   takeover?: "waiting" | "user";
   retryOf?: string;
@@ -261,6 +274,15 @@ export interface BotWork {
   checkedState?: string;
   /** Fingerprint before checks started, independent of the eventual completion time. */
   checksAtState?: string;
+  /** Only the requesting machine owns the card. No runtime or approval is stored. */
+  pendingDelivery?: {
+    id: string; chatId: string; engine: BotEngine; createdAt: number; endedAt: number;
+    delivery: BotDeliveryRequest;
+  };
+  deliveryNotice?: {
+    id: string; action: BotDeliveryRequest["action"]; state: "merged" | "discarded" | "declined" | "failed";
+    error?: string;
+  };
   delivery?: { state: "merged" | "discarded"; at: number; commitSha?: string; retained?: true; missing?: true };
   /** Running, but silent since then. */
   quietSince?: number;
@@ -269,6 +291,10 @@ export interface BotWork {
   limitWaits?: number;
   /** The chat still has to hear of the latest outcome. */
   reportPending?: true;
+  /** Incoming text follows a task across chat changes. */
+  incomingSource?: true;
+  /** Same provenance marker on older ledgers. */
+  memoryRequiresReview?: true;
   memoryRetry?: {key:string;attempts:number;at:number};
   createdAt: number;
   startedAt: number | null;
@@ -304,6 +330,8 @@ export interface BotServiceView { id: string; botId: string; projectRoot: string
 export interface BotDeliveryRequest {
   workId: string;
   action: "merge" | "discard";
+  manual?: boolean;
+  manualReason?: "mergeHeld" | "mergePermission" | "mergeOldNode" | "mergeBaseMoved" | "mergeUnchecked" | "mergePreview";
   version: string;
   summary?: string;
   verify?: string;
@@ -390,7 +418,7 @@ export interface BotView extends Bot {
   role: string;
   memories: BotMemory[];
   interruptedRequests?: InterruptedBotRequest[];
-  memoryChanges?: {key:string; session:string; title:string; action:"save"|"delete"; pending:boolean; at?:number}[];
+  memoryChanges?: {key:string; session:string; title:string; action:"save"|"delete"; pending:boolean; candidate?:boolean; at?:number}[];
   /** Newest first. */
   works: BotWork[];
   services?: BotServiceView[];
@@ -404,7 +432,7 @@ export interface BotView extends Bot {
 export const BOT_LIMITS = {
   name: 60, handle: 30, description: 200, role: 20_000, grants: 50, concurrentMax: 10, roundsMax: 200, minutesMax: 24 * 60, checks: 8, services: 6, workers: 12, workerName: 40, workerUse: 200, command: 500, schedules: 20,
   workTitle: 120, prompt: 20_000, result: 16_000, works: 200,
-  memories: 100, memoryTitle: 120, memoryBody: 8_000,
+  memories: 300, memoryReviewsPerSession: 3, memoryTitle: 120, memoryBody: 8_000,
 } as const;
 export const DEFAULT_BOT_LIMITS: BotLimits = { maxConcurrent: 3, maxRounds: 20, maxMinutes: 120, quietMinutes: 15, reviewMinutes: 30 };
 

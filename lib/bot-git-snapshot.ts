@@ -101,12 +101,13 @@ export async function snapshot(work: BotWork, mode: "review" | "diff" | "merge" 
     }
     // Staging one file and leaving a different file unstaged is safe.
     // Only flag index entries whose own content would be overwritten.
-    let stagedOnly = false;
+    let stagedFiles: string[] | undefined;
     if (staged !== tree && staged !== headTree) {
       const names = async (left: string, right: string) =>
         (await isolated("diff", "--no-renames", "--name-only", "-z", left, right)).split("\0").filter(Boolean);
       const stagedPaths = new Set(await names(headTree, staged));
-      stagedOnly = (await names(staged, tree)).some(name => stagedPaths.has(name));
+      const overlap = (await names(staged, tree)).filter(name => stagedPaths.has(name));
+      if (overlap.length) stagedFiles = overlap.slice(0, 5);
     }
     const from = await git(repoRoot, ["merge-base", baseSha, source]);
     const change = changeOf(await isolated("diff","--shortstat",from,tree));
@@ -118,7 +119,8 @@ export async function snapshot(work: BotWork, mode: "review" | "diff" | "merge" 
     const patch = mode === "diff" || mode === "feedback" || mode === "since"
       ? await previewPatch(cwd, [...diffArgs, mode === "since" ? prior! : from, tree], env) : "";
     return { version, fingerprint, state, change, target, source, tree, there, from, patch,
-      stagedOnly,
+      baseCurrent: target === baseSha && from === target,
+      stagedOnly: !!stagedFiles, stagedFiles,
       checksCurrent: !!work.checksAtState && work.checksAtState === state };
   } finally {
     await rm(dir, {recursive:true, force:true});
@@ -192,6 +194,16 @@ export async function workView(work: BotWork, withPatch = false) {
   }
 }
 
-export function reviewInfo({version, change, checksCurrent, stagedOnly}: Awaited<ReturnType<typeof snapshot>>): BotReview {
-  return {version, change, checksCurrent, stagedOnly};
+export function reviewInfo({version, change, baseCurrent, checksCurrent, stagedOnly, stagedFiles, blocked}: BotReview): BotReview {
+  return { version, change, baseCurrent, checksCurrent, stagedOnly, stagedFiles, blocked };
+}
+
+/** Use the same gate before asking for approval and on the final immutable snapshot. */
+export function requireMergeableReview(review: BotReview) {
+  if (review.blocked) throw conflict(review.blocked);
+  if (review.stagedOnly) {
+    const paths = review.stagedFiles?.length ? " " + JSON.stringify(review.stagedFiles) : "";
+    throw conflict("Staged and working copies differ." + paths +
+      " Compare both diffs in the task worktree. Ask the original worker to reconcile its own edits before requesting approval again. Preserve separate changes and ask if ownership is unclear.");
+  }
 }
